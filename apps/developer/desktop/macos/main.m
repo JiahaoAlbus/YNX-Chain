@@ -770,7 +770,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(localActiveSpaceDidChange:) name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
     NSString *project=_localWorkspace;
     NSString *folderName=project.length?project.lastPathComponent:@"Workspace";
-    _window.title=[NSString stringWithFormat:@"YNX Developer — %@",folderName];_window.contentView=_webView;_window.delegate=self;
+    _window.title=YNXDesktopTitle(folderName);_window.contentView=_webView;_window.delegate=self;
     if(![_window setFrameUsingName:YNXDesktopFrameName(@"YNXDeveloperLocalWorkbenchMainWindow")])[_window center];
     [_window setFrameAutosaveName:YNXDesktopFrameName(@"YNXDeveloperLocalWorkbenchMainWindow")];[_webView layoutSubtreeIfNeeded];[_window makeKeyAndOrderFront:nil];[_window makeFirstResponder:_webView];
     // The pre-run activation request has no window yet. Activate once after

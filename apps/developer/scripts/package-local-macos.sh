@@ -105,7 +105,7 @@ if [[ -n "$local_node_runtime" ]]; then
   /usr/bin/clang -mmacosx-version-min="$macos_min_version" desktop/macos/local-workbench-lock.c -o "$app/Contents/Resources/runtime/ynx-local-workbench-lock"
   /usr/bin/clang -Wall -Wextra -Werror -mmacosx-version-min="$macos_min_version" desktop/macos/workspace-path-identity.c -o "$app/Contents/Resources/runtime/workspace-path-identity"
 fi
-cp desktop/code-server.mjs "$app/Contents/Resources/server.mjs"
+node scripts/package-desktop-entry.mjs "$app/Contents/Resources/server.mjs" > "$app/Contents/Resources/desktop-entry.json"
 cp -R frontend/dist "$app/Contents/Resources/code/apps/developer/frontend/dist"
 cp -R frontend/src "$app/Contents/Resources/code/apps/developer/frontend/src"
 cp -R protocol "$app/Contents/Resources/code/apps/developer/protocol"
@@ -162,7 +162,7 @@ if ! COPYFILE_DISABLE=1 cp -cR node_modules "$app/Contents/Resources/code/apps/d
   COPYFILE_DISABLE=1 cp -XR node_modules "$app/Contents/Resources/code/apps/developer/node_modules"
 fi
 if [[ -n "$local_node_runtime" ]]; then
-  node scripts/verify-packaged-local-imports.mjs "$app/Contents/Resources/code/apps/developer"
+  node scripts/verify-packaged-local-imports.mjs "$app/Contents/Resources/code/apps/developer" "$app/Contents/Resources/server.mjs"
   node scripts/package-node-pty-distribution.mjs prepare "$app/Contents/Resources"
 fi
 
@@ -239,6 +239,7 @@ const record = {
   branding: {path: "Contents/Resources/branding-manifest.json", sha256: brandingSha256}
 };
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
+record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isolated:true,defaultLaunch:"finder-launchservices",supportDirectory:`~/Library/Application Support/YNXDeveloper-QA/${qaProfileIdentifier}`};
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
 fs.writeFileSync(output, `${JSON.stringify(record, null, 2)}\n`);
