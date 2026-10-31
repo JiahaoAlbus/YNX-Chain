@@ -116,11 +116,14 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const selection=selected(row);await recheck(ctx,'submit-deployment-v2',selection,owner);signal?.throwIfAborted();
   const partial=row.signing_partial&&JSON.parse(row.signing_partial);
   if(row.signing_state!=='signed'||row.signing_cleanup!==0||partial?.signed!==true||!Buffer.from(partial.payloadOriginal,'base64url').equals(Buffer.from(row.manifest)))throw fault('Original signing and cleanup must complete before submission.','IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED',409);
-  // A successful sign-e11 owner returns ONLY MemberOriginal. The independent
-  // deployment.execute-existing permit additionally needs ExecuteApprovalOriginal.
-  // The original SDK owner is supplying the matching normal upload mapping;
-  // never relabel a signature as approval or invent a second envelope here.
-  throw fault('A signed member is not execution approval. The matching original SDK execution-approval upload is required.','IDE_DEPLOYMENT_V2_EXECUTION_APPROVAL_NOT_SUPPLIED',503);
+  // Normal transport carries raw MemberOriginal in the original approval part.
+  // The server's protected Source/Catalog produces the INDEPENDENT execute
+  // approval for that same authenticated request; the client need not possess it.
+  // Do not send PublicPartial JSON or manufacture a client-side execute grant.
+  // Await the actual SDK/Native versioned whole-multipart contract: final bytes,
+  // boundary and contentType must be captured before their proof and same POST.
+  // The old UTF-8/size-limited V4 call cannot authenticate this upload correctly.
+  throw fault('The matching original SDK/Native whole-multipart proof transport is not supplied.','IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED',503);
  }
  return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile});
 }
