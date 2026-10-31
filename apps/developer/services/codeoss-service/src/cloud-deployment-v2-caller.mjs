@@ -1,17 +1,26 @@
 import {createHash} from 'node:crypto';
 import {fault} from './central-identity.mjs';
 import {ensureCloudOperationJournal} from './cloud-deployment-caller.mjs';
+import {createOriginalDeploymentV2Signer} from './original-deployment-v2-signer.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const validID=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(value);
-const result=row=>({requestId:row.request_id,state:row.state,...(row.observation?{observation:JSON.parse(row.observation)}:{})});
+const result=row=>({requestId:row.request_id,state:row.state,...(row.observation?{observation:JSON.parse(row.observation)}:{}),...(row.signing_state?{signing:{state:row.signing_state,partial:row.signing_partial?JSON.parse(row.signing_partial):null,cleanupPending:row.signing_cleanup===1}}:{})});
 
 // The original CloudDeploymentV2Client owns the sole codec, artifact assertions,
 // selected request proof and HTTP calls. This module owns only IDE outbox/CAS.
 // In particular a prepared payload is DATA for the original V2 signer, never a
 // grant, a legacy ARTIFACT-RELEASE message, or an automatic signing request.
-export function createCloudDeploymentV2Caller({db,authorize,client}) {
+export function createCloudDeploymentV2Caller({db,authorize,client,signer=createOriginalDeploymentV2Signer()}) {
  if(!db||typeof authorize!=='function'||['prepare','payloadOriginal','verifyReadback','submitPrepared','lookupOriginal'].some(name=>typeof client?.[name]!=='function'))throw TypeError('Original journal, authority and CloudDeploymentV2Client required.');
  ensureCloudOperationJournal(db);
+ // Add only signing lifecycle metadata to the original outbox. Legacy signed
+ // bytes and the independent POST state are never reinterpreted or migrated.
+ const ownsMigration=!db.isTransaction;if(ownsMigration)db.exec('BEGIN IMMEDIATE');
+ try {
+  const columns=new Set(db.prepare('PRAGMA table_info(codeoss_cloud_operations)').all().map(c=>c.name));
+  for(const [name,type] of [['signing_state','TEXT'],['signing_partial','TEXT'],['signing_cleanup','INTEGER']])if(!columns.has(name))db.exec(`ALTER TABLE codeoss_cloud_operations ADD COLUMN ${name} ${type}`);
+  if(ownsMigration)db.exec('COMMIT');
+ }catch(error){if(ownsMigration)db.exec('ROLLBACK');throw error;}
  const find=(owner,id)=>db.prepare('SELECT * FROM codeoss_cloud_operations WHERE principal=? AND request_id=?').get(owner,id);
  async function ownerFor(ctx,operation,selection){const owner=await authorize(ctx,operation,selection);if(typeof owner!=='string'||!owner||Buffer.byteLength(owner)>256)throw fault('Current original deployment authority required.','deployment_authority',403);return owner;}
  async function recheck(ctx,operation,selection,owner){if(await ownerFor(ctx,operation,selection)!==owner)throw fault('Deployment identity changed.','deployment_authority',403);}
@@ -66,5 +75,50 @@ export function createCloudDeploymentV2Caller({db,authorize,client}) {
   catch(error){await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return {...result(find(owner,requestId)),unavailable:{status:Number.isInteger(error?.status)?error.status:0}};}
   await recheck(ctx,'read-deployment-v2',selection,owner);const observed=accept(row,observation);signal?.throwIfAborted();return observed;
  }
- return Object.freeze({prepare,submit,reconcile});
+ async function signPrepared(ctx,{requestId},{signal}={}) {
+  signal?.throwIfAborted();
+  if(!validID(requestId))throw fault('Original request ID required.','deployment_operation',400);
+  const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);if(!row)throw fault('Prepare the original operation first.','deployment_not_found',404);
+  const selection=selected(row);await recheck(ctx,'sign-deployment-v2',selection,owner);signal?.throwIfAborted();
+  if(row.signing_state||row.state!=='awaiting-approval')return result(row);
+  let entered=false;
+  try {
+   const partial=await signer.sign(JSON.stringify([owner,requestId]),Buffer.from(row.manifest),Buffer.from(row.artifact),{
+    signal,
+    reserve:()=>{
+     selected(find(owner,requestId));
+     const claim=db.prepare("UPDATE codeoss_cloud_operations SET signing_state='unknown',signing_cleanup=1 WHERE principal=? AND request_id=? AND signing_state IS NULL AND state='awaiting-approval'").run(owner,requestId);
+     if(!claim.changes)throw fault('Reconcile the original signing attempt.','IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED',409);
+     entered=true;
+    },
+    beforeSign:async()=>{await recheck(ctx,'sign-deployment-v2',selection,owner);signal?.throwIfAborted();},
+    retainPartial:partial=>{if(entered)db.prepare('UPDATE codeoss_cloud_operations SET signing_partial=? WHERE principal=? AND request_id=?').run(JSON.stringify(partial),owner,requestId);},
+   });
+   if(!Buffer.from(partial.payloadOriginal,'base64url').equals(Buffer.from(row.manifest)))throw fault('Original signed payload changed.','deployment_integrity',409);
+   db.prepare("UPDATE codeoss_cloud_operations SET signing_state='signed',signing_cleanup=0 WHERE principal=? AND request_id=? AND signing_state='unknown'").run(owner,requestId);
+   await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return result(find(owner,requestId));
+  }catch(error){
+   if(entered)db.prepare('UPDATE codeoss_cloud_operations SET signing_cleanup=? WHERE principal=? AND request_id=?').run(error?.cleanupPending?1:0,owner,requestId);
+   throw error;
+  }
+ }
+ async function finishSigningCleanup(ctx,{requestId}) {
+  if(!validID(requestId))throw fault('Original request ID required.','deployment_operation',400);
+  const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);if(!row)throw fault('Original operation not found.','deployment_not_found',404);
+  const selection=selected(row);await recheck(ctx,'read-deployment-v2',selection,owner);
+  if(row.signing_cleanup===1){signer.finishCleanup(JSON.stringify([owner,requestId]));db.prepare('UPDATE codeoss_cloud_operations SET signing_cleanup=0 WHERE principal=? AND request_id=?').run(owner,requestId);}
+  return result(find(owner,requestId)); // Cleanup never promotes UNKNOWN to signed.
+ }
+ async function submitSigned(ctx,{requestId},{signal}={}) {
+  signal?.throwIfAborted();
+  if(!validID(requestId))throw fault('Original request ID required.','deployment_operation',400);
+  const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);if(!row)throw fault('Original operation not found.','deployment_not_found',404);
+  const selection=selected(row);await recheck(ctx,'submit-deployment-v2',selection,owner);signal?.throwIfAborted();
+  const partial=row.signing_partial&&JSON.parse(row.signing_partial);
+  if(row.signing_state!=='signed'||row.signing_cleanup!==0||partial?.signed!==true||!Buffer.from(partial.payloadOriginal,'base64url').equals(Buffer.from(row.manifest)))throw fault('Original signing and cleanup must complete before submission.','IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED',409);
+  const approval=Buffer.from(partial.memberOriginal,'base64url');
+  if(!approval.length||approval.toString('base64url')!==partial.memberOriginal)throw fault('Original public member bytes required.','deployment_integrity',409);
+  return submit(ctx,{requestId,approval},{signal});
+ }
+ return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile});
 }

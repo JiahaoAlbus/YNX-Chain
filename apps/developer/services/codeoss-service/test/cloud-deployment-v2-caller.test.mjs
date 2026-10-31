@@ -5,6 +5,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {createCloudDeploymentV2Caller} from '../src/cloud-deployment-v2-caller.mjs';
 import {createCloudDeploymentCaller} from '../src/cloud-deployment-caller.mjs';
+import {createOriginalDeploymentV2Signer} from '../src/original-deployment-v2-signer.mjs';
 const approval=Buffer.from('PUBLIC_V2_TEST_BYTES_NOT_A_SIGNATURE'),requestId='PUBLIC_v2_original_operation_1';
 async function fixture(t){
  const cloud=process.env.YNX_ORIGINAL_CLOUD_ROOT;assert.ok(cloud,'Original Cloud source and installed published codec required');
@@ -27,7 +28,7 @@ async function fixture(t){
   }
   const id=path.split('/').at(-1);if(state.status!==200)return Response.json({error:'PUBLIC read unavailable'},{status:state.status});const value=state.operations.get(id);if(state.holdNextGet){const hold=state.holdNextGet;state.holdNextGet=null;const captured=structuredClone(value);hold.entered();await hold.release;return captured?Response.json(captured):Response.json({error:'not found'},{status:404});}return value?Response.json(value):Response.json({error:'not found'},{status:404});
  }}));
- const open=()=>{const db=new DatabaseSync(filename);db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');dbs.push(db);return {db,caller:createCloudDeploymentV2Caller({db,authorize,client:client()})};};
+ const open=(options={})=>{const db=new DatabaseSync(filename);db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');dbs.push(db);return {db,caller:createCloudDeploymentV2Caller({db,authorize,client:client(),...options})};};
  return {vector,state,open,authorize,input:(overrides={})=>({requestId,manifest:structuredClone(vector.manifest),artifact:Buffer.from(vector.actualHex,'hex'),expectedSlotRevision:'0',...overrides})};
 }
 test('actual original V2 codec captures exact payload in original journal, separate approval enters unchanged POST and bindings',async t=>{
@@ -76,4 +77,33 @@ test('cancelled preparation and pre-entry submit never create a task or send req
 test('late entered result after cancellation is retained as observation but never returned to cancelled caller',{timeout:5000},async t=>{
  const h=await fixture(t),{caller,db}=h.open();await caller.prepare({},h.input());let entered,release;const arrived=new Promise(r=>entered=r),resume=new Promise(r=>release=r);h.state.holdPost={entered,release:resume};const cancel=new AbortController(),pending=caller.submit({},{requestId,approval},{signal:cancel.signal});await arrived;cancel.abort();release();await assert.rejects(pending,{name:'AbortError'});
  assert.equal(db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'completed');assert.equal((await h.open().caller.reconcile({},requestId)).state,'completed');assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);
+});
+
+function publicSigner(h,{pendingJoin=false,signError}={}) {
+ const state={acquires:0,signs:0,closes:0,pendingJoin};
+ const partial={payloadOriginal:Buffer.from(h.vector.payloadHex,'hex').toString('base64url'),memberOriginal:approval.toString('base64url'),signed:true,sourceGranted:false,nativeAdmission:false,deployed:false};
+ const signer=createOriginalDeploymentV2Signer({originalSDK:{acquireOriginalIDEDeploymentV2Signer(){state.acquires++;return {error:null,owner:{
+  async signOriginalE11(payload,artifact){state.signs++;assert.equal(payload.toString('hex'),h.vector.payloadHex);assert.equal(artifact.toString('hex'),h.vector.actualHex);if(signError)throw signError;return partial;},
+  status(){return {partial};},retire(){},join(){if(state.pendingJoin)throw Error('PUBLIC pending join');},close(){state.closes++;},
+ }};}}});return {state,signer,partial};
+}
+test('explicit original signing uses stored E11 and artifact, keeps POST separate, and survives outbox reopen',async t=>{
+ const h=await fixture(t),s=publicSigner(h),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());
+ assert.equal((await first.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(h.state.calls.length,0);assert.equal(s.state.signs,1);assert.equal(s.state.closes,1);
+ const second=h.open({signer:s.signer});assert.equal((await second.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(s.state.signs,1);
+ assert.equal((await second.caller.submitSigned({},{requestId})).state,'completed');assert.deepEqual(Buffer.from(second.db.prepare('SELECT approval FROM codeoss_cloud_operations').get().approval),approval);
+ await second.caller.submitSigned({},{requestId});assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);
+});
+test('pending original cleanup prevents POST; cleanup completion cannot promote UNKNOWN or re-sign after reopen',async t=>{
+ const h=await fixture(t),s=publicSigner(h,{pendingJoin:true}),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());
+ await assert.rejects(first.caller.signPrepared({},{requestId}),e=>e.cleanupPending===true);
+ assert.equal(first.db.prepare('SELECT signing_state FROM codeoss_cloud_operations').get().signing_state,'unknown');assert.equal(s.state.closes,0);
+ await assert.rejects(first.caller.submitSigned({},{requestId}),{code:'IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED'});
+ s.state.pendingJoin=false;const cleaned=await first.caller.finishSigningCleanup({},{requestId});assert.equal(cleaned.signing.cleanupPending,false);assert.equal(cleaned.signing.state,'unknown');assert.equal(s.state.closes,1);
+ await h.open({signer:s.signer}).caller.signPrepared({},{requestId});assert.equal(s.state.signs,1);assert.equal(h.state.calls.length,0);
+});
+test('unavailable dedicated original Source leaves prepared operation unentered and exact data preserved',async t=>{
+ const h=await fixture(t),signer=createOriginalDeploymentV2Signer({originalSDK:{acquireOriginalIDEDeploymentV2Signer(){throw Object.assign(Error('Source absent'),{code:'IDE_DEPLOYMENT_V2_ROOT_PROFILE_NOT_SUPPLIED'});}}}),{caller,db}=h.open({signer});
+ await caller.prepare({},h.input());await assert.rejects(caller.signPrepared({},{requestId}),{code:'IDE_DEPLOYMENT_V2_ROOT_PROFILE_NOT_SUPPLIED'});
+ const row=db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.signing_state,null);assert.equal(row.state,'awaiting-approval');assert.equal(Buffer.from(row.manifest).toString('hex'),h.vector.payloadHex);assert.equal(h.state.calls.length,0);
 });

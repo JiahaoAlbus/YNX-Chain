@@ -14,6 +14,7 @@
 #import "ynx-native-trash-broker.h"
 #import "ynx-startup-failure.h"
 #import "ynx-native-file-picker.h"
+#import "ynx-desktop-profile.h"
 #import <CommonCrypto/CommonDigest.h>
 
 static NSString *YNXTrashExpectedProfile(NSString *support,NSString *workspace) {
@@ -334,8 +335,7 @@ static NSInteger YNXAvailablePort(void) {
 }
 
 static NSURL *YNXWorkspaceSnapshotURL(void) {
-    NSString *support=NSProcessInfo.processInfo.environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"];
-    if(!support.length) support=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/YNXDeveloper"];
+    NSString *support=YNXDesktopSupportRoot();if(!support)return nil;
     return [NSURL fileURLWithPath:[support stringByAppendingPathComponent:@"workspace-ui/project-v1.json"]];
 }
 static BOOL YNXWorkspacePath(id value) {
@@ -549,7 +549,7 @@ static NSString *YNXPackagedSource(void) {
     return source;
 }
 static NSString *YNXDesktopTitle(NSString *label) {
-    if(NSProcessInfo.processInfo.environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"].length)
+    if(YNXDesktopUsesQAProfile())
         return [NSString stringWithFormat:@"YNX Developer — QA — %@ — %@",label,YNXPackagedSource()];
     return [NSString stringWithFormat:@"YNX Developer — %@",label];
 }
@@ -679,6 +679,9 @@ static NSString *YNXDesktopTitle(NSString *label) {
 - (NSURL *)resources { return NSBundle.mainBundle.resourceURL; }
 - (NSURL *)nodeURL { return [[self resources] URLByAppendingPathComponent:@"runtime/node"]; }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    if(!YNXDesktopSupportRoot()){
+        NSAlert *alert=[NSAlert new];alert.messageText=@"Invalid QA package profile";alert.informativeText=@"The QA profile identifier is invalid. No normal user profile has been opened.";[alert runModal];[NSApp terminate:nil];return;
+    }
     NSString *mode=NSProcessInfo.processInfo.environment[@"YNX_DEVELOPER_DESKTOP_MODE"]?:NSBundle.mainBundle.infoDictionary[@"YNXDesktopMode"];
     _localWorkbenchMode=[mode isEqualToString:@"local-workbench"];
     if(_localWorkbenchMode){_localWalletAdmissionAcquireOutcome=YNXAcquireWalletAdmissionOutcome([self resources]);_localWalletAdmissionParent=_localWalletAdmissionAcquireOutcome.guard;[self beginLocalWorkbench];return;}
@@ -694,10 +697,10 @@ static NSString *YNXDesktopTitle(NSString *label) {
     [self beginWorkspaceRestore];
 }
 - (void)beginLocalWorkbench {
-    _localLocale=YNXLocalStoredLocale([NSUserDefaults.standardUserDefaults objectForKey:@"YNXDeveloperDisplayLocale"]);
+    _localLocale=YNXLocalStoredLocale([YNXDesktopPreferences() objectForKey:@"YNXDeveloperDisplayLocale"]);
     NSDictionary *environment=NSProcessInfo.processInfo.environment;
     _localTerminalTraceEnabled=[environment[@"YNX_IDE_TERMINAL_UI_TRACE"] isEqual:@"1"];
-    _localSupportRoot=environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"]?:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/YNXDeveloper"];
+    _localSupportRoot=YNXDesktopSupportRoot();
     NSString *explicit=environment[@"YNX_LOCAL_WORKSPACE"];
     // Only the original authenticated launch binding may select the connected
     // instance's project. A plain path/argument is not a project capability.
@@ -758,8 +761,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
     NSString *project=_localWorkspace;
     NSString *folderName=project.length?project.lastPathComponent:@"Workspace";
     _window.title=[NSString stringWithFormat:@"YNX Developer — %@",folderName];_window.contentView=_webView;_window.delegate=self;
-    if(![_window setFrameUsingName:@"YNXDeveloperLocalWorkbenchMainWindow"])[_window center];
-    [_window setFrameAutosaveName:@"YNXDeveloperLocalWorkbenchMainWindow"];[_webView layoutSubtreeIfNeeded];[_window makeKeyAndOrderFront:nil];[_window makeFirstResponder:_webView];
+    if(![_window setFrameUsingName:YNXDesktopFrameName(@"YNXDeveloperLocalWorkbenchMainWindow")])[_window center];
+    [_window setFrameAutosaveName:YNXDesktopFrameName(@"YNXDeveloperLocalWorkbenchMainWindow")];[_webView layoutSubtreeIfNeeded];[_window makeKeyAndOrderFront:nil];[_window makeFirstResponder:_webView];
     // The pre-run activation request has no window yet. Activate once after
     // launch has built the visible editor; WebKit can pause drawing frames in
     // an inactive or occluded application.
@@ -1448,7 +1451,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     NSTextField *field=[[NSTextField alloc]initWithFrame:NSMakeRect(0,0,360,24)];field.stringValue=defaultText?:@"";alert.accessoryView=field;
     [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result){completionHandler(result==NSAlertFirstButtonReturn?field.stringValue:nil);}];
 }
-- (void)showAbout:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"YNX Developer Testnet Preview";a.informativeText=[NSString stringWithFormat:@"Version: %@\nPackaged source: %@\n%@Unsigned ad-hoc local build for YNX public testnet engineering. It is not a production-signed desktop release.",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]?:@"unverified",YNXPackagedSource(),NSProcessInfo.processInfo.environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"].length?@"QA profile — not the normal user profile.\n":@""];[a runModal];} - (void)checkUpdates:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"Updates require signed release metadata";a.informativeText=@"This unsigned Testnet Preview never downloads or installs updates automatically.";[a runModal];}
+- (void)showAbout:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"YNX Developer Testnet Preview";a.informativeText=[NSString stringWithFormat:@"Version: %@\nPackaged source: %@\n%@Unsigned ad-hoc local build for YNX public testnet engineering. It is not a production-signed desktop release.",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]?:@"unverified",YNXPackagedSource(),YNXDesktopUsesQAProfile()?[NSString stringWithFormat:@"QA profile — not the normal user profile.\nSupport directory: %@\n",YNXDesktopSupportRoot()]:@""];[a runModal];} - (void)checkUpdates:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"Updates require signed release metadata";a.informativeText=@"This unsigned Testnet Preview never downloads or installs updates automatically.";[a runModal];}
 - (BOOL)finishLocalWalletAdmissionCleanup {
     [_server retireAdmission];
     if(_localWalletAdmissionParent&&!_localWalletParentCloseSelected){
@@ -1605,7 +1608,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
     if([body[@"action"] isEqual:@"locale"]){
         if(!YNXLocalEditorDocumentURL(message.frameInfo.request.URL,_port)||!YNXLocalEditorDocumentURL(_webView.URL,_port)||!YNXLocalLocalePayload(body))return;
-        [NSUserDefaults.standardUserDefaults setObject:body[@"locale"] forKey:@"YNXDeveloperDisplayLocale"];
+        [YNXDesktopPreferences() setObject:body[@"locale"] forKey:@"YNXDeveloperDisplayLocale"];
         if(![_localLocale isEqual:body[@"locale"]]){
             _localLocale=[body[@"locale"] copy];
             // The command IDs, requests and document binding stay intact. End
