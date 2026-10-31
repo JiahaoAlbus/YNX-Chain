@@ -4,7 +4,7 @@
   "inputs": [
     {
       "path": "frontend/src/wallet/product-session-v2.ts",
-      "sha256": "df2d682b4fd6c6e9c3917fac4fc029a3bed41417038a87947c5d01a080feed4e"
+      "sha256": "5d923f1c1836915795ea3125495d1bda560b23acb569679eb651d8dbe142c29c"
     },
     {
       "path": "frontend/src/wallet/resource-approval-return.ts",
@@ -12,7 +12,7 @@
     },
     {
       "path": "frontend/src/wallet/transport.ts",
-      "sha256": "b25437aa09664b83f39014348de3f055a26beccf3ade543e5b74d72471fdafa4"
+      "sha256": "0c7cfaad5fc5271d468730b3d455dbf1534e5defa28c71cfffafdcc385ff2b6c"
     },
     {
       "path": "node_modules/@noble/curves/abstract/curve.js",
@@ -371,5 +371,5 @@
   ],
   "noticeSha256": "fa0512cf786c1a12bac9a8fd274fbebe246673507023e26e4f3fdc9ba17a76e7",
   "bundleFile": "lib/native-wallet-sdk.generated.js",
-  "bundleSha256": "e073df2ae3d2b50818cc83158e19e4f7d9e22c64f3943ca8418bbeb4fdbd870d"
+  "bundleSha256": "678ef18da756615f15884202a12ed3af7ba6ebccf86f3f85dd106cde8a4586b2"
 }
