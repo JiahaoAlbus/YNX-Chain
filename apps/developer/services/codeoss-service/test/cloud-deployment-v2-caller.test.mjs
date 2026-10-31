@@ -87,12 +87,13 @@ function publicSigner(h,{pendingJoin=false,signError}={}) {
   status(){return {partial};},retire(){},join(){if(state.pendingJoin)throw Error('PUBLIC pending join');},close(){state.closes++;},
  }};}}});return {state,signer,partial};
 }
-test('explicit original signing uses stored E11 and artifact, keeps POST separate, and survives outbox reopen',async t=>{
+test('explicit original signing survives reopen but its public member cannot become execution approval',async t=>{
  const h=await fixture(t),s=publicSigner(h),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());
  assert.equal((await first.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(h.state.calls.length,0);assert.equal(s.state.signs,1);assert.equal(s.state.closes,1);
  const second=h.open({signer:s.signer});assert.equal((await second.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(s.state.signs,1);
- assert.equal((await second.caller.submitSigned({},{requestId})).state,'completed');assert.deepEqual(Buffer.from(second.db.prepare('SELECT approval FROM codeoss_cloud_operations').get().approval),approval);
- await second.caller.submitSigned({},{requestId});assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);
+ await assert.rejects(second.caller.submitSigned({},{requestId}),{code:'IDE_DEPLOYMENT_V2_EXECUTION_APPROVAL_NOT_SUPPLIED'});
+ await assert.rejects(second.caller.submitSigned({},{requestId,executeApprovalOriginal:approval}),{code:'IDE_DEPLOYMENT_V2_EXECUTION_APPROVAL_NOT_SUPPLIED'});
+ const row=second.db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.state,'awaiting-approval');assert.equal(row.approval.length,0);assert.equal(h.state.calls.length,0);
 });
 test('pending original cleanup prevents POST; cleanup completion cannot promote UNKNOWN or re-sign after reopen',async t=>{
  const h=await fixture(t),s=publicSigner(h,{pendingJoin:true}),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());

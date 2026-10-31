@@ -116,9 +116,11 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const selection=selected(row);await recheck(ctx,'submit-deployment-v2',selection,owner);signal?.throwIfAborted();
   const partial=row.signing_partial&&JSON.parse(row.signing_partial);
   if(row.signing_state!=='signed'||row.signing_cleanup!==0||partial?.signed!==true||!Buffer.from(partial.payloadOriginal,'base64url').equals(Buffer.from(row.manifest)))throw fault('Original signing and cleanup must complete before submission.','IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED',409);
-  const approval=Buffer.from(partial.memberOriginal,'base64url');
-  if(!approval.length||approval.toString('base64url')!==partial.memberOriginal)throw fault('Original public member bytes required.','deployment_integrity',409);
-  return submit(ctx,{requestId,approval},{signal});
+  // A successful sign-e11 owner returns ONLY MemberOriginal. The independent
+  // deployment.execute-existing permit additionally needs ExecuteApprovalOriginal.
+  // The original SDK owner is supplying the matching normal upload mapping;
+  // never relabel a signature as approval or invent a second envelope here.
+  throw fault('A signed member is not execution approval. The matching original SDK execution-approval upload is required.','IDE_DEPLOYMENT_V2_EXECUTION_APPROVAL_NOT_SUPPLIED',503);
  }
  return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile});
 }
