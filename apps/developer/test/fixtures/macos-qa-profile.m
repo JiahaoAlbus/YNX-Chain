@@ -10,6 +10,9 @@ int main(void) {
   if(![qa isEqual:YNXDesktopProfileSupportRoot(@{},info,home)])return 3;
   if([qa isEqual:YNXDesktopProfileSupportRoot(@{},@{@"YNXQAProfileIdentifier":id2},home)])return 4;
   if(![YNXDesktopProfileSupportRoot(@{@"YNX_CODE_DESKTOP_SUPPORT_DIR":@"/PUBLIC-EXPLICIT"},info,home) isEqual:@"/PUBLIC-EXPLICIT"])return 5;
+  if(![YNXDesktopProfileNamespace(@"PUBLIC-KEYCHAIN",@{}) isEqual:@"PUBLIC-KEYCHAIN"])return 7;
+  if([YNXDesktopProfileNamespace(@"PUBLIC-KEYCHAIN",info) isEqual:YNXDesktopProfileNamespace(@"PUBLIC-KEYCHAIN",@{@"YNXQAProfileIdentifier":id2})])return 8;
+  if(![YNXDesktopQAWebsiteIdentifier(info).UUIDString.lowercaseString isEqual:@"12345678-1234-1234-1234-123456789abc"]||YNXDesktopQAWebsiteIdentifier(@{}))return 9;
   for(id bad in @[@"../../normal",@"",@YES,@"0123456789abcdef0123456789abcdef01234567-12345678-1234-1234-1234-123456789abc\n"])
    if(YNXDesktopProfileSupportRoot(@{},@{@"YNXQAProfileIdentifier":bad},home))return 6;
   puts("native default QA isolation, stable reopen, distinct build, explicit override and invalid package refusal passed");return 0;

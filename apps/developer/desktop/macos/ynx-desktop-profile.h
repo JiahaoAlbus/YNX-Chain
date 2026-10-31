@@ -25,6 +25,15 @@ static NSString *YNXDesktopFrameName(NSString *normal) {
     NSString *identifier=NSBundle.mainBundle.infoDictionary[@"YNXQAProfileIdentifier"];
     return identifier?[normal stringByAppendingFormat:@"-QA-%@",identifier]:normal;
 }
+static NSString *YNXDesktopProfileNamespace(NSString *normal,NSDictionary *info) {
+    NSString *identifier=info[@"YNXQAProfileIdentifier"];
+    return identifier?[normal stringByAppendingFormat:@".qa.%@",identifier]:normal;
+}
+static NSUUID *YNXDesktopQAWebsiteIdentifier(NSDictionary *info) {
+    NSString *identifier=info[@"YNXQAProfileIdentifier"];
+    if(!identifier||!YNXDesktopProfileSupportRoot(@{},info,@"/"))return nil;
+    return [[NSUUID alloc]initWithUUIDString:[identifier substringFromIndex:41]];
+}
 static NSUserDefaults *YNXDesktopPreferences(void) {
     NSString *identifier=NSBundle.mainBundle.infoDictionary[@"YNXQAProfileIdentifier"];
     return identifier?[[NSUserDefaults alloc]initWithSuiteName:[@"com.ynxweb4.developer.qa." stringByAppendingString:identifier]]:NSUserDefaults.standardUserDefaults;

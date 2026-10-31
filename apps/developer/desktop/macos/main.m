@@ -17,6 +17,14 @@
 #import "ynx-desktop-profile.h"
 #import <CommonCrypto/CommonDigest.h>
 
+static void YNXConfigureDesktopDataStore(WKWebViewConfiguration *configuration) {
+    NSUUID *identifier=YNXDesktopQAWebsiteIdentifier(NSBundle.mainBundle.infoDictionary);
+    if(identifier){
+        if(@available(macOS 14.0,*))configuration.websiteDataStore=[WKWebsiteDataStore dataStoreForIdentifier:identifier];
+        else @throw [NSException exceptionWithName:@"UnsupportedQAProfile" reason:@"Persistent isolated QA profiles require macOS 14 or later." userInfo:nil];
+    }
+}
+
 static NSString *YNXTrashExpectedProfile(NSString *support,NSString *workspace) {
     NSData *bytes=[workspace dataUsingEncoding:NSUTF8StringEncoding];unsigned char digest[CC_SHA256_DIGEST_LENGTH];CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest);NSMutableString *hex=[NSMutableString new];for(NSUInteger i=0;i<sizeof(digest);i++)[hex appendFormat:@"%02x",digest[i]];return [[support stringByAppendingPathComponent:@"local-projects"] stringByAppendingPathComponent:[hex stringByAppendingString:@"/profile"]];
 }
@@ -283,7 +291,7 @@ static BOOL YNXShouldForwardNativeEdit(id route, NSError *error, BOOL sameWindow
     return !error && [route isEqual:@"native"] && sameWindow && sameResponder;
 }
 
-static NSString *const YNXWalletStorageService = @"com.ynxweb4.developer.product-session-v2";
+static NSString *YNXWalletStorageService(void) {return YNXDesktopProfileNamespace(@"com.ynxweb4.developer.product-session-v2",NSBundle.mainBundle.infoDictionary);}
 static BOOL YNXWalletStorageKey(NSString *key) {
     return [key isKindOfClass:NSString.class] && key.length > 24 && key.length <= 256 && [key hasPrefix:@"ynx.product-session.v2:developer:macos:com.ynxweb4.developer.testnetpreview"];
 }
@@ -318,7 +326,7 @@ static NSDictionary *YNXWalletAvailability(void) {
 static BOOL YNXWalletStorageSelfTest(void) {
     NSString *account=[NSString stringWithFormat:@"ynx.product-session.v2:developer:macos:com.ynxweb4.developer.testnetpreview:self-test:%@",NSUUID.UUID.UUIDString];
     NSData *expected=[@"ynx-wallet-storage-self-test" dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *query=@{ (__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:YNXWalletStorageService, (__bridge id)kSecAttrAccount:account };
+    NSDictionary *query=@{ (__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:YNXWalletStorageService(), (__bridge id)kSecAttrAccount:account };
     SecItemDelete((__bridge CFDictionaryRef)query);
     NSMutableDictionary *insert=[query mutableCopy]; insert[(__bridge id)kSecValueData]=expected; insert[(__bridge id)kSecAttrAccessible]=(__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     OSStatus status=SecItemAdd((__bridge CFDictionaryRef)insert,NULL); if(status!=errSecSuccess)return NO;
@@ -475,7 +483,7 @@ typedef NSDictionary *(^YNXSnapshotReader)(NSError **error);
 - (void)handleWalletStorage:(NSDictionary *)body action:(NSString *)action job:(NSString *)job {
     NSString *key=[body[@"key"] isKindOfClass:NSString.class]?body[@"key"]:nil, *value=[body[@"value"] isKindOfClass:NSString.class]?body[@"value"]:nil;
     if(!YNXWalletStorageKey(key) || ([action isEqualToString:@"storage-set"] && (!value || value.length > 32768))) { [self walletStorageReply:job ok:NO value:nil error:@"Wallet secure-storage request is invalid."]; return; }
-    NSDictionary *query=@{ (__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:YNXWalletStorageService, (__bridge id)kSecAttrAccount:key };
+    NSDictionary *query=@{ (__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:YNXWalletStorageService(), (__bridge id)kSecAttrAccount:key };
     if([action isEqualToString:@"storage-get"]) {
         NSMutableDictionary *read=[query mutableCopy]; read[(__bridge id)kSecReturnData]=@YES; read[(__bridge id)kSecMatchLimit]=(__bridge id)kSecMatchLimitOne; CFTypeRef result=nil; OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)read,&result);
         if(status==errSecItemNotFound){ [self walletStorageReply:job ok:YES value:[NSNull null] error:nil]; return; }
@@ -569,7 +577,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
         _window.releasedWhenClosed=NO;_window.title=YNXDesktopTitle(@"Wallet projects");_window.minSize=NSMakeSize(640,480);
         WKWebViewConfiguration *configuration=[WKWebViewConfiguration new];
         configuration.userContentController=[WKUserContentController new];
-        configuration.websiteDataStore=WKWebsiteDataStore.defaultDataStore;
+        configuration.websiteDataStore=WKWebsiteDataStore.defaultDataStore;YNXConfigureDesktopDataStore(configuration);
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=NO;
         _webView=[[WKWebView alloc]initWithFrame:NSZeroRect configuration:configuration];_webView.navigationDelegate=self;_webView.UIDelegate=self;
         NSStackView *bar=[NSStackView stackViewWithViews:@[
@@ -679,14 +687,15 @@ static NSString *YNXDesktopTitle(NSString *label) {
 - (NSURL *)resources { return NSBundle.mainBundle.resourceURL; }
 - (NSURL *)nodeURL { return [[self resources] URLByAppendingPathComponent:@"runtime/node"]; }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    if(!YNXDesktopSupportRoot()){
+    BOOL qaSupported=YES;if(NSBundle.mainBundle.infoDictionary[@"YNXQAProfileIdentifier"]){if(@available(macOS 14.0,*)){}else qaSupported=NO;}
+    if(!YNXDesktopSupportRoot()||!qaSupported){
         NSAlert *alert=[NSAlert new];alert.messageText=@"Invalid QA package profile";alert.informativeText=@"The QA profile identifier is invalid. No normal user profile has been opened.";[alert runModal];[NSApp terminate:nil];return;
     }
     NSString *mode=NSProcessInfo.processInfo.environment[@"YNX_DEVELOPER_DESKTOP_MODE"]?:NSBundle.mainBundle.infoDictionary[@"YNXDesktopMode"];
     _localWorkbenchMode=[mode isEqualToString:@"local-workbench"];
     if(_localWorkbenchMode){_localWalletAdmissionAcquireOutcome=YNXAcquireWalletAdmissionOutcome([self resources]);_localWalletAdmissionParent=_localWalletAdmissionAcquireOutcome.guard;[self beginLocalWorkbench];return;}
     _port=YNXAvailablePort(); _workspaceBridge=[YNXWorkspaceBridge new]; _workspaceBridge.port=_port;
-    [self installMenus]; WKWebViewConfiguration *configuration=[WKWebViewConfiguration new]; WKUserContentController *controller=[WKUserContentController new];
+    [self installMenus]; WKWebViewConfiguration *configuration=[WKWebViewConfiguration new]; YNXConfigureDesktopDataStore(configuration); WKUserContentController *controller=[WKUserContentController new];
     NSString *script=@"(()=>{const jobs=new Map(),walletJobs=new Map(),storageJobs=new Map();window.__ynxDesktopEvent=e=>{const j=jobs.get(e.id);if(!j)return;if(e.type==='chunk')j.onChunk(e.text);if(e.type==='done'){jobs.delete(e.id);j.resolve({code:e.code});}if(e.type==='error'){jobs.delete(e.id);j.reject(new Error(e.message));}};window.__ynxWalletOpenResult=e=>{const j=walletJobs.get(e.id);if(!j)return;walletJobs.delete(e.id);e.ok?j.resolve():j.reject(new Error(e.message));};window.__ynxWalletStorageResult=e=>{const j=storageJobs.get(e.id);if(!j)return;storageJobs.delete(e.id);e.ok?j.resolve(Object.hasOwn(e,'value')?e.value:null):j.reject(new Error(e.error||'Wallet secure storage failed.'));};const storage=(action,key,value)=>new Promise((resolve,reject)=>{const id=crypto.randomUUID();storageJobs.set(id,{resolve,reject});window.webkit.messageHandlers.wallet.postMessage({action,id,key,...(value===undefined?{}:{value})});});globalThis.ynxDesktop={executeApprovedCommand(payload,options={}){return new Promise((resolve,reject)=>{const id=crypto.randomUUID();jobs.set(id,{resolve,reject,onChunk:options.onChunk||(()=>{})});options.signal?.addEventListener('abort',()=>window.webkit.messageHandlers.command.postMessage({action:'cancel',id}),{once:true});window.webkit.messageHandlers.command.postMessage({action:'run',id,payload});});}};globalThis.ynxDesktopWallet={openAuthorization(url){return new Promise((resolve,reject)=>{const id=crypto.randomUUID();walletJobs.set(id,{resolve,reject});window.webkit.messageHandlers.wallet.postMessage({action:'open-authorization',id,url});});},protectedStorage:{securityLevel:'os-protected',get:key=>storage('storage-get',key),set:(key,value)=>storage('storage-set',key,value),remove:key=>storage('storage-remove',key)}}})();";
     NSString *availabilityScript=@"(()=>{const jobs=new Map();window.__ynxWalletAvailabilityResult=e=>{const j=jobs.get(e.id);if(!j)return;jobs.delete(e.id);e.ok?j.resolve({walletInstalled:e.installed===true,schemeRegistered:e.schemeRegistered===true}):j.reject(new Error('Wallet availability check failed.'));};globalThis.ynxDesktopWallet.walletAvailability=()=>new Promise((resolve,reject)=>{const id=crypto.randomUUID();jobs.set(id,{resolve,reject});window.webkit.messageHandlers.wallet.postMessage({action:'wallet-availability',id});});})();";
     [controller addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(script,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -720,6 +729,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     // The local editor receives only the finite native V2 device capability,
     // never the legacy command/Wallet transaction or JSON-workspace handler.
     WKWebViewConfiguration *configuration=[WKWebViewConfiguration new];
+    YNXConfigureDesktopDataStore(configuration);
     [configuration.userContentController addScriptMessageHandler:self name:@"ynxLocalWorkbench"];
     NSString *visibilityScript=@"Object.defineProperty(window,'__ynxNativeWindowVisible',{value:false,writable:true});";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(visibilityScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -732,7 +742,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
         NSString *terminalTraceScript=@"Object.defineProperty(window,'__ynxTerminalUiTraceEnabled',{value:true});";
         [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(terminalTraceScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     }
-    _localWalletBridge=[[YNXWalletDeviceBridge alloc]initWithTag:@"com.ynxweb4.developer.native-device-p256-v2" storageService:YNXWalletStorageService lockDirectory:_localSupportRoot];
+    _localWalletBridge=[[YNXWalletDeviceBridge alloc]initWithTag:YNXDesktopProfileNamespace(@"com.ynxweb4.developer.native-device-p256-v2",NSBundle.mainBundle.infoDictionary) storageService:YNXWalletStorageService() lockDirectory:_localSupportRoot];
     [configuration.userContentController addScriptMessageHandler:self name:@"ynxLocalWallet"];
     NSString *walletScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();const call=(action,args={})=>new Promise((resolve,reject)=>{if(jobs.size>=32){reject(new Error('Too many native Wallet requests'));return;}const id=crypto.randomUUID();const timer=setTimeout(()=>{jobs.delete(id);reject(new Error('Native Wallet request timed out'));},60000);jobs.set(id,{resolve,reject,timer});window.webkit.messageHandlers.ynxLocalWallet.postMessage({action,id,...args});});Object.defineProperty(window,'__ynxNativeWalletReply',{value:e=>{const job=jobs.get(e.id);if(!job)return;jobs.delete(e.id);clearTimeout(job.timer);e.ok?job.resolve(e.value):job.reject(new Error(e.error||'Native Wallet operation failed'));}});const serviceJobs=new Map(),serviceDocument=crypto.randomUUID();Object.defineProperty(window,'__ynxOriginalServiceDocument',{value:serviceDocument});Object.defineProperty(window,'__ynxOriginalServiceReply',{value:e=>{if(e.document!==serviceDocument)return;const job=serviceJobs.get(e.id);if(!job)return;serviceJobs.delete(e.id);job.cleanup();e.error?job.reject(new Error(e.error)):job.resolve(e.value);}});const service=(canonicalInput,options={})=>new Promise((resolve,reject)=>{const signal=options.signal;if(signal?.aborted){reject(new DOMException('Cancelled','AbortError'));return;}if(typeof canonicalInput!=='string'||new TextEncoder().encode(canonicalInput).length>65536||serviceJobs.size>=32){reject(new Error('Invalid or excessive original service request'));return;}const id=crypto.randomUUID(),cancel=()=>{try{window.webkit.messageHandlers.ynxLocalWallet.postMessage({action:'original-service-cancel',id,document:serviceDocument});}catch{}};let timer;const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};const abort=()=>{if(!serviceJobs.delete(id))return;cancel();cleanup();reject(new DOMException('Cancelled','AbortError'));};timer=setTimeout(()=>{if(!serviceJobs.delete(id))return;cancel();cleanup();reject(new Error('Original service request timed out; no automatic retry'));},60000);serviceJobs.set(id,{resolve,reject,cleanup,cancel});signal?.addEventListener('abort',abort,{once:true});try{window.webkit.messageHandlers.ynxLocalWallet.postMessage({action:'original-service-dispatch',id,document:serviceDocument,canonicalInput});}catch(error){serviceJobs.delete(id);cleanup();reject(error);}});addEventListener('pagehide',()=>{for(const job of serviceJobs.values()){job.cancel();job.cleanup();job.reject(new Error('Original service document retired'));}serviceJobs.clear();},{once:true});const device=value=>Object.freeze({...value,scopes:Object.freeze(['account:read','developer:deploy']),purpose:'Connect YNX Developer to the approved testnet Developer account',sign:input=>call('device-sign',{input})});Object.defineProperty(window,'ynxDesktopWallet',{value:Object.freeze({originalServiceDispatch:service,beginConnection:async()=>device(await call('begin-connection')),endConnection:()=>call('end-connection'),device:async()=>device(await call('device-info')),openAuthorization:url=>call('open-authorization',{url}),walletAvailability:()=>call('availability'),protectedStorage:Object.freeze({securityLevel:'os-protected',get:key=>call('storage-get',{key}),set:(key,value)=>call('storage-set',{key,value}),remove:key=>call('storage-remove',{key}),saveRevocationIntent:(key,rawIntent)=>call('storage-save-intent',{key,rawIntent}),finishRevocationIntentWithCompletion:(key,expectedRawIntent,receiptRaw)=>call('storage-finish-intent',{key,expectedRawIntent,receiptRaw}),getRevocationCompletions:key=>call('storage-get-completions',{key}),getRevocationCompletion:(key,intentId)=>call('storage-get-completion',{key,intentId}),acknowledgeRevocationCompletion:(key,expectedReceiptRaw)=>call('storage-ack-completion',{key,expectedReceiptRaw}),consumerJournalPersist:receiptRaw=>call('consumer-journal-persist',{receiptRaw}),consumerJournalRead:intentId=>call('consumer-journal-read',{intentId})})})});addEventListener('pagehide',()=>{for(const j of jobs.values()){clearTimeout(j.timer);j.reject(new Error('Native Wallet document closed'));}jobs.clear();},{once:true});})();";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(walletScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
