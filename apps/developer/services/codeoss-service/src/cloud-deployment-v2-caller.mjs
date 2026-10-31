@@ -18,7 +18,7 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
  const ownsMigration=!db.isTransaction;if(ownsMigration)db.exec('BEGIN IMMEDIATE');
  try {
   const columns=new Set(db.prepare('PRAGMA table_info(codeoss_cloud_operations)').all().map(c=>c.name));
-  for(const [name,type] of [['signing_state','TEXT'],['signing_partial','TEXT'],['signing_cleanup','INTEGER']])if(!columns.has(name))db.exec(`ALTER TABLE codeoss_cloud_operations ADD COLUMN ${name} ${type}`);
+  for(const [name,type] of [['signing_state','TEXT'],['signing_partial','TEXT'],['signing_cleanup','INTEGER'],['upload_body_sha256','TEXT'],['upload_content_type','TEXT']])if(!columns.has(name))db.exec(`ALTER TABLE codeoss_cloud_operations ADD COLUMN ${name} ${type}`);
   if(ownsMigration)db.exec('COMMIT');
  }catch(error){if(ownsMigration)db.exec('ROLLBACK');throw error;}
  const find=(owner,id)=>db.prepare('SELECT * FROM codeoss_cloud_operations WHERE principal=? AND request_id=?').get(owner,id);
@@ -116,14 +116,31 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const selection=selected(row);await recheck(ctx,'submit-deployment-v2',selection,owner);signal?.throwIfAborted();
   const partial=row.signing_partial&&JSON.parse(row.signing_partial);
   if(row.signing_state!=='signed'||row.signing_cleanup!==0||partial?.signed!==true||!Buffer.from(partial.payloadOriginal,'base64url').equals(Buffer.from(row.manifest)))throw fault('Original signing and cleanup must complete before submission.','IDE_DEPLOYMENT_V2_SIGNING_RECONCILE_REQUIRED',409);
-  // Normal transport carries raw MemberOriginal in the original approval part.
-  // The server's protected Source/Catalog produces the INDEPENDENT execute
-  // approval for that same authenticated request; the client need not possess it.
-  // Do not send PublicPartial JSON or manufacture a client-side execute grant.
-  // Await the actual SDK/Native versioned whole-multipart contract: final bytes,
-  // boundary and contentType must be captured before their proof and same POST.
-  // The old UTF-8/size-limited V4 call cannot authenticate this upload correctly.
-  throw fault('The matching original SDK/Native whole-multipart proof transport is not supplied.','IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED',503);
+  // These are actual original SDK operations, not a caller-owned codec/proof.
+  // Raw Member travels in the original approval part. The protected SERVER
+  // Source/Catalog separately acquires execution approval for this SAME request.
+  const member=Buffer.from(partial.memberOriginal,'base64url');
+  if(row.state!=='awaiting-approval'){
+   if(!Buffer.from(row.approval).equals(member))throw fault('Original member differs from the entered operation.','deployment_conflict',409);
+   return reconcile(ctx,requestId,{signal});
+  }
+  if(['captureOriginalE11Result','captureMultipartOriginal','submitOriginalE11'].some(name=>typeof client[name]!=='function'))throw fault('The matching original SDK/Native whole-multipart proof transport is not supplied.','IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED',503);
+  const prepared=client.prepare(selection.manifest,Buffer.from(row.artifact),selection);
+  if(!Buffer.from(client.payloadOriginal(prepared)).equals(Buffer.from(row.manifest)))throw fault('Original V2 payload changed.','deployment_integrity',409);
+  const retained=client.captureOriginalE11Result(prepared,partial);
+  if(retained?.readyForTransport!==true||retained.sourceGranted!==false||retained.independentlyVerifiedByCloud!==false||retained.deployed!==false)throw fault('Original signature transport capture is not ready.','deployment_integrity',409);
+  // SDK serializes once before proof; its same prepared owner retains this
+  // exact boundary/body for submission. No fetch-generated second boundary.
+  const snapshot=await client.captureMultipartOriginal(prepared,member);
+  const exact={...selection,approvalSHA256:hash(member)};
+  await recheck(ctx,'submit-deployment-v2',exact,owner);signal?.throwIfAborted();
+  const claim=db.prepare("UPDATE codeoss_cloud_operations SET approval=?,state='unknown',upload_body_sha256=?,upload_content_type=? WHERE principal=? AND request_id=? AND state='awaiting-approval' AND length(approval)=0").run(member,hash(snapshot.bodyOriginal),snapshot.contentType,owner,requestId);
+  if(!claim.changes){if(!Buffer.from(find(owner,requestId).approval).equals(member))throw fault('Original member differs from the entered operation.','deployment_conflict',409);return reconcile(ctx,requestId,{signal});}
+  await recheck(ctx,'submit-deployment-v2',exact,owner);signal?.throwIfAborted();
+  let observation;
+  try {observation=await client.submitOriginalE11(prepared,{signal});}
+  catch(error){await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return {...result(find(owner,requestId)),unavailable:{status:Number.isInteger(error?.status)?error.status:0}};}
+  await recheck(ctx,'read-deployment-v2',selection,owner);const observed=accept(find(owner,requestId),observation);signal?.throwIfAborted();return observed;
  }
  return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile});
 }

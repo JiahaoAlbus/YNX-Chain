@@ -13,14 +13,20 @@ async function fixture(t){
  const vector=JSON.parse(await readFile(join(cloud,'client/node_modules/@ynx-chain/open-protocol/test/fixtures/deployment-v2-manifest.json'),'utf8'));
  const directory=await mkdtemp(join(tmpdir(),'ynx-v2-outbox-')),filename=join(directory,'original.sqlite'),dbs=[];
  t.after(async()=>{for(const db of dbs)try{db.close();}catch{}await rm(directory,{recursive:true,force:true});});
- const state={owner:'original-owner',operations:new Map(),calls:[],slot:0n,lose:false,status:200,unavailable:false,authorize:null};
+ const state={owner:'original-owner',operations:new Map(),calls:[],proofSnapshots:[],slot:0n,lose:false,status:200,unavailable:false,authorize:null};
  const authorize=async(ctx,op,selection)=>{if(state.authorize)await state.authorize(op,selection);return state.owner;};
- const client=()=>new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-protocol.invalid/api/v1',getDeploymentRequestHeaders:async()=>({'X-Public-Test-Proof':'NOT_A_REAL_PROOF'}),fetch:async(url,options)=>{
+ const client=()=>new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-protocol.invalid/api/v1',getDeploymentRequestHeaders:async request=>{
+  if(request.method==='POST'){assert.ok(request.bodyOriginal instanceof Uint8Array);assert.match(request.contentType,/^multipart\/form-data; boundary=/);state.proofSnapshots.push({requestId:request.operationRequestId,body:Buffer.from(request.bodyOriginal),contentType:request.contentType});}
+  return {'X-Public-Test-Proof':'NOT_A_REAL_PROOF','x-ynx-product-session-proof-v5':'PUBLIC_CONTROL_NOT_AUTHORITY'};
+ },fetch:async(url,options)=>{
   const path=new URL(url).pathname,method=options.method||'GET';state.calls.push({path,method,headers:options.headers});assert.equal(options.headers.get('X-Public-Test-Proof'),'NOT_A_REAL_PROOF');
   if(method==='POST'){
-   assert.equal(path,'/api/v1/ide/deployments');assert.equal(options.headers.get('X-Deployment-Manifest-Version'),'2');assert.deepEqual([...options.body.keys()],['manifest','approval','artifact']);
+   assert.equal(path,'/api/v1/ide/deployments');assert.equal(options.headers.get('X-Deployment-Manifest-Version'),'2');
+   const snapshot=state.proofSnapshots.findLast(s=>s.requestId===options.headers.get('Idempotency-Key'));assert.ok(snapshot);assert.equal(options.headers.get('Content-Type'),snapshot.contentType);assert.deepEqual(Buffer.from(options.body),snapshot.body);
+   const form=await new Request(url,{method:'POST',headers:{'Content-Type':snapshot.contentType},body:options.body}).formData();assert.deepEqual([...form.keys()],['manifest','approval','artifact']);
    assert.equal(options.headers.get('X-Expected-Deployment-Revision'),String(state.slot));
-   const payload=Buffer.from(await options.body.get('manifest').arrayBuffer());assert.equal(payload.toString('hex'),vector.payloadHex);assert.equal(Buffer.from(await options.body.get('artifact').arrayBuffer()).toString('hex'),vector.actualHex);
+   const payload=Buffer.from(await form.get('manifest').arrayBuffer());assert.equal(payload.toString('hex'),vector.payloadHex);assert.equal(Buffer.from(await form.get('artifact').arrayBuffer()).toString('hex'),vector.actualHex);
+   if(state.expectedMember)assert.deepEqual(Buffer.from(await form.get('approval').arrayBuffer()),state.expectedMember);
    if(state.unavailable)return Response.json({error:'IDE_DEPLOYMENT_V2_AUTHORITY_UNAVAILABLE'},{status:503});
    const id=options.headers.get('Idempotency-Key');state.slot++;
    const operation={requestId:id,manifestVersion:'2',manifestBinding:vector.binding,contentBinding:vector.manifest.artifact.content,expectedSlotRevision:String(state.slot-1n),slotRevision:String(state.slot),rollbackTarget:options.headers.get('X-Rollback-To')||'',state:state.initialState||'completed',exitCode:0,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',runtimeUrl:'https://public-runtime.invalid/app'};
@@ -29,7 +35,7 @@ async function fixture(t){
   const id=path.split('/').at(-1);if(state.status!==200)return Response.json({error:'PUBLIC read unavailable'},{status:state.status});const value=state.operations.get(id);if(state.holdNextGet){const hold=state.holdNextGet;state.holdNextGet=null;const captured=structuredClone(value);hold.entered();await hold.release;return captured?Response.json(captured):Response.json({error:'not found'},{status:404});}return value?Response.json(value):Response.json({error:'not found'},{status:404});
  }}));
  const open=(options={})=>{const db=new DatabaseSync(filename);db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');dbs.push(db);return {db,caller:createCloudDeploymentV2Caller({db,authorize,client:client(),...options})};};
- return {vector,state,open,authorize,input:(overrides={})=>({requestId,manifest:structuredClone(vector.manifest),artifact:Buffer.from(vector.actualHex,'hex'),expectedSlotRevision:'0',...overrides})};
+ return {vector,state,open,client,authorize,input:(overrides={})=>({requestId,manifest:structuredClone(vector.manifest),artifact:Buffer.from(vector.actualHex,'hex'),expectedSlotRevision:'0',...overrides})};
 }
 test('actual original V2 codec captures exact payload in original journal, separate approval enters unchanged POST and bindings',async t=>{
  const h=await fixture(t),{caller,db}=h.open(),input=h.input(),prepared=await caller.prepare({},input);assert.equal(prepared.state,'awaiting-approval');assert.equal(prepared.payloadOriginal.toString('hex'),h.vector.payloadHex);assert.equal(h.state.calls.length,0);
@@ -81,19 +87,19 @@ test('late entered result after cancellation is retained as observation but neve
 
 function publicSigner(h,{pendingJoin=false,signError}={}) {
  const state={acquires:0,signs:0,closes:0,pendingJoin};
- const partial={payloadOriginal:Buffer.from(h.vector.payloadHex,'hex').toString('base64url'),memberOriginal:approval.toString('base64url'),signed:true,sourceGranted:false,nativeAdmission:false,deployed:false};
+ const partial={phase:'RETURNED',payloadOriginal:Buffer.from(h.vector.payloadHex,'hex').toString('base64url'),payloadBinding:structuredClone(h.vector.binding),artifactBinding:structuredClone(h.vector.manifest.artifact.content),sourceCurrentOriginal:'PUBLIC_SOURCE_CURRENT_NOT_AUTHORITY',reservationOriginal:'PUBLIC_ONCE_NOT_AUTHORITY',memberOriginal:approval.toString('base64url'),coreStatus:0,cleanupStatus:2,reportedStatus:0,signed:true,sourceGranted:false,nativeAdmission:false,deployed:false};
  const signer=createOriginalDeploymentV2Signer({originalSDK:{acquireOriginalIDEDeploymentV2Signer(){state.acquires++;return {error:null,owner:{
   async signOriginalE11(payload,artifact){state.signs++;assert.equal(payload.toString('hex'),h.vector.payloadHex);assert.equal(artifact.toString('hex'),h.vector.actualHex);if(signError)throw signError;return partial;},
   status(){return {partial};},retire(){},join(){if(state.pendingJoin)throw Error('PUBLIC pending join');},close(){state.closes++;},
  }};}}});return {state,signer,partial};
 }
-test('signed member survives reopen without becoming a grant; missing whole-multipart proof prevents POST',async t=>{
+test('signed member survives reopen and original SDK sends the identical proven whole multipart without client execution grant',async t=>{
  const h=await fixture(t),s=publicSigner(h),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());
  assert.equal((await first.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(h.state.calls.length,0);assert.equal(s.state.signs,1);assert.equal(s.state.closes,1);
  const second=h.open({signer:s.signer});assert.equal((await second.caller.signPrepared({},{requestId})).signing.state,'signed');assert.equal(s.state.signs,1);
- await assert.rejects(second.caller.submitSigned({},{requestId}),{code:'IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED'});
- await assert.rejects(second.caller.submitSigned({},{requestId,executeApprovalOriginal:approval}),{code:'IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED'});
- const row=second.db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.state,'awaiting-approval');assert.equal(row.approval.length,0);assert.equal(h.state.calls.length,0);
+ h.state.expectedMember=approval;assert.equal((await second.caller.submitSigned({},{requestId})).state,'completed');
+ const row=second.db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.deepEqual(Buffer.from(row.approval),approval);assert.equal(row.upload_content_type,h.state.proofSnapshots[0].contentType);assert.match(row.upload_body_sha256,/^[0-9a-f]{64}$/);
+ await second.caller.submitSigned({},{requestId});assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);assert.equal(s.state.signs,1);
 });
 test('pending original cleanup prevents POST; cleanup completion cannot promote UNKNOWN or re-sign after reopen',async t=>{
  const h=await fixture(t),s=publicSigner(h,{pendingJoin:true}),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());
@@ -107,4 +113,15 @@ test('unavailable dedicated original Source leaves prepared operation unentered 
  const h=await fixture(t),signer=createOriginalDeploymentV2Signer({originalSDK:{acquireOriginalIDEDeploymentV2Signer(){throw Object.assign(Error('Source absent'),{code:'IDE_DEPLOYMENT_V2_ROOT_PROFILE_NOT_SUPPLIED'});}}}),{caller,db}=h.open({signer});
  await caller.prepare({},h.input());await assert.rejects(caller.signPrepared({},{requestId}),{code:'IDE_DEPLOYMENT_V2_ROOT_PROFILE_NOT_SUPPLIED'});
  const row=db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.signing_state,null);assert.equal(row.state,'awaiting-approval');assert.equal(Buffer.from(row.manifest).toString('hex'),h.vector.payloadHex);assert.equal(h.state.calls.length,0);
+});
+test('lost signed whole-body POST reopens as original GET only, even if new upload support is unavailable',async t=>{
+ const h=await fixture(t),s=publicSigner(h),first=h.open({signer:s.signer});await first.caller.prepare({},h.input());await first.caller.signPrepared({},{requestId});
+ h.state.lose=true;assert.equal((await first.caller.submitSigned({},{requestId})).state,'unknown');
+ const readOnlyClient=h.client();readOnlyClient.captureOriginalE11Result=undefined;readOnlyClient.captureMultipartOriginal=undefined;readOnlyClient.submitOriginalE11=undefined;
+ const reopened=h.open({signer:s.signer,client:readOnlyClient});assert.equal((await reopened.caller.submitSigned({},{requestId})).state,'completed');assert.equal(s.state.signs,1);assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);assert.equal(h.state.calls.at(-1).method,'GET');
+});
+test('unconfirmed native cleanup in persisted public partial is rejected by original SDK before proof or POST',async t=>{
+ const h=await fixture(t),s=publicSigner(h),{caller,db}=h.open({signer:s.signer});await caller.prepare({},h.input());await caller.signPrepared({},{requestId});
+ const row=db.prepare('SELECT signing_partial FROM codeoss_cloud_operations').get(),partial=JSON.parse(row.signing_partial);partial.cleanupStatus=0;db.prepare('UPDATE codeoss_cloud_operations SET signing_partial=?').run(JSON.stringify(partial));
+ await assert.rejects(caller.submitSigned({},{requestId}),/reconciliation/);assert.equal(h.state.proofSnapshots.length,0);assert.equal(h.state.calls.length,0);assert.equal(db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'awaiting-approval');
 });
