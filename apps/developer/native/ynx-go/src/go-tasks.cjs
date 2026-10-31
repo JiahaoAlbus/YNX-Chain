@@ -5,16 +5,25 @@ const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort;
  async function project() {
-  const root=environment.YNX_LOCAL_WORKSPACE,id=environment.YNX_LOCAL_PROJECT_ID,folder=api.workspace.workspaceFolders?.[0];
-  if(disposed || environment.YNX_WORKSPACE_MODE!=='local' || !root || !/^[a-f0-9-]{36}$/.test(id||'') || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || folder?.uri.scheme!=='file' || await fs.realpath(root)!==root || await fs.realpath(folder.uri.fsPath)!==root)throw Error(t('Open one trusted local Go project.'));
-  const stat=await fs.lstat(root),binding={root,id,folder,dev:stat.dev,ino:stat.ino};
+  const root=environment.YNX_LOCAL_WORKSPACE,id=environment.YNX_LOCAL_PROJECT_ID,folder=api.workspace.workspaceFolders?.[0],folderPath=folder?.uri?.fsPath;
+  const assertCurrent=(message='The Go project changed. Configure or run it again.')=>{
+   if(disposed || environment.YNX_LOCAL_WORKSPACE!==root || environment.YNX_LOCAL_PROJECT_ID!==id || environment.YNX_WORKSPACE_MODE!=='local' || !root || !/^[a-f0-9-]{36}$/.test(id||'') || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || api.workspace.workspaceFolders[0]!==folder || folder?.uri?.scheme!=='file' || typeof folderPath!=='string' || folder.uri.fsPath!==folderPath)throw Error(t(message));
+  };
+  assertCurrent('Open one trusted local Go project.');
+  const [realRoot,realFolder]=await Promise.all([fs.realpath(root),fs.realpath(folderPath)]);
+  assertCurrent('Open one trusted local Go project.');
+  if(realRoot!==root || realFolder!==root)throw Error(t('Open one trusted local Go project.'));
+  const stat=await fs.lstat(root);assertCurrent('Open one trusted local Go project.');
+  const binding={root,id,folder,dev:stat.dev,ino:stat.ino,assertCurrent};
   binding.verify=async()=>{
-   const current=await fs.lstat(root);
-   if(disposed || environment.YNX_LOCAL_WORKSPACE!==root || environment.YNX_LOCAL_PROJECT_ID!==id || environment.YNX_WORKSPACE_MODE!=='local' || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || api.workspace.workspaceFolders[0]!==folder || await fs.realpath(root)!==root || current.dev!==stat.dev || current.ino!==stat.ino)throw Error(t('The Go project changed. Configure or run it again.'));
+   assertCurrent();
+   const [current,physical]=await Promise.all([fs.lstat(root),fs.realpath(root)]);
+   assertCurrent();
+   if(physical!==root || current.dev!==stat.dev || current.ino!==stat.ino)throw Error(t('The Go project changed. Configure or run it again.'));
   };
   return binding;
  }
- const settings=binding=>api.workspace.getConfiguration('ynx.go',binding.folder.uri);
+ const settings=binding=>{binding.assertCurrent();return api.workspace.getConfiguration('ynx.go',binding.folder.uri);};
  function readConfiguration(binding) {
   const value=settings(binding).inspect('project')?.workspaceFolderValue;
   if(value===undefined)return;
@@ -61,7 +70,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
    await verify();
    // A notification without actions may remain unresolved until dismissed.
    // It must not hold configuration ownership or delay the first Run.
-   void Promise.resolve(api.window.showInformationMessage(t('Go project configured. Run Go Project builds and runs this package with local dependencies only. Cgo, language services and debugging are not configured by this command.'))).catch(()=>undefined);
+   try { Promise.resolve(api.window.showInformationMessage(t('Go project configured. Run Go Project builds and runs this package with local dependencies only. Cgo, language services and debugging are not configured by this command.'))).catch(()=>undefined); }
+   catch { /* A disposed notification cannot undo the saved configuration. */ }
    return config;
   } catch(error) {if(!abort.signal.aborted)throw error;}
   finally {abort.signal.removeEventListener('abort',stopPicker);pickerCancellation.dispose();if(configurationAbort===abort)configurationAbort=undefined;configuring=false;}
@@ -107,24 +117,47 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(active || configuring)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
-  const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document};
+  const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[]};
   operation.onCleanup=()=>{if(active===operation)active=undefined;};active=operation;
   try {
    const binding=await project();
-   operation.verify=async()=>{
-    await binding.verify();
+   operation.assertCurrent=()=>{
+    binding.assertCurrent();
     if(active!==operation || operation.cancelled || api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
+    for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
    };
+   operation.verify=async()=>{await binding.verify();operation.assertCurrent();};
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    let config=readConfiguration(binding);
+   if(config) {
+    try {await verifyToolchain(config.toolchain,environment);}
+    catch(error) {
+     // Persisted choices are not runtime admission. Recover only a typed stale
+     // choice through the normal picker, retaining the original request owner.
+     // Runtime metadata, permissions and unsafe binary failures remain errors.
+     if(error.code!=='YNX_GO_CONFIGURATION_STALE')throw error;
+     await operation.verify();config=undefined;
+    }
+   }
    if(!config){config=await configure(operation,binding);if(!config)return;}
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const prepared=await tasks(binding,config);
    if(operation.cancelled)return {cancelled:true};
-   // Saving uses the normal editor API; no task silently ignores unsaved code.
-   for(const document of api.workspace.textDocuments) {
-    const relative=path.relative(binding.root,document.uri.fsPath||'');
-    if(document.uri.scheme==='file' && document.uri.fsPath.endsWith('.go') && relative && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative) && document.isDirty && !await document.save())throw Error(t('Save the Go sources before running.'));
+   // The dirty flag is an asynchronous mirror. Cross the editor's normal save
+   // RPC even when it still appears clean; no compiler may read an old disk copy.
+   const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
+   for(const document of documents) {
+    if(document?.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go'))continue;
+    const relative=path.relative(binding.root,document.uri.fsPath);
+    if(!relative || relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))continue;
+    if(operation.cancelled)return {cancelled:true};await operation.verify();
+    if(document.isClosed)throw Error(t('Save the Go sources before running.'));
+    let saved;
+    try {saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);}
+    catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
+    if(operation.cancelled)return {cancelled:true};await operation.verify();
+    if(!saved || document.isClosed || document.isDirty)throw Error(t('Save the Go sources before running.'));
+    operation.savedSources.push({document,path:document.uri.fsPath,version:document.version});
    }
    if(operation.cancelled)return {cancelled:true};await operation.verify();operation.preparing=false;
    // Tests compile their own test binary, including library packages. Reuse
@@ -136,19 +169,23 @@ function createGoTasks(api,context,environment,t=text=>text) {
    }
    const buildExit=await executeGoTask(api,prepared.build,operation);await binding.verify();
    if(operation.cancelled)return {cancelled:true};
+   await operation.verify();
    if(buildExit===undefined)return {unknown:true};
    if(buildExit!==0)throw Error(t('Go build failed. Read the task terminal diagnostics, fix the sources or provide local dependencies, and run again.'));
    const stat=await fs.lstat(prepared.output);const header=await fs.open(prepared.output,require('node:fs').constants.O_RDONLY|require('node:fs').constants.O_NOFOLLOW);let magic;try{const bytes=Buffer.alloc(4);await header.read(bytes,0,4,0);magic=bytes.toString('hex');}finally{await header.close();}
    if(!stat.isFile() || stat.isSymbolicLink() || !(stat.mode&0o111) || !['cffaedfe','feedfacf','7f454c46'].includes(magic) && !magic.startsWith('4d5a'))throw Error(t('This Go package is a library, not a runnable main package. The build completed; no program was executed.'));
    if(operation.cancelled)return {cancelled:true};
+   // Executable inspection crosses asynchronous filesystem reads. Recheck the
+   // original source/editor/project owner before admitting its program task.
+   await operation.verify();
    const exitCode=await executeGoTask(api,prepared.run,operation);await binding.verify();
    return operation.cancelled ? {cancelled:true} : exitCode===undefined ? {unknown:true} : {exitCode};
   } finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active)active.cancelled=true;if(configurationAbort){configurationAbort.abort();return true;}if(!active)return false;active.execution?.terminate();return true;},dispose(){disposed=true;lifetime.cancel();},status:()=>({running:!!active,configuring})};
+ const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return false;active.execution?.terminate();return true;},dispose(){disposed=true;lifetime.cancel();},status:()=>({running:!!active,configuring})};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>lifetime.cancel()));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
-  if(active?.preparing && editor?.document!==active.document){active.cancelled=true;configurationAbort?.abort();}
+  if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));
  context.subscriptions.push(api.tasks.registerTaskProvider('ynx-go',{async provideTasks(){const binding=await project(),config=readConfiguration(binding);if(!config)return [];const prepared=await tasks(binding,config,randomUUID(),false);return [prepared.build];},async resolveTask(){return undefined;}}),lifetime);
  return lifetime;
@@ -158,21 +195,42 @@ function waitForSignal(start,signal) {
 }
 function executeGoTask(api,task,operation) {
   return new Promise((resolve,reject)=>{
-   let done=false,execution;const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
-   const cleanup=()=>{processEnd.dispose();taskEnd.dispose();if(operation.execution===execution)operation.execution=undefined;};
+   let done=false,execution,terminationRequested=false,startListener;
+   const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
+   const ownedExecution={task,terminate:()=>terminateOwned()};
+   const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
    const finish=(error,code)=>{
-    if(done){if(!error && operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}return;}
+    if(error && !operation.failure)operation.failure=error;
+    if(done){
+     if(error){operation.cleanupFailure ||= error;return;}
+     if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}
+     return;
+    }
     done=true;
-    if(error && execution){operation.cleanupPending=true;reject(error);return;}
+    if(error && execution){operation.cleanupPending=true;reject(error);terminateOwned();return;}
     cleanup();error?reject(error):resolve(code);
    };
+   function terminateOwned(){
+    if(!execution || terminationRequested)return;
+    terminationRequested=true;
+    try {Promise.resolve(execution.terminate()).catch(error=>finish(error));}
+    catch(error){finish(error);}
+   }
    const processEnd=api.tasks.onDidEndTaskProcess(event=>{if(matches(event))finish(undefined,event.exitCode);});
    const taskEnd=api.tasks.onDidEndTask(event=>{if(matches(event))finish(undefined,undefined);});
-   Promise.resolve().then(()=>{if(operation.cancelled){finish(undefined,undefined);return;}return api.tasks.executeTask(task);}).then(value=>{
-    execution=value;if(done)return;
-    if(!value || typeof value.terminate!=='function'){execution=undefined;finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'));return;}
-    operation.execution=value;if(operation.cancelled)value.terminate();
+   // The framework start event can precede the executeTask RPC reply. Retain
+   // this exact handle even if that reply fails; it is not proof of no process.
+   startListener=api.tasks.onDidStartTask?.(event=>{
+    if(done || !matches(event) || typeof event.execution.terminate!=='function')return;
+    execution ||= event.execution;operation.execution=ownedExecution;
+    if(operation.cancelled)terminateOwned();
+   });
+   Promise.resolve().then(()=>{if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();return api.tasks.executeTask(task);}).then(value=>{
+    if(done)return;
+    if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'));return;}
+    execution ||= value;operation.execution=ownedExecution;if(operation.cancelled)terminateOwned();
    }).catch(error=>finish(error));
   });
  }
+
 module.exports={createGoTasks,validTarget,executeGoTask};

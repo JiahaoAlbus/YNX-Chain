@@ -10,6 +10,7 @@
 #import <stdlib.h>
 #import <CoreServices/CoreServices.h>
 #import "ynx-wallet-device-bridge.h"
+#import "ynx-wallet-admission-launch.h"
 #import "ynx-native-trash-broker.h"
 #import "ynx-startup-failure.h"
 #import "ynx-native-file-picker.h"
@@ -614,7 +615,11 @@ static NSString *YNXDesktopTitle(NSString *label) {
 @end
 
 @interface YNXAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
-@property(nonatomic,strong) NSWindow *window; @property(nonatomic,strong) WKWebView *webView; @property(nonatomic,strong) YNXCommandBridge *bridge; @property(nonatomic,strong) NSTask *server; @property(nonatomic,strong) NSFileHandle *serverLog; @property(nonatomic) NSInteger port;
+@property(nonatomic,strong) NSWindow *window; @property(nonatomic,strong) WKWebView *webView; @property(nonatomic,strong) YNXCommandBridge *bridge; @property(nonatomic,strong) YNXWalletAdmissionBackendTask *server; @property(nonatomic,strong) NSFileHandle *serverLog; @property(nonatomic) NSInteger port;
+@property(nonatomic,strong) id<YNXWalletAdmissionParentGuard> localWalletAdmissionParent;
+@property(nonatomic,strong) YNXIDEAdmissionAcquireOutcome *localWalletAdmissionAcquireOutcome;
+@property(nonatomic) BOOL localWalletParentCloseSelected;
+@property(nonatomic,strong) id localWalletParentCleanupFailure;
 @property(nonatomic,strong) YNXWorkspaceBridge *workspaceBridge;
 @property(nonatomic,strong) YNXHostedWorkspace *hostedWorkspace;
 @property(nonatomic) BOOL nativeEditPending;
@@ -640,6 +645,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
 @property(nonatomic,strong) NSAlert *localGoProgress;
 @property(nonatomic,strong) NSTimer *localGoPoll;
 @property(nonatomic,strong) NSPipe *localGoInput;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSMutableDictionary *> *localOriginalServiceRequests;
+@property(nonatomic,strong) NSTimer *localOriginalServicePoll;
 @property(nonatomic,copy) NSString *localGoInstance;
 @property(nonatomic,copy) NSString *localGoRequest;
 @property(nonatomic,copy) NSString *localGoProjectID;
@@ -674,7 +681,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSString *mode=NSProcessInfo.processInfo.environment[@"YNX_DEVELOPER_DESKTOP_MODE"]?:NSBundle.mainBundle.infoDictionary[@"YNXDesktopMode"];
     _localWorkbenchMode=[mode isEqualToString:@"local-workbench"];
-    if(_localWorkbenchMode){[self beginLocalWorkbench];return;}
+    if(_localWorkbenchMode){_localWalletAdmissionAcquireOutcome=YNXAcquireWalletAdmissionOutcome([self resources]);_localWalletAdmissionParent=_localWalletAdmissionAcquireOutcome.guard;[self beginLocalWorkbench];return;}
     _port=YNXAvailablePort(); _workspaceBridge=[YNXWorkspaceBridge new]; _workspaceBridge.port=_port;
     [self installMenus]; WKWebViewConfiguration *configuration=[WKWebViewConfiguration new]; WKUserContentController *controller=[WKUserContentController new];
     NSString *script=@"(()=>{const jobs=new Map(),walletJobs=new Map(),storageJobs=new Map();window.__ynxDesktopEvent=e=>{const j=jobs.get(e.id);if(!j)return;if(e.type==='chunk')j.onChunk(e.text);if(e.type==='done'){jobs.delete(e.id);j.resolve({code:e.code});}if(e.type==='error'){jobs.delete(e.id);j.reject(new Error(e.message));}};window.__ynxWalletOpenResult=e=>{const j=walletJobs.get(e.id);if(!j)return;walletJobs.delete(e.id);e.ok?j.resolve():j.reject(new Error(e.message));};window.__ynxWalletStorageResult=e=>{const j=storageJobs.get(e.id);if(!j)return;storageJobs.delete(e.id);e.ok?j.resolve(Object.hasOwn(e,'value')?e.value:null):j.reject(new Error(e.error||'Wallet secure storage failed.'));};const storage=(action,key,value)=>new Promise((resolve,reject)=>{const id=crypto.randomUUID();storageJobs.set(id,{resolve,reject});window.webkit.messageHandlers.wallet.postMessage({action,id,key,...(value===undefined?{}:{value})});});globalThis.ynxDesktop={executeApprovedCommand(payload,options={}){return new Promise((resolve,reject)=>{const id=crypto.randomUUID();jobs.set(id,{resolve,reject,onChunk:options.onChunk||(()=>{})});options.signal?.addEventListener('abort',()=>window.webkit.messageHandlers.command.postMessage({action:'cancel',id}),{once:true});window.webkit.messageHandlers.command.postMessage({action:'run',id,payload});});}};globalThis.ynxDesktopWallet={openAuthorization(url){return new Promise((resolve,reject)=>{const id=crypto.randomUUID();walletJobs.set(id,{resolve,reject});window.webkit.messageHandlers.wallet.postMessage({action:'open-authorization',id,url});});},protectedStorage:{securityLevel:'os-protected',get:key=>storage('storage-get',key),set:(key,value)=>storage('storage-set',key,value),remove:key=>storage('storage-remove',key)}}})();";
@@ -692,6 +699,13 @@ static NSString *YNXDesktopTitle(NSString *label) {
     _localTerminalTraceEnabled=[environment[@"YNX_IDE_TERMINAL_UI_TRACE"] isEqual:@"1"];
     _localSupportRoot=environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"]?:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/YNXDeveloper"];
     NSString *explicit=environment[@"YNX_LOCAL_WORKSPACE"];
+    // Only the original authenticated launch binding may select the connected
+    // instance's project. A plain path/argument is not a project capability.
+    if(_localWalletAdmissionParent.approvedWorkspaceURL){
+        NSString *approved=YNXCanonicalLocalDirectory(_localWalletAdmissionParent.approvedWorkspaceURL.path);
+        if(!approved){[_localWalletAdmissionParent close];_localWalletAdmissionParent=nil;}
+        else explicit=approved;
+    }
     _localWorkspace=YNXSelectedLocalWorkspace(explicit,_localSupportRoot);
     NSString *trashRoot=_localWorkspace?:[_localSupportRoot stringByAppendingPathComponent:@"local-projects/default/workspace"];
     NSString *trashProfile=YNXTrashExpectedProfile(_localSupportRoot,trashRoot);
@@ -717,7 +731,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
     _localWalletBridge=[[YNXWalletDeviceBridge alloc]initWithTag:@"com.ynxweb4.developer.native-device-p256-v2" storageService:YNXWalletStorageService lockDirectory:_localSupportRoot];
     [configuration.userContentController addScriptMessageHandler:self name:@"ynxLocalWallet"];
-    NSString *walletScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();const call=(action,args={})=>new Promise((resolve,reject)=>{if(jobs.size>=32){reject(new Error('Too many native Wallet requests'));return;}const id=crypto.randomUUID();const timer=setTimeout(()=>{jobs.delete(id);reject(new Error('Native Wallet request timed out'));},60000);jobs.set(id,{resolve,reject,timer});window.webkit.messageHandlers.ynxLocalWallet.postMessage({action,id,...args});});Object.defineProperty(window,'__ynxNativeWalletReply',{value:e=>{const job=jobs.get(e.id);if(!job)return;jobs.delete(e.id);clearTimeout(job.timer);e.ok?job.resolve(e.value):job.reject(new Error(e.error||'Native Wallet operation failed'));}});const device=value=>Object.freeze({...value,scopes:Object.freeze(['account:read','developer:deploy']),purpose:'Connect YNX Developer to the approved testnet Developer account',sign:input=>call('device-sign',{input})});Object.defineProperty(window,'ynxDesktopWallet',{value:Object.freeze({beginConnection:async()=>device(await call('begin-connection')),endConnection:()=>call('end-connection'),device:async()=>device(await call('device-info')),openAuthorization:url=>call('open-authorization',{url}),walletAvailability:()=>call('availability'),protectedStorage:Object.freeze({securityLevel:'os-protected',get:key=>call('storage-get',{key}),set:(key,value)=>call('storage-set',{key,value}),remove:key=>call('storage-remove',{key}),saveRevocationIntent:(key,rawIntent)=>call('storage-save-intent',{key,rawIntent}),finishRevocationIntentWithCompletion:(key,expectedRawIntent,receiptRaw)=>call('storage-finish-intent',{key,expectedRawIntent,receiptRaw}),getRevocationCompletions:key=>call('storage-get-completions',{key}),getRevocationCompletion:(key,intentId)=>call('storage-get-completion',{key,intentId}),acknowledgeRevocationCompletion:(key,expectedReceiptRaw)=>call('storage-ack-completion',{key,expectedReceiptRaw}),consumerJournalPersist:receiptRaw=>call('consumer-journal-persist',{receiptRaw}),consumerJournalRead:intentId=>call('consumer-journal-read',{intentId})})})});addEventListener('pagehide',()=>{for(const j of jobs.values()){clearTimeout(j.timer);j.reject(new Error('Native Wallet document closed'));}jobs.clear();},{once:true});})();";
+    NSString *walletScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();const call=(action,args={})=>new Promise((resolve,reject)=>{if(jobs.size>=32){reject(new Error('Too many native Wallet requests'));return;}const id=crypto.randomUUID();const timer=setTimeout(()=>{jobs.delete(id);reject(new Error('Native Wallet request timed out'));},60000);jobs.set(id,{resolve,reject,timer});window.webkit.messageHandlers.ynxLocalWallet.postMessage({action,id,...args});});Object.defineProperty(window,'__ynxNativeWalletReply',{value:e=>{const job=jobs.get(e.id);if(!job)return;jobs.delete(e.id);clearTimeout(job.timer);e.ok?job.resolve(e.value):job.reject(new Error(e.error||'Native Wallet operation failed'));}});const serviceJobs=new Map(),serviceDocument=crypto.randomUUID();Object.defineProperty(window,'__ynxOriginalServiceDocument',{value:serviceDocument});Object.defineProperty(window,'__ynxOriginalServiceReply',{value:e=>{if(e.document!==serviceDocument)return;const job=serviceJobs.get(e.id);if(!job)return;serviceJobs.delete(e.id);job.cleanup();e.error?job.reject(new Error(e.error)):job.resolve(e.value);}});const service=(canonicalInput,options={})=>new Promise((resolve,reject)=>{const signal=options.signal;if(signal?.aborted){reject(new DOMException('Cancelled','AbortError'));return;}if(typeof canonicalInput!=='string'||new TextEncoder().encode(canonicalInput).length>65536||serviceJobs.size>=32){reject(new Error('Invalid or excessive original service request'));return;}const id=crypto.randomUUID(),cancel=()=>{try{window.webkit.messageHandlers.ynxLocalWallet.postMessage({action:'original-service-cancel',id,document:serviceDocument});}catch{}};let timer;const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};const abort=()=>{if(!serviceJobs.delete(id))return;cancel();cleanup();reject(new DOMException('Cancelled','AbortError'));};timer=setTimeout(()=>{if(!serviceJobs.delete(id))return;cancel();cleanup();reject(new Error('Original service request timed out; no automatic retry'));},60000);serviceJobs.set(id,{resolve,reject,cleanup,cancel});signal?.addEventListener('abort',abort,{once:true});try{window.webkit.messageHandlers.ynxLocalWallet.postMessage({action:'original-service-dispatch',id,document:serviceDocument,canonicalInput});}catch(error){serviceJobs.delete(id);cleanup();reject(error);}});addEventListener('pagehide',()=>{for(const job of serviceJobs.values()){job.cancel();job.cleanup();job.reject(new Error('Original service document retired'));}serviceJobs.clear();},{once:true});const device=value=>Object.freeze({...value,scopes:Object.freeze(['account:read','developer:deploy']),purpose:'Connect YNX Developer to the approved testnet Developer account',sign:input=>call('device-sign',{input})});Object.defineProperty(window,'ynxDesktopWallet',{value:Object.freeze({originalServiceDispatch:service,beginConnection:async()=>device(await call('begin-connection')),endConnection:()=>call('end-connection'),device:async()=>device(await call('device-info')),openAuthorization:url=>call('open-authorization',{url}),walletAvailability:()=>call('availability'),protectedStorage:Object.freeze({securityLevel:'os-protected',get:key=>call('storage-get',{key}),set:(key,value)=>call('storage-set',{key,value}),remove:key=>call('storage-remove',{key}),saveRevocationIntent:(key,rawIntent)=>call('storage-save-intent',{key,rawIntent}),finishRevocationIntentWithCompletion:(key,expectedRawIntent,receiptRaw)=>call('storage-finish-intent',{key,expectedRawIntent,receiptRaw}),getRevocationCompletions:key=>call('storage-get-completions',{key}),getRevocationCompletion:(key,intentId)=>call('storage-get-completion',{key,intentId}),acknowledgeRevocationCompletion:(key,expectedReceiptRaw)=>call('storage-ack-completion',{key,expectedReceiptRaw}),consumerJournalPersist:receiptRaw=>call('consumer-journal-persist',{receiptRaw}),consumerJournalRead:intentId=>call('consumer-journal-read',{intentId})})})});addEventListener('pagehide',()=>{for(const j of jobs.values()){clearTimeout(j.timer);j.reject(new Error('Native Wallet document closed'));}jobs.clear();},{once:true});})();";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(walletScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSString *goScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();Object.defineProperty(window,'__ynxNativeGoReply',{value:r=>{const j=jobs.get(r.id);if(!j)return;jobs.delete(r.id);r.status==='selected'?j.resolve({effective:'after-reopen',version:r.version}):j.reject(Object.assign(new Error(r.error||'Go toolchain selection cancelled.'),{cancelled:r.status==='cancelled'}));}});Object.defineProperty(window,'ynxDesktopGo',{value:Object.freeze({selectToolchain(){if(jobs.size)return Promise.reject(new Error('Go selection is already pending.'));return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();jobs.set(requestId,{resolve,reject});window.webkit.messageHandlers.ynxLocalWorkbench.postMessage({action:'select-go-toolchain',requestId});});}})});addEventListener('pagehide',()=>{for(const j of jobs.values())j.reject(new Error('Go selection document closed.'));jobs.clear();},{once:true});})();";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(goScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -814,7 +828,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
 }
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
-    if(_localWorkbenchMode&&view==_webView){[self cancelLocalFileSelection:NO];[self cancelLocalGoSelection];[self cancelLocalTrashConsent];_localCommandDocumentReady=NO;[_pendingLocalCommands removeAllObjects];_localWalletGeneration++;[_localWalletBridge endUserOperation];if(_localWalletConsent){[_window endSheet:_localWalletConsent.window returnCode:NSModalResponseCancel];_localWalletConsent=nil;}}
+    if(_localWorkbenchMode&&view==_webView){[self cancelLocalOriginalServices];[self cancelLocalFileSelection:NO];[self cancelLocalGoSelection];[self cancelLocalTrashConsent];_localCommandDocumentReady=NO;[_pendingLocalCommands removeAllObjects];_localWalletGeneration++;[_localWalletBridge endUserOperation];if(_localWalletConsent){[_window endSheet:_localWalletConsent.window returnCode:NSModalResponseCancel];_localWalletConsent=nil;}}
 }
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     // Preserve a workbench document as soon as loading commits: restored draft
@@ -1125,6 +1139,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
     if([self launchServer]) [self loadWhenReady:0]; else [self showFailure:@"The bundled local runtime could not start."];
 }
 - (BOOL)launchServer {
+    // Never overwrite a retained cleanup owner on retry.
+    if(_server){if(_server.running)return NO;[_server retireAdmission];if(![_server finishAdmissionCleanup])return NO;}
     if(![NSFileManager.defaultManager isExecutableFileAtPath:self.nodeURL.path]) return NO;
     NSURL *library=[NSFileManager.defaultManager URLForDirectory:NSLibraryDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
     NSURL *directory=[library URLByAppendingPathComponent:@"Logs/YNXDeveloper" isDirectory:YES];
@@ -1144,7 +1160,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
         [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
         [@"" writeToURL:_serverLogURL atomically:YES encoding:NSUTF8StringEncoding error:nil];_serverLog=[NSFileHandle fileHandleForWritingToURL:_serverLogURL error:nil];
     }
-    _server=[NSTask new]; if(_localWorkbenchMode){_localGoInstance=NSUUID.UUID.UUIDString.lowercaseString;_localGoInput=[NSPipe pipe];_server.standardInput=_localGoInput;} _server.executableURL=self.nodeURL; _server.arguments=@[[[self resources] URLByAppendingPathComponent:@"server.mjs"].path]; NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy]; environment[@"PORT"]=[NSString stringWithFormat:@"%ld",(long)_port]; if(_localWorkbenchMode){for(NSString *name in @[@"YNX_IDE_GO_ENTRY",@"YNX_IDE_GO_ROOT",@"YNX_IDE_GO_VERSION",@"YNX_IDE_GO_SHA",@"YNX_NATIVE_GO_INSTANCE"])[environment removeObjectForKey:name];environment[@"YNX_NATIVE_GO_INSTANCE"]=_localGoInstance;environment[@"YNX_DEVELOPER_DESKTOP_MODE"]=@"local-workbench";environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"]=_localSupportRoot;if(_localWorkspace)environment[@"YNX_LOCAL_WORKSPACE"]=_localWorkspace;else[environment removeObjectForKey:@"YNX_LOCAL_WORKSPACE"];} _server.environment=environment; _server.standardOutput=_serverLog; _server.standardError=_serverLog; __weak typeof(self) weakSelf=self; _server.terminationHandler=^(NSTask *task){ if(task.terminationStatus!=0) dispatch_async(dispatch_get_main_queue(),^{if(task!=weakSelf.server||(weakSelf.localWorkbenchMode&&weakSelf.localStartupFailed&&!weakSelf.localEditorDocumentLoaded))return;if(weakSelf.localWorkbenchMode&&task.terminationStatus==73){[weakSelf showLocalProjectAlreadyOpen];return;}NSString *message=weakSelf.localWorkbenchMode?YNXLocalStartupExitMessage(task.terminationStatus,task.terminationReason==NSTaskTerminationReasonExit,weakSelf.localEditorDocumentLoaded,weakSelf.localLocale,weakSelf.serverLogURL.path):[NSString stringWithFormat:@"Local server exited with code %d. Log: ~/Library/Logs/YNXDeveloper/desktop-server.log",task.terminationStatus];[weakSelf showFailure:message];});}; NSError *error=nil; return [_server launchAndReturnError:&error];
+    _server=[[YNXWalletAdmissionBackendTask alloc]initWithAcquireOutcome:_localWalletAdmissionAcquireOutcome resources:[self resources]];if(!_server)return NO;_localWalletAdmissionParent=nil;_localWalletAdmissionAcquireOutcome=nil; if(_localWorkbenchMode){_localGoInstance=NSUUID.UUID.UUIDString.lowercaseString;_localGoInput=[NSPipe pipe];_server.standardInput=_localGoInput;} _server.executableURL=self.nodeURL; _server.arguments=@[[[self resources] URLByAppendingPathComponent:@"server.mjs"].path]; NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy]; environment[@"PORT"]=[NSString stringWithFormat:@"%ld",(long)_port]; if(_localWorkbenchMode){for(NSString *name in @[@"YNX_IDE_GO_ENTRY",@"YNX_IDE_GO_ROOT",@"YNX_IDE_GO_VERSION",@"YNX_IDE_GO_SHA",@"YNX_NATIVE_GO_INSTANCE"])[environment removeObjectForKey:name];environment[@"YNX_NATIVE_GO_INSTANCE"]=_localGoInstance;environment[@"YNX_DEVELOPER_DESKTOP_MODE"]=@"local-workbench";environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"]=_localSupportRoot;if(_localWorkspace)environment[@"YNX_LOCAL_WORKSPACE"]=_localWorkspace;else[environment removeObjectForKey:@"YNX_LOCAL_WORKSPACE"];} _server.environment=environment; _server.standardOutput=_serverLog; _server.standardError=_serverLog; __weak typeof(self) weakSelf=self; _server.terminationHandler=^(YNXWalletAdmissionBackendTask *task){ if(task.terminationStatus!=0) dispatch_async(dispatch_get_main_queue(),^{if(task!=weakSelf.server||(weakSelf.localWorkbenchMode&&weakSelf.localStartupFailed&&!weakSelf.localEditorDocumentLoaded))return;if(weakSelf.localWorkbenchMode&&task.terminationStatus==73){[weakSelf showLocalProjectAlreadyOpen];return;}NSString *message=weakSelf.localWorkbenchMode?YNXLocalStartupExitMessage(task.terminationStatus,task.terminationReason==NSTaskTerminationReasonExit,weakSelf.localEditorDocumentLoaded,weakSelf.localLocale,weakSelf.serverLogURL.path):[NSString stringWithFormat:@"Local server exited with code %d. Log: ~/Library/Logs/YNXDeveloper/desktop-server.log",task.terminationStatus];[weakSelf showFailure:message];});}; NSError *error=nil; return [_server launchAndReturnError:&error];
 }
 - (void)cancelLocalReadiness {++_localReadyGeneration;[_localReadyTask cancel];_localReadyTask=nil;}
 - (void)stopUnopenedLocalServer {
@@ -1168,7 +1184,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     return NO;
 }
 - (void)pollLocalReadiness:(NSUInteger)generation attempt:(NSInteger)attempt {
-    NSTask *child=_server;NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-_localReadyStarted;
+    YNXWalletAdmissionBackendTask *child=_server;NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-_localReadyStarted;
     YNXLocalReadinessDecision state=YNXLocalReadinessState(generation,_localReadyGeneration,_localStartupFailed,_localReadyComplete,child.running,elapsed,NO,NO);
     if(state==YNXLocalReadinessIgnore)return;
     if(state==YNXLocalReadinessFail){[self showFailure:[NSString stringWithFormat:@"The local workbench could not finish starting. Log: %@",_serverLogURL.path?:@"unavailable"]];return;}
@@ -1225,12 +1241,78 @@ static NSString *YNXDesktopTitle(NSString *label) {
     if(!_localWorkbenchMode||!YNXLocalEditorDocumentURL(_webView.URL,_port))return;NSString *url=[_localWalletBridge takeRoutedCallback];if(!url)return;
     YNXEvaluateTrustedScript(_webView,_port,[NSString stringWithFormat:@"if(location.pathname==='/')window.dispatchEvent(new CustomEvent('ynx-wallet-callback',{detail:%@}));",YNXJSON(url)]);
 }
+- (void)localOriginalServiceReply:(NSString *)identifier document:(NSString *)document error:(NSString *)error {
+    NSDictionary *reply=@{@"id":identifier,@"document":document,@"error":error};
+    NSString *script=[NSString stringWithFormat:@"if(location.pathname==='/'&&window.__ynxOriginalServiceDocument===%@)window.__ynxOriginalServiceReply?.(%@);",YNXJSON(document),YNXJSON(reply)];
+    YNXEvaluateTrustedScript(_webView,_port,script);
+}
+- (BOOL)sendLocalOriginalService:(NSString *)action row:(NSDictionary *)row {
+    if(!_server.running||!_localGoInput||![row[@"instance"] isEqual:_localGoInstance])return NO;
+    NSMutableDictionary *frame=[@{@"action":action,@"id":row[@"id"],@"document":row[@"document"],@"instance":row[@"instance"],@"projectId":row[@"projectId"],@"workspace":row[@"workspace"]}mutableCopy];
+    if([action isEqual:@"original-service-dispatch"])frame[@"canonicalInput"]=row[@"canonicalInput"];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:frame options:0 error:nil];if(!json||json.length>262144)return NO;
+    NSMutableData *line=[json mutableCopy];[line appendData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    return [_localGoInput.fileHandleForWriting writeData:line error:nil];
+}
+- (void)cancelLocalOriginalServices {
+    for(NSMutableDictionary *row in _localOriginalServiceRequests.allValues){
+        if([row[@"completed"] boolValue]||[row[@"cancelled"] boolValue])continue;
+        row[@"cancelled"]=@YES;
+        if([row[@"sent"] boolValue])[self sendLocalOriginalService:@"original-service-cancel" row:row];
+        else row[@"completed"]=@YES;
+    }
+}
+- (void)handleLocalOriginalService:(NSDictionary *)body {
+    NSString *identifier=body[@"id"],*document=body[@"document"],*action=body[@"action"];
+    if(![identifier isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:identifier]||![document isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:document])return;
+    BOOL cancel=[action isEqual:@"original-service-cancel"];
+    if(!YNXDeviceFields(body,cancel?@"action id document":@"action id document canonicalInput"))return;
+    NSMutableDictionary *row=_localOriginalServiceRequests[identifier];
+    if(cancel){if(row&&[row[@"document"] isEqual:document]&&![row[@"completed"] boolValue]&&![row[@"cancelled"] boolValue]){row[@"cancelled"]=@YES;if([row[@"sent"] boolValue])[self sendLocalOriginalService:action row:row];else row[@"completed"]=@YES;}return;}
+    NSString *raw=body[@"canonicalInput"],*workspace=_localWorkspace?:[_localSupportRoot stringByAppendingPathComponent:@"local-projects/default/workspace"];
+    NSDictionary *binding=[self localTrashAdmittedBinding];
+    if(![raw isKindOfClass:NSString.class]||[raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>65536||row||_localOriginalServiceRequests.count>=32||!_localCommandDocumentReady||!_server.running||_localCloseRequest||!binding||!YNXLocalGoPrivateControl([self localGoControlDirectory],workspace)){
+        [self localOriginalServiceReply:identifier document:document error:@"Original service request is unavailable or stale."];return;
+    }
+    if(!_localOriginalServiceRequests)_localOriginalServiceRequests=[NSMutableDictionary new];
+    row=[@{@"id":identifier,@"document":document,@"documentURL":_webView.URL.absoluteString,@"instance":_localGoInstance,@"projectId":binding[@"projectId"],@"workspace":workspace,@"canonicalInput":raw,@"generation":@(_localWalletGeneration),@"started":@(NSProcessInfo.processInfo.systemUptime),@"sent":@NO,@"cancelled":@NO,@"completed":@NO}mutableCopy];
+    _localOriginalServiceRequests[identifier]=row;
+    YNXWalletAdmissionBackendTask *server=_server;NSUInteger generation=_localWalletGeneration;
+    // A matching URL alone cannot identify a reloaded document. Check the
+    // actual current JavaScript document token before crossing the parent pipe.
+    NSString *check=[NSString stringWithFormat:@"window.__ynxOriginalServiceDocument===%@",YNXJSON(document)];
+    [_webView evaluateJavaScript:YNXOriginBoundScript(check,_port) completionHandler:^(id matches,NSError *error){
+        if(error||![matches isEqual:@YES]||self.server!=server||!server.running||self.localWalletGeneration!=generation||![row[@"documentURL"] isEqual:self.webView.URL.absoluteString]||![row[@"projectId"] isEqual:[self localTrashAdmittedBinding][@"projectId"]]||[row[@"cancelled"] boolValue]||!self.localCommandDocumentReady||self.localCloseRequest){row[@"cancelled"]=@YES;row[@"completed"]=@YES;return;}
+        if(![self sendLocalOriginalService:@"original-service-dispatch" row:row]){row[@"transportUncertain"]=@YES;[self localOriginalServiceReply:identifier document:document error:@"Original service transport failed; do not automatically retry."];return;}
+        row[@"sent"]=@YES;
+        if(!self.localOriginalServicePoll){__weak typeof(self) weakSelf=self;self.localOriginalServicePoll=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer){[weakSelf pollLocalOriginalServices];}];}
+    }];
+}
+- (void)pollLocalOriginalServices {
+    if(!_server.running){[self cancelLocalOriginalServices];[_localOriginalServicePoll invalidate];_localOriginalServicePoll=nil;return;}
+    BOOL pending=NO;
+    for(NSMutableDictionary *row in _localOriginalServiceRequests.allValues){
+        if([row[@"completed"] boolValue]||[row[@"pollRetired"] boolValue]||![row[@"sent"] boolValue])continue;
+        if(NSProcessInfo.processInfo.systemUptime-[row[@"started"] doubleValue]>60){row[@"pollRetired"]=@YES;row[@"cancelled"]=@YES;[self sendLocalOriginalService:@"original-service-cancel" row:row];continue;}
+        pending=YES;
+        if(![_localGoInstance isEqual:row[@"instance"]]||!_server.running)continue;
+        if(!YNXLocalGoPrivateControl([self localGoControlDirectory],row[@"workspace"]))continue;
+        NSString *file=[[self localGoControlDirectory]stringByAppendingPathComponent:[NSString stringWithFormat:@"wallet-%@.json",row[@"id"]]];
+        NSDictionary *result=YNXPrivateLocalJSON(file);
+        if(result.count!=8||![result[@"id"] isEqual:row[@"id"]]||![result[@"document"] isEqual:row[@"document"]]||![result[@"instance"] isEqual:row[@"instance"]]||![result[@"projectId"] isEqual:row[@"projectId"]]||![result[@"status"] isEqual:@"unavailable"]||![result[@"error"] isEqual:@"ORIGINAL_PRIVATE_SERVICE_NOT_SUPPLIED"]||![result[@"entered"] isKindOfClass:NSNumber.class]||![result[@"unknown"] isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)result[@"entered"])!=CFBooleanGetTypeID()||CFGetTypeID((__bridge CFTypeRef)result[@"unknown"])!=CFBooleanGetTypeID()||[result[@"entered"] boolValue]||[result[@"unknown"] boolValue])continue;
+        row[@"completed"]=@YES;row[@"retainedResult"]=result;
+        // Pre-entry unavailability is not successful original-service execution.
+        if(![row[@"cancelled"] boolValue]&&_localWalletGeneration==[row[@"generation"] unsignedIntegerValue]&&[row[@"documentURL"] isEqual:_webView.URL.absoluteString]&&[row[@"projectId"] isEqual:[self localTrashAdmittedBinding][@"projectId"]]) [self localOriginalServiceReply:row[@"id"] document:row[@"document"] error:result[@"error"]];
+    }
+    if(!pending){[_localOriginalServicePoll invalidate];_localOriginalServicePoll=nil;}
+}
 - (void)localWalletReply:(NSString *)identifier value:(id)value error:(NSError *)error {
     NSDictionary *reply=error?@{@"id":identifier,@"ok":@NO,@"error":error.localizedDescription}:@{@"id":identifier,@"ok":@YES,@"value":value?:NSNull.null};
     YNXEvaluateTrustedScript(_webView,_port,[NSString stringWithFormat:@"if(location.pathname==='/')window.__ynxNativeWalletReply?.(%@);",YNXJSON(reply)]);
 }
 - (void)handleLocalWalletMessage:(id)value {
     NSDictionary *body=[value isKindOfClass:NSDictionary.class]?value:nil;NSString *identifier=body[@"id"],*action=body[@"action"];
+    if([action isEqual:@"original-service-dispatch"]||[action isEqual:@"original-service-cancel"]){[self handleLocalOriginalService:body];return;}
     if(![identifier isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:identifier]||![action isKindOfClass:NSString.class])return;
     NSDictionary *fields=@{@"availability":@"id action",@"begin-connection":@"id action",@"end-connection":@"id action",@"device-info":@"id action",@"device-sign":@"id action input",@"open-authorization":@"id action url",@"storage-get":@"id action key",@"storage-set":@"id action key value",@"storage-remove":@"id action key",@"storage-save-intent":@"id action key rawIntent",@"storage-finish-intent":@"id action key expectedRawIntent receiptRaw",@"storage-get-completions":@"id action key",@"storage-get-completion":@"id action key intentId",@"storage-ack-completion":@"id action key expectedReceiptRaw",@"consumer-journal-persist":@"id action receiptRaw",@"consumer-journal-read":@"id action intentId"};
     NSError *error=nil;id result=nil;
@@ -1367,10 +1449,25 @@ static NSString *YNXDesktopTitle(NSString *label) {
     [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result){completionHandler(result==NSAlertFirstButtonReturn?field.stringValue:nil);}];
 }
 - (void)showAbout:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"YNX Developer Testnet Preview";a.informativeText=[NSString stringWithFormat:@"Version: %@\nPackaged source: %@\n%@Unsigned ad-hoc local build for YNX public testnet engineering. It is not a production-signed desktop release.",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]?:@"unverified",YNXPackagedSource(),NSProcessInfo.processInfo.environment[@"YNX_CODE_DESKTOP_SUPPORT_DIR"].length?@"QA profile — not the normal user profile.\n":@""];[a runModal];} - (void)checkUpdates:(id)sender{NSAlert *a=[NSAlert new];a.messageText=@"Updates require signed release metadata";a.informativeText=@"This unsigned Testnet Preview never downloads or installs updates automatically.";[a runModal];}
+- (BOOL)finishLocalWalletAdmissionCleanup {
+    [_server retireAdmission];
+    if(_localWalletAdmissionParent&&!_localWalletParentCloseSelected){
+        _localWalletParentCloseSelected=YES;
+        @try{[_localWalletAdmissionParent close];_localWalletAdmissionParent=nil;}
+        @catch(id failure){_localWalletParentCleanupFailure=failure;}
+    }
+    NSError *acquireCleanupError=nil;
+    if(YNXFinishIDEAdmissionAcquireCleanup(_localWalletAdmissionAcquireOutcome,&acquireCleanupError))_localWalletAdmissionAcquireOutcome=nil;
+    else _localWalletParentCleanupFailure=acquireCleanupError;
+    BOOL complete=YNXWalletAdmissionCleanupMayFinish(_server,_localWalletAdmissionAcquireOutcome,_localWalletAdmissionParent);
+    if(!complete){fprintf(stderr,"YNX_WALLET_PARENT_CLEANUP_INCOMPLETE\n");
+        [self localCommandUnavailable:@"Wallet connection cleanup is incomplete. The original connection is retained; quitting has been cancelled."];}
+    return complete;
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if(_localWorkbenchMode){[self cancelLocalFileSelection:YES];[self cancelLocalGoSelection];[self cancelLocalTrashConsent];}
     if(_localWorkbenchMode){
-        if(YNXLocalStartupFailureMayExit(_localStartupFailed,_localEditorDocumentLoaded))return NSTerminateNow;
+        if(YNXLocalStartupFailureMayExit(_localStartupFailed,_localEditorDocumentLoaded))return [self finishLocalWalletAdmissionCleanup]?NSTerminateNow:NSTerminateCancel;
         if(_localCloseRequest)return NSTerminateCancel;
         _localCloseRequest=NSUUID.UUID.UUIDString.lowercaseString;
         NSString *request=_localCloseRequest;
@@ -1381,13 +1478,13 @@ static NSString *YNXDesktopTitle(NSString *label) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{if([self.localCloseRequest isEqualToString:request]){self.localCloseRequest=nil;[sender replyToApplicationShouldTerminate:NO];}});
         return NSTerminateLater;
     }
-    if(!_webView || !_workspaceBridge || !_workspaceBridge.restoreComplete)return NSTerminateNow;
+    if(!_webView || !_workspaceBridge || !_workspaceBridge.restoreComplete)return [self finishLocalWalletAdmissionCleanup]?NSTerminateNow:NSTerminateCancel;
     // Wait for the real Workbench's current snapshot and native disk ACK. A
     // random-port relaunch must not race the final edited character at quit.
     [_webView callAsyncJavaScript:@"if(location.origin!==origin)throw new Error('Workspace origin changed');if (typeof window.__ynxFlushWorkspace === 'function') await window.__ynxFlushWorkspace();" arguments:@{@"origin":YNXOrigin(_port)} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error){
-        if(!error){[sender replyToApplicationShouldTerminate:YES];return;}
+        if(!error){[sender replyToApplicationShouldTerminate:[self finishLocalWalletAdmissionCleanup]];return;}
         NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace recovery could not be saved";alert.informativeText=@"Keep editing to retry Save, or quit without saving the latest changes.";[alert addButtonWithTitle:@"Keep Editing"];[alert addButtonWithTitle:@"Quit Without Saving"];
-        [sender replyToApplicationShouldTerminate:[alert runModal]==NSAlertSecondButtonReturn];
+        [sender replyToApplicationShouldTerminate:[alert runModal]==NSAlertSecondButtonReturn&&[self finishLocalWalletAdmissionCleanup]];
     }];
     return NSTerminateLater;
 }
@@ -1446,7 +1543,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     if(_localTrashConsent||!_localCommandDocumentReady||!_localTrashBoundary||![_localTrashBindingID isEqual:binding[@"projectId"]]||_localCloseRequest){[self localTrashReply:identifier error:YNXTrashError(3,@"Native Trash is unavailable for this project or another approval is pending. The item was retained.") recovery:nil];return;}
     NSError *error=nil;YNXNativeTrashRequest *request=[YNXNativeTrashRequest prepareBoundary:_localTrashBoundary relative:body[@"relativePath"] error:&error];
     if(!request){[self localTrashReply:identifier error:error recovery:nil];return;}
-    NSURL *document=_webView.URL;NSTask *child=_server;NSUInteger generation=_localReadyGeneration;
+    NSURL *document=_webView.URL;YNXWalletAdmissionBackendTask *child=_server;NSUInteger generation=_localReadyGeneration;
     NSAlert *alert=[NSAlert new];alert.messageText=[_localLocale isEqual:@"zh-cn"]?@"移到废纸篓？":@"Move to Trash?";
     alert.informativeText=[NSString stringWithFormat:[_localLocale isEqual:@"zh-cn"]?@"项目：%@\n文件：%@\n文件将移到系统废纸篓，可恢复。":@"Project: %@\nItem: %@\nThe item will be moved to the system Trash and can be recovered.",binding[@"workspace"],request.relativePath];
     [alert addButtonWithTitle:[_localLocale isEqual:@"zh-cn"]?@"移到废纸篓":@"Move to Trash"];[alert addButtonWithTitle:[_localLocale isEqual:@"zh-cn"]?@"取消":@"Cancel"];
@@ -1538,13 +1635,13 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
     if(!_localCloseRequest)return;
     if(body.count!=3||![body[@"action"] isEqual:@"close-result"]||![body[@"requestId"] isEqual:_localCloseRequest]||![body[@"accepted"] isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)body[@"accepted"])!=CFBooleanGetTypeID())return;
-    BOOL accepted=[body[@"accepted"] boolValue];_localCloseRequest=nil;[NSApp replyToApplicationShouldTerminate:accepted];
+    BOOL accepted=[body[@"accepted"] boolValue];_localCloseRequest=nil;[NSApp replyToApplicationShouldTerminate:accepted&&[self finishLocalWalletAdmissionCleanup]];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if(_localWorkbenchMode&&sender==_window){[NSApp terminate:nil];return NO;}
     return YES;
 }
-- (void)applicationWillTerminate:(NSNotification *)note{[self invalidateLocalTrashBoundary];[NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];[self cancelLocalFileSelection:YES];[self cancelLocalGoSelection];[self.localGoInput.fileHandleForWriting closeFile];[self cancelLocalTrashConsent];[self cancelLocalReadiness];if(_server.running){[_server terminate];[_server waitUntilExit];}[_serverLog closeFile];} - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender{return YES;} - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag{if(!flag)[_window makeKeyAndOrderFront:nil];return YES;}
+- (void)applicationWillTerminate:(NSNotification *)note{[self cancelLocalOriginalServices];[_localOriginalServicePoll invalidate];[self invalidateLocalTrashBoundary];[NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];[self cancelLocalFileSelection:YES];[self cancelLocalGoSelection];[self.localGoInput.fileHandleForWriting closeFile];[self cancelLocalTrashConsent];[self cancelLocalReadiness];[self finishLocalWalletAdmissionCleanup];if(_server.running){[_server terminate];[_server waitUntilExit];}[_serverLog closeFile];} - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender{return YES;} - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag{if(!flag)[_window makeKeyAndOrderFront:nil];return YES;}
 @end
 
 int main(int argc,const char *argv[]){@autoreleasepool{if(argc>=3&&!strcmp(argv[1],"--self-test")){NSURL *resources=[NSURL fileURLWithPath:@(argv[2])];BOOL web=[NSFileManager.defaultManager fileExistsAtPath:[[resources URLByAppendingPathComponent:@"code/apps/developer/frontend/dist/index.html"]path]],gateway=[NSFileManager.defaultManager fileExistsAtPath:[[resources URLByAppendingPathComponent:@"code/apps/developer/services/gateway/src/server.mjs"]path]],node=[NSFileManager.defaultManager isExecutableFileAtPath:[[resources URLByAppendingPathComponent:@"runtime/node"]path]];if(!web||!gateway||!node)return 2;if(!YNXWalletStorageSelfTest())return 4;NSDictionary *availability=YNXWalletAvailability();NSTask *task=[NSTask new];task.executableURL=[resources URLByAppendingPathComponent:@"runtime/node"];task.arguments=@[@"--version"];task.standardOutput=[NSPipe pipe];NSError *error=nil;if(![task launchAndReturnError:&error])return 3;[task waitUntilExit];printf("YNX Developer YNX Code resources, bundled runtime and Keychain session storage OK\n");printf("YNX Wallet scheme state: installed=%s schemeRegistered=%s\n",[availability[@"installed"] boolValue]?"true":"false",[availability[@"schemeRegistered"] boolValue]?"true":"false");return task.terminationStatus;}NSApplication *app=NSApplication.sharedApplication;YNXAppDelegate *delegate=[YNXAppDelegate new];app.delegate=delegate;[app setActivationPolicy:NSApplicationActivationPolicyRegular];[app activateIgnoringOtherApps:YES];[app run];}return 0;}

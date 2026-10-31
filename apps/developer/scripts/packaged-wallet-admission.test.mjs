@@ -19,12 +19,13 @@ async function packagedFixture() {
     for (const path of ['desktop', 'runtime/ynx-workbench/lib']) await mkdir(join(root, path), { recursive: true });
     const commands = script.split('\n').map(line => line.trim()).filter(line =>
       line.startsWith('cp desktop/') && line.endsWith('/desktop/"')
-      || line.startsWith('cp runtime/ynx-workbench/lib/wallet-admission-channel.js ')
+      || line.startsWith('cp runtime/ynx-workbench/lib/')
       || line.startsWith('cp runtime/ynx-workbench/package.json ')
       || line.startsWith('cp package.json package-lock.json ')
       || line.startsWith('node scripts/package-identity-admission-source.mjs ')
       || line.startsWith('cp -R services ') || line.startsWith('cp -R protocol '));
     assert.ok(commands.some(line => line.includes('wallet-admission-startup.mjs')));
+    assert.ok(commands.some(line => line.includes('wallet-admission-delivery.mjs')));
     assert.ok(commands.some(line => line.includes('wallet-admission-channel.js')));
     assert.ok(commands.some(line => line.startsWith('node scripts/package-identity-admission-source.mjs ')));
     for (const command of commands) execFileSync('/bin/bash', ['-c', command], { cwd: developer, env: { ...process.env, app }, stdio: 'pipe' });
@@ -42,7 +43,7 @@ test('actual package copy commands retain the startup and launcher admission dep
     const channel = await import(pathToFileURL(join(root, 'runtime/ynx-workbench/lib/wallet-admission-channel.js')));
     assert.equal(typeof channel.default.serveAdmission, 'function');
     assert.equal((await verifyIdentityAdmissionSource(join(root, 'vendor/identity-admission'))).files.length, 36);
-    for (const path of ['desktop/wallet-admission-startup.mjs', 'runtime/ynx-workbench/lib/wallet-admission-channel.js', 'runtime/ynx-workbench/lib/wallet-admission-protocol.js', 'runtime/ynx-workbench/package.json',
+    for (const path of ['desktop/wallet-admission-startup.mjs', 'desktop/wallet-admission-delivery.mjs', 'runtime/ynx-workbench/lib/wallet-admission-channel.js', 'runtime/ynx-workbench/lib/wallet-admission-protocol.js', 'runtime/ynx-workbench/package.json',
       'vendor/identity-admission/scripts/ynx-ide-service-admission-supplier.mjs',
       'vendor/identity-admission/scripts/original-ide-service-admission-native-selection.mjs',
       'vendor/identity-admission/src/original-ide-service-admission-startup.js']) {

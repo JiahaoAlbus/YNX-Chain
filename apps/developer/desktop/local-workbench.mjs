@@ -326,12 +326,16 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   });
   child.once('close', () => catalogPipe.close());
   child.once('error', () => catalogPipe.close());
-  child.once('close', () => admissionPipe.close());
-  child.once('error', () => admissionPipe.close());
+  const retireAdmission = () => {
+    admissionPipe.close();
+    walletAdmission?.close?.();
+  };
+  child.once('close', retireAdmission);
+  child.once('error', retireAdmission);
   child.stdout.pipe(log, { end: false }); child.stderr.pipe(log, { end: false });
   let ended = false, failure, exitCode; const exited = new Promise(resolve => { child.once('error', error => { failure = error; ended = true; resolve({ error }); }); child.once('close', (code, signal) => { ended = true; exitCode = code; resolve({ code, signal }); }); });
   let stopping;
-  const stop = () => stopping ||= (async () => { aiHost.close(); aiPipe.close(); publicChainPipe.close(); catalogPipe.close(); let cleanupError, cleanupStdout;
+  const stop = () => stopping ||= (async () => { retireAdmission(); aiHost.close(); aiPipe.close(); publicChainPipe.close(); catalogPipe.close(); let cleanupError, cleanupStdout;
     try { await retireArtifacts(); } catch (error) { cleanupError = error; }
     if (!ended) {
     // PTY children can own separate process groups. The sealed native helper

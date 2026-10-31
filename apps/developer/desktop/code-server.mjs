@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { loadWorkspaceSessionKey } from '../services/workspace-agent/src/session-key.mjs';
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -43,6 +43,15 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   catch(error){console.error('YNX_GO_SELECTION_UNAVAILABLE '+String(error.message).slice(0,240));}
   const { openBundledWalletAdmission } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'wallet-admission-startup.mjs')));
   const walletAdmission = await openBundledWalletAdmission(import.meta.url);
+  // Retire service capability before child shutdown; late four-op results may
+  // not reopen a cancelled native parent epoch. This is separate from Tools.
+  const retireWallet = () => { walletAdmission.close?.(); };
+  const finishWalletCleanup = async () => {
+    try { const status = await walletAdmission.finishCleanup?.();
+      if (status && status.complete !== true) throw Error('Wallet cleanup incomplete');
+    } catch { console.error('YNX_WALLET_ADMISSION_CLEANUP_INCOMPLETE'); return false; }
+    return true;
+  };
   const { createNativeToolsClient } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'native-tools-client.mjs')));
   const { createAdmittedLocalProjectMapping } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'admitted-local-project.mjs')));
   let aiTools, admittedProject, cleanupOwner;
@@ -70,6 +79,8 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   const workbench = await startLocalWorkbench({ payload: join(resources, 'composed-core'), supportRoot,
     projectDirectory: process.env.YNX_LOCAL_WORKSPACE || undefined,
     walletAdmission, aiTools, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
+      retireWallet();
+      await finishWalletCleanup();
       retireTools();
       await finishToolsCleanup();
       // startLocalWorkbench has already stopped its own child before rejecting.
@@ -84,9 +95,16 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
       }
       throw error;
     });
-  let goChannel;
+  const { createNativeParentControl, attachUnavailableOriginalServiceChannel } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'native-parent-control.mjs')));
+  const parentControl = createNativeParentControl({input:process.stdin,onError:error=>console.error('YNX_NATIVE_PARENT_CONTROL '+String(error.message).slice(0,240))});
+  let goChannel, originalServiceChannel;
   if(goStore&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(process.env.YNX_NATIVE_GO_INSTANCE||'')){
-    try{const directory=await goStore.controlDirectory(process.env.YNX_NATIVE_GO_INSTANCE);goChannel=attachNativeGoSelectionChannel({input:process.stdin,store:goStore,context,directory,onError:error=>console.error('YNX_GO_SELECTION_CONTROL '+String(error.message).slice(0,240))});}
+    try{const instance=process.env.YNX_NATIVE_GO_INSTANCE;const directory=await goStore.controlDirectory(instance);
+      goChannel=attachNativeGoSelectionChannel({control:parentControl,store:goStore,context,directory,onError:error=>console.error('YNX_GO_SELECTION_CONTROL '+String(error.message).slice(0,240))});
+      // The fixed original service producer is still absent. This channel only
+      // reports pre-entry unavailability, without blocking local coding/Go.
+      originalServiceChannel=attachUnavailableOriginalServiceChannel({control:parentControl,instance,context,directory,onError:error=>console.error('YNX_ORIGINAL_SERVICE_CONTROL '+String(error.message).slice(0,240))});
+    }
     catch(error){console.error('YNX_GO_SELECTION_UNAVAILABLE '+String(error.message).slice(0,240));}
   }
   delete process.env.YNX_NATIVE_GO_INSTANCE;
@@ -94,10 +112,15 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   let stopping;
   const stop = () => {
     if (stopping) return stopping;
-    goChannel?.close(); retireTools();
+    parentControl.close(); goChannel?.close(); originalServiceChannel?.close(); retireWallet(); retireTools();
     stopping = (async () => {
       try { await workbench.stop(); }
-      finally { if (!await finishToolsCleanup()) process.exitCode = 1; }
+      finally {
+        const parentCleanup = await parentControl.finishCleanup();
+        if (parentCleanup.firstFailure) process.exitCode = 1;
+        if (!await finishWalletCleanup()) process.exitCode = 1;
+        if (!await finishToolsCleanup()) process.exitCode = 1;
+      }
     })();
     return stopping;
   };
@@ -112,18 +135,7 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
 const sessionKeyPath = join(supportRoot, "workspace-session.key");
 
 await mkdir(supportRoot, { recursive: true, mode: 0o700 });
-let sessionKey;
-try {
-  sessionKey = (await readFile(sessionKeyPath, "utf8")).trim();
-} catch (error) {
-  if (error?.code !== "ENOENT") throw error;
-  const candidate = randomBytes(32).toString("hex");
-  try { await writeFile(sessionKeyPath, `${candidate}\n`, { flag: "wx", mode: 0o600 }); }
-  catch (writeError) { if (writeError?.code !== "EEXIST") throw writeError; }
-  sessionKey = (await readFile(sessionKeyPath, "utf8")).trim();
-}
-if (!/^[0-9a-f]{64}$/.test(sessionKey)) throw new Error("Desktop workspace session key is invalid.");
-await chmod(sessionKeyPath, 0o600);
+const sessionKey = await loadWorkspaceSessionKey(sessionKeyPath);
 
 process.env.NODE_ENV = "production";
 process.env.HOST = "127.0.0.1";

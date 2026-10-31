@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';
+import {createCloudDeploymentV2Caller} from '../src/cloud-deployment-v2-caller.mjs';
+import {createCloudDeploymentCaller} from '../src/cloud-deployment-caller.mjs';
+const approval=Buffer.from('PUBLIC_V2_TEST_BYTES_NOT_A_SIGNATURE'),requestId='PUBLIC_v2_original_operation_1';
+async function fixture(t){
+ const cloud=process.env.YNX_ORIGINAL_CLOUD_ROOT;assert.ok(cloud,'Original Cloud source and installed published codec required');
+ const {YNXCloudClient}=await import(pathToFileURL(join(cloud,'sdk/index.js'))),{CloudDeploymentV2Client}=await import(pathToFileURL(join(cloud,'client/deployment-v2-client.mjs')));
+ const vector=JSON.parse(await readFile(join(cloud,'client/node_modules/@ynx-chain/open-protocol/test/fixtures/deployment-v2-manifest.json'),'utf8'));
+ const directory=await mkdtemp(join(tmpdir(),'ynx-v2-outbox-')),filename=join(directory,'original.sqlite'),dbs=[];
+ t.after(async()=>{for(const db of dbs)try{db.close();}catch{}await rm(directory,{recursive:true,force:true});});
+ const state={owner:'original-owner',operations:new Map(),calls:[],slot:0n,lose:false,status:200,unavailable:false,authorize:null};
+ const authorize=async(ctx,op,selection)=>{if(state.authorize)await state.authorize(op,selection);return state.owner;};
+ const client=()=>new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-protocol.invalid/api/v1',getDeploymentRequestHeaders:async()=>({'X-Public-Test-Proof':'NOT_A_REAL_PROOF'}),fetch:async(url,options)=>{
+  const path=new URL(url).pathname,method=options.method||'GET';state.calls.push({path,method,headers:options.headers});assert.equal(options.headers.get('X-Public-Test-Proof'),'NOT_A_REAL_PROOF');
+  if(method==='POST'){
+   assert.equal(path,'/api/v1/ide/deployments');assert.equal(options.headers.get('X-Deployment-Manifest-Version'),'2');assert.deepEqual([...options.body.keys()],['manifest','approval','artifact']);
+   assert.equal(options.headers.get('X-Expected-Deployment-Revision'),String(state.slot));
+   const payload=Buffer.from(await options.body.get('manifest').arrayBuffer());assert.equal(payload.toString('hex'),vector.payloadHex);assert.equal(Buffer.from(await options.body.get('artifact').arrayBuffer()).toString('hex'),vector.actualHex);
+   if(state.unavailable)return Response.json({error:'IDE_DEPLOYMENT_V2_AUTHORITY_UNAVAILABLE'},{status:503});
+   const id=options.headers.get('Idempotency-Key');state.slot++;
+   const operation={requestId:id,manifestVersion:'2',manifestBinding:vector.binding,contentBinding:vector.manifest.artifact.content,expectedSlotRevision:String(state.slot-1n),slotRevision:String(state.slot),rollbackTarget:options.headers.get('X-Rollback-To')||'',state:state.initialState||'completed',exitCode:0,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',runtimeUrl:'https://public-runtime.invalid/app'};
+   state.operations.set(id,operation);if(state.holdPost){const hold=state.holdPost;state.holdPost=null;hold.entered();await hold.release;}if(state.lose){state.lose=false;throw Error('PUBLIC lost response after entered POST');}return Response.json(operation);
+  }
+  const id=path.split('/').at(-1);if(state.status!==200)return Response.json({error:'PUBLIC read unavailable'},{status:state.status});const value=state.operations.get(id);if(state.holdNextGet){const hold=state.holdNextGet;state.holdNextGet=null;const captured=structuredClone(value);hold.entered();await hold.release;return captured?Response.json(captured):Response.json({error:'not found'},{status:404});}return value?Response.json(value):Response.json({error:'not found'},{status:404});
+ }}));
+ const open=()=>{const db=new DatabaseSync(filename);db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');dbs.push(db);return {db,caller:createCloudDeploymentV2Caller({db,authorize,client:client()})};};
+ return {vector,state,open,authorize,input:(overrides={})=>({requestId,manifest:structuredClone(vector.manifest),artifact:Buffer.from(vector.actualHex,'hex'),expectedSlotRevision:'0',...overrides})};
+}
+test('actual original V2 codec captures exact payload in original journal, separate approval enters unchanged POST and bindings',async t=>{
+ const h=await fixture(t),{caller,db}=h.open(),input=h.input(),prepared=await caller.prepare({},input);assert.equal(prepared.state,'awaiting-approval');assert.equal(prepared.payloadOriginal.toString('hex'),h.vector.payloadHex);assert.equal(h.state.calls.length,0);
+ assert.equal(prepared.selection.manifest.publisherEpoch,'3');assert.equal(prepared.selection.manifest.publisher.rev,'7');assert.equal(prepared.selection.manifest.issuerEpoch,'11');assert.equal(prepared.selection.manifest.issuer.rev,'29');
+ input.manifest.env='changed';input.artifact.fill(0);prepared.payloadOriginal.fill(0);assert.equal(Buffer.from(db.prepare('SELECT manifest FROM codeoss_cloud_operations').get().manifest).toString('hex'),h.vector.payloadHex);
+ const op=await caller.submit({},{requestId,approval});assert.equal(op.state,'completed');assert.equal(h.state.calls.filter(c=>c.method==='POST').length,1);
+ await caller.submit({},{requestId,approval});assert.equal(h.state.calls.filter(c=>c.method==='POST').length,1);
+});
+test('lost entered response and SQLite reopen only query the exact original operation, never replay POST',async t=>{
+ const h=await fixture(t),first=h.open();await first.caller.prepare({},h.input());h.state.lose=true;assert.equal((await first.caller.submit({},{requestId,approval})).state,'unknown');first.db.close();const second=h.open();assert.equal((await second.caller.submit({},{requestId,approval})).state,'completed');assert.equal(h.state.calls.filter(c=>c.method==='POST').length,1);assert.equal(h.state.calls.at(-1).path,'/api/v1/ide/deployments/'+requestId);
+});
+test('real caller preserves explicit 503 authority gate and 404/403/503 read failures without another submission',async t=>{
+ const h=await fixture(t),{caller}=h.open();await caller.prepare({},h.input());h.state.unavailable=true;const outcome=await caller.submit({},{requestId,approval});assert.equal(outcome.state,'unknown');assert.equal(outcome.unavailable.status,503);
+ for(const status of [404,403,503]){h.state.status=status;assert.equal((await caller.submit({},{requestId,approval})).state,'unknown');}assert.equal(h.state.calls.filter(c=>c.method==='POST').length,1);assert.equal((await caller.prepare({},h.input())).state,'unknown');await assert.rejects(caller.submit({},{requestId,approval:Buffer.from('DIFFERENT_PUBLIC_APPROVAL')}),{code:'deployment_conflict'});
+});
+test('revocation between durable claim and effect leaves original UNKNOWN and cannot submit with a restored caller',async t=>{
+ const h=await fixture(t),{caller}=h.open();await caller.prepare({},h.input());let checks=0;h.state.authorize=async op=>{if(op==='submit-deployment-v2'&&++checks===2)throw Object.assign(Error('revoked'),{code:'original_revoked'});};await assert.rejects(caller.submit({},{requestId,approval}),{code:'original_revoked'});assert.equal(h.state.calls.length,0);h.state.authorize=null;assert.equal((await h.open().caller.submit({},{requestId,approval})).state,'unknown');assert.equal(h.state.calls.some(c=>c.method==='POST'),false);
+});
+test('two actual SQLite callers race one approval claim and enter only one POST',async t=>{
+ const h=await fixture(t),a=h.open(),b=h.open();await a.caller.prepare({},h.input());const results=await Promise.all([a.caller.submit({},{requestId,approval}),b.caller.submit({},{requestId,approval})]);assert.ok(results.some(x=>x.state==='completed'));assert.equal(h.state.calls.filter(c=>c.method==='POST').length,1);
+});
+test('changed selection, stored payload, or artifact rejects before signing/submission',async t=>{
+ const h=await fixture(t),{caller,db}=h.open();await caller.prepare({},h.input());await assert.rejects(caller.prepare({},h.input({expectedSlotRevision:'1'})),{code:'deployment_conflict'});db.prepare('UPDATE codeoss_cloud_operations SET artifact=?').run(Buffer.from('PUBLIC TAMPER'));await assert.rejects(caller.submit({},{requestId,approval}));assert.equal(h.state.calls.length,0);
+});
+test('legacy rows stay legacy and legacy caller cannot reinterpret V2 binary payload',async t=>{
+ const h=await fixture(t),{caller,db}=h.open();await caller.prepare({},h.input());const legacy=createCloudDeploymentCaller({db,authorize:h.authorize,transport:async()=>{throw Error('must not dispatch');}});await assert.rejects(legacy.reconcile({},requestId),{code:'deployment_version'});
+ db.prepare('UPDATE codeoss_cloud_operations SET selection=NULL').run();await assert.rejects(caller.reconcile({},requestId),{code:'deployment_version'});assert.equal(h.state.calls.length,0);
+});
+test('rollback requires a new request, new approval and exact original successful bytes with explicit slot',async t=>{
+ const h=await fixture(t),{caller}=h.open();await caller.prepare({},h.input());await caller.submit({},{requestId,approval});const rollback='PUBLIC_v2_original_rollback_2';await caller.prepare({},h.input({requestId:rollback,rollbackTo:requestId,expectedSlotRevision:'1'}));await assert.rejects(caller.submit({},{requestId:rollback,approval}),{code:'deployment_rollback'});const done=await caller.submit({},{requestId:rollback,approval:Buffer.from('PUBLIC_V2_NEW_APPROVAL_NOT_A_SIGNATURE')});assert.equal(done.state,'completed');assert.equal(h.state.calls.filter(c=>c.method==='POST').at(-1).headers.get('X-Rollback-To'),requestId);
+});
+
+test('late original running observation cannot replace a completed outbox result',{timeout:5000},async t=>{
+ const h=await fixture(t),first=h.open(),second=h.open();h.state.initialState='running';await first.caller.prepare({},h.input());assert.equal((await first.caller.submit({},{requestId,approval})).state,'running');
+ let entered,release;const arrived=new Promise(r=>entered=r),resume=new Promise(r=>release=r);h.state.holdNextGet={entered,release:resume};const late=first.caller.reconcile({},requestId);await arrived;h.state.operations.get(requestId).state='completed';assert.equal((await second.caller.reconcile({},requestId)).state,'completed');release();assert.equal((await late).state,'completed');assert.equal(first.db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'completed');
+});
+test('persisted selection cannot be rewritten even alongside matching codec bytes',async t=>{
+ const h=await fixture(t),{caller,db}=h.open();await caller.prepare({},h.input());const row=db.prepare('SELECT selection FROM codeoss_cloud_operations').get(),changed=JSON.parse(row.selection);changed.expectedSlotRevision='1';db.prepare('UPDATE codeoss_cloud_operations SET selection=?').run(JSON.stringify(changed));await assert.rejects(caller.submit({},{requestId,approval}),{code:'deployment_integrity'});assert.equal(h.state.calls.length,0);
+});
+
+test('cancelled preparation and pre-entry submit never create a task or send requests',async t=>{
+ const h=await fixture(t),{caller,db}=h.open(),cancel=new AbortController();cancel.abort();await assert.rejects(caller.prepare({},h.input(),{signal:cancel.signal}),{name:'AbortError'});assert.equal(db.prepare('SELECT count(*) AS n FROM codeoss_cloud_operations').get().n,0);
+ await caller.prepare({},h.input());await assert.rejects(caller.submit({},{requestId,approval},{signal:cancel.signal}),{name:'AbortError'});assert.equal(db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'awaiting-approval');assert.equal(h.state.calls.length,0);
+});
+test('late entered result after cancellation is retained as observation but never returned to cancelled caller',{timeout:5000},async t=>{
+ const h=await fixture(t),{caller,db}=h.open();await caller.prepare({},h.input());let entered,release;const arrived=new Promise(r=>entered=r),resume=new Promise(r=>release=r);h.state.holdPost={entered,release:resume};const cancel=new AbortController(),pending=caller.submit({},{requestId,approval},{signal:cancel.signal});await arrived;cancel.abort();release();await assert.rejects(pending,{name:'AbortError'});
+ assert.equal(db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'completed');assert.equal((await h.open().caller.reconcile({},requestId)).state,'completed');assert.equal(h.state.calls.filter(x=>x.method==='POST').length,1);
+});

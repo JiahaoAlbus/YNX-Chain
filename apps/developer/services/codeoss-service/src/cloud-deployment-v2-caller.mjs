@@ -1,0 +1,70 @@
+import {createHash} from 'node:crypto';
+import {fault} from './central-identity.mjs';
+import {ensureCloudOperationJournal} from './cloud-deployment-caller.mjs';
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const validID=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(value);
+const result=row=>({requestId:row.request_id,state:row.state,...(row.observation?{observation:JSON.parse(row.observation)}:{})});
+
+// The original CloudDeploymentV2Client owns the sole codec, artifact assertions,
+// selected request proof and HTTP calls. This module owns only IDE outbox/CAS.
+// In particular a prepared payload is DATA for the original V2 signer, never a
+// grant, a legacy ARTIFACT-RELEASE message, or an automatic signing request.
+export function createCloudDeploymentV2Caller({db,authorize,client}) {
+ if(!db||typeof authorize!=='function'||['prepare','payloadOriginal','verifyReadback','submitPrepared','lookupOriginal'].some(name=>typeof client?.[name]!=='function'))throw TypeError('Original journal, authority and CloudDeploymentV2Client required.');
+ ensureCloudOperationJournal(db);
+ const find=(owner,id)=>db.prepare('SELECT * FROM codeoss_cloud_operations WHERE principal=? AND request_id=?').get(owner,id);
+ async function ownerFor(ctx,operation,selection){const owner=await authorize(ctx,operation,selection);if(typeof owner!=='string'||!owner||Buffer.byteLength(owner)>256)throw fault('Current original deployment authority required.','deployment_authority',403);return owner;}
+ async function recheck(ctx,operation,selection,owner){if(await ownerFor(ctx,operation,selection)!==owner)throw fault('Deployment identity changed.','deployment_authority',403);}
+ function selected(row){const selection=row?.selection&&JSON.parse(row.selection);if(selection?.manifestVersion!=='2')throw fault('Legacy operation remains with its original caller.','deployment_version',409);if(selection.requestId!==row.request_id||hash(Buffer.from(JSON.stringify(selection)))!==row.fingerprint)throw fault('Original selected operation changed.','deployment_integrity',409);client.verifyReadback(selection,row.manifest,row.artifact);return selection;}
+ function accept(row,observation){
+  // lookup/submit already passed the actual original client's V2 receipt check.
+  if(observation?.requestId!==row.request_id||!['unknown','running','completed','failed'].includes(observation.state))throw fault('Original deployment observation invalid.','deployment_receipt',502);
+  db.prepare("UPDATE codeoss_cloud_operations SET state=?,observation=? WHERE principal=? AND request_id=? AND state NOT IN ('completed','failed')").run(observation.state,JSON.stringify(observation),row.principal,row.request_id);
+  return result(find(row.principal,row.request_id));
+ }
+ async function reconcile(ctx,requestId,{signal}={}){
+  if(!validID(requestId))throw fault('Original request ID required.','deployment_operation',400);
+  const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);if(!row)throw fault('Original operation not found.','deployment_not_found',404);
+  const selection=selected(row);signal?.throwIfAborted();
+  if(row.state==='awaiting-approval'){await recheck(ctx,'read-deployment-v2',selection,owner);return result(row);}
+  let observation;
+  try {observation=await client.lookupOriginal(selection,{signal});}
+  catch(error){await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return {...result(find(owner,requestId)),unavailable:{status:Number.isInteger(error?.status)?error.status:0}};}
+  await recheck(ctx,'read-deployment-v2',selection,owner);const observed=accept(row,observation);signal?.throwIfAborted();return observed;
+ }
+ async function prepare(ctx,{requestId,manifest,artifact,expectedSlotRevision,rollbackTo=''}, {signal}={}) {
+  signal?.throwIfAborted();
+  if(!validID(requestId)||!(artifact instanceof Uint8Array)||!artifact.length||artifact.length>64*1024*1024)throw fault('Bounded original artifact and request ID required.','deployment_operation',400);
+  const bytes=Buffer.from(artifact),prepared=client.prepare(manifest,bytes,{requestId,expectedSlotRevision,rollbackTo}),payload=Buffer.from(client.payloadOriginal(prepared));
+  // All refs and epochs are supplied by original owners and captured by the
+  // sole codec; none are derived from Ref.rev or issuer declarations here.
+  const selection=JSON.parse(JSON.stringify(prepared.selection));client.verifyReadback(selection,payload,bytes);
+  const fingerprint=hash(Buffer.from(JSON.stringify(selection))),owner=await ownerFor(ctx,'prepare-deployment-v2',selection);signal?.throwIfAborted();
+  if(rollbackTo){const prior=find(owner,rollbackTo);if(!prior||selected(prior).manifestVersion!=='2')throw fault('Original V2 rollback target required.','deployment_rollback',404);const observed=await reconcile(ctx,rollbackTo,{signal});if(observed.state!=='completed'||!Buffer.from(prior.manifest).equals(payload)||!Buffer.from(prior.artifact).equals(bytes))throw fault('Rollback requires original successful selected bytes.','deployment_rollback',409);}
+  await recheck(ctx,'prepare-deployment-v2',selection,owner);signal?.throwIfAborted();
+  db.prepare("INSERT OR IGNORE INTO codeoss_cloud_operations(principal,request_id,fingerprint,manifest,approval,artifact,state,observation,selection) VALUES(?,?,?,?,?,?,'awaiting-approval',NULL,?)").run(owner,requestId,fingerprint,payload,Buffer.alloc(0),bytes,JSON.stringify(selection));
+  const row=find(owner,requestId);if(row.fingerprint!==fingerprint||!Buffer.from(row.manifest).equals(payload)||!Buffer.from(row.artifact).equals(bytes))throw fault('Original operation already selects different bytes or slot.','deployment_conflict',409);
+  selected(row);return {...result(row),selection:JSON.parse(row.selection),payloadOriginal:Buffer.from(row.manifest)};
+ }
+ async function submit(ctx,{requestId,approval},{signal}={}) {
+  signal?.throwIfAborted();
+  if(!validID(requestId)||!(approval instanceof Uint8Array)||!approval.length||approval.length>1048576)throw fault('Actual original Auth V2 approval bytes required.','deployment_operation',400);
+  const approved=Buffer.from(approval),owner=await ownerFor(ctx,'read-deployment-v2',{requestId});let row=find(owner,requestId);if(!row)throw fault('Prepare the original operation first.','deployment_not_found',404);
+  const selection=selected(row),exact={...selection,approvalSHA256:hash(approved)};
+  if(row.state!=='awaiting-approval'){if(!Buffer.from(row.approval).equals(approved))throw fault('Approval differs from the original operation.','deployment_conflict',409);return reconcile(ctx,requestId,{signal});}
+  if(selection.rollbackTo&&Buffer.from(find(owner,selection.rollbackTo)?.approval??[]).equals(approved))throw fault('Rollback requires a new original approval.','deployment_rollback',409);
+  await recheck(ctx,'submit-deployment-v2',exact,owner);signal?.throwIfAborted();
+  // Only one writer may enter the effect. A crash after this durable claim is
+  // UNKNOWN forever until original GET reconciliation, never a second POST.
+  const claim=db.prepare("UPDATE codeoss_cloud_operations SET approval=?,state='unknown' WHERE principal=? AND request_id=? AND state='awaiting-approval' AND length(approval)=0").run(approved,owner,requestId);
+  if(!claim.changes){if(!Buffer.from(find(owner,requestId).approval).equals(approved))throw fault('Approval differs from the original operation.','deployment_conflict',409);return reconcile(ctx,requestId,{signal});}
+  row=find(owner,requestId);await recheck(ctx,'submit-deployment-v2',exact,owner);signal?.throwIfAborted();
+  const prepared=client.prepare(selection.manifest,Buffer.from(row.artifact),selection);
+  if(!Buffer.from(client.payloadOriginal(prepared)).equals(Buffer.from(row.manifest)))throw fault('Original V2 payload changed.','deployment_integrity',409);
+  let observation;
+  try {observation=await client.submitPrepared(prepared,approved,{signal});}
+  catch(error){await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return {...result(find(owner,requestId)),unavailable:{status:Number.isInteger(error?.status)?error.status:0}};}
+  await recheck(ctx,'read-deployment-v2',selection,owner);const observed=accept(row,observation);signal?.throwIfAborted();return observed;
+ }
+ return Object.freeze({prepare,submit,reconcile});
+}

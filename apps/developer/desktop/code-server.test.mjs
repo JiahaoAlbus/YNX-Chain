@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { copyFileSync } from 'node:fs';
 
 const sourceCommit = 'a'.repeat(40), sourceTree = 'b'.repeat(40);
 const valid = { schemaVersion: 1, productId: 'ynx-developer-v1', version: '0.2.0', sourceDirty: false,
@@ -35,6 +36,35 @@ test('actual bundled launcher binds source and release, overriding inherited lab
     assert.deepEqual(JSON.parse(result.stdout), { sourceCommit, sourceTree, release: `0.2.0-testnet-preview-${sourceCommit.slice(0,12)}`, host: '127.0.0.1' });
     assert.match((await readFile(join(support, 'workspace-session.key'), 'utf8')).trim(), /^[a-f0-9]{64}$/);
   });
+});
+
+for (const outcome of ['normal-exit', 'startup-failure']) test(`PUBLIC inherited admission normal server retires and finishes ${outcome}`, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-public-admission-normal-caller-'));
+  const desktop = join(root, 'code/apps/developer/desktop');
+  const events = [], oldMode = process.env.YNX_DEVELOPER_DESKTOP_MODE, oldSupport = process.env.YNX_CODE_DESKTOP_SUPPORT_DIR;
+  const oldExit = process.exitCode;
+  try {
+    await mkdir(desktop, { recursive: true });
+    // Optional source path is ONLY a PUBLIC parent behavioral control in this
+    // test. It never selects the production supplier, authority or App entry.
+    copyFileSync(process.env.YNX_PUBLIC_PARENT_CONTROL_SOURCE || new URL('./code-server.mjs', import.meta.url), join(root, 'server.mjs'));
+    await writeFile(join(root, 'build-provenance.json'), JSON.stringify(valid));
+    globalThis.__ynxPublicAdmissionEvents = events;
+    await writeFile(join(desktop, 'local-go-selection.mjs'), 'export async function createLocalGoSelectionStore(){return {async load(){return null;}}} export function attachNativeGoSelectionChannel(){}');
+    await writeFile(join(desktop, 'wallet-admission-startup.mjs'), `let retired=false;export async function openBundledWalletAdmission(){return {assertCurrent(){if(retired)throw Error('PUBLIC_RETIRED');},close(){if(!retired){retired=true;globalThis.__ynxPublicAdmissionEvents.push('retire');}},async finishCleanup(){if(!retired)throw Error('PUBLIC_NOT_RETIRED');globalThis.__ynxPublicAdmissionEvents.push('finish');return {complete:true};}};}`);
+    await writeFile(join(desktop, 'native-tools-client.mjs'), 'export function createNativeToolsClient(){return null;}');
+    await writeFile(join(desktop, 'admitted-local-project.mjs'), 'export function createAdmittedLocalProjectMapping(){return null;}');
+    await writeFile(join(desktop, 'local-workbench.mjs'), `export async function localProjectContext(){return {id:'PUBLIC',workspace:'/PUBLIC'};}export async function startLocalWorkbench({walletAdmission}){await walletAdmission.assertCurrent();globalThis.__ynxPublicAdmissionEvents.push('start');${outcome === 'startup-failure' ? "throw Error('PUBLIC_STARTUP_FAILURE');" : "return {exited:Promise.resolve({code:0}),async stop(){globalThis.__ynxPublicAdmissionEvents.push('stop');await Promise.resolve();await Promise.resolve().then(()=>walletAdmission.assertCurrent()).then(()=>{throw Error('PUBLIC_LATE_CAPABILITY');},()=>{});}};"}}`);
+    process.env.YNX_DEVELOPER_DESKTOP_MODE = 'local-workbench'; process.env.YNX_CODE_DESKTOP_SUPPORT_DIR = join(root, 'PUBLIC-support');
+    const call = import(new URL('file://' + join(root, 'server.mjs')).href);
+    if (outcome === 'startup-failure') await assert.rejects(call, /PUBLIC_STARTUP_FAILURE/); else await call;
+    assert.deepEqual(events, outcome === 'startup-failure' ? ['start', 'retire', 'finish'] : ['start', 'retire', 'stop', 'finish']);
+  } finally {
+    if (oldMode === undefined) delete process.env.YNX_DEVELOPER_DESKTOP_MODE; else process.env.YNX_DEVELOPER_DESKTOP_MODE = oldMode;
+    if (oldSupport === undefined) delete process.env.YNX_CODE_DESKTOP_SUPPORT_DIR; else process.env.YNX_CODE_DESKTOP_SUPPORT_DIR = oldSupport;
+    process.exitCode = oldExit; delete globalThis.__ynxPublicAdmissionEvents;
+    await rm(root, { recursive: true, force: true });
+  }
 });
 test('Finder-like minimal PATH discovers bundled language tools and their exact Node interpreter', async () => {
   await launch(valid, async (result, support) => {
@@ -107,4 +137,31 @@ for (const scenario of ['incomplete', 'async-close', 'missing-tools', 'launch-fa
     else assert.doesNotMatch(result.stderr,/YNX_AI_CLEANUP_INCOMPLETE/);
     assert.doesNotMatch(result.stderr,/PUBLIC_DUPLICATE_CLOSE/);
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+for (const cleanup of ['false-rejection','incomplete-result','clean']) test('P2 repair actual normal startup and server retain partial cleanup ' + cleanup, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-public-partial-owner-'));
+  const oldMode=process.env.YNX_DEVELOPER_DESKTOP_MODE, oldSupport=process.env.YNX_CODE_DESKTOP_SUPPORT_DIR, oldExit=process.exitCode, oldError=console.error;
+  const events=[], logs=[]; globalThis.__ynxP2Events=events;
+  try {
+    const desktop=join(root,'code/apps/developer/desktop'), vendor=join(root,'code/apps/developer/vendor/identity-admission/scripts');
+    await mkdir(desktop,{recursive:true});await mkdir(vendor,{recursive:true});
+    await copyFile(new URL('./code-server.mjs',import.meta.url),join(root,'server.mjs'));
+    for(const file of ['wallet-admission-startup.mjs','wallet-admission-delivery.mjs','native-tools-client.mjs','admitted-local-project.mjs'])await copyFile(new URL('./'+file,import.meta.url),join(desktop,file));
+    await writeFile(join(root,'build-provenance.json'),JSON.stringify(valid));
+    await writeFile(join(desktop,'local-go-selection.mjs'),"export async function createLocalGoSelectionStore(){throw Error('PUBLIC no Go');}export function attachNativeGoSelectionChannel(){}");
+    await writeFile(join(vendor,'ynx-ide-service-admission-supplier.mjs'),
+      "export function acquireOriginalIDEAdmissionParentDelivery(){return {descriptor:4,assertCurrent(){throw Error('PUBLIC_FIRST');},close(){globalThis.__ynxP2Events.push('close');"+(cleanup==='false-rejection'?"return Promise.reject(false);":cleanup==='incomplete-result'?"return {complete:false};":"")+"}};}export function openOriginalIDEServiceAdmissionSupplier(){throw Error('must not reacquire');}");
+    await writeFile(join(desktop,'local-workbench.mjs'),"export function localProjectContext(){return {id:'PUBLIC',workspace:'/PUBLIC'};}export async function startLocalWorkbench({walletAdmission}){try{walletAdmission.assertCurrent();throw Error('must refuse');}catch(e){if(e.message!=='PUBLIC_FIRST')throw e;}globalThis.__ynxP2Events.push('local');return {exited:Promise.resolve({code:0}),stop(){globalThis.__ynxP2Events.push('stop');}};}");
+    console.error=(...a)=>logs.push(a.join(' '));process.env.YNX_DEVELOPER_DESKTOP_MODE='local-workbench';process.env.YNX_CODE_DESKTOP_SUPPORT_DIR=join(root,'support');
+    await import(new URL('file://'+join(root,'server.mjs')).href);
+    assert.equal(events.filter(x=>x==='close').length,1);assert.ok(events.includes('local'));assert.ok(events.includes('stop'));
+    assert.equal(process.exitCode,cleanup==='clean'?0:1);
+    assert.equal(logs.some(s=>s.includes('YNX_WALLET_ADMISSION_CLEANUP_INCOMPLETE')),cleanup!=='clean');
+  } finally {
+    console.error=oldError;process.exitCode=oldExit;delete globalThis.__ynxP2Events;
+    if(oldMode===undefined)delete process.env.YNX_DEVELOPER_DESKTOP_MODE;else process.env.YNX_DEVELOPER_DESKTOP_MODE=oldMode;
+    if(oldSupport===undefined)delete process.env.YNX_CODE_DESKTOP_SUPPORT_DIR;else process.env.YNX_CODE_DESKTOP_SUPPORT_DIR=oldSupport;
+    await rm(root,{recursive:true,force:true});
+  }
 });
