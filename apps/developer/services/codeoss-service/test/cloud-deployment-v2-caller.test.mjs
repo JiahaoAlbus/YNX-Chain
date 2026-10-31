@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {createCloudDeploymentV2Caller} from '../src/cloud-deployment-v2-caller.mjs';
 import {createCloudDeploymentCaller} from '../src/cloud-deployment-caller.mjs';
 import {createOriginalDeploymentV2Signer} from '../src/original-deployment-v2-signer.mjs';
-const approval=Buffer.from('PUBLIC_V2_TEST_BYTES_NOT_A_SIGNATURE'),requestId='PUBLIC_v2_original_operation_1';
+const approval=Buffer.from('PUBLIC_V2_TEST_BYTES_NOT_A_SIGNATURE'),requestId='req_PUBLIC_v2_original_operation_1';
 async function fixture(t){
  const cloud=process.env.YNX_ORIGINAL_CLOUD_ROOT;assert.ok(cloud,'Original Cloud source and installed published codec required');
  const {YNXCloudClient}=await import(pathToFileURL(join(cloud,'sdk/index.js'))),{CloudDeploymentV2Client}=await import(pathToFileURL(join(cloud,'client/deployment-v2-client.mjs')));
@@ -65,7 +66,7 @@ test('legacy rows stay legacy and legacy caller cannot reinterpret V2 binary pay
  db.prepare('UPDATE codeoss_cloud_operations SET selection=NULL').run();await assert.rejects(caller.reconcile({},requestId),{code:'deployment_version'});assert.equal(h.state.calls.length,0);
 });
 test('rollback requires a new request, new approval and exact original successful bytes with explicit slot',async t=>{
- const h=await fixture(t),{caller}=h.open();await caller.prepare({},h.input());await caller.submit({},{requestId,approval});const rollback='PUBLIC_v2_original_rollback_2';await caller.prepare({},h.input({requestId:rollback,rollbackTo:requestId,expectedSlotRevision:'1'}));await assert.rejects(caller.submit({},{requestId:rollback,approval}),{code:'deployment_rollback'});const done=await caller.submit({},{requestId:rollback,approval:Buffer.from('PUBLIC_V2_NEW_APPROVAL_NOT_A_SIGNATURE')});assert.equal(done.state,'completed');assert.equal(h.state.calls.filter(c=>c.method==='POST').at(-1).headers.get('X-Rollback-To'),requestId);
+ const h=await fixture(t),{caller}=h.open();await caller.prepare({},h.input());await caller.submit({},{requestId,approval});const rollback='req_PUBLIC_v2_original_rollback_2';await caller.prepare({},h.input({requestId:rollback,rollbackTo:requestId,expectedSlotRevision:'1'}));await assert.rejects(caller.submit({},{requestId:rollback,approval}),{code:'deployment_rollback'});const done=await caller.submit({},{requestId:rollback,approval:Buffer.from('PUBLIC_V2_NEW_APPROVAL_NOT_A_SIGNATURE')});assert.equal(done.state,'completed');assert.equal(h.state.calls.filter(c=>c.method==='POST').at(-1).headers.get('X-Rollback-To'),requestId);
 });
 
 test('late original running observation cannot replace a completed outbox result',{timeout:5000},async t=>{
@@ -124,4 +125,31 @@ test('unconfirmed native cleanup in persisted public partial is rejected by orig
  const h=await fixture(t),s=publicSigner(h),{caller,db}=h.open({signer:s.signer});await caller.prepare({},h.input());await caller.signPrepared({},{requestId});
  const row=db.prepare('SELECT signing_partial FROM codeoss_cloud_operations').get(),partial=JSON.parse(row.signing_partial);partial.cleanupStatus=0;db.prepare('UPDATE codeoss_cloud_operations SET signing_partial=?').run(JSON.stringify(partial));
  await assert.rejects(caller.submitSigned({},{requestId}),/reconciliation/);assert.equal(h.state.proofSnapshots.length,0);assert.equal(h.state.calls.length,0);assert.equal(db.prepare('SELECT state FROM codeoss_cloud_operations').get().state,'awaiting-approval');
+});
+test('new request IDs reject before prepare, authority, journal, signing or transport',async()=>{
+ const db=new DatabaseSync(':memory:');let calls=0;const forbidden=()=>{calls++;throw Error('must not enter');};
+ try{const caller=createCloudDeploymentV2Caller({db,authorize:forbidden,client:{prepare:forbidden,payloadOriginal:forbidden,verifyReadback:forbidden,submitPrepared:forbidden,lookupOriginal:forbidden},signer:{sign:forbidden}});
+  for(const id of ['PUBLIC_legacy_operation_1','req_'+'a'.repeat(11),'req_'+'a'.repeat(81),'req_abcdefghijkl\n','req_abc defghijkl'])await assert.rejects(caller.prepare({},{requestId:id,manifest:{},artifact:Buffer.from('PUBLIC'),expectedSlotRevision:'0'}),{code:'deployment_request_id'});
+  assert.equal(calls,0);assert.equal(db.prepare('SELECT count(*) AS n FROM codeoss_cloud_operations').get().n,0);
+ }finally{db.close();}
+});
+test('new request ID boundary lengths are captured unchanged by original prepare',async t=>{
+ const h=await fixture(t),{caller,db}=h.open();for(const n of [12,80]){const id='req_'+'a'.repeat(n);assert.equal((await caller.prepare({},h.input({requestId:id}))).requestId,id);}
+ assert.equal(db.prepare('SELECT count(*) AS n FROM codeoss_cloud_operations').get().n,2);assert.equal(h.state.calls.length,0);
+});
+test('historical signed UNKNOWN ID reopens as GET-only without renaming, resigning or replacing original bytes',async t=>{
+ const h=await fixture(t),s=publicSigner(h),{caller,db}=h.open({signer:s.signer}),legacy='PUBLIC_old_signed_operation_1';
+ // PUBLIC historical-journal fixture only; no production row is migrated.
+ const prepared=h.client().prepare(h.vector.manifest,Buffer.from(h.vector.actualHex,'hex'),{requestId,expectedSlotRevision:'0'}),selection={...prepared.selection,requestId:legacy},encoded=JSON.stringify(selection);
+ db.prepare('INSERT INTO codeoss_cloud_operations(principal,request_id,fingerprint,manifest,approval,artifact,state,selection,signing_state,signing_partial,signing_cleanup) VALUES(?,?,?,?,?,?,?,?,?,?,0)').run(h.state.owner,legacy,createHash('sha256').update(encoded).digest('hex'),Buffer.from(h.vector.payloadHex,'hex'),approval,Buffer.from(h.vector.actualHex,'hex'),'unknown',encoded,'signed',JSON.stringify(s.partial));
+ h.state.operations.set(legacy,{requestId:legacy,manifestVersion:'2',manifestBinding:h.vector.binding,contentBinding:h.vector.manifest.artifact.content,expectedSlotRevision:'0',slotRevision:'1',rollbackTarget:'',state:'completed',exitCode:0,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',runtimeUrl:'https://public-runtime.invalid/app'});
+ assert.equal((await caller.reconcile({},legacy)).state,'completed');assert.equal((await caller.submitSigned({},{requestId:legacy})).state,'completed');assert.equal((await caller.signPrepared({},{requestId:legacy})).state,'completed');
+ const row=db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.request_id,legacy);assert.deepEqual(Buffer.from(row.approval),approval);assert.equal(row.signing_partial,JSON.stringify(s.partial));assert.equal(s.state.signs,0);assert.ok(h.state.calls.every(c=>c.method==='GET'));
+});
+test('historical unsigned prepared ID cannot consume a new signature or enter a POST claim',async t=>{
+ const h=await fixture(t),s=publicSigner(h),{caller,db}=h.open({signer:s.signer}),legacy='PUBLIC_old_prepared_operation_1';
+ const prepared=h.client().prepare(h.vector.manifest,Buffer.from(h.vector.actualHex,'hex'),{requestId,expectedSlotRevision:'0'}),selection={...prepared.selection,requestId:legacy},encoded=JSON.stringify(selection);
+ db.prepare('INSERT INTO codeoss_cloud_operations(principal,request_id,fingerprint,manifest,approval,artifact,state,selection) VALUES(?,?,?,?,?,?,?,?)').run(h.state.owner,legacy,createHash('sha256').update(encoded).digest('hex'),Buffer.from(h.vector.payloadHex,'hex'),Buffer.alloc(0),Buffer.from(h.vector.actualHex,'hex'),'awaiting-approval',encoded);
+ await assert.rejects(caller.signPrepared({},{requestId:legacy}),{code:'deployment_request_id'});await assert.rejects(caller.submit({},{requestId:legacy,approval}),{code:'deployment_request_id_reconcile_only'});
+ const row=db.prepare('SELECT * FROM codeoss_cloud_operations').get();assert.equal(row.request_id,legacy);assert.equal(row.state,'awaiting-approval');assert.equal(row.signing_state,null);assert.equal(row.approval.length,0);assert.equal(s.state.signs,0);assert.equal(h.state.calls.length,0);
 });

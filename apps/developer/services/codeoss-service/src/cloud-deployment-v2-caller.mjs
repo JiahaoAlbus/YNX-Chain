@@ -4,6 +4,9 @@ import {ensureCloudOperationJournal} from './cloud-deployment-caller.mjs';
 import {createOriginalDeploymentV2Signer} from './original-deployment-v2-signer.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const validID=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(value);
+// New Native prepare IDs only. Historical read/UNKNOWN identifiers retain the
+// original grammar and bytes; this must never become a migration/rename rule.
+const validNewID=value=>typeof value==='string'&&/^req_[A-Za-z0-9_-]{12,80}$/.test(value);
 const result=row=>({requestId:row.request_id,state:row.state,...(row.observation?{observation:JSON.parse(row.observation)}:{}),...(row.signing_state?{signing:{state:row.signing_state,partial:row.signing_partial?JSON.parse(row.signing_partial):null,cleanupPending:row.signing_cleanup===1}}:{})});
 
 // The original CloudDeploymentV2Client owns the sole codec, artifact assertions,
@@ -43,7 +46,8 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
  }
  async function prepare(ctx,{requestId,manifest,artifact,expectedSlotRevision,rollbackTo=''}, {signal}={}) {
   signal?.throwIfAborted();
-  if(!validID(requestId)||!(artifact instanceof Uint8Array)||!artifact.length||artifact.length>64*1024*1024)throw fault('Bounded original artifact and request ID required.','deployment_operation',400);
+  if(!validNewID(requestId))throw fault('A new deployment request requires req_ followed by 12 to 80 allowed characters. Historical operations remain query-only.','deployment_request_id',400);
+  if(!(artifact instanceof Uint8Array)||!artifact.length||artifact.length>64*1024*1024)throw fault('Bounded original artifact and request ID required.','deployment_operation',400);
   const bytes=Buffer.from(artifact),prepared=client.prepare(manifest,bytes,{requestId,expectedSlotRevision,rollbackTo}),payload=Buffer.from(client.payloadOriginal(prepared));
   // All refs and epochs are supplied by original owners and captured by the
   // sole codec; none are derived from Ref.rev or issuer declarations here.
@@ -61,6 +65,7 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const approved=Buffer.from(approval),owner=await ownerFor(ctx,'read-deployment-v2',{requestId});let row=find(owner,requestId);if(!row)throw fault('Prepare the original operation first.','deployment_not_found',404);
   const selection=selected(row),exact={...selection,approvalSHA256:hash(approved)};
   if(row.state!=='awaiting-approval'){if(!Buffer.from(row.approval).equals(approved))throw fault('Approval differs from the original operation.','deployment_conflict',409);return reconcile(ctx,requestId,{signal});}
+  if(!validNewID(requestId))throw fault('Preserve this historical request and query its original result; do not rename or resubmit it.','deployment_request_id_reconcile_only',409);
   if(selection.rollbackTo&&Buffer.from(find(owner,selection.rollbackTo)?.approval??[]).equals(approved))throw fault('Rollback requires a new original approval.','deployment_rollback',409);
   await recheck(ctx,'submit-deployment-v2',exact,owner);signal?.throwIfAborted();
   // Only one writer may enter the effect. A crash after this durable claim is
@@ -81,6 +86,7 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);if(!row)throw fault('Prepare the original operation first.','deployment_not_found',404);
   const selection=selected(row);await recheck(ctx,'sign-deployment-v2',selection,owner);signal?.throwIfAborted();
   if(row.signing_state||row.state!=='awaiting-approval')return result(row);
+  if(!validNewID(requestId))throw fault('Choose a valid new request before signing; the historical request is unchanged.','deployment_request_id',400);
   let entered=false;
   try {
    const partial=await signer.sign(JSON.stringify([owner,requestId]),Buffer.from(row.manifest),Buffer.from(row.artifact),{
@@ -124,6 +130,7 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
    if(!Buffer.from(row.approval).equals(member))throw fault('Original member differs from the entered operation.','deployment_conflict',409);
    return reconcile(ctx,requestId,{signal});
   }
+  if(!validNewID(requestId))throw fault('Preserve this historical signature and request; only query the original result.','deployment_request_id_reconcile_only',409);
   if(['captureOriginalE11Result','captureMultipartOriginal','submitOriginalE11'].some(name=>typeof client[name]!=='function'))throw fault('The matching original SDK/Native whole-multipart proof transport is not supplied.','IDE_DEPLOYMENT_V2_WHOLE_MULTIPART_TRANSPORT_NOT_SUPPLIED',503);
   const prepared=client.prepare(selection.manifest,Buffer.from(row.artifact),selection);
   if(!Buffer.from(client.payloadOriginal(prepared)).equals(Buffer.from(row.manifest)))throw fault('Original V2 payload changed.','deployment_integrity',409);
