@@ -3,6 +3,11 @@ import{currentSourceProjectionInput}from'./current-source-projection-input.mjs';
 const developer=fileURLToPath(new URL('../',import.meta.url)),owner=resolve(developer,'../../..'),root=join(owner,'qa-builds/app-current-r2-projected-20261101'),app=join(root,'YNX Developer Testnet Preview.app');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function absent(path){try{await lstat(path);}catch(e){if(e.code==='ENOENT')return;throw e;}throw Error('Existing package stage requires reconciliation: '+path);}
+export function remainderArtifacts(output,sourceCommit,resumeSBOM){
+ if(!/^[a-f0-9]{40}$/.test(sourceCommit)||typeof resumeSBOM!=='boolean')throw Error('Exact producer and stage required');
+ const stem='NORMAL_PACKAGE_REMAINDER_'+(resumeSBOM?'SBOM_':'')+sourceCommit;
+ return {script:join(output,stem+'.sh'),receipt:join(output,stem+'_SOURCE.json')};
+}
 export async function finishCurrentProjectionPackage(resumeSBOM=false){
  await currentSourceProjectionInput();await assertBuildOutputDirectory(app);
  const prep=JSON.parse(await readFile(join(root,'PROJECTION_PREPARE.json')));
@@ -22,13 +27,13 @@ export async function finishCurrentProjectionPackage(resumeSBOM=false){
   marker='node scripts/generate-code-sbom.mjs';
  }
  const text=script.toString(),index=text.indexOf(marker);if(index<0||text.indexOf(marker,index+1)>=0)throw Error('Unique normal package continuation stage required');
- const remainder=Buffer.from('set -euo pipefail\n'+text.slice(index)),remainderPath=join(root,resumeSBOM?'NORMAL_PACKAGE_REMAINDER_SBOM_R2.sh':'NORMAL_PACKAGE_REMAINDER.sh');await writeFile(remainderPath,remainder,{flag:'wx',mode:0o600});
+ const artifacts=remainderArtifacts(root,sourceCommit,resumeSBOM),remainder=Buffer.from('set -euo pipefail\n'+text.slice(index)),remainderPath=artifacts.script;await writeFile(remainderPath,remainder,{flag:'wx',mode:0o600});
  const runtime=join(developer,'.ynx-developer-candidates/portable-node24-original-input'),identifier=sourceCommit+'-'+randomUUID();
  execFileSync('/usr/libexec/PlistBuddy',['-c','Set YNXQAProfileIdentifier '+identifier,join(app,'Contents/Info.plist')],{stdio:'pipe'});
  const minimum=execFileSync('/usr/libexec/PlistBuddy',['-c','Print LSMinimumSystemVersion',join(app,'Contents/Info.plist')],{encoding:'utf8'}).trim(),branding=join(root,'branding');
  const env={...process.env,...(cachedCompatibility?{compatibility_sha:cachedCompatibility.report.sha256}:{}),PATH:runtime+':/opt/homebrew/bin:/usr/bin:/bin',root,app,macos_min_version:minimum,machine_arch:process.arch==='arm64'?'arm64':'x86_64',platform:'macos-'+(process.arch==='arm64'?'arm64':'x64'),source_commit:sourceCommit,source_tree:sourceTree,source_date:git(['show','-s','--format=%cI','HEAD']),runtime_checkpoint:sourceCommit,local_node_runtime:runtime,node_binary:join(runtime,'node'),npm_root:join(resources,'runtime/npm/node_modules'),branding_root:branding,branding_sha:sha(await readFile(join(resources,'branding-manifest.json'))),qa_profile_identifier:identifier,native_link_input:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-current-r2-product-normal-qa-successor-20261101/execution-current/HANDOFF.json',YNX_DEVELOPER_MACOS_REQUIRE_CLONE:'1',YNX_DEVELOPER_BUILD_OUTPUT_ROOT:join(owner,'qa-builds')};
  if(cachedCompatibility&&minimum!==cachedCompatibility.minimumOS)throw Error('Previously scanned deployment target changed');
- const receipt={schema:'YNX_P03_EXACT_NORMAL_PACKAGE_REMAINDER_SOURCE/v1',at:new Date().toISOString(),producerSourceCommit:sourceCommit,producerSourceTree:sourceTree,baseAssemblySourceCommit:'ba8879bc51744914074b1e1ab7cf8ba712d7db8a',compiledNativeSourceCommit:'674daf87e25f5048dbd95c78631ab0784190c1ab',runtimeCallerSourceCommit:'48738801d27ef3d86ded07641092edcf7d4ff41e',sourceScriptSHA256:sha(script),remainderSHA256:sha(remainder),startsAtLine:text.slice(0,index).split('\n').length,App:app,QAProfile:identifier,compileRepeated:false,frontendRepeated:false,formatterRepeated:false,coreArchiveRepeated:false,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};await writeFile(join(root,'NORMAL_PACKAGE_REMAINDER_SOURCE.json'),JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+ const receipt={schema:'YNX_P03_EXACT_NORMAL_PACKAGE_REMAINDER_SOURCE/v1',at:new Date().toISOString(),producerSourceCommit:sourceCommit,producerSourceTree:sourceTree,baseAssemblySourceCommit:'ba8879bc51744914074b1e1ab7cf8ba712d7db8a',compiledNativeSourceCommit:'674daf87e25f5048dbd95c78631ab0784190c1ab',runtimeCallerSourceCommit:'48738801d27ef3d86ded07641092edcf7d4ff41e',sourceScriptSHA256:sha(script),remainderSHA256:sha(remainder),startsAtLine:text.slice(0,index).split('\n').length,App:app,QAProfile:identifier,compileRepeated:false,frontendRepeated:false,formatterRepeated:false,coreArchiveRepeated:false,scannerRepeated:!resumeSBOM,reusedExactFullScanner:cachedCompatibility?{report:cachedCompatibility.report,binaries:cachedCompatibility.files.length}:null,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};await writeFile(artifacts.receipt,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
  execFileSync('/bin/bash',[remainderPath],{cwd:developer,env,stdio:'inherit',maxBuffer:16*1024*1024});
  console.log(JSON.stringify({normalPackageRemainderComplete:true,App:app,producerSourceCommit:sourceCommit,formalPublication:false,GUI:false}));
 }
