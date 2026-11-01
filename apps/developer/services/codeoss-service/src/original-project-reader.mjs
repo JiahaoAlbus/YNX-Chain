@@ -85,8 +85,8 @@ export function createOriginalProjectReader({originalSDK,loadSDK=()=>loadBundled
   const args=fields.map(key=>selection[key]),sdk=originalSDK??await loadSDK();
   if([...methods,'acquireOriginalIDEWorkspaceProjectSelection','readOriginalIDEWorkspaceProjectSelection','closeOriginalIDEWorkspaceProjectSelection'].some(key=>typeof sdk?.[key]!=='function'))throw fault('Original retained project implementation unavailable.','IDE_PROJECT_IMPLEMENTATION_NOT_SUPPLIED',503);
   const fail=code=>Object.assign(Error(code),{code});
-  let selector,project,selectionEntered=false,projectEntered=false,retired=false,closed=false,closing,baseline,firstPresent=false,firstCause,sourceSelected=false,sourceFactory,source;
-  let projectCloseEntered=false,selectionCloseEntered=false;
+  let selector,project,selectionEntered=false,projectEntered=false,retired=false,closed=false,closing,continuing,baseline,firstPresent=false,firstCause,sourceSelected=false,sourceFactory,source;
+  let projectCloseEntered=false,selectionCloseEntered=false,projectClosed=false,selectionClosed=false,projectCloseCause,selectionCloseCause;
   const flights=new Set(),loans=[];
   const remember=error=>{if(!firstPresent){firstPresent=true;firstCause=error;}};
   const active=signal=>{signal?.throwIfAborted();if(firstPresent)throw firstCause;if(retired||closed)throw fail('IDE_PROJECT_SELECTION_RETIRED');};
@@ -146,24 +146,45 @@ export function createOriginalProjectReader({originalSDK,loadSDK=()=>loadBundled
    if(!row?.methods)throw fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
    source=owned;readOriginal(signal);return source;
   },signal,()=>entered);}
-  function close(){
-   retire();return closing??=(async()=>{
-    await Promise.allSettled([...flights]);retire();
-    // A source owns its HTTP children. Its join must finish before either
-    // actual Native project/selection owner is released.
-    for(const row of loans){
-     if(row.retireFailed)throw row.retireCause;
-     if(!row.methods)throw firstPresent?firstCause:fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
-     if(!row.joined){if(await Reflect.apply(row.methods.join,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_JOIN_UNCONFIRMED');row.joined=true;}
-     if(!row.closed){if(await Reflect.apply(row.methods.close,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_CLOSE_UNCONFIRMED');row.closed=true;}
+  async function drain(explicit){
+   await Promise.allSettled([...flights]);retire();
+   for(const row of loans){
+    if(!row.methods)throw firstPresent?firstCause:fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
+    if(row.retireFailed){
+     if(!explicit)throw row.retireCause;
+     // Explicit same-owner cleanup only. Never calls a Source factory or GET.
+     if(Reflect.apply(row.methods.retire,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_RETIRE_UNCONFIRMED');
+     row.retireFailed=false;
     }
-    if(firstPresent&&loans.some(row=>!row.closed))throw firstCause;
-    if(project!==null&&project!==undefined&&!projectCloseEntered){projectCloseEntered=true;if(sdk.closeOriginalIDEProjectAuthority(project)!==undefined)throw fail('IDE_PROJECT_PARENT_CLOSE_UNCONFIRMED');}
-    if(selector!==null&&selector!==undefined&&!selectionCloseEntered){selectionCloseEntered=true;if(sdk.closeOriginalIDEWorkspaceProjectSelection(selector)!==undefined)throw fail('IDE_PROJECT_SELECTION_CLOSE_UNCONFIRMED');}
-    closed=true;return Object.freeze({complete:true});
-   })().catch(error=>{remember(error);throw error;});
+    if(!row.joined){if(await Reflect.apply(row.methods.join,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_JOIN_UNCONFIRMED');row.joined=true;}
+    if(!row.closed){if(await Reflect.apply(row.methods.close,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_CLOSE_UNCONFIRMED');row.closed=true;}
+   }
+   if(loans.some(row=>!row.closed))throw firstPresent?firstCause:fail('IDE_PROJECT_SOURCE_DRAIN_PENDING');
+   if(project!==null&&project!==undefined&&!projectClosed){
+    // A thrown Native parent close has no reconciliation ABI here. Its mere
+    // entry must never let a later continuation skip to the selector.
+    if(projectCloseEntered)throw projectCloseCause;
+    projectCloseEntered=true;
+    try{if(sdk.closeOriginalIDEProjectAuthority(project)!==undefined)throw fail('IDE_PROJECT_PARENT_CLOSE_UNCONFIRMED');projectClosed=true;}catch(error){projectCloseCause=error;throw error;}
+   }
+   if(selector!==null&&selector!==undefined&&!selectionClosed){
+    if(selectionCloseEntered)throw selectionCloseCause;
+    selectionCloseEntered=true;
+    try{if(sdk.closeOriginalIDEWorkspaceProjectSelection(selector)!==undefined)throw fail('IDE_PROJECT_SELECTION_CLOSE_UNCONFIRMED');selectionClosed=true;}catch(error){selectionCloseCause=error;throw error;}
+   }
+   closed=true;
   }
-  return Object.freeze({read,retainOriginalChild,retire,close,status:()=>Object.freeze({retired,closed,selectionRetained:selector!==null&&selector!==undefined,projectRetained:project!==null&&project!==undefined,activeOperations:flights.size,sourceLoans:loans.length,sourceDebt:loans.some(row=>!row.closed),firstCausePresent:firstPresent,RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
+  function close(){
+   retire();return closing??=drain(false).then(()=>Object.freeze({complete:true})).catch(error=>{remember(error);throw error;});
+  }
+  function continueClose(){
+   if(continuing)return continuing;
+   // Keep the original close promise/failure intact. Only an explicit caller
+   // may make one bounded pass through the SAME unresolved cleanup phases.
+   const selected=(async()=>{if(!closing)close();await closing.catch(()=>{});if(!closed)await drain(true);return Object.freeze({cleanupComplete:closed,firstCausePresent:firstPresent,originalOperationRetried:false});})();
+   continuing=selected;selected.then(()=>{if(continuing===selected)continuing=null;},error=>{remember(error);if(continuing===selected)continuing=null;});return selected;
+  }
+  return Object.freeze({read,retainOriginalChild,retire,close,continueClose,status:()=>Object.freeze({retired,closed,selectionRetained:selector!==null&&selector!==undefined,projectRetained:project!==null&&project!==undefined,activeOperations:flights.size,sourceLoans:loans.length,sourceDebt:loans.some(row=>!row.closed),firstCausePresent:firstPresent,RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
  }
  return Object.freeze({readCurrent,readWorkspace,openWorkspace});
 }

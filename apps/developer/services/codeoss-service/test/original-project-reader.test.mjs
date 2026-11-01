@@ -102,3 +102,18 @@ test('abort during synchronous original Source acquisition retires its owned res
  const source={retire(){events.push('retire');},join(){events.push('join');},close(){events.push('close');}};
  await assert.rejects(lease.retainOriginalChild(()=>{abort.abort(false);return source;},{signal:abort.signal}),e=>e===false);assert.deepEqual(events,['retire']);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);await assert.rejects(lease.retainOriginalChild(()=>{throw Error('new factory must not enter');}),e=>e===false);await lease.close();assert.deepEqual(events,['retire','join','close']);
 });
+
+test('explicit continueClose drains only the same unresolved Source while original first-failure promise stays rejected',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());let ready=false,acquires=0,joins=0,closes=0;
+ await lease.retainOriginalChild(()=>{acquires++;return{retire(){},join(){joins++;if(!ready)throw false;},close(){closes++;}};});
+ const original=lease.close();await assert.rejects(original,e=>e===false);await assert.rejects(lease.continueClose(),e=>e===false);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);
+ ready=true;const one=lease.continueClose(),two=lease.continueClose();assert.equal(one,two);assert.deepEqual(await one,{cleanupComplete:true,firstCausePresent:true,originalOperationRetried:false});assert.equal(lease.close(),original);await assert.rejects(original,e=>e===false);
+ assert.equal(acquires,1);assert.equal(joins,3);assert.equal(closes,1);assert.deepEqual(h.calls.slice(-2).map(x=>x[0]),['close','close-selection']);await assert.rejects(lease.read(),e=>e===false);await lease.continueClose();assert.equal(closes,1);
+});
+test('explicit continuation retries only its same failed local retire, without factory or parent reacquisition',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());let retired=0,joined=0;
+ await lease.retainOriginalChild(()=>({retire(){if(++retired===1)throw false;},join(){joined++;},close(){}}));await assert.rejects(lease.close(),e=>e===false);assert.equal(joined,0);assert.equal((await lease.continueClose()).cleanupComplete,true);assert.equal(retired,2);assert.equal(joined,1);assert.equal(h.owners.length,1);
+});
+test('continueClose cannot skip or repeat an unconfirmed Native parent close',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());await lease.read();let closes=0;h.sdk.closeOriginalIDEProjectAuthority=()=>{closes++;throw undefined;};await assert.rejects(lease.close(),e=>e===undefined);await assert.rejects(lease.continueClose(),e=>e===undefined);assert.equal(closes,1);assert.equal(h.calls.some(x=>x[0]==='close-selection'),false);assert.equal(lease.status().closed,false);
+});

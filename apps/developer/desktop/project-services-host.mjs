@@ -8,7 +8,7 @@ const binding=value=>JSON.stringify([value.selection,value.project]);
 export function createProjectServicesHost(context,{assertPathCurrent,heldRead=createOriginalIDEHeldRead(),projectReader=createOriginalProjectReader(),cloudCaller=null,contracts=null}={}){
  if(typeof assertPathCurrent!=='function'||!context?.id||!context.workspace||!context.profile)throw fail('IDE_PROJECT_CONTEXT_REQUIRED');
  const selected=Object.freeze({workspaceCanonicalAbsolutePath:context.workspace,profileCanonicalAbsolutePath:context.profile,localProjectID:context.id});
- let retired=false,closing,contractClose,projectOpening,projectLease,firstPresent=false,firstCause;const active=new Set();
+ let retired=false,closing,continuing,contractClose,projectOpening,projectLease,firstPresent=false,firstCause;const active=new Set();
  const fence=signal=>{signal?.throwIfAborted();if(retired)throw fail('IDE_PROJECT_SERVICES_RETIRED');};
  async function current(signal){
   fence(signal);await assertPathCurrent();fence(signal);
@@ -64,6 +64,18 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
   if(failed.length===1)throw failed[0].reason;
   if(failed.length)throw new AggregateError(failed.map(row=>row.reason),'Original project service cleanup remains uncertain.');
   heldRead.retire();await heldRead.close();return Object.freeze({complete:true});
- })();}
- return Object.freeze({read,retire,close,status:()=>Object.freeze({retired,active:active.size,firstCausePresent:firstPresent,projectSelection:projectLease?.status()??null,heldRead:heldRead.status(),RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
+ })().catch(error=>{if(!firstPresent){firstPresent=true;firstCause=error;}throw error;});}
+ function continueCleanup(){
+  if(continuing)return continuing;
+  const selected=(async()=>{
+   if(!closing)close();await closing.catch(()=>{});
+   if(projectLease){const result=await projectLease.continueClose();if(result?.cleanupComplete!==true)throw fail('IDE_PROJECT_SOURCE_DRAIN_PENDING');}
+   // Independent contract debt must not be inferred resolved from Cloud drain.
+   await contractClose;
+   heldRead.retire();await heldRead.close();
+   return Object.freeze({cleanupComplete:true,firstCausePresent:firstPresent,originalOperationRetried:false});
+  })();
+  continuing=selected;selected.then(()=>{if(continuing===selected)continuing=null;},()=>{if(continuing===selected)continuing=null;});return selected;
+ }
+ return Object.freeze({read,retire,close,continueCleanup,status:()=>Object.freeze({retired,active:active.size,firstCausePresent:firstPresent,projectSelection:projectLease?.status()??null,heldRead:heldRead.status(),RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
 }

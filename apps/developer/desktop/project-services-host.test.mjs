@@ -103,3 +103,13 @@ test('uncertain original Source cleanup keeps selection/project and held parent 
 test('same Host project reads reuse live selector while another Host remains independent',async t=>{
  const a=await fixture(t),b=await fixture(t);await a.host.read('project');await a.host.read('project');await b.host.read('project');assert.equal(a.calls.selections.length,1);assert.equal(b.calls.selections.length,1);await a.host.close();assert.equal(b.events.length,0);assert.equal((await b.host.read('project')).selection.projectId,'PUBLIC_CANONICAL');
 });
+
+test('Host explicit cleanup continuation releases held parent only after same project Source debt is actually cleared',async t=>{
+ let h,ready=false,acquires=0;const acquire=()=>{acquires++;return{retire(){},join(){if(!ready)throw false;},close(){h.events.push('source-close');}};};
+ h=await fixture(t,{cloudCaller:{async observe(ctx,input,{projectLease}){await projectLease.retainOriginalChild(acquire);return{queryOnly:true};}}});await h.host.read('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'runtime'});
+ const original=h.host.close();await assert.rejects(original,e=>e===false);await assert.rejects(h.host.continueCleanup(),e=>e===false);assert.equal(h.calls.close,0);assert.equal(acquires,1);
+ ready=true;assert.deepEqual(await h.host.continueCleanup(),{cleanupComplete:true,firstCausePresent:true,originalOperationRetried:false});assert.deepEqual(h.events,['source-close','project-close','selection-close','held-retire','held-close']);assert.equal(h.host.close(),original);await assert.rejects(original,e=>e===false);assert.equal(acquires,1);assert.throws(()=>h.host.read('project'),{code:'IDE_PROJECT_SERVICES_RETIRED'});
+});
+test('cleanup continuation never infers independent contract debt resolved from successful workspace drain',async()=>{
+ const cause=Error('PUBLIC original contract debt');let heldCloses=0;const host=createProjectServicesHost({id:'PUBLIC',workspace:'/PUBLIC/workspace',profile:'/PUBLIC/profile'},{assertPathCurrent:async()=>{},contracts:{close(){throw cause;}},heldRead:{retire(){},async close(){heldCloses++;},status(){return{};}}});await assert.rejects(host.close(),e=>e===cause);await assert.rejects(host.continueCleanup(),e=>e===cause);assert.equal(heldCloses,0);
+});
