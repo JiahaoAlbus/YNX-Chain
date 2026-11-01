@@ -56,6 +56,11 @@ async function verify() {
     if(outcome?.sourceVariant!==binding.sourceVariant||outcome.archiveVerified!==true||outcome.archivedSources!==4||outcome.extracts!==false||outcome.executes!==false||outcome.RootAdmission!==false||outcome.SourceAdmission!==false||outcome.NativeAdmission!==false)throw fail();
   }else{
     try{await lstat(join(prefix,projectionModule));throw fail();}catch(error){if(error.code!=='ENOENT')throw error;}
+    // A projected package cannot downgrade to the unprojected loader path by
+    // removing its verifier from the caller-controlled code-pin table.
+    try{await lstat(join(root,'identity-sdk-projection-binding.json'));throw fail();}catch(error){if(error.code!=='ENOENT')throw error;}
+    const provenancePath=fileURLToPath(new URL('../../../build-provenance.json',pathToFileURL(root+'/')));
+    try{await regular(provenancePath);if(JSON.parse(await readFile(provenancePath)).packagedSDKSourceProjection)throw fail();}catch(error){if(error.code!=='ENOENT')throw error;}
   }
   return {pins, pkg, artifactVerifierExecuted:pins.has(projectionModule)};
 }

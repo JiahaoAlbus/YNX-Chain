@@ -80,3 +80,13 @@ test('Root63 refuses a self-consistent replacement binding before its verifier e
  await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
  assert.equal(globalThis.__ynxProjectionPublicControl,undefined);
 });
+test('a declared projection cannot downgrade by deleting its verifier and code-pin row',async t=>{
+ for(const removeBinding of [false,true]){
+  const root=await fixture(t,{packaged:true});await projectionControl(root);
+  const pinsPath=join(root,'identity-sdk-pins.json'),pins=JSON.parse(await readFile(pinsPath));
+  pins.files=pins.files.filter(r=>r.path!=='scripts/ide-runtime-source-projection.mjs');await writeFile(pinsPath,JSON.stringify(pins));
+  await rm(join(root,'vendor/identity-admission/scripts/ide-runtime-source-projection.mjs'));
+  if(removeBinding)await rm(join(root,'identity-sdk-projection-binding.json'));
+  await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+ }
+});
