@@ -6,6 +6,7 @@ import {join,dirname,resolve,relative} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {verifyPhysicalPin} from './next-product-supplier-input.mjs';
 import {ownedUndefinedSymbols} from './native-macos-link-plan.mjs';
+import {assertBundledSDKPublicExports} from '../desktop/identity-sdk-loader.mjs';
 export const ROOT63_HANDOFF='/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-root14-product45-normal-builder-successor-20261101/resource8-successor/package-consumer-successor/HANDOFF.json';
 const accepted={path:ROOT63_HANDOFF,bytes:12352,sha256:'5e0d8b088c572f71dd4a17bb419fac52c416f4d8c37a38712a94dce471b12666'};
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -20,6 +21,11 @@ export async function root63Input(){
  for(const row of inventory.files)await verifyPhysicalPin(row);
  const consumer=JSON.parse(await readFile(h.consumer9.path));
  for(const row of consumer.sourceInputs??consumer.files??[])await verifyPhysicalPin(row);
+ const projectionReadback=JSON.parse(await readFile(h.actualProjectionReadback.path)),code=JSON.parse(await readFile(h.codePins.path));
+ const packagePin=code.files.find(row=>row.path==='package.json');
+ if(!packagePin)throw Error('Root63 SDK package pin missing');
+ const packagePath=join(projectionReadback.prefix,'package.json');await verifyPhysicalPin({...packagePin,path:packagePath});
+ assertBundledSDKPublicExports(JSON.parse(await readFile(packagePath)));
  return h;
 }
 export function assertRoot63Completion(e,o,h){

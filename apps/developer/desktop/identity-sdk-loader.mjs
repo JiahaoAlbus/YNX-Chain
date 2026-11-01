@@ -13,6 +13,17 @@ const privateNames = new Set(['scripts/ynx-ide-service-admission-supplier.mjs', 
 const fail = () => Object.assign(Error('Bundled identity SDK integrity or Node export resolution differs.'), {code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const projectionModule='scripts/ide-runtime-source-projection.mjs';
+function publicNodeEntry(name,pkg){
+  const exp=pkg.exports?.['./'+name];
+  if(!exp||Object.keys(exp).some(k=>!['node','types','browser','default'].includes(k))||exp.browser!==null||exp.default!==null||typeof exp.node!=='string'||!/^\.\/(?:src|native)\/[A-Za-z0-9_-]+\.(?:mjs|js)$/.test(exp.node))throw fail();
+  return exp.node.slice(2);
+}
+// Shared DATA preflight for the normal producer and the production loader.
+// Inspecting this surface never imports SDK code or grants service authority.
+export function assertBundledSDKPublicExports(pkg){
+  if(pkg?.name!=='@ynx-chain/wallet-auth'||pkg.type!=='module')throw fail();
+  for(const name of publicNames)publicNodeEntry(name,pkg);
+}
 async function regular(path) {
   const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink() || await realpath(path) !== path) throw fail();
@@ -33,7 +44,7 @@ async function verify() {
   }
   if (!pins.has('package.json')) throw fail();
   const pkg = JSON.parse(await readFile(join(prefix, 'package.json')));
-  if (pkg.name !== '@ynx-chain/wallet-auth' || pkg.type !== 'module') throw fail();
+  assertBundledSDKPublicExports(pkg);
   if(pins.has(projectionModule)){
     // The expected projection pin comes from an independent package binding,
     // never from the unverified projection's own claimed hash.
@@ -81,9 +92,7 @@ async function resolveEntry(name, state) {
   let relative;
   if (privateNames.has(name)) relative = name;
   else if (publicNames.has(name)) {
-    const exp = pkg.exports?.['./' + name];
-    if (!exp || Object.keys(exp).some(k => !['node','types','browser','default'].includes(k)) || exp.browser !== null || exp.default !== null || typeof exp.node !== 'string' || !/^\.\/(?:src|native)\/[A-Za-z0-9_-]+\.(?:mjs|js)$/.test(exp.node)) throw fail();
-    relative = exp.node.slice(2);
+    relative = publicNodeEntry(name,pkg);
     // Resolve the original public specifier using the SDK's own package scope.
     // Never resolve against caller node_modules or create a second SDK alias.
     const actual = createRequire(pathToFileURL(join(prefix, 'package.json'))).resolve('@ynx-chain/wallet-auth/' + name);
