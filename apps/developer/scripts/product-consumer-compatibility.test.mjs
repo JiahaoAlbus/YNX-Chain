@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,copyFile,readFile,rm,realpath} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,copyFile,readFile,rm,realpath,symlink} from 'node:fs/promises';
 import {join} from 'node:path';import {tmpdir} from 'node:os';import {createHash} from 'node:crypto';import {pathToFileURL} from 'node:url';
 import {assertCurrentNativeConsumerMapping} from './product-consumer-compatibility.mjs';
 import {verifyPackagedSDKResolution} from './verify-packaged-sdk-resolution.mjs';
@@ -12,8 +12,8 @@ test('native identity requires exact main and bridge bytes with unique provenanc
 async function fixture(t,{split=false,missing=false,divergent=false,packaged=false}={}){
  const temp=await realpath(await mkdtemp(join(tmpdir(),'ynx-sdk-graph-')));t.after(()=>rm(temp,{recursive:true,force:true}));const root=packaged?join(temp,'Contents/Resources/code/apps/developer'):temp;await mkdir(root,{recursive:true});
  const sdk=join(root,'vendor/identity-admission'),old=join(root,'node_modules/@ynx-chain/wallet-auth');await mkdir(join(sdk,'src'),{recursive:true});await mkdir(join(root,'services/codeoss-service/src'),{recursive:true});await mkdir(join(root,'desktop'),{recursive:true});await mkdir(join(sdk,'scripts'),{recursive:true});await copyFile(new URL('../desktop/identity-sdk-loader.mjs',import.meta.url),join(root,'desktop/identity-sdk-loader.mjs'));await mkdir(join(root,'node_modules/@ynx-chain'),{recursive:true});
- const names=['original-ide-held-session-read','original-ide-admission','original-ide-deployment-v2'],exports={};
- for(const [i,name] of names.entries()){exports['./'+name]={types:'./src/'+name+'.d.ts',browser:null,node:'./src/'+name+'.js',default:null};await writeFile(join(sdk,'src',name+'.js'),'throw Error("SDK MUST NOT EXECUTE DURING ARTIFACT CHECK");');}
+ const names=['original-ide-held-session-read','original-ide-admission','original-ide-deployment-v2','original-ide-contract-relay-guard','walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action'],exports={};
+ for(const [i,name] of names.entries()){exports['./'+name]=['walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action'].includes(name)?{types:'./src/'+name+'.d.ts',import:'./src/'+name+'.js',default:'./src/'+name+'.js'}:{types:'./src/'+name+'.d.ts',browser:null,node:'./src/'+name+'.js',default:null};await writeFile(join(sdk,'src',name+'.js'),'throw Error("SDK MUST NOT EXECUTE DURING ARTIFACT CHECK");');}
  for(const name of ['original-held-session-read','original-project-reader','original-deployment-v2-signer'])await writeFile(join(root,'services/codeoss-service/src',name+'.mjs'),'export {};');
  if(missing)delete exports['./original-ide-held-session-read'];if(divergent)exports['./original-ide-held-session-read'].import='./src/other.js';
  const pkg={name:'@ynx-chain/wallet-auth',type:'module',exports};await writeFile(join(sdk,'package.json'),JSON.stringify(pkg));
@@ -22,7 +22,7 @@ async function fixture(t,{split=false,missing=false,divergent=false,packaged=fal
  const files=[];for(const rel of ['package.json',...names.map(n=>'src/'+n+'.js'),'scripts/ynx-ide-service-admission-supplier.mjs','src/original-ide-service-admission-startup.js']){const bytes=await readFile(join(sdk,rel));files.push({path:rel,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});}
  await writeFile(join(root,'identity-sdk-pins.json'),JSON.stringify({schema:'YNX_IDE_SDK_CODE_PINS/v1',files}));return root;
 }
-test('one physical SDK graph resolves Node exports without executing any SDK code',async t=>{const r=await verifyPackagedSDKResolution(await fixture(t));assert.equal(r.records.length,5);assert.equal(r.modulesExecuted,false);assert.equal(r.NativeAdmission,false);});
+test('one physical SDK graph resolves Node exports without executing any SDK code',async t=>{const r=await verifyPackagedSDKResolution(await fixture(t));assert.equal(r.records.length,9);assert.equal(r.modulesExecuted,false);assert.equal(r.NativeAdmission,false);});
 test('stale caller node_modules never redirects the anchored public Node exports',async t=>{const root=await fixture(t,{split:true}),r=await verifyPackagedSDKResolution(root);assert.ok(r.records.every(row=>row.url.startsWith(pathToFileURL(join(root,'vendor/identity-admission')).href+'/')));});
 test('missing R2 or divergent import graph refuses without falling back',async t=>{for(const options of [{missing:true},{divergent:true}])await assert.rejects(verifyPackagedSDKResolution(await fixture(t,options)),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});});
 
@@ -69,7 +69,7 @@ test('projected SDK requires independent package binding before the pinned IO ve
  for(const options of [{unbound:true},{altered:true}]){const root=await fixture(t,{packaged:true});await projectionControl(root,options);delete globalThis.__ynxProjectionPublicControl;await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});assert.equal(globalThis.__ynxProjectionPublicControl,undefined);}
 });
 test('code pins and separate projection binding compose before any SDK public export executes',async t=>{
- const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,5);assert.equal(result.modulesExecuted,true);assert.equal(result.SDKProtectedModulesExecuted,false);assert.equal(result.artifactVerificationIO,true);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
+ const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,9);assert.equal(result.modulesExecuted,true);assert.equal(result.SDKProtectedModulesExecuted,false);assert.equal(result.artifactVerificationIO,true);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
 });
 test('Root63 refuses a self-consistent replacement binding before its verifier executes',async t=>{
  for(const variant of ['SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1']){
@@ -90,5 +90,43 @@ test('a declared projection cannot downgrade by deleting its verifier and code-p
   await rm(join(root,'vendor/identity-admission/scripts/ide-runtime-source-projection.mjs'));
   if(removeBinding)await rm(join(root,'identity-sdk-projection-binding.json'));
   await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+ }
+});
+
+test('contract connection/DATA exports use only their exact finite schema without SDK evaluation',async t=>{
+ const root=await fixture(t),report=await verifyPackagedSDKResolution(root);
+ for(const name of ['walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action']){
+  const record=report.records.find(row=>row.name===name);
+  assert.equal(record.url,pathToFileURL(join(root,'vendor/identity-admission/src/'+name+'.js')).href);
+ }
+ assert.equal(report.modulesExecuted,false);assert.equal(report.SourceAdmission,false);
+});
+test('finite contract export resolver rejects extra conditions, mismatched entry/types and path escapes',async t=>{
+ for(const name of ['walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action'])for(const change of [
+  value=>({...value,node:value.import}),value=>({...value,browser:null}),value=>({...value,import:[value.import]}),
+  value=>({...value,default:'./src/original-ide-admission.js'}),value=>({...value,types:'./src/other.d.ts'}),
+  value=>({...value,import:'/tmp/escape.js',default:'/tmp/escape.js'}),value=>({...value,import:'./src/../escape.js',default:'./src/../escape.js'}),
+ ]){
+  const root=await fixture(t),pkg=JSON.parse(await readFile(join(root,'vendor/identity-admission/package.json')));
+  pkg.exports['./'+name]=change(pkg.exports['./'+name]);await repin(root,'package.json',JSON.stringify(pkg));
+  await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+ }
+});
+test('identity and relay guard retain Node-only schema; arbitrary names never become public',async t=>{
+ const root=await fixture(t),pkg=JSON.parse(await readFile(join(root,'vendor/identity-admission/package.json')));
+ pkg.exports['./original-ide-contract-relay-guard']={types:'./src/original-ide-contract-relay-guard.d.ts',import:'./src/original-ide-contract-relay-guard.js',default:'./src/original-ide-contract-relay-guard.js'};
+ await repin(root,'package.json',JSON.stringify(pkg));await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+ const fresh=await fixture(t),loader=await import(pathToFileURL(join(fresh,'desktop/identity-sdk-loader.mjs')).href);
+ await assert.rejects(loader.loadBundledIdentitySDK('other-connection'),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+});
+
+test('finite contract entries cannot resolve through symlinks or missing pins',async t=>{
+ for(const name of ['walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action']){
+  const root=await fixture(t),entry=join(root,'vendor/identity-admission/src/'+name+'.js');
+  await rm(entry);await symlink('original-ide-admission.js',entry);
+  await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+  const other=await fixture(t),pinsPath=join(other,'identity-sdk-pins.json'),pins=JSON.parse(await readFile(pinsPath));
+  pins.files=pins.files.filter(row=>row.path!=='src/'+name+'.js');await writeFile(pinsPath,JSON.stringify(pins));
+  await assert.rejects(verifyPackagedSDKResolution(other),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
  }
 });

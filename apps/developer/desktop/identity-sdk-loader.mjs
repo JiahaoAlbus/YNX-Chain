@@ -8,7 +8,13 @@ import {join, posix} from 'node:path';
 // Pins are package-integrity data, never Source, Root or Native authority.
 const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
 const prefix = join(root, 'vendor/identity-admission');
-const publicNames = new Set(['original-ide-held-session-read', 'original-ide-admission', 'original-ide-deployment-v2']);
+const publicNames = new Set(['original-ide-held-session-read', 'original-ide-admission', 'original-ide-deployment-v2', 'original-ide-contract-relay-guard']);
+const contractImportEntries = Object.freeze({
+  'walletconnect-dapp-connection': 'src/walletconnect-dapp-connection.js',
+  'pq-contract-deployment-material': 'src/pq-contract-deployment-material.js',
+  'pq-native-action': 'src/pq-native-action.js',
+});
+const allPublicNames = [...publicNames, ...Object.keys(contractImportEntries)];
 const privateNames = new Set(['scripts/ynx-ide-service-admission-supplier.mjs', 'src/original-ide-service-admission-startup.js']);
 const fail = () => Object.assign(Error('Bundled identity SDK integrity or Node export resolution differs.'), {code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -18,11 +24,21 @@ function publicNodeEntry(name,pkg){
   if(!exp||Object.keys(exp).some(k=>!['node','types','browser','default'].includes(k))||exp.browser!==null||exp.default!==null||typeof exp.node!=='string'||!/^\.\/(?:src|native)\/[A-Za-z0-9_-]+\.(?:mjs|js)$/.test(exp.node))throw fail();
   return exp.node.slice(2);
 }
+// These existing formal connection/DATA exports deliberately have a
+// different schema. Keep identity/guard exports Node-only; never generalize
+// this into an arbitrary import/default resolver.
+function publicEntry(name,pkg){
+  if(publicNames.has(name))return publicNodeEntry(name,pkg);
+  const expected=Object.hasOwn(contractImportEntries,name)&&contractImportEntries[name],exp=pkg.exports?.['./'+name];
+  if(!expected||!exp||Array.isArray(exp)||Object.keys(exp).sort().join()!=='default,import,types'
+    ||exp.import!=='./'+expected||exp.default!==exp.import||exp.types!=='./'+expected.replace(/\.js$/,'.d.ts'))throw fail();
+  return expected;
+}
 // Shared DATA preflight for the normal producer and the production loader.
 // Inspecting this surface never imports SDK code or grants service authority.
 export function assertBundledSDKPublicExports(pkg){
   if(pkg?.name!=='@ynx-chain/wallet-auth'||pkg.type!=='module')throw fail();
-  for(const name of publicNames)publicNodeEntry(name,pkg);
+  for(const name of allPublicNames)publicEntry(name,pkg);
 }
 async function regular(path) {
   const stat = await lstat(path);
@@ -92,8 +108,8 @@ async function resolveEntry(name, state) {
   const {pins, pkg} = state ?? await verified();
   let relative;
   if (privateNames.has(name)) relative = name;
-  else if (publicNames.has(name)) {
-    relative = publicNodeEntry(name,pkg);
+  else if (allPublicNames.includes(name)) {
+    relative = publicEntry(name,pkg);
     // Resolve the original public specifier using the SDK's own package scope.
     // Never resolve against caller node_modules or create a second SDK alias.
     const actual = createRequire(pathToFileURL(join(prefix, 'package.json'))).resolve('@ynx-chain/wallet-auth/' + name);
@@ -104,7 +120,7 @@ async function resolveEntry(name, state) {
 }
 export async function inspectBundledIdentitySDK() {
   const records = [], state = await verified();
-  for (const name of [...publicNames, ...privateNames]) records.push({name, url:await resolveEntry(name, state)});
+  for (const name of [...allPublicNames, ...privateNames]) records.push({name, url:await resolveEntry(name, state)});
   return {schema:'YNX_PRODUCT_SDK_RESOLUTION/v2', records, modulesExecuted:state.artifactVerifierExecuted, SDKProtectedModulesExecuted:false, artifactVerificationIO:state.artifactVerifierExecuted, RootAdmission:false, SourceAdmission:false, NativeAdmission:false};
 }
 export async function loadBundledIdentitySDK(name) {
