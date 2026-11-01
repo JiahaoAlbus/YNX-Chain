@@ -1054,6 +1054,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
         }];return;
     }
     NSOpenPanel *panel=[NSOpenPanel openPanel];_localFilePanel=panel;
+    NSString *projectDirectory=[self localTrashAdmittedBinding][@"workspace"];
+    if(projectDirectory)panel.directoryURL=[NSURL fileURLWithPath:projectDirectory isDirectory:YES];
     panel.canChooseFiles=![kind isEqual:@"folder"];panel.canChooseDirectories=[kind isEqual:@"folder"]||[kind isEqual:@"any"];panel.allowsMultipleSelection=NO;panel.canCreateDirectories=panel.canChooseDirectories;
     panel.title=YNXLocalMenuLabel([kind isEqual:@"workspace"]?@"Open Workspace from File…":[kind isEqual:@"folder"]?@"Open Folder…":@"Open File…",_localLocale);panel.prompt=YNXLocalMenuLabel(@"Open",_localLocale);
     if([kind isEqual:@"workspace"])panel.allowedFileTypes=@[@"theia-workspace",@"code-workspace"];
