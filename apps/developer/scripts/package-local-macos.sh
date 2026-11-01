@@ -339,6 +339,7 @@ fi
 # The matching current-product adapter must first regenerate the original
 # component record and strong gate AFTER nested signing. This extra record is
 # artifact data only; it cannot replace that SDK/Auth image or Source guard.
+node scripts/current-product-post-nested.mjs "$native_link_input" "$app" > "$root/native-post-nested-current.json"
 node scripts/native-runtime-seal.mjs capture "$app" > "$root/native-runtime-seal.json"
 node --input-type=module - "$app/Contents/Resources/build-provenance.json" "$root/native-runtime-seal.json" <<'NODE'
 import {readFile,writeFile} from 'node:fs/promises';

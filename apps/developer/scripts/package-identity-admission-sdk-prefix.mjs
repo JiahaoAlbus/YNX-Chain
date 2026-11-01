@@ -34,6 +34,13 @@ export async function copyPinnedSDKPrefix({destination,prefix,files,sourceCommit
 }
 export async function copyNormalIdentityAdmissionPrefix(destination,planPath) {
   const plan=JSON.parse(await readFile(planPath));
+  if(plan.schema==='YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1'){
+    if(plan.SDKHandoff?.bytes!==3418||plan.SDKHandoff.sha256!=='1da803cf12b5be86bfb3769133a45ce88230928c77be912566631802655a44c5')throw Error('Exact current SDK resource handoff required');
+    const resource=await jsonPin(plan.SDKHandoff),inventory=await jsonPin(resource.completePrefix);
+    if(inventory.schema!=='ynx-complete-normal-sdk-prefix/v1'||inventory.sourceCommit!==plan.SDKSourceCommit||inventory.sourceCommit!=='60eca7260c6c326170c7d45e7b13b58f03147446'||inventory.files.length!==10095||inventory.prefix!==join(dirname(plan.SDKHandoff.path),'supplier-probe-prefix'))throw Error('Current complete physical SDK graph differs');
+    const result=await copyPinnedSDKPrefix({destination,prefix:inventory.prefix,files:inventory.files,sourceCommit:inventory.sourceCommit});
+    return {...result,manifestSha256:resource.completePrefix.sha256,compiledSourceCommit:plan.compiledSource.commit};
+  }
   const expected={bytes:5467,sha256:'d467ade5e87f1aaaadd5641ee0a2e5e0f8f0fc1573aaddd1a58b21039a5193d7'};
   if(plan.schema!=='YNX_IDE_NORMAL_COCOA_LINK_PLAN/v1'||plan.SDKSourceCommit!=='8edbfc57e2beb91b58360ae781d5c39ef1d56950'||plan.SDKHandoff?.bytes!==expected.bytes||plan.SDKHandoff?.sha256!==expected.sha256)throw Error('Matching whole SDK plan required');
   const sdk=await jsonPin(plan.SDKHandoff),inventory=await jsonPin(sdk.completePrefix);

@@ -1,0 +1,31 @@
+import {readFile,writeFile,mkdir,copyFile,lstat,realpath} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join,dirname,relative,resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {currentProductQAInput} from './current-product-supplier-qa.mjs';
+import {ownedUndefinedSymbols} from './native-macos-link-plan.mjs';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+async function pin(path){const stat=await lstat(path),b=await readFile(path);if(!stat.isFile()||stat.isSymbolicLink()||await realpath(path)!==path)throw Error('Regular canonical cold output required');return {path,bytes:b.length,sha256:sha(b)};}
+async function clone(row,to){const p=await pin(row.path);if(p.bytes!==row.bytes||p.sha256!==row.sha256)throw Error('Cold output changed');await mkdir(dirname(to),{recursive:true});await copyFile(row.path,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);const after=await pin(to);if(after.bytes!==p.bytes||after.sha256!==p.sha256)throw Error('Cold output copy differs');return after;}
+export async function adoptCurrentProductBuild({handoff,workRoot,binary,minimumOS,sourceCommit,sourceRoot,execute}){
+ const h=await currentProductQAInput(handoff),m=JSON.parse(await readFile(h.normalQAExecutionData.path));
+ const result=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'EXECUTION.json'))),cold=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'COLD_BUILD_OUTPUTS.json')));
+ if(result.complete!==true||result.source.commit!==h.source.commit||result.results.some(r=>r.status!==0)||cold.source.commit!==h.source.commit||cold.NativeRuntime.length!==9||cold.supplierImageHashNotInherited!==true)throw Error('Same current cold build must complete before normal packaging; reconcile existing failure, do not rerun');
+ async function jsonPin(row){const actual=await pin(row.path);if(actual.bytes!==row.bytes||actual.sha256!==row.sha256)throw Error('Current resource metadata differs');return JSON.parse(await readFile(row.path));}
+ const resource=await jsonPin(h.currentResourceH),prefix=await jsonPin(resource.completePrefix),profile=await jsonPin(resource.currentResourceSDKProfile),abi=await jsonPin(profile.consumerABI);
+ if(abi.currentConsumer.length!==27)throw Error('Exact current native and caller ABI required');
+ for(const row of abi.currentConsumer){if(!row.relativePath.startsWith('apps/developer/')||row.relativePath.split('/').includes('..'))throw Error('Consumer ABI path escaped');const actual=await pin(join(sourceRoot,row.relativePath));if(actual.bytes!==row.bytes||actual.sha256!==row.sha256)throw Error('Current producer consumer ABI differs from compiled current source: '+row.relativePath);}
+ const cocoa=await pin(cold.CocoaExecutable),helper=await pin(cold.helper);
+ const undefinedText=execFileSync('/usr/bin/nm',['-u',cocoa.path],{encoding:'utf8',maxBuffer:4*1024*1024}),owned=ownedUndefinedSymbols(undefinedText);if(owned.length)throw Error('Cold Cocoa owned symbols remain undefined');
+ const plan={schema:'YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1',sourceCommit,compiledSource:h.source,SDKSourceCommit:prefix.sourceCommit,SDKHandoff:h.currentResourceH,supplierWholeHandoff:{path:resolve(handoff),bytes:5812,sha256:'4b04aa6cc1154e7a487407406a2d17e4890f01c0c2aa75f5bdf166cf018971bf'},minimumOS,workRoot,binary,commands:[...m.normalNodePlan.commands,...m.CocoaCommands],inputs:m.normalNodePlan.matchingInputs.map(row=>({...row,relativePath:relative(m.buildRoot,row.path)})),coldOutputs:cold,compilerExecutedByAdapter:false,consumerABILeavesVerified:27,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+ await mkdir(workRoot,{mode:0o700});await writeFile(join(workRoot,'plan.json'),JSON.stringify(plan,null,2)+'\n',{flag:'wx'});
+ if(!execute)return {validated:true,plan:join(workRoot,'plan.json'),compilerExecuted:false};
+ if(!binary.endsWith('/Contents/MacOS/YNXDeveloper'))throw Error('Exact normal App binary path required');
+ const app=binary.slice(0,-'/Contents/MacOS/YNXDeveloper'.length),developer=join(app,'Contents/Resources/code/apps/developer'),native=join(developer,'apps/wallet-desktop/native');
+ await clone(cocoa,binary);await clone(helper,join(developer,'helper/YNXIdentityReceiver'));
+ for(const row of cold.NativeRuntime){const rel=relative(dirname(m.normalNodePlan.output),row.path);if(rel.startsWith('../')||rel.includes('\\'))throw Error('Cold native output escaped');await clone(row,join(native,rel));}
+ await writeFile(join(workRoot,'undefined.txt'),undefinedText,{flag:'wx'});
+ await writeFile(join(workRoot,'execution.json'),JSON.stringify({sourceCommit,compiledSourceCommit:h.source.commit,complete:true,coldBuildReusedFromSameCurrentAttempt:true,compilerRepeated:false,ownedUndefined:owned,binarySHA256:cocoa.sha256,NativeRuntime:cold.NativeRuntime,helper,RootAdmission:false,SourceAdmission:false,NativeAdmission:false},null,2)+'\n',{flag:'wx'});
+ return {staged:true,sourceCommit,compiledSourceCommit:h.source.commit,binary,compilerRepeated:false};
+}
