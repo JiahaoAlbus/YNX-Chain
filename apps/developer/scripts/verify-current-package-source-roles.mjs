@@ -8,6 +8,10 @@ const ownRoot=fileURLToPath(new URL('../../../',import.meta.url));
 async function pinned(path,expected){const s=await lstat(path),b=await readFile(path);if(!s.isFile()||s.isSymbolicLink()||await realpath(path)!==path||b.length!==expected.bytes||createHash('sha256').update(b).digest('hex')!==expected.sha256)throw Error('Current package source role pin differs: '+path);return b;}
 export async function verifyCurrentPackageSourceRoles(app,applicationCommit,applicationTree){
  if(resolve(app)!==app||await realpath(app)!==app)throw Error('Canonical current candidate required');await assertBuildOutputDirectory(app);
+ const candidatePlan=JSON.parse(await readFile(join(app,'Contents/Resources/native-link/plan.json')));
+ if(candidatePlan.variant==='ROOT63_RESOURCE8'){
+  const {root63SourceRoles}=await import('./root63-product.mjs');return root63SourceRoles(app,applicationCommit,applicationTree);
+ }
  const supply=await currentSourceProjectionInput();
  const raw=await pinned(supplier,{bytes:2913,sha256:'b81c0bf2c76805750755c117056288a926f6a6f88e86484f88e7d6d1ccac20ff'}),ledger=JSON.parse(raw);
  if(ledger.schema!=='YNX_IDE_CURRENT_PACKAGE_SOURCE_ROLES/v1'||ledger.completeAssemblyReceipt!==false||ledger.rewriteHistoricalDistributionSourceCommit!==false||ledger.RootAdmission!==false||ledger.SourceAdmission!==false||ledger.NativeAdmission!==false)throw Error('Exact finite source role contract required');

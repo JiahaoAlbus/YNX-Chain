@@ -78,6 +78,13 @@ export async function copyIdentityAdmissionSource(destination) {
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if(process.argv[3]) {
+    const plan=JSON.parse(await readFile(process.argv[3]));
+    if(plan.variant==='ROOT63_RESOURCE8'){
+      const {copyRoot63}=await import('./root63-product.mjs');
+      const suffix='/Contents/Resources/code/apps/developer/vendor/identity-admission';
+      if(!process.argv[2].endsWith(suffix))throw Error('Exact Root63 App destination required');
+      console.log(JSON.stringify(await copyRoot63(process.argv[2].slice(0,-suffix.length))));process.exit(0);
+    }
     const {copyNormalIdentityAdmissionPrefix}=await import('./package-identity-admission-sdk-prefix.mjs');
     console.log(JSON.stringify(await copyNormalIdentityAdmissionPrefix(process.argv[2],process.argv[3])));
   } else console.log(JSON.stringify(await copyIdentityAdmissionSource(process.argv[2])));

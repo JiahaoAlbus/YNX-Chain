@@ -16,6 +16,9 @@ async function pinned(row) {
 }
 async function jsonPin(row) { await pinned(row); return JSON.parse(await readFile(row.path)); }
 const [mode, handoff, workRoot, binary, minimumOS] = process.argv.slice(2);
+if(mode==='--root63-supplier-qa'){
+ const {runRoot63}=await import('./root63-product.mjs');await runRoot63(handoff);process.exit(0);
+}
 if(mode==='--current-product-supplier-qa'){
   if(process.argv.length!==5)throw Error('Use --current-product-supplier-qa --plan|--execute exact-current-handoff');
   const {runCurrentProductQA}=await import('./current-product-supplier-qa.mjs');
@@ -27,6 +30,13 @@ if(mode==='--isolated-supplier-qa'){
   console.log(JSON.stringify(await runIsolatedCocoaSupplierQA(workRoot,handoff)));process.exit(0);
 }
 if (!['--plan', '--execute'].includes(mode) || !handoff || !workRoot || !binary || !minimumOS) throw Error('Use --plan|--execute exact-wholelink-handoff fresh-work-root App-binary measured-minimum-OS');
+const root63=await import('./root63-product.mjs');
+if(resolve(handoff)===root63.ROOT63_HANDOFF){
+ const sourceRoot=(await exec('/usr/bin/git',['rev-parse','--show-toplevel'],{cwd:developer})).stdout.trim();
+ const sourceCommit=(await exec('/usr/bin/git',['rev-parse','HEAD'],{cwd:sourceRoot})).stdout.trim();
+ if((await exec('/usr/bin/git',['status','--porcelain','--untracked-files=no'],{cwd:sourceRoot})).stdout.trim())throw Error('Committed producer required');
+ console.log(JSON.stringify(await root63.adoptRoot63({workRoot:resolve(workRoot),binary:resolve(binary),minimumOS,sourceCommit,sourceRoot,execute:mode==='--execute'})));process.exit(0);
+}
 if(resolve(handoff)==='/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-current-r2-product-normal-qa-successor-20261101/execution-current/HANDOFF.json'){
   const {adoptCurrentProductBuild}=await import('./adopt-current-product-build.mjs');
   const sourceRoot=(await exec('/usr/bin/git',['rev-parse','--show-toplevel'],{cwd:developer})).stdout.trim();

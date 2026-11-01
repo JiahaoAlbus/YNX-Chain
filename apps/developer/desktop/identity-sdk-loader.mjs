@@ -39,7 +39,7 @@ async function verify() {
     // never from the unverified projection's own claimed hash.
     const bindingPath=join(root,'identity-sdk-projection-binding.json');await regular(bindingPath);
     const bindingRaw=await readFile(bindingPath),binding=JSON.parse(bindingRaw);
-    if(binding.schema!=='YNX_IDE_SDK_PROJECTION_BINDING/v1'||binding.sourceVariant!=='SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1'||binding.projection?.path!=='identity-sdk-source-projection.json'||binding.runtimeInventory?.path!=='identity-sdk-projected-runtime-inventory.json')throw fail();
+    if(binding.schema!=='YNX_IDE_SDK_PROJECTION_BINDING/v1'||!['SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1'].includes(binding.sourceVariant)||binding.projection?.path!=='identity-sdk-source-projection.json'||binding.runtimeInventory?.path!=='identity-sdk-projected-runtime-inventory.json')throw fail();
     for(const row of [binding.projection,binding.runtimeInventory]){
       if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>4*1024**2||!/^[a-f0-9]{64}$/.test(row.sha256))throw fail();
       const path=join(root,row.path);await regular(path);const bytes=await readFile(path);

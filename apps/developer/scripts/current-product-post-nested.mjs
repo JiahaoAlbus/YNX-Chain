@@ -4,6 +4,8 @@ import {currentSourceProjectionInput} from './current-source-projection-input.mj
 import {resolve} from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';
 import {currentProductQAInput} from './current-product-supplier-qa.mjs';
 export async function finalizeCurrentProduct(handoff,app){
+ const root63=await import('./root63-product.mjs');
+ if(resolve(handoff)===root63.ROOT63_HANDOFF){await root63.finalizeRoot63(resolve(app));return;}
  const h=await currentProductQAInput(handoff);
  let projected=false;try{await lstat(join(app,'Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json'));projected=true;}catch(e){if(e.code!=='ENOENT')throw e;}
  if(projected){const supply=await currentSourceProjectionInput();execFileSync(h.execution.ordinaryColdBuild[0],[supply.finalizer.after.path,resolve(app)],{stdio:'inherit',env:process.env});return;}

@@ -106,7 +106,7 @@ node --input-type=module - "$app/Contents/Resources/native-link" <<'NODE'
 import {readFile,writeFile} from 'node:fs/promises';import{join}from'node:path';import{createHash}from'node:crypto';
 const root=process.argv[2],raw=await readFile(join(root,'plan.json')),plan=JSON.parse(raw),executionRaw=await readFile(join(root,'execution.json')),execution=JSON.parse(executionRaw),sha=b=>createHash('sha256').update(b).digest('hex');
 if(execution.complete!==true||execution.sourceCommit!==plan.sourceCommit||execution.ownedUndefined?.length!==0)throw Error('Native whole link is incomplete');
-const record={schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:plan.sourceCommit,SDKSourceCommit:plan.SDKSourceCommit,objects:plan.commands.length,planSHA256:sha(raw),executionSHA256:sha(executionRaw),linkedBinarySHA256BeforeAdhocSigning:execution.binarySHA256,originalCoreArchives:plan.inputs.filter(p=>p.relativePath.endsWith('.a')).map(p=>({path:p.relativePath,bytes:p.bytes,sha256:p.sha256})),redistributionNoticeStatus:'NOT_SUPPLIED_BY_WHOLELINK_HANDOFF',RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+const record={schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:plan.sourceCommit,SDKSourceCommit:plan.SDKSourceCommit,sourceVariant:plan.variant,objects:plan.commands.length,planSHA256:sha(raw),executionSHA256:sha(executionRaw),linkedBinarySHA256BeforeAdhocSigning:execution.binarySHA256,originalCoreArchives:plan.inputs.filter(p=>p.relativePath.endsWith('.a')).map(p=>({path:p.relativePath,bytes:p.bytes,sha256:p.sha256})),redistributionNoticeStatus:'NOT_SUPPLIED_BY_WHOLELINK_HANDOFF',RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
 await writeFile(join(root,'distribution.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
 NODE
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
@@ -258,7 +258,7 @@ const record = {
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
-if(nativeLink.sourceCommit!==sourceCommit){
+if(nativeLink.sourceCommit!==sourceCommit||nativeLink.sourceVariant==='ROOT63_RESOURCE8'){
  const app=require("path").resolve(require("path").dirname(output),"../..");
  const roles=JSON.parse(require("child_process").execFileSync(process.execPath,["scripts/verify-current-package-source-roles.mjs",app,sourceCommit,sourceTree],{encoding:"utf8"}));
  if(roles.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==nativeLink.sourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error("Native link and App source roles differ");
@@ -269,7 +269,7 @@ if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isol
 const sdkProjectionBinding=require("path").join(require("path").dirname(output),"code/apps/developer/identity-sdk-projection-binding.json");
 if(fs.existsSync(sdkProjectionBinding)){
   const binding=fs.readFileSync(sdkProjectionBinding),metadata=JSON.parse(binding);
-  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||metadata.sourceVariant!=="SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1")throw Error("Exact current SDK projection binding required");
+  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||!["SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1"].includes(metadata.sourceVariant))throw Error("Exact current SDK projection binding required");
   record.packagedSDKSourceProjection={path:"Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json",bytes:binding.length,sha256:require("crypto").createHash("sha256").update(binding).digest("hex"),sourceVariant:metadata.sourceVariant};
 }
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
