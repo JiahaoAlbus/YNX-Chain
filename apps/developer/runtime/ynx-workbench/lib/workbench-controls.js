@@ -228,7 +228,7 @@ class WorkbenchControlsContribution {
     this.closeRunMenu();
     // Keep language selection, trust, toolchain configuration and execution in
     // the existing current-file command. The triangle never opens its menu.
-    return this.run('ynx.workbench.runCurrentFile');
+    return this.run('ynx.workbench.runEditorFile');
   }
   registerToolbarItems(toolbar) {
     const React = require('react');
@@ -239,7 +239,7 @@ class WorkbenchControlsContribution {
         React.createElement('button', { type: 'button',
           title: this.translate('runWithoutDebugging', 'Run Without Debugging'),
           'aria-label': this.translate('runWithoutDebugging', 'Run Without Debugging'),
-          disabled: !this.state('ynx.workbench.runCurrentFile').enabled,
+          disabled: !this.state('ynx.workbench.runEditorFile').enabled,
           onMouseDown: event => event.preventDefault(),
           onClick: () => this.runEditor(widget).catch(error => this.report(error)),
         }, React.createElement('span', { className: 'codicon codicon-play', 'aria-hidden': true })),
@@ -311,7 +311,7 @@ class WorkbenchControlsContribution {
     if (this.noSelectedDebug) this.noSelectedDebug.set(!this.debugConfigurations?.current);
     const editor = this.editors.currentEditor;
     if (this.editorLanguage) this.editorLanguage.set(editor && !editor.isDisposed ? editor.editor?.document?.languageId : undefined);
-    const runState = [...RUN_ACTIONS, ...CPP_ACTIONS, ...JS_ACTIONS, ...TS_ACTIONS, ...GO_ACTIONS, ...PYTHON_ACTIONS].map(action => this.state(action.id).enabled).join('|');
+    const runState = [{id:'ynx.workbench.runEditorFile'}, ...RUN_ACTIONS, ...CPP_ACTIONS, ...JS_ACTIONS, ...TS_ACTIONS, ...GO_ACTIONS, ...PYTHON_ACTIONS].map(action => this.state(action.id).enabled).join('|');
     if (runState !== this.runState) { this.runState = runState; this.changed.fire(); }
     for (let i = 0; i < this.nodes.length; i++) {
       const node = this.nodes[i], area = i === 0 ? 'left' : 'bottom';

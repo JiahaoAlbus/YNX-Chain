@@ -24,3 +24,18 @@ test('current-file routing follows language and preserves explicit launch select
   configurations.current = undefined; editors.currentEditor.editor.uri.scheme = 'debug';
   assert.equal(contribution.currentFileCommand(true), 'select.debug.configuration');
 });
+test('triangle current-editor route ignores selected launch configuration and refuses non-file or unsupported editors',()=>{
+ const editors={currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'go'}}}},configurations={current:{name:'unrelated Node launch'}};
+ const called=[],handlers=new Map();let enabled=true;
+ const c=new DebugSelectionContribution({executeCommand:id=>called.push(id),isEnabled:()=>enabled},editors,configurations);
+ c.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
+ const run=handlers.get('ynx.workbench.runEditorFile');assert.equal(run.isEnabled(),true);run.execute();
+ assert.equal(called.pop(),'ynx.go.run');assert.equal(c.currentFileCommand(false),'workbench.action.debug.run');
+ for(const [language,command] of [['javascript','ynx.js.runActive'],['cpp','ynx.cpp.runActive'],['python','python.execInTerminal'],['typescript','ynx.ts.runActive']]){
+  editors.currentEditor.editor.document.languageId=language;run.execute();assert.equal(called.pop(),command);
+ }
+ enabled=false;assert.equal(run.isEnabled(),false);enabled=true;
+ editors.currentEditor.editor.document.languageId='json';assert.equal(run.isEnabled(),false);assert.throws(()=>run.execute(),/No current-file runner/);
+ editors.currentEditor.editor.document.languageId='javascript';editors.currentEditor.editor.uri.scheme='untitled';assert.equal(run.isEnabled(),false);
+ editors.currentEditor=undefined;assert.equal(run.isEnabled(),false);assert.equal(called.length,0);
+});

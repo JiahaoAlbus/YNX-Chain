@@ -91,6 +91,7 @@ test('document replacement and command revocation between down and up cannot run
 });
 function fixture() {
   const commands = new CommandRegistry(), calls = [], views = {}, editor = {};
+  commands.registerCommand({id:'ynx.workbench.runEditorFile'},{execute:(...args)=>calls.push(['ynx.workbench.runEditorFile',args])});
   for (const action of RUN_ACTIONS) commands.registerCommand({ id: action.id }, { execute: (...args) => calls.push([action.id, args]) });
   for (const view of VIEWS) {
     commands.registerCommand({ id: view.command }, { execute: () => calls.push([view.command]) });
@@ -108,10 +109,10 @@ test('editor triangle runs the current file directly while only the adjacent arr
  assert.equal(buttons.length,2);assert.equal(buttons[0].props['aria-haspopup'],undefined);
  assert.equal(buttons[1].props['aria-haspopup'],'menu');assert.equal(buttons[0].props.disabled,false);
  await buttons[0].props.onClick();
- assert.deepEqual(f.calls.map(call=>call[0]),['ynx.workbench.runCurrentFile']);assert.equal(menus,0);
+ assert.deepEqual(f.calls.map(call=>call[0]),['ynx.workbench.runEditorFile']);assert.equal(menus,0);
  buttons[1].props.onClick({currentTarget:{}});assert.equal(menus,1);assert.equal(f.calls.length,1);
  f.controls.editors.currentEditor={};await assert.rejects(f.controls.runEditor(f.editor),/Currently unavailable/);
- f.controls.editors.currentEditor=f.editor;f.commands.unregisterCommand('ynx.workbench.runCurrentFile');
+ f.controls.editors.currentEditor=f.editor;f.commands.unregisterCommand('ynx.workbench.runEditorFile');
  assert.equal(item.render(f.editor).props.children[0].props.disabled,true);
  await assert.rejects(f.controls.runEditor(f.editor),/Unavailable in this runtime/);assert.equal(f.calls.length,1);
  f.controls.dispose();await assert.rejects(f.controls.runEditor(f.editor),/Currently unavailable/);
