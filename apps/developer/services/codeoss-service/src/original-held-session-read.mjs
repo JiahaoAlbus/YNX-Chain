@@ -68,6 +68,10 @@ export function createOriginalIDEHeldRead({originalSDK,loadSDK=()=>import('@ynx-
   });
   flights.add(run);void run.finally(()=>flights.delete(run)).catch(()=>{});return run;
  }
+ function assertCurrent(){
+  active();const run=Promise.resolve().then(async()=>{const held=await acquire();active();try{if(await held.assertCurrent()!==undefined)throw fail('IDE_HELD_READ_CURRENT_UNCONFIRMED');active();}catch(error){return refuse(error);}});
+  flights.add(run);void run.finally(()=>flights.delete(run)).catch(()=>{});return run;
+ }
  function close(){
   retire();
   if(!closePromise)closePromise=(async()=>{
@@ -82,5 +86,5 @@ export function createOriginalIDEHeldRead({originalSDK,loadSDK=()=>import('@ynx-
   })();
   return closePromise;
  }
- return Object.freeze({createBusinessProof,retire,close,status:()=>Object.freeze({ready,retired,closed,acquisitionEntered:opening!==null,ownerRetained:owner!==null,activeOperations:flights.size,firstCausePresent:firstPresent,cleanupFailed,cleanupPending:owner!==null&&!closed,RootAdmission:false,SourceAdmission:false,NativeAdmission:false,connected:false,newSession:false})});
+ return Object.freeze({assertCurrent,createBusinessProof,retire,close,status:()=>Object.freeze({ready,retired,closed,acquisitionEntered:opening!==null,ownerRetained:owner!==null,activeOperations:flights.size,firstCausePresent:firstPresent,cleanupFailed,cleanupPending:owner!==null&&!closed,RootAdmission:false,SourceAdmission:false,NativeAdmission:false,connected:false,newSession:false})});
 }

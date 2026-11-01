@@ -6,6 +6,8 @@ import artifactChannel from '../runtime/ynx-workbench/lib/marketplace-artifact-c
 import { createArtifactDownloader } from './marketplace-artifact-transport.mjs';
 import publicChainChannel from '../runtime/ynx-workbench/lib/chain-public-channel.js';
 import { createPublicChainHost } from './chain-public-reader.mjs';
+import projectServicesChannel from '../runtime/ynx-workbench/lib/project-services-channel.js';
+import { createProjectServicesHost } from './project-services-host.mjs';
 import marketplaceDiagnostics from '../runtime/ynx-workbench/lib/marketplace-diagnostics.js';
 import { fetchCatalog } from './marketplace-catalog-transport.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -113,7 +115,7 @@ export function localWorkbenchEnvironment({ node, runtime, context, plugins, git
   return { PATH: `${go ? dirname(go.entry) + ':' : ''}${git ? git.directory + ':' : ''}${dirname(node)}:/usr/bin:/bin:/usr/sbin:/sbin`, SHELL: '/bin/bash', LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8', BASH_SILENCE_DEPRECATION_WARNING: '1', TMPDIR: temporary, TMP: temporary, TEMP: temporary, XDG_RUNTIME_DIR: temporary, OPENSSL_CONF: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig, ...(git ? { GIT_EXEC_PATH: git.helpers } : {}),
     NODE_OPTIONS: '--no-experimental-global-navigator --max-old-space-size=1024', THEIA_APP_PROJECT_PATH: runtime.root, THEIA_CONFIG_DIR: context.profile, THEIA_DEFAULT_PLUGINS: `local-dir:${plugins}`,
-    YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: context.workspace, YNX_LOCAL_PROJECT_ID: context.id, YNX_LOCAL_PROFILE: context.profile, YNX_MARKETPLACE_PIPE: '4', YNX_PUBLIC_CHAIN_PIPE: '5', YNX_EXTENSION_ARTIFACT_PIPE: '6', YNX_LOCAL_AI_PIPE: '7',
+    YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: context.workspace, YNX_LOCAL_PROJECT_ID: context.id, YNX_LOCAL_PROFILE: context.profile, YNX_MARKETPLACE_PIPE: '4', YNX_PUBLIC_CHAIN_PIPE: '5', YNX_EXTENSION_ARTIFACT_PIPE: '6', YNX_LOCAL_AI_PIPE: '7', YNX_PROJECT_SERVICES_PIPE:'8',
     ...(python ? { YNX_IDE_PYTHON_ENTRY: python.executable } : {}),
     ...(debugSupervisor ? { YNX_DEBUG_SOCKET: debugSupervisor.path, YNX_DEBUG_CREDENTIAL: debugSupervisor.credential, YNX_DEBUG_PROJECT: context.id } : {}),
     ...(jsDebugSupervisor ? { YNX_JS_DEBUG_SOCKET: jsDebugSupervisor.path, YNX_JS_DEBUG_CREDENTIAL: jsDebugSupervisor.credential, YNX_JS_DEBUG_PROJECT: context.id, YNX_JS_DEBUG_NODE: node, YNX_JS_DEBUG_LAUNCHER: join(dirname(node), 'local-js-debug-launcher.sh') } : {}),
@@ -266,7 +268,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   if (goToolchain !== undefined) await admitLocalGoReadScope(goToolchain, context);
   const ipc = await createLocalIpcSession(context);
   context.ipcTemporary = ipc.path;
-  let debugSupervisor, jsDebugSupervisor, pluginCopy;
+  let debugSupervisor, jsDebugSupervisor, pluginCopy, projectServices, projectPipe;
   try {
   const reserve = createServer(); await new Promise((ok, fail) => { reserve.once('error', fail); reserve.listen(port, '127.0.0.1', ok); });
   port = reserve.address().port; await new Promise(ok => reserve.close(ok));
@@ -287,6 +289,14 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
     pathIdentities, pathIdentityHelper, warn: error => log.write(`YNX_LOCAL_DEBUG_CLEANUP_FAILED: ${error.message}\n`), env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, goToolchain }) });
   jsDebugSupervisor = await createJsDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy, pathIdentities, warn: error => log.write(`YNX_LOCAL_JS_DEBUG_CLEANUP_FAILED: ${error.message}\n`) });
   const workspaceProof = pathIdentities.find(proof => proof.canonical === context.workspace);
+  projectServices=createProjectServicesHost(context,{async assertPathCurrent(){
+    await assertWorkspacePathIdentity(workspaceProof);
+    // Profile identity is part of the original project selection, not a path
+    // supplied by a frontend read request.
+    const profileProof=pathIdentities.find(proof=>proof.canonical===context.profile);
+    if(!profileProof)throw Error('Original project profile identity is unavailable.');
+    await assertWorkspacePathIdentity(profileProof);
+  }});
   const publicChainHost = createPublicChainHost(context, {
     expectedIdentity: workspaceProof?.identity, assertPathCurrent: () => assertWorkspacePathIdentity(workspaceProof),
   });
@@ -294,10 +304,11 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   pluginCopy.beginLaunch();
   await ipc.beginLaunch();
   const child = spawn('/usr/bin/sandbox-exec', ['-p', policy, lockHelper, context.profile, node, join(runtime.root, 'lib/backend/main.js'), context.workspace, '--hostname', '127.0.0.1', '--port', String(port), '--plugins', `local-dir:${plugins}`], {
-    detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'], cwd: context.workspace,
+    detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'], cwd: context.workspace,
     env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, debugSupervisor, jsDebugSupervisor, goToolchain }),
   });
   const admissionPipe = admissionChannel.serveAdmission(child.stdio[3], walletAdmission || { assertCurrent() { throw admissionChannel.missing(); } });
+  projectPipe=projectServicesChannel.serve(child.stdio[8],projectServices);
   const aiHost = createLocalAIToolsHost(context, { client: aiTools, assertPathCurrent: () => assertWorkspacePathIdentity(workspaceProof) });
   const aiPipe = localAIChannel.serve(child.stdio[7], aiHost);
   child.once('close', () => aiPipe.close());
@@ -328,7 +339,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   child.once('error', () => catalogPipe.close());
   const retireAdmission = () => {
     admissionPipe.close();
-    walletAdmission?.close?.();
+    projectServices.retire();
   };
   child.once('close', retireAdmission);
   child.once('error', retireAdmission);
@@ -336,6 +347,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   let ended = false, failure, exitCode; const exited = new Promise(resolve => { child.once('error', error => { failure = error; ended = true; resolve({ error }); }); child.once('close', (code, signal) => { ended = true; exitCode = code; resolve({ code, signal }); }); });
   let stopping;
   const stop = () => stopping ||= (async () => { retireAdmission(); aiHost.close(); aiPipe.close(); publicChainPipe.close(); catalogPipe.close(); let cleanupError, cleanupStdout;
+    try {
     try { await retireArtifacts(); } catch (error) { cleanupError = error; }
     if (!ended) {
     // PTY children can own separate process groups. The sealed native helper
@@ -352,6 +364,12 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
     if (!await ipc.cleanup({ confirmedExited: ended })) throw Error('Local IPC cleanup could not be verified. Session residue was retained.');
     // A backend close alone does not prove detached PTY descendants exited.
     if (!await pluginCopy.cleanup({ confirmedSessionExited: verifiedPluginSessionExit({ backendClosed: ended, cleanupStdout }) })) log.write('YNX_LOCAL_PLUGIN_COPY_RETAINED: descendant exit was not verified.\n');
+    } finally {
+      // Held read children drain before the original Wallet parent may close.
+      // An uncertain child close retains debt and prevents this parent call.
+      await projectPipe.close();
+      walletAdmission?.close?.();
+    }
   })();
   try { if (child.pid) await ipc.attach(child.pid); } catch (error) { await stop(); throw error; }
   // Unexpected backend exit follows the same process/session cleanup as Stop.
@@ -365,7 +383,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
         if (!failure && exitCode === 73) error.code = 'YNX_LOCAL_PROJECT_ALREADY_OPEN';
         throw error;
       }
-      try { const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(1000) }); if (response.ok) return { ...runtime, ...context, url, port, pid: child.pid, stop, exited }; } catch {}
+      try { const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(1000) }); if (response.ok) return { ...runtime, ...context, url, port, pid: child.pid, stop, exited, retireProjectServices:()=>projectServices.retire(), finishProjectServicesCleanup:()=>projectPipe.close() }; } catch {}
       await new Promise(ok => setTimeout(ok, 150));
     }
     throw Error('Local workbench did not become ready. Project and profile were retained.');
@@ -373,7 +391,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   } catch (error) {
     // Setup failures precede spawn, or the inner stop has already confirmed
     // exit. Unknown in-flight launch residue is deliberately retained.
-    try { const results = await Promise.allSettled([debugSupervisor?.stop(), jsDebugSupervisor?.stop()]); const failures = results.filter(result => result.status === 'rejected').map(result => result.reason); if (failures.length) throw new AggregateError(failures, 'Local debug setup cleanup failed'); await ipc.cleanup(); await pluginCopy?.cleanup(); } catch (cleanupError) { log.write(`YNX_LOCAL_IPC_CLEANUP_FAILED: ${cleanupError.message}\n`); }
+    try { const results = await Promise.allSettled([debugSupervisor?.stop(), jsDebugSupervisor?.stop()]); const failures = results.filter(result => result.status === 'rejected').map(result => result.reason); if (failures.length) throw new AggregateError(failures, 'Local debug setup cleanup failed'); await ipc.cleanup(); await pluginCopy?.cleanup(); await projectServices?.close(); } catch (cleanupError) { log.write(`YNX_LOCAL_IPC_CLEANUP_FAILED: ${cleanupError?.message || 'original cleanup unconfirmed'}\n`); }
     throw error;
   }
 }

@@ -220,6 +220,24 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     commands.registerCommand({ id: 'ynx.internal.publicChainCancel' }, { execute: id => rpc.cancel(id) });
   } }));
   bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
+    const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-project-services');
+    const pending = new Set();
+    window.addEventListener('pagehide', () => { for (const id of pending) rpc.cancel(id); pending.clear(); });
+    commands.registerCommand({ id: 'ynx.project.current', label: 'YNX: Inspect current project services' }, { execute: async () => {
+      const id = window.crypto.randomUUID(); pending.add(id);
+      try {
+        const value = await rpc.read(id, 'project', {});
+        if (!pending.has(id)) return;
+        const project = value.project.project;
+        await context.container.get(MessageService).info(`YNX project: ${value.selection.projectId} · Read: ${project.read ? 'allowed' : 'unavailable'} · Publish: ${project.publish ? 'allowed' : 'unavailable'}`);
+        return value;
+      } catch (error) { if (pending.has(id)) await context.container.get(MessageService).error(`Project services unavailable: ${error?.message || 'request cancelled'}`); }
+      finally { pending.delete(id); }
+    } });
+    commands.registerCommand({ id: 'ynx.internal.projectServiceRead' }, { execute: (id, action, input) => rpc.read(id, action, input) });
+    commands.registerCommand({ id: 'ynx.internal.projectServiceCancel' }, { execute: id => rpc.cancel(id) });
+  } }));
+  bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
     const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-local-ai');
     const caller = createLocalAICommandCaller(rpc, async (review, signal) => {
       const { ConfirmDialog } = require('@theia/core/lib/browser/dialogs');

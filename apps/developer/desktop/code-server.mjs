@@ -112,13 +112,17 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   let stopping;
   const stop = () => {
     if (stopping) return stopping;
-    parentControl.close(); goChannel?.close(); originalServiceChannel?.close(); retireWallet(); retireTools();
+    parentControl.close(); goChannel?.close(); originalServiceChannel?.close(); workbench.retireProjectServices(); retireTools();
     stopping = (async () => {
       try { await workbench.stop(); }
       finally {
         const parentCleanup = await parentControl.finishCleanup();
         if (parentCleanup.firstFailure) process.exitCode = 1;
-        if (!await finishWalletCleanup()) process.exitCode = 1;
+        try {
+          await workbench.finishProjectServicesCleanup();
+          retireWallet();
+          if (!await finishWalletCleanup()) process.exitCode = 1;
+        } catch { process.exitCode=1;console.error('YNX_PROJECT_SERVICES_CLEANUP_INCOMPLETE'); }
         if (!await finishToolsCleanup()) process.exitCode = 1;
       }
     })();

@@ -128,6 +128,8 @@ cp desktop/native-tools-client.mjs desktop/local-ai-tools-host.mjs desktop/admit
 cp desktop/marketplace-catalog-policy.mjs desktop/marketplace-catalog-transport.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/marketplace-artifact-policy.mjs desktop/marketplace-artifact-transport.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/chain-public-reader.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
+cp desktop/project-services-host.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
+cp runtime/ynx-workbench/lib/project-services-channel.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
 node scripts/package-identity-admission-source.mjs "$app/Contents/Resources/code/apps/developer/vendor/identity-admission" "$root/native-build/plan.json" > "$app/Contents/Resources/native-link/sdk-prefix.json"
 mkdir -p "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib"
 cp runtime/ynx-workbench/package.json "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/"

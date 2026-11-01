@@ -234,6 +234,7 @@ if (process.platform === 'darwin') {
     nativeArchitectureComplete: foreignArchitectureBinaries.length === 0, foreignArchitectureBinaries, binaries };
 }
 const manifest = { kind: 'ynx-theia', version: '1.76.0', architecture: `${process.platform}-${process.arch}`,
+  workbenchSourceTreeSha256:buildReceipt.workbenchTreeSha256,
   ...macosCompatibility ? { macosCompatibility } : {},
   ...nativeTrash ? { nativeTrash: { ...nativeTrash, path: 'lib/backend/macos-trash',
     receipt: 'lib/backend/macos-trash.receipt.json', sandboxQualification: 'Separate exact-sandbox QA required; no permission expansion' } } : {},
