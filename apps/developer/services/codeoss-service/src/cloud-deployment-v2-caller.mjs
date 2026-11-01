@@ -149,5 +149,35 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   catch(error){await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();return {...result(find(owner,requestId)),unavailable:{status:Number.isInteger(error?.status)?error.status:0}};}
   await recheck(ctx,'read-deployment-v2',selection,owner);const observed=accept(find(owner,requestId),observation);signal?.throwIfAborted();return observed;
  }
- return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile});
+ // Read only from the SAME durable operation. These observations never
+ // reconcile POST state, create a bill, enter Pay, or acquire a signer.
+ async function observe(ctx,{requestId,view,period,productId,sourceOrder},{signal}={}) {
+  signal?.throwIfAborted();
+  const method=new Map([['logs','logs'],['usage','usage'],['bill','billOriginal'],['native-invoice-intent','nativeInvoiceIntentOriginal']]).get(view);
+  if(!validID(requestId)||!method)throw fault('An original operation and supported observation are required.','deployment_observation',400);
+  const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);
+  if(!row)throw fault('Original operation not found.','deployment_not_found',404);
+  const selection=selected(row);
+  if(row.state==='awaiting-approval')throw fault('This operation has not entered deployment.','deployment_observation',409);
+  if(typeof client[method]!=='function')throw fault('The matching original Cloud observation client is not supplied.','deployment_observation_unavailable',503);
+  await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();
+  const unchanged=()=>{
+   const current=find(owner,requestId);
+   if(!current||current.fingerprint!==row.fingerprint||!Buffer.from(current.manifest).equals(Buffer.from(row.manifest))||!Buffer.from(current.artifact).equals(Buffer.from(row.artifact)))throw fault('Original selected operation changed.','deployment_integrity',409);
+   selected(current);
+  };
+  unchanged();
+  let value;
+  try {
+   if(view==='logs')value=await client.logs(selection,{signal});
+   else if(view==='usage')value=await client.usage(selection,{signal,observe:false});
+   else if(view==='bill')value=await client.billOriginal(selection,period,{signal});
+   else value=await client.nativeInvoiceIntentOriginal(selection,period,{productId,sourceOrder,signal});
+  } catch(error) {
+   await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();unchanged();throw error;
+  }
+  await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();unchanged();
+  return value;
+ }
+ return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile,observe});
 }
