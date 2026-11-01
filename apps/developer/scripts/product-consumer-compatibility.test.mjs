@@ -9,8 +9,8 @@ test('native identity requires exact main and bridge bytes with unique provenanc
  assert.throws(()=>assertCurrentNativeConsumerMapping(rows,rows.map((r,i)=>i? r:{...r,sha256:'f'.repeat(64)})));
  assert.throws(()=>assertCurrentNativeConsumerMapping(rows,[...rows,rows[0]]));assert.throws(()=>assertCurrentNativeConsumerMapping(rows,rows.slice(1)));
 });
-async function fixture(t,{split=false,missing=false,divergent=false}={}){
- const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-sdk-graph-')));t.after(()=>rm(root,{recursive:true,force:true}));
+async function fixture(t,{split=false,missing=false,divergent=false,packaged=false}={}){
+ const temp=await realpath(await mkdtemp(join(tmpdir(),'ynx-sdk-graph-')));t.after(()=>rm(temp,{recursive:true,force:true}));const root=packaged?join(temp,'Contents/Resources/code/apps/developer'):temp;await mkdir(root,{recursive:true});
  const sdk=join(root,'vendor/identity-admission'),old=join(root,'node_modules/@ynx-chain/wallet-auth');await mkdir(join(sdk,'src'),{recursive:true});await mkdir(join(root,'services/codeoss-service/src'),{recursive:true});await mkdir(join(root,'desktop'),{recursive:true});await mkdir(join(sdk,'scripts'),{recursive:true});await copyFile(new URL('../desktop/identity-sdk-loader.mjs',import.meta.url),join(root,'desktop/identity-sdk-loader.mjs'));await mkdir(join(root,'node_modules/@ynx-chain'),{recursive:true});
  const names=['original-ide-held-session-read','original-ide-admission','original-ide-deployment-v2'],exports={};
  for(const [i,name] of names.entries()){exports['./'+name]={types:'./src/'+name+'.d.ts',browser:null,node:'./src/'+name+'.js',default:null};await writeFile(join(sdk,'src',name+'.js'),'throw Error("SDK MUST NOT EXECUTE DURING ARTIFACT CHECK");');}
@@ -53,4 +53,21 @@ test('a graph changed after a successful inspection is rechecked before import',
  await writeFile(join(root,'vendor/identity-admission/src/original-ide-admission.js'),'throw Error("ALTERED_AFTER_CHECK");');
  const {loadBundledIdentitySDK}=await import(pathToFileURL(join(root,'desktop/identity-sdk-loader.mjs')).href);
  await assert.rejects(loadBundledIdentitySDK('original-ide-admission'),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+});
+
+async function projectionControl(root,{unbound=false,altered=false}={}){
+ const rel='scripts/ide-runtime-source-projection.mjs',body='globalThis.__ynxProjectionPublicControl=(globalThis.__ynxProjectionPublicControl||0)+1;export function verifyIDERuntimeSourceProjection(){return {sourceVariant:"SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1",archivedSources:4,archiveVerified:true,extracts:false,executes:false,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};}';
+ await writeFile(join(root,'vendor/identity-admission',rel),body);
+ const path=join(root,'identity-sdk-pins.json'),code=JSON.parse(await readFile(path));code.files.push({path:rel,bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex')});await writeFile(path,JSON.stringify(code));
+ const row=(path,bytes)=>({path,bytes:Buffer.byteLength(bytes),sha256:createHash('sha256').update(bytes).digest('hex')}),projection='PUBLIC closed projection',inventory='PUBLIC runtime inventory';
+ const binding={schema:'YNX_IDE_SDK_PROJECTION_BINDING/v1',sourceVariant:'SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1',projection:row('identity-sdk-source-projection.json',projection),runtimeInventory:row('identity-sdk-projected-runtime-inventory.json',inventory)};
+ await writeFile(join(root,binding.projection.path),altered?'self-reported changed projection':projection);await writeFile(join(root,binding.runtimeInventory.path),inventory);
+ const raw=JSON.stringify(binding);await writeFile(join(root,'identity-sdk-projection-binding.json'),raw);
+ await writeFile(join(root,'../../../build-provenance.json'),JSON.stringify({packagedSDKSourceProjection:{path:'Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json',bytes:Buffer.byteLength(raw),sha256:unbound?'0'.repeat(64):createHash('sha256').update(raw).digest('hex')}}));
+}
+test('projected SDK requires independent package binding before the pinned IO verifier executes',async t=>{
+ for(const options of [{unbound:true},{altered:true}]){const root=await fixture(t,{packaged:true});await projectionControl(root,options);delete globalThis.__ynxProjectionPublicControl;await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});assert.equal(globalThis.__ynxProjectionPublicControl,undefined);}
+});
+test('code pins and separate projection binding compose before any SDK public export executes',async t=>{
+ const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,5);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
 });

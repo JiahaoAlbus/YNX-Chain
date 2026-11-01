@@ -12,6 +12,7 @@ const publicNames = new Set(['original-ide-held-session-read', 'original-ide-adm
 const privateNames = new Set(['scripts/ynx-ide-service-admission-supplier.mjs', 'src/original-ide-service-admission-startup.js']);
 const fail = () => Object.assign(Error('Bundled identity SDK integrity or Node export resolution differs.'), {code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const projectionModule='scripts/ide-runtime-source-projection.mjs';
 async function regular(path) {
   const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink() || await realpath(path) !== path) throw fail();
@@ -33,6 +34,28 @@ async function verify() {
   if (!pins.has('package.json')) throw fail();
   const pkg = JSON.parse(await readFile(join(prefix, 'package.json')));
   if (pkg.name !== '@ynx-chain/wallet-auth' || pkg.type !== 'module') throw fail();
+  if(pins.has(projectionModule)){
+    // The expected projection pin comes from an independent package binding,
+    // never from the unverified projection's own claimed hash.
+    const bindingPath=join(root,'identity-sdk-projection-binding.json');await regular(bindingPath);
+    const bindingRaw=await readFile(bindingPath),binding=JSON.parse(bindingRaw);
+    if(binding.schema!=='YNX_IDE_SDK_PROJECTION_BINDING/v1'||binding.sourceVariant!=='SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1'||binding.projection?.path!=='identity-sdk-source-projection.json'||binding.runtimeInventory?.path!=='identity-sdk-projected-runtime-inventory.json')throw fail();
+    for(const row of [binding.projection,binding.runtimeInventory]){
+      if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>4*1024**2||!/^[a-f0-9]{64}$/.test(row.sha256))throw fail();
+      const path=join(root,row.path);await regular(path);const bytes=await readFile(path);
+      if(bytes.length!==row.bytes||sha(bytes)!==row.sha256)throw fail();
+    }
+    const provenancePath=fileURLToPath(new URL('../../../build-provenance.json',pathToFileURL(root+'/')));await regular(provenancePath);
+    const provenance=JSON.parse(await readFile(provenancePath)),bound=provenance.packagedSDKSourceProjection;
+    if(bound?.path!=='Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json'||bound.bytes!==bindingRaw.length||bound.sha256!==sha(bindingRaw))throw fail();
+    // This exact Node IO verifier was itself pinned above with all other code.
+    // It decodes bounded custody data in memory, without extraction/execution.
+    const verifier=await import(pathToFileURL(join(prefix,projectionModule)).href);
+    const outcome=verifier.verifyIDERuntimeSourceProjection(prefix,join(root,binding.projection.path),binding.projection);
+    if(outcome?.sourceVariant!==binding.sourceVariant||outcome.archiveVerified!==true||outcome.archivedSources!==4||outcome.extracts!==false||outcome.executes!==false||outcome.RootAdmission!==false||outcome.SourceAdmission!==false||outcome.NativeAdmission!==false)throw fail();
+  }else{
+    try{await lstat(join(prefix,projectionModule));throw fail();}catch(error){if(error.code!=='ENOENT')throw error;}
+  }
   return {pins, pkg};
 }
 // Failure is sticky for this process. Installing a corrected package requires
