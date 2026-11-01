@@ -100,6 +100,7 @@ const { NativeWalletService, NativeWalletWidget, NativeWalletContribution, NATIV
 const { EcosystemSidebarWidget, EcosystemSidebarContribution, ECOSYSTEM_ID } = require('./ecosystem-sidebar');
 const { KeyboardShortcutsWidget, KeyboardShortcutsContribution, KEYBOARD_SHORTCUTS_ID } = require('./keyboard-shortcuts');
 require('./token-cache-adapter').install();
+require('./native-paste-adapter').install();
 require('./quick-input-keybinding-label-adapter').install();
 require('./dialog-accept-adapter').install();
 require('./review-preview-adapter').install();
