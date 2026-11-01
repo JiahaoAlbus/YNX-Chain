@@ -8,7 +8,7 @@ export async function currentSourceProjectionInput(){
  const root=dirname(currentProjectionHandoff),source=JSON.parse(await readProjectionPin(h.sourceFiles));
  for(const row of source.rows)await readProjectionPin({path:join(root,'source',row.path),...row.after});
  await readProjectionPin({...h.archive,path:h.archive.physicalPath});
- await readProjectionPin({...h.projection,path:join(root,'projection-v5/PROJECTION.json')});
+ await readProjectionPin({...h.sourceRoles,path:join(root,'normal-resume/CURRENT_PACKAGE_SOURCE_ROLES.json')});
  const io=source.rows.find(r=>r.path==='packages/wallet-auth/scripts/ide-runtime-source-projection.mjs');
  if(!io)throw Error('Exact projection IO source missing');
  await readProjectionPin({path:join(root,'normal-resume/support',io.path),...io.after});
