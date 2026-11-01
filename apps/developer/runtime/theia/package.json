@@ -4,7 +4,7 @@
   "private": true,
   "description": "Owned YNX Developer workbench and VS Code extension runtime composition",
   "scripts": {
-    "prebuild": "node --test scripts/current-file-debug-routing.test.mjs",
+    "prebuild": "node --test scripts/current-file-debug-routing.test.mjs scripts/native-paste-keybinding.test.mjs",
     "build": "node scripts/sync-owned-workbench.mjs && theia build --mode production && node scripts/sync-owned-workbench.mjs --seal-build",
     "start": "theia start --hostname 127.0.0.1"
   },
