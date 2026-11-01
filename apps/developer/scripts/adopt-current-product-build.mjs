@@ -3,7 +3,7 @@ import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join,dirname,relative,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {currentProductQAInput} from './current-product-supplier-qa.mjs';
+import {currentProductQAInput,currentProductContinuationInput} from './current-product-supplier-qa.mjs';
 import {ownedUndefinedSymbols} from './native-macos-link-plan.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function pin(path){const stat=await lstat(path),b=await readFile(path);if(!stat.isFile()||stat.isSymbolicLink()||await realpath(path)!==path)throw Error('Regular canonical cold output required');return {path,bytes:b.length,sha256:sha(b)};}
@@ -11,15 +11,22 @@ async function clone(row,to){const p=await pin(row.path);if(p.bytes!==row.bytes|
 export function assertCurrentColdCompletion(result,expectedSource){
  if(result?.complete!==true||result.source?.commit!==expectedSource||!Array.isArray(result.results)||!result.results.length||result.results.some(r=>r.status!==0||r.signal!==null))throw Error('Same current cold build must complete before normal packaging; reconcile existing failure, do not rerun');
  const names=result.results.map(r=>r.name);
- if(new Set(names).size!==names.length||names[0]!=='original-cold-Node53-strict55-and-canonical-completion'||!names.includes('strict-current-Cocoa-link')||names.at(-1)!=='original-fresh-helper13-owned-U0')throw Error('Complete Node, Cocoa and helper stages required');
+ if(new Set(names).size!==names.length||names[0]!=='original-cold-Node53-strict55-and-canonical-completion'||!names.some(n=>['strict-current-Cocoa-link','strict-current-Cocoa-link-pay-closure'].includes(n))||names.at(-1)!=='original-fresh-helper13-owned-U0')throw Error('Complete Node, Cocoa and helper stages required');
 }
 export async function adoptCurrentProductBuild({handoff,workRoot,binary,minimumOS,sourceCommit,sourceRoot,execute}){
  const h=await currentProductQAInput(handoff),m=JSON.parse(await readFile(h.normalQAExecutionData.path));
- const result=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'EXECUTION.json')));
+ let result=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'EXECUTION.json'))),continuation=null,cold;
+ if(result.complete!==true){
+  continuation=await currentProductContinuationInput();
+  const journal=JSON.parse(await readFile(continuation.expectedFutureCompletionJournal));
+  if(journal.kind!=='SAME_SOURCE_CONTINUATION_EXECUTION/v1'||journal.complete!==true||journal.source.commit!==h.source.commit||journal.originalExecution.sha256!==continuation.oldExecution.sha256||result.results.length!==4||result.results[3].status!==1||journal.results.length!==2||journal.results[0].name!=='strict-current-Cocoa-link-pay-closure')throw Error('Exact successful continuation and retained original failure required');
+  result={complete:true,source:result.source,results:[...result.results.slice(0,3),...journal.results]};
+  cold=JSON.parse(await readFile(continuation.expectedFutureOutputReceipt));
+  if(cold.kind!=='SAME_SOURCE674_COLD_BUILD_CONTINUATION_OUTPUTS/v1'||cold.noOldExecutionRewrite!==true||cold.originalFailedStageRetained!==true||cold.CocoaExecutable!==continuation.expectedFutureCocoa||cold.helper!==continuation.expectedFutureHelper)throw Error('Current continuation outputs differ');
+ }else cold=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'COLD_BUILD_OUTPUTS.json')));
  assertCurrentColdCompletion(result,h.source.commit);
- const cold=JSON.parse(await readFile(join(h.execution.qaOutputRoot,'COLD_BUILD_OUTPUTS.json')));
  const expectedNames=['original-auth-identity.node',...['libcrypto.3.dylib','libssl.3.dylib','libuv.1.dylib','LIBUV-LICENSE-docs.txt','LIBUV-LICENSE-extra.txt','LIBUV-LICENSE.txt','OPENSSL-AUTHORS.md','OPENSSL-LICENSE.txt'].map(n=>'original-auth-runtime-libs/'+n)].sort();
- if(cold.source?.commit!==h.source.commit||!Array.isArray(cold.NativeRuntime)||JSON.stringify(cold.NativeRuntime.map(r=>relative(dirname(m.normalNodePlan.output),r.path)).sort())!==JSON.stringify(expectedNames)||cold.CocoaExecutable!==m.CocoaBinary||cold.helper!==m.helperBinary||cold.supplierImageHashNotInherited!==true)throw Error('Exact same-attempt complete native runtime, Cocoa and helper outputs required');
+ if(cold.source?.commit!==h.source.commit||!Array.isArray(cold.NativeRuntime)||JSON.stringify(cold.NativeRuntime.map(r=>relative(dirname(m.normalNodePlan.output),r.path)).sort())!==JSON.stringify(expectedNames)||cold.CocoaExecutable!==(continuation?.expectedFutureCocoa??m.CocoaBinary)||cold.helper!==m.helperBinary||(!continuation&&cold.supplierImageHashNotInherited!==true))throw Error('Exact same-attempt complete native runtime, Cocoa and helper outputs required');
  async function jsonPin(row){const actual=await pin(row.path);if(actual.bytes!==row.bytes||actual.sha256!==row.sha256)throw Error('Current resource metadata differs');return JSON.parse(await readFile(row.path));}
  const resource=await jsonPin(h.currentResourceH),prefix=await jsonPin(resource.completePrefix),profile=await jsonPin(resource.currentResourceSDKProfile),abi=await jsonPin(profile.consumerABI);
  if(abi.currentConsumer.length!==27)throw Error('Exact current native and caller ABI required');

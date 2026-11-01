@@ -19,6 +19,13 @@ export async function currentProductQAInput(path){
  if(argv.length!==3||argv[0]!=='/opt/homebrew/Cellar/node/26.7.0/bin/node'||argv[1]!==handoff.runner.path||argv[2]!=='--execute')throw Error('Original fixed ordinary execution argv required');
  return handoff;
 }
+export async function currentProductContinuationInput(){
+ const path='/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-current-r2-product-normal-qa-successor-20261101/relink-successor/HANDOFF.json';
+ const h=JSON.parse(await pinned({path,bytes:34115,sha256:'e9dcf41f23c4c785472bcacf78ecfe0e05f1253c3fd0068290f659316a8f93d4'}));
+ if(h.kind!=='SDK49_CURRENT_P03_R2_COCOA_RELINK_HELPER_CONTINUATION_HANDOFF/v1'||h.source.commit!=='674daf87e25f5048dbd95c78631ab0784190c1ab')throw Error('Exact same-source continuation required');
+ for(const key of ['oldH','oldExecution','manifest','runner','SOURCEFILES','FUNCTION_RESULT','plan','readback','objectClosure'])await pinned(h[key]);
+ return h;
+}
 export async function runCurrentProductQA(path,mode){
  if(!['--plan','--execute'].includes(mode))throw Error('Use --plan or --execute');
  const handoff=await currentProductQAInput(path);
