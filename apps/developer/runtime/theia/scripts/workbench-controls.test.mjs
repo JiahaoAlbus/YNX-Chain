@@ -374,3 +374,33 @@ test('Python direct menu click uses installed framework dispatch once and is ret
  let popup=f.open();f.down(popup);f.up(popup);f.up(popup);await Promise.all(f.pending);assert.deepEqual(f.calls,[['python.execInTerminal']]);
  popup=f.open();f.controls.editors.currentEditor={};f.controls.refresh();f.down(popup);f.up(popup);await Promise.all(f.pending);assert.equal(f.calls.length,1);f.controls.dispose();
 });
+
+test('project Build discovers Solidity compiler and preserves native tasks for other targets', async () => {
+  const f = fixture(), build = PROJECT_ACTIONS.find(action => action.id === 'task:run:build');
+  f.controls.editors.currentEditor = f.editor;
+  f.editor.editor = { document: { languageId: 'solidity' } };
+  f.commands.registerCommand({ id: 'ynx.compileSolidity' }, { execute: () => f.calls.push(['compile-solidity']) });
+  await f.controls.runProject(build);
+  assert.deepEqual(f.calls.map(call => call[0]), ['compile-solidity']);
+  f.editor.editor.document = { languageId: 'cpp' };
+  await f.controls.runProject(build);
+  assert.equal(f.calls[1][0], 'task:run:build');
+  f.controls.dispose();
+});
+test('Solidity Build refuses missing/disabled compiler and disposed contribution', async () => {
+  const f = fixture(), build = PROJECT_ACTIONS.find(action => action.id === 'task:run:build');
+  f.controls.editors.currentEditor = f.editor;
+  f.editor.editor = { document: { languageId: 'solidity' } };
+  const button = {};
+  f.controls.projectButtons = [{button, action:build, label:'Build'}];
+  f.controls.refresh(); assert.equal(button.disabled, true);
+  await assert.rejects(f.controls.runProject(build), /Unavailable in this runtime/);
+  f.commands.registerCommand({ id: 'ynx.compileSolidity' }, { isEnabled: () => false, execute: () => assert.fail('disabled compiler') });
+  await assert.rejects(f.controls.runProject(build), /Currently unavailable/);
+  f.controls.refresh(); assert.equal(button.disabled, true);
+  assert.equal(f.calls.length, 0);
+  f.editor.editor.document = { languageId: 'cpp' };
+  f.controls.refresh(); assert.equal(button.disabled, false);
+  f.controls.dispose();
+  await assert.rejects(f.controls.runProject(build), /Currently unavailable/);
+});

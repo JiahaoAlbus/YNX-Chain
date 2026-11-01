@@ -92,6 +92,18 @@ class WorkbenchControlsContribution {
     if (!state.enabled) throw new Error(state.reason);
     return this.commands.executeCommand(id);
   }
+  projectCommand(action) {
+    // Discover the existing project compiler; do not manufacture a task or
+    // fall back to an unrelated task when this compiler is unavailable.
+    const editor = this.editors.currentEditor;
+    return action.id === 'task:run:build' && editor && !editor.isDisposed
+      && editor.editor?.document?.languageId === 'solidity'
+      ? 'ynx.compileSolidity' : action.id;
+  }
+  async runProject(action) {
+    if (this.stopped) throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
+    return this.run(this.projectCommand(action));
+  }
   viewWidget(view) {
     if (view.key === 'terminal') return ['bottom', 'main', 'left', 'right'].flatMap(area => this.shell.getWidgets(area)).find(w => typeof w.id === 'string' && w.id.startsWith('terminal'));
     const native = this.views[view.key];
@@ -266,7 +278,7 @@ class WorkbenchControlsContribution {
       const icon = document.createElement('span'); icon.className = `codicon codicon-${action.icon}`; icon.setAttribute('aria-hidden', 'true');
       button.append(icon, document.createTextNode(label));
       button.addEventListener('mousedown', event => event.preventDefault());
-      button.addEventListener('click', () => this.run(action.id).catch(error => this.report(error)));
+      button.addEventListener('click', () => this.runProject(action).catch(error => this.report(error)));
       actions.appendChild(button); this.projectButtons.push({ button, action, label });
     }
     const run = document.createElement('button'); run.type = 'button';
@@ -304,7 +316,7 @@ class WorkbenchControlsContribution {
       || this.editors.currentEditor !== this.popupEditor
       || this.popupEditor.editor?.document !== this.popupDocument)) this.closeRunMenu();
     for (const { button, action, label } of this.projectButtons || []) {
-      const state = this.state(action.id); button.disabled = !state.enabled;
+      const state = this.state(this.projectCommand(action)); button.disabled = !state.enabled;
       button.title = state.enabled ? label : `${label}: ${state.reason}`;
     }
     if (this.projectRun) this.projectRun.disabled = !this.editors.currentEditor || !this.contextMenus;
