@@ -135,7 +135,6 @@ cp desktop/identity-sdk-loader.mjs "$app/Contents/Resources/code/apps/developer/
 mkdir -p "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib"
 cp runtime/ynx-workbench/lib/project-services-channel.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
 node scripts/package-identity-admission-source.mjs "$app/Contents/Resources/code/apps/developer/vendor/identity-admission" "$root/native-build/plan.json" > "$app/Contents/Resources/native-link/sdk-prefix.json"
-node scripts/verify-packaged-sdk-resolution.mjs "$app/Contents/Resources/code/apps/developer" > "$app/Contents/Resources/native-link/sdk-public-resolution.json"
 cp runtime/ynx-workbench/package.json "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/"
 cp runtime/ynx-workbench/lib/wallet-admission-channel.js runtime/ynx-workbench/lib/wallet-admission-protocol.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
 cp runtime/ynx-workbench/lib/marketplace-channel.js runtime/ynx-workbench/lib/marketplace-diagnostics.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
@@ -262,9 +261,18 @@ const nativeLinkPath=require("path").join(require("path").dirname(output),"nativ
 if(nativeLink.sourceCommit!==sourceCommit)throw Error("Native link and App source differ");
 record.nativeLink={path:"Contents/Resources/native-link/distribution.json",sha256:require("crypto").createHash("sha256").update(nativeLinkBytes).digest("hex"),SDKSourceCommit:nativeLink.SDKSourceCommit};
 if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isolated:true,defaultLaunch:"finder-launchservices",supportDirectory:`~/Library/Application Support/YNXDeveloper-QA/${qaProfileIdentifier}`};
+const sdkProjectionBinding=require("path").join(require("path").dirname(output),"code/apps/developer/identity-sdk-projection-binding.json");
+if(fs.existsSync(sdkProjectionBinding)){
+  const binding=fs.readFileSync(sdkProjectionBinding),metadata=JSON.parse(binding);
+  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||metadata.sourceVariant!=="SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1")throw Error("Exact current SDK projection binding required");
+  record.packagedSDKSourceProjection={path:"Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json",bytes:binding.length,sha256:require("crypto").createHash("sha256").update(binding).digest("hex"),sourceVariant:metadata.sourceVariant};
+}
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
 fs.writeFileSync(output, `${JSON.stringify(record, null, 2)}\n`);
 ' "$app/Contents/Resources/build-provenance.json" "$source_commit" "$source_tree" "$source_date" "$runtime_checkpoint" "$sbom_sha" "$platform" "$macos_min_version" "$compatibility_sha" "$branding_sha" "$qa_profile_identifier"
+# A projected SDK must have its independent binding sealed in build provenance
+# before the same production loader executes its pinned artifact IO verifier.
+node scripts/verify-packaged-sdk-resolution.mjs "$app/Contents/Resources/code/apps/developer" > "$app/Contents/Resources/native-link/sdk-public-resolution.json"
 /usr/bin/xattr -cr "$app"
 # The reviewed portable Node binary may retain its distributor signature while
 # native npm modules are locally ad-hoc signed. macOS library validation rejects
