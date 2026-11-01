@@ -1,8 +1,9 @@
+import {loadBundledIdentitySDK} from '../../../desktop/identity-sdk-loader.mjs';
 import {fault} from './central-identity.mjs';
 
 // Backend composition only. HTTP input cannot choose an SDK, Source, Native
 // owner, key or approval provider. The original zero-input factory owns those.
-export function createOriginalDeploymentV2Signer({originalSDK,loadSDK=()=>import('@ynx-chain/wallet-auth/original-ide-deployment-v2')}={}) {
+export function createOriginalDeploymentV2Signer({originalSDK,loadSDK=()=>loadBundledIdentitySDK('original-ide-deployment-v2')}={}) {
  const attempts=new Map();
  const snapshot=value=>value==null?null:structuredClone(value);
  function cleanup(attempt) {

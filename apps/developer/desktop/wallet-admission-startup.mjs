@@ -2,13 +2,14 @@
 // The retained fixed null selection does not configure or grant admission.
 // Only Resources/server.mjs supplies its own location; the supplier compares
 // configured targets with independently approved original owner material.
-import * as supplier from '../vendor/identity-admission/scripts/ynx-ide-service-admission-supplier.mjs';
+import { loadBundledIdentitySDK } from './identity-sdk-loader.mjs';
 import { openOriginalParentDelivery } from './wallet-admission-delivery.mjs';
 export async function openBundledWalletAdmission(runningBackendModuleURL) {
-  let delivery;
-  try { delivery = await openOriginalParentDelivery({ supplier, runningBackendModuleURL,
+  let delivery, supplier;
+  try { supplier = await loadBundledIdentitySDK('scripts/ynx-ide-service-admission-supplier.mjs');
+    delivery = await openOriginalParentDelivery({ supplier, runningBackendModuleURL,
     async validateInstalled(selection, actualEntry) {
-      const { prepareOriginalIDEServiceAdmissionStartup } = await import('../vendor/identity-admission/src/original-ide-service-admission-startup.js');
+      const { prepareOriginalIDEServiceAdmissionStartup } = await loadBundledIdentitySDK('src/original-ide-service-admission-startup.js');
       return prepareOriginalIDEServiceAdmissionStartup(selection, actualEntry, () => new Date());
     },
   }); } catch (error) {

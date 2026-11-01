@@ -1,3 +1,4 @@
+import {loadBundledIdentitySDK} from '../../../desktop/identity-sdk-loader.mjs';
 import {types} from 'node:util';
 const fail=code=>Object.assign(new Error(code),{code});
 const field=(value,name)=>{
@@ -16,7 +17,7 @@ function captureRead(input){
 // IDE backend custody only. The production loader is the sole fixed Node
 // export. No request, renderer or project supplies an SDK/provider/namespace.
 // Constructor seams are PUBLIC unit controls, never Root/Source qualification.
-export function createOriginalIDEHeldRead({originalSDK,loadSDK=()=>import('@ynx-chain/wallet-auth/original-ide-held-session-read')}={}){
+export function createOriginalIDEHeldRead({originalSDK,loadSDK=()=>loadBundledIdentitySDK('original-ide-held-session-read')}={}){
  let opening=null,owner=null,ready=false,retired=false,closed=false,firstPresent=false,firstCause;
  let retireSelected=false,retireFailed=false,retireCause,closePromise=null,cleanupFailed=false;
  const flights=new Set();

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { copyPinnedSDKPrefix } from './package-identity-admission-sdk-prefix.mjs';
 async function fixture(t) {
-  const root=await mkdtemp(join(tmpdir(),'ynx-sdk-prefix-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-sdk-prefix-')));t.after(()=>rm(root,{recursive:true,force:true}));
   const prefix=join(root,'source');await mkdir(prefix);const body='export const fixed=null;\n';await writeFile(join(prefix,'fixed.mjs'),body);
   return {prefix,destination:join(root,'app/vendor/identity-admission'),sourceCommit:'a'.repeat(40),files:[{path:'fixed.mjs',bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex')}]};
 }

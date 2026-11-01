@@ -1,4 +1,4 @@
-import { readFile, mkdir, lstat, realpath, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, lstat, realpath, copyFile } from 'node:fs/promises';
 import { createReadStream, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, posix } from 'node:path';
@@ -25,6 +25,11 @@ export async function copyPinnedSDKPrefix({destination,prefix,files,sourceCommit
     await mkdir(dirname(to),{recursive:true});await copyFile(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);
     if(await digest(to)!==file.sha256)throw Error('Copied normal SDK prefix differs: '+file.path);
   }
+  // Keep integrity data outside the supplier prefix. Code/manifests remain
+  // byte-identical under codesign; Native image integrity is the SDK's own
+  // fixed pre-load guard, never a consumer-generated authority assertion.
+  const code=files.filter(file=>/\.(?:[cm]?js|json|wasm)$/.test(file.path));
+  await writeFile(join(dirname(dirname(destination)),'identity-sdk-pins.json'),JSON.stringify({schema:'YNX_IDE_SDK_CODE_PINS/v1',SDKSourceCommit:sourceCommit,files:code})+'\n',{flag:'wx'});
   return {schema:'YNX_IDE_NORMAL_SDK_PREFIX_DISTRIBUTION/v1',SDKSourceCommit:sourceCommit,sourceLeaves:files.length,sharedModulesExecuted:false,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
 }
 export async function copyNormalIdentityAdmissionPrefix(destination,planPath) {

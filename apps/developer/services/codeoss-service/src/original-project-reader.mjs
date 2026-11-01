@@ -1,3 +1,4 @@
+import {loadBundledIdentitySDK} from '../../../desktop/identity-sdk-loader.mjs';
 import { fault } from './central-identity.mjs';
 
 const methods = ['acquireOriginalIDEProjectAuthority','readOriginalIDECurrentProject',
@@ -11,7 +12,7 @@ const currentBinding=value=>JSON.stringify([
 // Backend-only composition. The production loader has no user-selected path,
 // Source, issuer or Native owner. Tests may supply the original SDK surface at
 // construction; HTTP/project bodies never choose it.
-export function createOriginalProjectReader({originalSDK,loadSDK=()=>import('@ynx-chain/wallet-auth/original-ide-admission')}={}) {
+export function createOriginalProjectReader({originalSDK,loadSDK=()=>loadBundledIdentitySDK('original-ide-admission')}={}) {
  async function readCurrent(projectId,{publisherId,includeService=false}={}) {
   if(typeof projectId!=='string'||!projectId||Buffer.byteLength(projectId)>256||
    (publisherId!==undefined&&(typeof publisherId!=='string'||!publisherId||Buffer.byteLength(publisherId)>256))||typeof includeService!=='boolean')

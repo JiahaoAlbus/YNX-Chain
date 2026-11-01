@@ -1,0 +1,73 @@
+import {readFile, lstat, realpath} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {join, posix} from 'node:path';
+
+// One physical SDK, fixed by the application layout. No env/provider override.
+// Pins are package-integrity data, never Source, Root or Native authority.
+const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
+const prefix = join(root, 'vendor/identity-admission');
+const publicNames = new Set(['original-ide-held-session-read', 'original-ide-admission', 'original-ide-deployment-v2']);
+const privateNames = new Set(['scripts/ynx-ide-service-admission-supplier.mjs', 'src/original-ide-service-admission-startup.js']);
+const fail = () => Object.assign(Error('Bundled identity SDK integrity or Node export resolution differs.'), {code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+async function regular(path) {
+  const stat = await lstat(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || await realpath(path) !== path) throw fail();
+  return stat;
+}
+async function verify() {
+  if (await realpath(prefix) !== prefix) throw fail();
+  const manifestPath = join(root, 'identity-sdk-pins.json');
+  await regular(manifestPath);
+  const manifest = JSON.parse(await readFile(manifestPath));
+  if (manifest.schema !== 'YNX_IDE_SDK_CODE_PINS/v1' || !Array.isArray(manifest.files) || !manifest.files.length) throw fail();
+  const pins = new Map();
+  for (const row of manifest.files) {
+    if (typeof row.path !== 'string' || row.path.startsWith('/') || row.path.includes('\\') || posix.normalize(row.path) !== row.path || row.path.split('/').includes('..') || pins.has(row.path) || !Number.isSafeInteger(row.bytes) || row.bytes < 0 || !/^[a-f0-9]{64}$/.test(row.sha256)) throw fail();
+    const path = join(prefix, row.path), stat = await regular(path), bytes = await readFile(path);
+    if (stat.size !== row.bytes || bytes.length !== row.bytes || sha(bytes) !== row.sha256) throw fail();
+    pins.set(row.path, row);
+  }
+  if (!pins.has('package.json')) throw fail();
+  const pkg = JSON.parse(await readFile(join(prefix, 'package.json')));
+  if (pkg.name !== '@ynx-chain/wallet-auth' || pkg.type !== 'module') throw fail();
+  return {pins, pkg};
+}
+// Failure is sticky for this process. Installing a corrected package requires
+// a normal restart; a callback cannot swap the SDK under a held owner.
+let checked;
+async function verified() {
+  if (!checked) {
+    const selected = verify(); checked = selected;
+    // Share only an in-flight check; later imports recheck the graph. Keep a
+    // rejected promise sticky so corruption cannot be retried in this launch.
+    selected.then(() => { if (checked === selected) checked = undefined; }, () => {});
+  }
+  return checked;
+}
+async function resolveEntry(name, state) {
+  const {pins, pkg} = state ?? await verified();
+  let relative;
+  if (privateNames.has(name)) relative = name;
+  else if (publicNames.has(name)) {
+    const exp = pkg.exports?.['./' + name];
+    if (!exp || Object.keys(exp).some(k => !['node','types','browser','default'].includes(k)) || exp.browser !== null || exp.default !== null || typeof exp.node !== 'string' || !/^\.\/(?:src|native)\/[A-Za-z0-9_-]+\.(?:mjs|js)$/.test(exp.node)) throw fail();
+    relative = exp.node.slice(2);
+    // Resolve the original public specifier using the SDK's own package scope.
+    // Never resolve against caller node_modules or create a second SDK alias.
+    const actual = createRequire(pathToFileURL(join(prefix, 'package.json'))).resolve('@ynx-chain/wallet-auth/' + name);
+    if (actual !== join(prefix, relative) || await realpath(actual) !== actual) throw fail();
+  } else throw fail();
+  if (!pins.has(relative)) throw fail();
+  return pathToFileURL(join(prefix, relative)).href;
+}
+export async function inspectBundledIdentitySDK() {
+  const records = [], state = await verified();
+  for (const name of [...publicNames, ...privateNames]) records.push({name, url:await resolveEntry(name, state)});
+  return {schema:'YNX_PRODUCT_SDK_RESOLUTION/v2', records, modulesExecuted:false, RootAdmission:false, SourceAdmission:false, NativeAdmission:false};
+}
+export async function loadBundledIdentitySDK(name) {
+  return import(await resolveEntry(name));
+}
