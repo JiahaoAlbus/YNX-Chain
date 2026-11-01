@@ -4,6 +4,11 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, lstatSync, realpa
 import { join, dirname, resolve, relative, sep } from "node:path";
 
 import { fileURLToPath } from "node:url";
+export function assertNativeSBOMSourceShape(native,sourceCommit,plan,roles){
+ if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit))throw Error('Native SBOM closure identity differs');
+ if(!plan){if(native.sourceCommit!==sourceCommit||native.objects!==36)throw Error('Native SBOM closure identity differs');return;}
+ if(plan.schema!=='YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1'||!Array.isArray(plan.commands)||native.objects!==plan.commands.length||roles?.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==native.sourceCommit||roles.compiledNativeSourceCommit!==plan.compiledSource?.commit||roles.SDKResourceSourceCommit!==native.SDKSourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error('Current native SBOM source roles differ');
+}
 
 export function generateCodeSbom(output, runtimeNode, npmPackagePath, sourceCommit) {
 if (!output || !runtimeNode || !npmPackagePath || !/^[0-9a-f]{40}$/.test(sourceCommit || "")) throw new Error("SBOM output, runtime, npm package and source commit are required.");
@@ -51,8 +56,18 @@ addPackagedServiceComponents(components, join(dirname(output), 'code/apps/develo
 const nativeReceiptPath=join(dirname(output),'native-link/distribution.json');
 if(existsSync(nativeReceiptPath)) {
   const native=JSON.parse(readFileSync(nativeReceiptPath,'utf8'));
-  if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||native.sourceCommit!==sourceCommit||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit)||native.objects!==36)throw Error('Native SBOM closure identity differs');
+  let currentPlan,currentRoles;
+  const binding=join(dirname(output),'code/apps/developer/identity-sdk-projection-binding.json');
+  if(existsSync(binding)){
+    const tree=execFileSync('/usr/bin/git',['rev-parse','HEAD^{tree}'],{cwd:fileURLToPath(new URL('../',import.meta.url)),encoding:'utf8'}).trim();
+    currentRoles=JSON.parse(execFileSync(process.execPath,[fileURLToPath(new URL('./verify-current-package-source-roles.mjs',import.meta.url)),resolve(dirname(output),'../..'),sourceCommit,tree],{encoding:'utf8'}));
+    const raw=readFileSync(join(dirname(output),'native-link/plan.json')),execution=readFileSync(join(dirname(output),'native-link/execution.json'));
+    if(createHash('sha256').update(raw).digest('hex')!==native.planSHA256||createHash('sha256').update(execution).digest('hex')!==native.executionSHA256)throw Error('Native SBOM original receipts changed');
+    currentPlan=JSON.parse(raw);
+  }
+  assertNativeSBOMSourceShape(native,sourceCommit,currentPlan,currentRoles);
   components.push({type:'library','bom-ref':`ynx:wallet-auth-native:${native.SDKSourceCommit}`,name:'YNX Wallet/Auth native Cocoa source',version:native.SDKSourceCommit,scope:'required',properties:[{name:'ynx:linkPlanSHA256',value:native.planSHA256},{name:'ynx:redistributionNoticeStatus',value:native.redistributionNoticeStatus}]});
+  if(currentRoles)components.at(-1).properties.push({name:'ynx:compiledNativeSourceCommit',value:currentRoles.compiledNativeSourceCommit},{name:'ynx:assemblyProducerCommit',value:currentRoles.assembledSourceCommit},{name:'ynx:recordedProducerCommands',value:String(native.objects)},{name:'ynx:recordedObjectsFieldMeaning',value:'Legacy field name; exact original plan command count, not a claim of translation-unit count'});
   for(const archive of native.originalCoreArchives) {
     if(!/^[a-f0-9]{64}$/.test(archive.sha256))throw Error('Native Core archive identity differs');
     components.push({type:'library','bom-ref':`ynx:artifact-release-core:sha256:${archive.sha256}`,name:'YNX original artifact release Core archive',scope:'required',hashes:[{alg:'SHA-256',content:archive.sha256}]});

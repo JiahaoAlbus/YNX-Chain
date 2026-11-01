@@ -1,0 +1,7 @@
+import test from'node:test';import assert from'node:assert/strict';import{assertNativeSBOMSourceShape}from'./generate-code-sbom.mjs';
+const current='a'.repeat(40),base='b'.repeat(40),sdk='c'.repeat(40),compiled='d'.repeat(40);
+const native=()=>({schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:base,SDKSourceCommit:sdk,objects:58});
+const plan=()=>({schema:'YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1',compiledSource:{commit:compiled},commands:Array.from({length:58},()=>({}))});
+const roles=()=>({applicationSourceCommit:current,assembledSourceCommit:base,compiledNativeSourceCommit:compiled,SDKResourceSourceCommit:sdk,originalNativeReceiptsPreserved:true});
+test('current SBOM uses exact verified original plan and explicit source roles rather than legacy36',()=>{assert.doesNotThrow(()=>assertNativeSBOMSourceShape(native(),current,plan(),roles()));assert.throws(()=>assertNativeSBOMSourceShape(native(),current));});
+test('wrong count, unverified roles and substituted compiled source remain refused',()=>{for(const change of [f=>f.n.objects=57,f=>f.r.originalNativeReceiptsPreserved=false,f=>f.p.compiledSource.commit='e'.repeat(40),f=>f.r.SDKResourceSourceCommit='f'.repeat(40)]){const f={n:native(),p:plan(),r:roles()};change(f);assert.throws(()=>assertNativeSBOMSourceShape(f.n,current,f.p,f.r));}assert.doesNotThrow(()=>assertNativeSBOMSourceShape({...native(),sourceCommit:current,objects:36},current));});
