@@ -22,7 +22,7 @@ async function verify() {
   if (await realpath(prefix) !== prefix) throw fail();
   const manifestPath = join(root, 'identity-sdk-pins.json');
   await regular(manifestPath);
-  const manifest = JSON.parse(await readFile(manifestPath));
+  const manifestRaw=await readFile(manifestPath),manifest = JSON.parse(manifestRaw);
   if (manifest.schema !== 'YNX_IDE_SDK_CODE_PINS/v1' || !Array.isArray(manifest.files) || !manifest.files.length) throw fail();
   const pins = new Map();
   for (const row of manifest.files) {
@@ -40,6 +40,7 @@ async function verify() {
     const bindingPath=join(root,'identity-sdk-projection-binding.json');await regular(bindingPath);
     const bindingRaw=await readFile(bindingPath),binding=JSON.parse(bindingRaw);
     if(binding.schema!=='YNX_IDE_SDK_PROJECTION_BINDING/v1'||!['SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1'].includes(binding.sourceVariant)||binding.projection?.path!=='identity-sdk-source-projection.json'||binding.runtimeInventory?.path!=='identity-sdk-projected-runtime-inventory.json')throw fail();
+    if(binding.sourceVariant==='SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1'&&(bindingRaw.length!==424||sha(bindingRaw)!=='d62f48d794f7869a0a969289c5c299b8f17c80ad8e96d907a8ba47c4a6def13a'||manifestRaw.length!==645246||sha(manifestRaw)!=='ea6092f59d43ae8c84a25699789d3e906d9d6864978e07f9dbb76eaba8494def'))throw fail();
     for(const row of [binding.projection,binding.runtimeInventory]){
       if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>4*1024**2||!/^[a-f0-9]{64}$/.test(row.sha256))throw fail();
       const path=join(root,row.path);await regular(path);const bytes=await readFile(path);
