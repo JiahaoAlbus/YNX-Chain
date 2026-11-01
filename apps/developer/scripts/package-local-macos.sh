@@ -13,6 +13,9 @@ source_commit=$(/usr/bin/git -C "$repo_root" rev-parse HEAD)
 source_tree=$(/usr/bin/git -C "$repo_root" rev-parse 'HEAD^{tree}')
 source_date=$(/usr/bin/git -C "$repo_root" show -s --format=%cI HEAD)
 runtime_checkpoint="$source_commit"
+native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
+[[ -n "$native_link_input" ]] || { echo "The exact matching normal Cocoa whole-link handoff is required for this source." >&2; exit 1; }
+node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
 qa_profile_identifier=""
@@ -94,7 +97,16 @@ branding_root="$root/branding"
 node scripts/package-macos-branding.mjs assets "$branding_root"
 cp "$branding_root/YNXDeveloper.icns" "$branding_root/installer-background.png" "$branding_root/branding-manifest.json" "$app/Contents/Resources/"
 branding_sha=$(/usr/bin/shasum -a 256 "$app/Contents/Resources/branding-manifest.json" | awk '{print $1}')
-/usr/bin/clang -fobjc-arc -mmacosx-version-min="$macos_min_version" -Werror=unguarded-availability -Werror=unguarded-availability-new -fmodules-cache-path="$root/module-cache" desktop/macos/main.m desktop/macos/ynx-wallet-admission-parent.m -o "$app/Contents/MacOS/YNXDeveloper" -framework Cocoa -framework Security -framework WebKit
+node scripts/build-native-macos.mjs --execute "$native_link_input" "$root/native-build" "$app/Contents/MacOS/YNXDeveloper" "$macos_min_version"
+mkdir "$app/Contents/Resources/native-link"
+cp "$root/native-build/plan.json" "$root/native-build/execution.json" "$root/native-build/undefined.txt" "$app/Contents/Resources/native-link/"
+node --input-type=module - "$app/Contents/Resources/native-link" <<'NODE'
+import {readFile,writeFile} from 'node:fs/promises';import{join}from'node:path';import{createHash}from'node:crypto';
+const root=process.argv[2],raw=await readFile(join(root,'plan.json')),plan=JSON.parse(raw),executionRaw=await readFile(join(root,'execution.json')),execution=JSON.parse(executionRaw),sha=b=>createHash('sha256').update(b).digest('hex');
+if(execution.complete!==true||execution.sourceCommit!==plan.sourceCommit||execution.ownedUndefined?.length!==0)throw Error('Native whole link is incomplete');
+const record={schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:plan.sourceCommit,SDKSourceCommit:plan.SDKSourceCommit,objects:plan.commands.length,planSHA256:sha(raw),executionSHA256:sha(executionRaw),linkedBinarySHA256BeforeAdhocSigning:execution.binarySHA256,originalCoreArchives:plan.inputs.filter(p=>p.relativePath.endsWith('.a')).map(p=>({path:p.relativePath,bytes:p.bytes,sha256:p.sha256})),redistributionNoticeStatus:'NOT_SUPPLIED_BY_WHOLELINK_HANDOFF',RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+await writeFile(join(root,'distribution.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
+NODE
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
 if [[ -n "$qa_profile_identifier" ]]; then
   /usr/libexec/PlistBuddy -c "Add YNXQAProfileIdentifier string $qa_profile_identifier" "$app/Contents/Info.plist"
@@ -116,7 +128,7 @@ cp desktop/native-tools-client.mjs desktop/local-ai-tools-host.mjs desktop/admit
 cp desktop/marketplace-catalog-policy.mjs desktop/marketplace-catalog-transport.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/marketplace-artifact-policy.mjs desktop/marketplace-artifact-transport.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/chain-public-reader.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
-node scripts/package-identity-admission-source.mjs "$app/Contents/Resources/code/apps/developer/vendor/identity-admission"
+node scripts/package-identity-admission-source.mjs "$app/Contents/Resources/code/apps/developer/vendor/identity-admission" "$root/native-build/plan.json" > "$app/Contents/Resources/native-link/sdk-prefix.json"
 mkdir -p "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib"
 cp runtime/ynx-workbench/package.json "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/"
 cp runtime/ynx-workbench/lib/wallet-admission-channel.js runtime/ynx-workbench/lib/wallet-admission-protocol.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
@@ -240,6 +252,9 @@ const record = {
 };
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
+const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
+if(nativeLink.sourceCommit!==sourceCommit)throw Error("Native link and App source differ");
+record.nativeLink={path:"Contents/Resources/native-link/distribution.json",sha256:require("crypto").createHash("sha256").update(nativeLinkBytes).digest("hex"),SDKSourceCommit:nativeLink.SDKSourceCommit};
 if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isolated:true,defaultLaunch:"finder-launchservices",supportDirectory:`~/Library/Application Support/YNXDeveloper-QA/${qaProfileIdentifier}`};
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
 fs.writeFileSync(output, `${JSON.stringify(record, null, 2)}\n`);

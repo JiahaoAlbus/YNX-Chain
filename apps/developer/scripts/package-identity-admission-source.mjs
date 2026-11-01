@@ -77,5 +77,8 @@ export async function copyIdentityAdmissionSource(destination) {
   return { sourceLeaves: 36, manifestSha256: SUPPLIER_MANIFEST_SHA256, sharedModulesExecuted: false };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(JSON.stringify(await copyIdentityAdmissionSource(process.argv[2])));
+  if(process.argv[3]) {
+    const {copyNormalIdentityAdmissionPrefix}=await import('./package-identity-admission-sdk-prefix.mjs');
+    console.log(JSON.stringify(await copyNormalIdentityAdmissionPrefix(process.argv[2],process.argv[3])));
+  } else console.log(JSON.stringify(await copyIdentityAdmissionSource(process.argv[2])));
 }

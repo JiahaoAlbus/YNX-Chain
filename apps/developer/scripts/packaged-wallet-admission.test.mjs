@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyPackagedLocalImports } from './verify-packaged-local-imports.mjs';
-import { verifyIdentityAdmissionSource } from './package-identity-admission-source.mjs';
+import { verifyIdentityAdmissionSource, copyIdentityAdmissionSource } from './package-identity-admission-source.mjs';
 
 const developer = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -28,7 +28,11 @@ async function packagedFixture() {
     assert.ok(commands.some(line => line.includes('wallet-admission-delivery.mjs')));
     assert.ok(commands.some(line => line.includes('wallet-admission-channel.js')));
     assert.ok(commands.some(line => line.startsWith('node scripts/package-identity-admission-source.mjs ')));
-    for (const command of commands) execFileSync('/bin/bash', ['-c', command], { cwd: developer, env: { ...process.env, app }, stdio: 'pipe' });
+    // Retain the existing r12 source fixture. Current whole-SDK production
+    // composition requires the independently supplied normal native plan and
+    // is validated separately; never synthesize that plan as an authority.
+    for (const command of commands.filter(line => !line.startsWith('node scripts/package-identity-admission-source.mjs '))) execFileSync('/bin/bash', ['-c', command], { cwd: developer, env: { ...process.env, app }, stdio: 'pipe' });
+    await copyIdentityAdmissionSource(join(root,'vendor/identity-admission'));
     return { fixture, root };
   } catch (error) {
     await rm(fixture, { recursive: true, force: true });
@@ -36,7 +40,7 @@ async function packagedFixture() {
   }
 }
 
-test('actual package copy commands retain the startup and launcher admission dependency graph', async () => {
+test('retained r12 package components keep the startup and launcher admission dependency graph', async () => {
   const { fixture, root } = await packagedFixture();
   try {
     assert.ok((await verifyPackagedLocalImports(root)).relativeModules > 2);
@@ -57,7 +61,7 @@ test('actual package copy commands retain the startup and launcher admission dep
   }
 });
 
-test('packaged fixed-null supplier refuses admission without configured authority', async () => {
+test('retained r12 fixed-null supplier refuses admission without configured authority', async () => {
   const { fixture, root } = await packagedFixture();
   try {
     const startup = await import(pathToFileURL(join(root, 'desktop/wallet-admission-startup.mjs')));

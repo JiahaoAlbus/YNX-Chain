@@ -48,6 +48,16 @@ if (existsSync(compilerReceipt)) {
   }
 }
 addPackagedServiceComponents(components, join(dirname(output), 'code/apps/developer'));
+const nativeReceiptPath=join(dirname(output),'native-link/distribution.json');
+if(existsSync(nativeReceiptPath)) {
+  const native=JSON.parse(readFileSync(nativeReceiptPath,'utf8'));
+  if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||native.sourceCommit!==sourceCommit||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit)||native.objects!==36)throw Error('Native SBOM closure identity differs');
+  components.push({type:'library','bom-ref':`ynx:wallet-auth-native:${native.SDKSourceCommit}`,name:'YNX Wallet/Auth native Cocoa source',version:native.SDKSourceCommit,scope:'required',properties:[{name:'ynx:linkPlanSHA256',value:native.planSHA256},{name:'ynx:redistributionNoticeStatus',value:native.redistributionNoticeStatus}]});
+  for(const archive of native.originalCoreArchives) {
+    if(!/^[a-f0-9]{64}$/.test(archive.sha256))throw Error('Native Core archive identity differs');
+    components.push({type:'library','bom-ref':`ynx:artifact-release-core:sha256:${archive.sha256}`,name:'YNX original artifact release Core archive',scope:'required',hashes:[{alg:'SHA-256',content:archive.sha256}]});
+  }
+}
 components.sort((a, b) => a["bom-ref"].localeCompare(b["bom-ref"]));
 const serialSeed = createHash("sha256").update(`${sourceCommit}\n${nodeVersion}\n${npmPackage.version}\n${components.map(value => value["bom-ref"]).join("\n")}`).digest("hex");
 const sbom = {
