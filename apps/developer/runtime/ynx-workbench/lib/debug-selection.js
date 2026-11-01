@@ -1,7 +1,7 @@
 // VS Code extensions and keybindings can invoke the familiar command ID.
 // The framework already provides the picker, dynamic providers and compounds.
 class DebugSelectionContribution {
-  constructor(commands, editors, configurations) { Object.assign(this, { commands, editors, configurations }); }
+  constructor(commands, editors, configurations, debugView) { Object.assign(this, { commands, editors, configurations, debugView }); }
   fileCommands() {
     const editor = this.editors?.currentEditor?.editor;
     if (editor?.uri?.scheme !== 'file') return undefined;
@@ -20,6 +20,14 @@ class DebugSelectionContribution {
     return pair?.[Number(debug)] || (debug ? 'select.debug.configuration' : 'workbench.action.debug.run');
   }
   registerCommands(registry) {
+    // The framework's plugin view mapping supplies context IDs, not this
+    // executable VS Code command. Reveal the existing view; a toggle would
+    // incorrectly close it when an extension requests it a second time.
+    if (this.debugView && !registry.getCommand('workbench.view.debug')) {
+      registry.registerCommand({ id: 'workbench.view.debug' }, {
+        execute: () => this.debugView.openView({ activate: true }),
+      });
+    }
     registry.registerCommand({ id: 'ynx.workbench.runEditorFile' }, {
       execute: () => {
         const command = this.fileCommands()?.[0];
