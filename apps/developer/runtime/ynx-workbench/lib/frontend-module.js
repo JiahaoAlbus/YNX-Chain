@@ -97,6 +97,7 @@ const { ShellLayoutRestorer } = require('@theia/core/lib/browser/shell/shell-lay
 const { LocalWorkbenchStorage } = require('./local-workbench-storage');
 const OriginalBrowserStorage = Symbol('YNX original browser UI storage');
 const { NativeWalletService, NativeWalletWidget, NativeWalletContribution, NATIVE_WALLET_ID } = require('./native-wallet-view');
+const {ContractDeploymentWidget,ContractDeploymentContribution,CONTRACT_DEPLOYMENT_ID}=require('./contract-deployment-view');
 const { EcosystemSidebarWidget, EcosystemSidebarContribution, ECOSYSTEM_ID } = require('./ecosystem-sidebar');
 const { KeyboardShortcutsWidget, KeyboardShortcutsContribution, KEYBOARD_SHORTCUTS_ID } = require('./keyboard-shortcuts');
 require('./token-cache-adapter').install();
@@ -254,8 +255,12 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     commands.registerCommand({ id: 'ynx.internal.localAICancel' }, { execute: id => caller.cancel(id) });
   } }));
   bind(NativeWalletService).toDynamicValue(context => new NativeWalletService(window,
-    require('./wallet-admission-protocol').createAdmissionProxy(WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-wallet-admission')))).inSingletonScope();
+    require('./wallet-admission-protocol').createAdmissionProxy(WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-wallet-admission')),
+    require('./project-contracts-rpc').createProjectContractsRPC(WebSocketConnectionProvider.createProxy(context.container,'/services/ynx-project-services'),window))).inSingletonScope();
   bind(FrontendApplicationContribution).toService(NativeWalletService);
+  bind(WidgetFactory).toDynamicValue(context=>({id:CONTRACT_DEPLOYMENT_ID,createWidget:()=>new ContractDeploymentWidget(context.container.get(NativeWalletService).projectContracts,window,context.container.get(CommandRegistry),translateWorkbench)}));
+  bind(ContractDeploymentContribution).toDynamicValue(context=>new ContractDeploymentContribution(context.container.get(WidgetManager),context.container.get(ApplicationShell),translateWorkbench)).inSingletonScope();
+  bind(CommandContribution).toService(ContractDeploymentContribution);bind(MenuContribution).toService(ContractDeploymentContribution);
   bind(WidgetFactory).toDynamicValue(context => ({ id: NATIVE_WALLET_ID, createWidget: () => new NativeWalletWidget(context.container.get(NativeWalletService)) }));
   bind(NativeWalletContribution).toDynamicValue(context => new NativeWalletContribution(context.container.get(WidgetManager), context.container.get(ApplicationShell))).inSingletonScope();
   bind(CommandContribution).toService(NativeWalletContribution);

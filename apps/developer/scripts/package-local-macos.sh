@@ -131,10 +131,14 @@ cp desktop/marketplace-catalog-policy.mjs desktop/marketplace-catalog-transport.
 cp desktop/marketplace-artifact-policy.mjs desktop/marketplace-artifact-transport.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/chain-public-reader.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/project-services-host.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
+cp desktop/bundled-contract-runtime.mjs desktop/project-contracts-host.mjs desktop/wallet-contract-client.mjs desktop/wallet-contract-reference-journal.mjs desktop/contract-relay-scope.mjs desktop/project-contract-deployment.mjs desktop/project-contract-execution.mjs desktop/project-contract-runtime.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 cp desktop/identity-sdk-loader.mjs "$app/Contents/Resources/code/apps/developer/desktop/"
 mkdir -p "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib"
 cp runtime/ynx-workbench/lib/project-services-channel.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
+cp runtime/ynx-workbench/lib/contract-request-protocol.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
 node scripts/package-identity-admission-source.mjs "$app/Contents/Resources/code/apps/developer/vendor/identity-admission" "$root/native-build/plan.json" > "$app/Contents/Resources/native-link/sdk-prefix.json"
+# Original contract lifecycle and normal composed-pipe regressions, fixed DATA codec.
+YNX_IDE_PQ_ACTION_SOURCE="$app/Contents/Resources/code/apps/developer/vendor/identity-admission/src/pq-native-action.js" node --test desktop/contract-relay-scope.test.mjs desktop/wallet-contract-reference-journal.test.mjs desktop/wallet-contract-client.test.mjs desktop/project-contract-runtime.test.mjs desktop/project-contract-deployment.test.mjs desktop/project-contract-execution.test.mjs desktop/project-contracts-host.test.mjs desktop/project-contracts-rpc.test.mjs desktop/project-contracts-view.test.mjs desktop/contract-deployment-view.test.mjs desktop/project-services-host.test.mjs
 cp runtime/ynx-workbench/package.json "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/"
 cp runtime/ynx-workbench/lib/wallet-admission-channel.js runtime/ynx-workbench/lib/wallet-admission-protocol.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"
 cp runtime/ynx-workbench/lib/marketplace-channel.js runtime/ynx-workbench/lib/marketplace-diagnostics.js "$app/Contents/Resources/code/apps/developer/runtime/ynx-workbench/lib/"

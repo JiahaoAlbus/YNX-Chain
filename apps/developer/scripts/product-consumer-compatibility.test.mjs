@@ -130,3 +130,16 @@ test('finite contract entries cannot resolve through symlinks or missing pins',a
   await assert.rejects(verifyPackagedSDKResolution(other),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
  }
 });
+
+for(const partial of [false,true])test('original bundled contract guard and connection retain one pinned graph and cleanup owner: '+partial,async t=>{
+ const root=await fixture(t,{split:true});await copyFile(new URL('../desktop/bundled-contract-runtime.mjs',import.meta.url),join(root,'desktop/bundled-contract-runtime.mjs'));
+ await repin(root,'src/original-ide-contract-relay-guard.js',`export const calls=[],cause=Error('PUBLIC original cause'),owner={close(){calls.push('close');}};export async function acquireOriginalIDEContractRelayGuard(input){calls.push(input);${partial?"throw Object.assign(cause,{cleanupOwner:owner});":"return owner;"}}export function assertOriginalIDEContractRelayGuardCurrent(value){if(value!==owner)throw Error('PUBLIC wrong graph');return {projectId:'PUBLIC-signed',projectGeneration:9};}`);
+ await repin(root,'src/walletconnect-dapp-connection.js',`import{owner,calls}from './original-ide-contract-relay-guard.js';export function createDeveloperContractConnection(input){if(input.relayGuard!==owner||input.relayContext.projectId!=='PUBLIC-signed')throw Error('PUBLIC graph mismatch');calls.push('connect');return{PUBLIC:'connection'};}`);
+ const runtime=await import(pathToFileURL(join(root,'desktop/bundled-contract-runtime.mjs')).href),guard=await import(pathToFileURL(join(root,'vendor/identity-admission/src/original-ide-contract-relay-guard.js')).href);
+ assert.deepEqual(guard.calls,[]);const context={workspace:'/PUBLIC/project',profile:'/PUBLIC/profile',id:'PUBLIC-local'};
+ const owner=await runtime.openBundledContractRelayAuthority({serverModuleURL:'file:///PUBLIC/server.mjs',localContext:context});
+ assert.deepEqual(guard.calls,[{serverModuleURL:'file:///PUBLIC/server.mjs',localContext:context}]);
+ if(partial){assert.throws(()=>owner.assertCurrent(),e=>e===guard.cause);assert.throws(()=>owner.createConnection(),e=>e===guard.cause);}
+ else {assert.equal(owner.assertCurrent().projectGeneration,9);assert.deepEqual(owner.createConnection(),{PUBLIC:'connection'});}
+ await owner.close();await owner.close();assert.equal(guard.calls.filter(x=>x==='close').length,1);assert.throws(()=>owner.assertCurrent(),{code:'IDE_CONTRACT_RETIRED'});
+});

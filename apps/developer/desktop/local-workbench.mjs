@@ -7,6 +7,7 @@ import { createArtifactDownloader } from './marketplace-artifact-transport.mjs';
 import publicChainChannel from '../runtime/ynx-workbench/lib/chain-public-channel.js';
 import { createPublicChainHost } from './chain-public-reader.mjs';
 import projectServicesChannel from '../runtime/ynx-workbench/lib/project-services-channel.js';
+import {createProjectContractsHost} from './project-contracts-host.mjs';
 import { createProjectServicesHost } from './project-services-host.mjs';
 import marketplaceDiagnostics from '../runtime/ynx-workbench/lib/marketplace-diagnostics.js';
 import { fetchCatalog } from './marketplace-catalog-transport.mjs';
@@ -254,7 +255,7 @@ export async function prepareLocalPlugins({ runtime, context, lifecycle = false 
 }
 
 export function isSupportedLocalNodeVersion(version) { return version === 'v26.7.0' || version === 'v24.19.0'; }
-export async function startLocalWorkbench({ payload, supportRoot, projectDirectory, node = process.execPath, lockHelper, goToolchain, walletAdmission, aiTools = null, port = 0, log = process.stderr, readinessTimeoutMs = 30000 }) {
+export async function startLocalWorkbench({ payload, supportRoot, projectDirectory, node = process.execPath, lockHelper, goToolchain, walletAdmission, aiTools = null, contractRuntime = null, port = 0, log = process.stderr, readinessTimeoutMs = 30000 }) {
   if (process.platform !== 'darwin') throw Error('Local workbench currently requires macOS.');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Local workbench port must be an integer between 0 and 65535.');
   await regular(node);
@@ -289,14 +290,21 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
     pathIdentities, pathIdentityHelper, warn: error => log.write(`YNX_LOCAL_DEBUG_CLEANUP_FAILED: ${error.message}\n`), env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, goToolchain }) });
   jsDebugSupervisor = await createJsDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy, pathIdentities, warn: error => log.write(`YNX_LOCAL_JS_DEBUG_CLEANUP_FAILED: ${error.message}\n`) });
   const workspaceProof = pathIdentities.find(proof => proof.canonical === context.workspace);
-  projectServices=createProjectServicesHost(context,{async assertPathCurrent(){
+  const assertProjectPathCurrent=async()=>{
     await assertWorkspacePathIdentity(workspaceProof);
     // Profile identity is part of the original project selection, not a path
     // supplied by a frontend read request.
     const profileProof=pathIdentities.find(proof=>proof.canonical===context.profile);
     if(!profileProof)throw Error('Original project profile identity is unavailable.');
     await assertWorkspacePathIdentity(profileProof);
-  }});
+  };
+  const contracts=createProjectContractsHost({context,assertPathCurrent:assertProjectPathCurrent,
+    openClient:contractRuntime?project=>contractRuntime.openClient(project):undefined,
+    openDeployment:contractRuntime?project=>contractRuntime.openDeployment(project):undefined,
+    assertNetworkApproved:contractRuntime?()=>contractRuntime.assertNetworkApproved():undefined,
+    resetContractAuthority:contractRuntime?()=>contractRuntime.reset():undefined,
+    closeContractAuthority:contractRuntime?()=>contractRuntime.close():undefined});
+  projectServices=createProjectServicesHost(context,{assertPathCurrent:assertProjectPathCurrent,contracts});
   const publicChainHost = createPublicChainHost(context, {
     expectedIdentity: workspaceProof?.identity, assertPathCurrent: () => assertWorkspacePathIdentity(workspaceProof),
   });

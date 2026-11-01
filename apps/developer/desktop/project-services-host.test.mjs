@@ -60,3 +60,23 @@ test('normal Resource server, frontend command, fd8 and parent close are wired i
  assert.match(launcher,/createProjectServicesHost\(context/);assert.match(launcher,/projectServicesChannel\.serve\(child\.stdio\[8\]/);assert.match(launcher,/await projectPipe.close\(\);\s*walletAdmission\?\.close/);
  assert.match(entry,/await workbench.finishProjectServicesCleanup\(\);\s*retireWallet\(\)/);assert.match(backend,/\/services\/ynx-project-services/);assert.match(backend,/delete env.YNX_PROJECT_SERVICES_PIPE/);assert.match(frontend,/ynx.project.current/);assert.match(frontend,/rpc.read\(id, 'project'/);assert.match(packager,/cp desktop\/project-services-host.mjs/);
 });
+
+test('composed fd8 contract actions use their independent guard without borrowing a held session',async t=>{
+ const context={id:'11111111-2222-3333-4444-555555555555',workspace:'/PUBLIC/project',profile:'/PUBLIC/profile'};let calls=0,closes=0,paths=0;
+ const contracts={async call(action,body){calls++;assert.equal(action,'inspect');assert.deepEqual(body,{});return{onlineConfigured:false};},async close(){closes++;}};
+ const host=createProjectServicesHost(context,{assertPathCurrent:async()=>{paths++;},contracts,heldRead:{assertCurrent(){throw Error('Product Session must not substitute contract guard');},retire(){},async close(){},status(){return{};}},projectReader:{readWorkspace(){throw Error('No Cloud authority borrowed');}}});
+ const p=await pipe(t,host);assert.equal((await p.client.request('contract',{action:'inspect',body:{}})).onlineConfigured,false);assert.equal(calls,1);assert.equal(paths,2);
+ for(const body of [{action:'connect',body:{projectId:'PUBLIC-forged'}},{action:'read',body:{referenceId:context.id,account:'PUBLIC-forged'}},{action:'deployment-prepare',body:{draftId:context.id},origin:'PUBLIC-forged'}])await assert.rejects(p.client.request('contract',body));
+ assert.equal(calls,1);await p.served.close();assert.equal(closes,1);
+});
+test('composed contract channel retains original UNKNOWN reference and rejects a late result on local cancellation',async t=>{
+ const context={id:'11111111-2222-3333-4444-555555555555',workspace:'/PUBLIC/project',profile:'/PUBLIC/profile'},entered=deferred(),release=deferred();let calls=0;
+ const host=createProjectServicesHost(context,{assertPathCurrent:async()=>{},contracts:{async call(action){calls++;if(action==='read')throw Object.assign(Error('PUBLIC original UNKNOWN'),{code:'IDE_CONTRACT_ORIGINAL_QUERY_REQUIRED',referenceId:context.id});entered.resolve();await release.promise;return{PUBLIC:'late'};},async close(){}},heldRead:{retire(){},async close(){},status(){return{};}}});
+ const p=await pipe(t,host);await assert.rejects(p.client.request('contract',{action:'read',body:{referenceId:context.id}}),e=>e.code==='IDE_CONTRACT_ORIGINAL_QUERY_REQUIRED'&&e.referenceId===context.id);
+ const abort=new AbortController(),pending=p.client.request('contract',{action:'inspect',body:{}},abort.signal);await entered.promise;abort.abort();await assert.rejects(pending,{code:'IDE_PROJECT_REQUEST_CANCELLED'});release.resolve();assert.equal(calls,2);
+});
+test('project retire synchronously closes contract authority and preserves uncertain cleanup cause',async()=>{
+ const cause=Error('PUBLIC first contract cleanup failure');let closes=0;
+ const host=createProjectServicesHost({id:'PUBLIC-local',workspace:'/PUBLIC/project',profile:'/PUBLIC/profile'},{assertPathCurrent:async()=>{},contracts:{close(){closes++;throw cause;}},heldRead:{retire(){},async close(){},status(){return{};}}});
+ host.retire();assert.equal(closes,1);await assert.rejects(host.close(),e=>e===cause);await assert.rejects(host.close(),e=>e===cause);assert.equal(closes,1);
+});

@@ -43,6 +43,8 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   catch(error){console.error('YNX_GO_SELECTION_UNAVAILABLE '+String(error.message).slice(0,240));}
   const { openBundledWalletAdmission } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'wallet-admission-startup.mjs')));
   const walletAdmission = await openBundledWalletAdmission(import.meta.url);
+  const {createBundledProjectContractRuntime}=await import(pathToFileURL(join(applicationRoot,'desktop','bundled-contract-runtime.mjs')));
+  const contractRuntime=await createBundledProjectContractRuntime({context,serverModuleURL:import.meta.url});
   // Retire service capability before child shutdown; late four-op results may
   // not reopen a cancelled native parent epoch. This is separate from Tools.
   const retireWallet = () => { walletAdmission.close?.(); };
@@ -78,11 +80,14 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   }
   const workbench = await startLocalWorkbench({ payload: join(resources, 'composed-core'), supportRoot,
     projectDirectory: process.env.YNX_LOCAL_WORKSPACE || undefined,
-    walletAdmission, aiTools, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
+    walletAdmission, aiTools, contractRuntime, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
+      let contractCleanupFailed=false,contractCleanupError;
+      try{await contractRuntime.close();}catch(cause){contractCleanupFailed=true;contractCleanupError=cause;}
       retireWallet();
       await finishWalletCleanup();
       retireTools();
       await finishToolsCleanup();
+      if(contractCleanupFailed)throw new AggregateError([error,contractCleanupError],'Original project startup cleanup remains uncertain.',{cause:error});
       // startLocalWorkbench has already stopped its own child before rejecting.
       // Preserve the lock refusal across the launcher/native-host boundary.
       if (error.code === 'YNX_LOCAL_PROJECT_ALREADY_OPEN') {
