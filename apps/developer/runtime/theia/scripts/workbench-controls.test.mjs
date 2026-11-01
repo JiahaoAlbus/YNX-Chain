@@ -404,3 +404,8 @@ test('Solidity Build refuses missing/disabled compiler and disposed contribution
   f.controls.dispose();
   await assert.rejects(f.controls.runProject(build), /Currently unavailable/);
 });
+
+test('normal production prebuild runs the workbench interaction regressions', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.match(manifest.scripts.prebuild, /(?:^|\s)scripts\/workbench-controls\.test\.mjs(?:\s|$)/);
+});
