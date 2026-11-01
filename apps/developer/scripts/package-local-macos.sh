@@ -346,7 +346,9 @@ const [path,seal]=process.argv.slice(2),record=JSON.parse(await readFile(path));
 record.packagedNativeRuntime=JSON.parse(await readFile(seal));
 await writeFile(path,JSON.stringify(record,null,2)+'\n');
 NODE
-/usr/bin/codesign --force --deep --sign - "$app"
+# Resource Mach-O files were individually signed above. Seal the outer bundle
+# without recursively re-signing the already recorded Native image/libraries.
+/usr/bin/codesign --force --sign - "$app"
 node scripts/native-runtime-seal.mjs verify "$app" > "$root/native-runtime-seal-postouter.json"
 if [[ -n "$local_node_runtime" ]]; then
   node scripts/package-node-pty-distribution.mjs verify "$app/Contents/Resources"

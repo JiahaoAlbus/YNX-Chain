@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,realpath,mkdir,copyFile,writeFile,readFile,rm,symlink} from 'node:fs/promises';
 import {join} from 'node:path';import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
 import {capturePackagedNativeRuntime,verifyPackagedNativeRuntime} from './native-runtime-seal.mjs';
 async function fixture(t){
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-component-seal-')));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -27,4 +28,14 @@ test('post-capture library signature or license mutation cannot reuse the sealed
 test('missing or symbolic runtime sibling refuses rather than sealing a partial component',async t=>{
  const {app,native}=await fixture(t),path=join(native,'original-auth-runtime-libs/libuv.1.dylib');await rm(path);await assert.rejects(capturePackagedNativeRuntime(app));await symlink('/usr/bin/true',path);
  await assert.rejects(capturePackagedNativeRuntime(app),{code:'YNX_PACKAGED_NATIVE_RUNTIME_CHANGED'});
+});
+test('actual normal outer signing preserves all captured nested component bytes',async t=>{
+ const {app}=await fixture(t);await mkdir(join(app,'Contents/MacOS'));
+ await copyFile('/usr/bin/true',join(app,'Contents/MacOS/YNXDeveloper'),1);
+ await writeFile(join(app,'Contents/Info.plist'),'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ynx.public-seal-control</string><key>CFBundleExecutable</key><string>YNXDeveloper</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>');
+ await capturePackagedNativeRuntime(app);
+ const script=await readFile(new URL('./package-local-macos.sh',import.meta.url),'utf8'),command=script.split('\n').find(l=>l.startsWith('/usr/bin/codesign --force ')&&l.endsWith('"$app"'));
+ assert.ok(command);execFileSync('/bin/bash',['-e','-c',command],{env:{...process.env,app},stdio:'pipe'});
+ assert.equal((await verifyPackagedNativeRuntime(app)).verified,true);
+ execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',app],{stdio:'pipe'});
 });
