@@ -23,3 +23,15 @@ test('relocated actual desktop entry resolves static imports before enforcing or
  assert.ok((await verifyPackagedLocalImports(developer,{serverEntry:output})).relativeModules>4);
  await assert.rejects(packageDesktopEntry(output),{code:'EEXIST'});
 });
+
+test('packaged import guard checks computed native tools and project mapping before launch',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-computed-startup-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(join(root,'desktop'));
+ for(const name of ['local-workbench','wallet-admission-startup','local-go-selection','native-parent-control','native-tools-client','admitted-local-project'])await writeFile(join(root,'desktop',name+'.mjs'),'export const ready = true;\n');
+ for(const name of ['native-tools-client','admitted-local-project']){
+  await writeFile(join(root,'desktop',name+'.mjs'),"import './missing-original-owner.mjs';\n");
+  await assert.rejects(verifyPackagedLocalImports(root),/missing-original-owner/);
+  await writeFile(join(root,'desktop',name+'.mjs'),'export const ready = true;\n');
+ }
+ assert.equal((await verifyPackagedLocalImports(root)).relativeModules,6);
+});
