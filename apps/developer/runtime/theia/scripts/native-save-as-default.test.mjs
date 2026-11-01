@@ -33,3 +33,20 @@ test('workspace or document change during directory lookup cancels stale Save As
   installProjectSaveDefault({ dialogs, editors, workspace: { tryGetRoots: () => roots }, fileService: { resolve: async () => { editors.currentEditor = undefined; return root; } } });
   assert.equal(await dialogs.showSaveDialog({}), undefined); assert.equal(opened, 0);
 });
+test('native Save As returns only the current project destination and preserves cancellation and stale-document fences',async()=>{
+ const root={resource:new URI('file:///project')},roots=[root],editor={editor:{document:{}}},editors={currentEditor:editor};
+ let reply={uris:['file:///project/hello.js']},pending,requests=0;
+ const target={ynxDesktopFiles:{async open(options){requests++;assert.equal(options.kind,'save');assert.equal(options.name,'hello.js');return pending?await pending:reply;}}};
+ const dialogs={showSaveDialog:()=>assert.fail('native save must not open the browser picker')};
+ installProjectSaveDefault({dialogs,editors,workspace:{tryGetRoots:()=>roots},target,URI});
+ assert.equal((await dialogs.showSaveDialog({inputValue:'hello.js'},root)).toString(),'file:///project/hello.js');
+ reply={cancelled:true};assert.equal(await dialogs.showSaveDialog({inputValue:'hello.js'}),undefined);
+ for(const uri of ['file:///project-other/file.js','file:///project','https://example.com/file.js']){
+  reply={uris:[uri]};await assert.rejects(dialogs.showSaveDialog({inputValue:'hello.js'}),/inside the current project/);
+ }
+ let release;pending=new Promise(resolve=>{release=resolve;});const saving=dialogs.showSaveDialog({inputValue:'hello.js'});
+ editor.editor.document={};release({uris:['file:///project/hello.js']});assert.equal(await saving,undefined);
+ pending=undefined;let releaseRoot;pending=new Promise(resolve=>{releaseRoot=resolve;});const switched=dialogs.showSaveDialog({inputValue:'hello.js'});
+ roots[0]={resource:new URI('file:///other')};releaseRoot({uris:['file:///project/hello.js']});assert.equal(await switched,undefined);
+ assert.equal(requests,7);
+});

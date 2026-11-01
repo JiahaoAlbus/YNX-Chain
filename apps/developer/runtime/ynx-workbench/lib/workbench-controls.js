@@ -222,19 +222,34 @@ class WorkbenchControlsContribution {
     this.popupEditor = undefined; this.popupDocument = undefined;
     access?.dispose();
   }
+  async runEditor(widget) {
+    if (this.stopped || !widget || widget.isDisposed || this.editors.currentEditor !== widget)
+      throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
+    this.closeRunMenu();
+    // Keep language selection, trust, toolchain configuration and execution in
+    // the existing current-file command. The triangle never opens its menu.
+    return this.run('ynx.workbench.runCurrentFile');
+  }
   registerToolbarItems(toolbar) {
     const React = require('react');
     this.disposables.push(toolbar.registerItem({
       id: 'ynx.workbench.run-menu', group: 'navigation', priority: 90, onDidChange: this.changed.event,
       isVisible: widget => this.editors.all.includes(widget),
-      render: widget => React.createElement('button', { type: 'button', className: 'ynx-run-controls',
+      render: widget => React.createElement('div', { className: 'ynx-run-controls' },
+        React.createElement('button', { type: 'button',
+          title: this.translate('runWithoutDebugging', 'Run Without Debugging'),
+          'aria-label': this.translate('runWithoutDebugging', 'Run Without Debugging'),
+          disabled: !this.state('ynx.workbench.runCurrentFile').enabled,
+          onMouseDown: event => event.preventDefault(),
+          onClick: () => this.runEditor(widget).catch(error => this.report(error)),
+        }, React.createElement('span', { className: 'codicon codicon-play', 'aria-hidden': true })),
+        React.createElement('button', { type: 'button',
         title: this.translate('runToolbar', 'Run and Debug'),
         'aria-label': this.translate('runActionsAria', 'Run and Debug actions'), 'aria-haspopup': 'menu',
         disabled: !this.contextMenus,
         onMouseDown: event => event.preventDefault(),
         onClick: event => { try { this.openRunMenu(event.currentTarget, widget); } catch (error) { this.report(error); } },
-      }, React.createElement('span', { className: 'codicon codicon-play', 'aria-hidden': true }),
-         React.createElement('span', { className: 'codicon codicon-chevron-down', 'aria-hidden': true })),
+      }, React.createElement('span', { className: 'codicon codicon-chevron-down', 'aria-hidden': true }))),
     }));
   }
   onStart() {

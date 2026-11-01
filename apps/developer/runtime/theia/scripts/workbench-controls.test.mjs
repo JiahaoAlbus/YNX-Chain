@@ -100,6 +100,22 @@ function fixture() {
   const shell = { getWidgets: () => [], getTabBarFor: () => undefined };
   return { commands, calls, views, editor, shell, controls: new WorkbenchControlsContribution({ commands, shell, views, editors: { all: [editor] } }) };
 }
+test('editor triangle runs the current file directly while only the adjacent arrow opens the menu',async()=>{
+ const f=fixture();f.controls.editors.currentEditor=f.editor;let item,menus=0;
+ f.controls.contextMenus={};f.controls.openRunMenu=()=>{menus++;};
+ f.controls.registerToolbarItems({registerItem(value){item=value;return {dispose(){}};}});
+ const buttons=item.render(f.editor).props.children;
+ assert.equal(buttons.length,2);assert.equal(buttons[0].props['aria-haspopup'],undefined);
+ assert.equal(buttons[1].props['aria-haspopup'],'menu');assert.equal(buttons[0].props.disabled,false);
+ await buttons[0].props.onClick();
+ assert.deepEqual(f.calls.map(call=>call[0]),['ynx.workbench.runCurrentFile']);assert.equal(menus,0);
+ buttons[1].props.onClick({currentTarget:{}});assert.equal(menus,1);assert.equal(f.calls.length,1);
+ f.controls.editors.currentEditor={};await assert.rejects(f.controls.runEditor(f.editor),/Currently unavailable/);
+ f.controls.editors.currentEditor=f.editor;f.commands.unregisterCommand('ynx.workbench.runCurrentFile');
+ assert.equal(item.render(f.editor).props.children[0].props.disabled,true);
+ await assert.rejects(f.controls.runEditor(f.editor),/Unavailable in this runtime/);assert.equal(f.calls.length,1);
+ f.controls.dispose();await assert.rejects(f.controls.runEditor(f.editor),/Currently unavailable/);
+});
 test('project toolbar dispatches registered commands without manufacturing runtime or chain authority', async () => {
   const f = fixture();
   for (const action of PROJECT_ACTIONS) {
@@ -224,7 +240,7 @@ test('toolbar opens native context-menu overlay at button coordinates and dispos
   const f = fixture(); let item, options, disposed = 0;
   f.controls.contextMenus = { render: value => { options = value; return { dispose: () => { disposed++; value.onHide(); } }; } };
   f.controls.registerToolbarItems({ registerItem: value => { item = value; return { dispose() {} }; } });
-  const rendered = item.render(f.editor); assert.equal(rendered.type, 'button'); assert.equal(rendered.props['aria-haspopup'], 'menu'); assert.ok(rendered.props['aria-label']);
+  const rendered = item.render(f.editor).props.children[1]; assert.equal(rendered.type, 'button'); assert.equal(rendered.props['aria-haspopup'], 'menu'); assert.ok(rendered.props['aria-label']);
   const button = { getBoundingClientRect: () => ({ left: 100, bottom: 60 }) };
   rendered.props.onClick({ currentTarget: button });
   assert.deepEqual(Array.from(options.menuPath), Array.from(RUN_MENU)); assert.equal(options.anchor.x, 100); assert.equal(options.anchor.y, 60);
@@ -235,7 +251,8 @@ test('toolbar opens native context-menu overlay at button coordinates and dispos
 test('missing native popup renderer is explicitly unavailable and empty translation retains toolbar label', () => {
   const f = fixture(); const controls = new WorkbenchControlsContribution({ commands: f.commands, shell: f.shell, editors: { all: [f.editor] }, translate: () => undefined }); let item;
   controls.registerToolbarItems({ registerItem: value => { item = value; return { dispose() {} }; } });
-  const rendered = item.render(f.editor); assert.equal(rendered.props.disabled, true); assert.ok(rendered.props['aria-label'].trim());
+  const [run,rendered] = item.render(f.editor).props.children; assert.equal(rendered.props.disabled, true); assert.ok(rendered.props['aria-label'].trim());
+  assert.equal(run.props.disabled,false,'current-file command does not require a menu renderer');
   assert.throws(() => controls.openRunMenu({}), /Unavailable in this runtime/); controls.dispose();
 });
 

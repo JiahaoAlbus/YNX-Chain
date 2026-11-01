@@ -1,7 +1,8 @@
-.ynx-run-controls { display: flex; align-items: center; border: 0; background: transparent; color: var(--theia-foreground); cursor: pointer; padding: 3px 5px; }
-.ynx-run-controls:hover { background: var(--theia-toolbar-hoverBackground); }
-.ynx-run-controls:focus-visible { outline: 1px solid var(--theia-focusBorder); outline-offset: -1px; }
-.ynx-run-controls:disabled { opacity: .45; cursor: default; }
+.ynx-run-controls { display: flex; align-items: center; }
+.ynx-run-controls button { display: flex; align-items: center; border: 0; background: transparent; color: var(--theia-foreground); cursor: pointer; padding: 3px 5px; }
+.ynx-run-controls button:hover { background: var(--theia-toolbar-hoverBackground); }
+.ynx-run-controls button:focus-visible { outline: 1px solid var(--theia-focusBorder); outline-offset: -1px; }
+.ynx-run-controls button:disabled { opacity: .45; cursor: default; }
 .ynx-workbench-discovery button { border: 0; background: transparent; color: var(--theia-foreground); padding: 6px 8px; cursor: pointer; font: inherit; }
 .ynx-workbench-discovery button:hover { background: var(--theia-toolbar-hoverBackground); }
 .ynx-workbench-discovery button:disabled { opacity: .45; cursor: default; }

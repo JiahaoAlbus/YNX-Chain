@@ -68,9 +68,19 @@ class NativeInitialFile {
 }
 // Only supply a missing Save As start folder; the standard dialog still owns
 // destination selection, cancellation, overwrite confirmation and saving.
-function installProjectSaveDefault({ dialogs, editors, workspace, fileService }) {
+function installProjectSaveDefault({ dialogs, editors, workspace, fileService, target, URI }) {
   const original = dialogs.showSaveDialog.bind(dialogs);
   dialogs.showSaveDialog = async (props, folder) => {
+    if (target?.ynxDesktopFiles && URI) {
+      const root = workspace.tryGetRoots()[0], editor = editors.currentEditor, document = editor?.editor?.document;
+      if (!root || !editor || editor.isDisposed) return undefined;
+      const result = await target.ynxDesktopFiles.open({ kind: 'save', name: typeof props.inputValue === 'string' ? props.inputValue : 'Untitled' });
+      if (workspace.tryGetRoots()[0] !== root || editors.currentEditor !== editor || editor.editor?.document !== document || editor.isDisposed) return undefined;
+      if (result.cancelled || !result.uris?.length) return undefined;
+      const uri = new URI(result.uris[0]);
+      if (uri.scheme !== 'file' || !root.resource.isEqualOrParent(uri) || uri.isEqual(root.resource)) throw Error('Save the file inside the current project.');
+      return uri;
+    }
     if (folder) return original(props, folder);
     const roots = workspace.tryGetRoots();
     const root = roots[0];

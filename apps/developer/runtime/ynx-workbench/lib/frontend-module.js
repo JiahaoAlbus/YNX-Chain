@@ -158,6 +158,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
     onStart() {
       nativeFilePicker.installProjectSaveDefault({
+        target: window, URI: NativeFileURI,
         dialogs: context.container.get(FileDialogService), editors: context.container.get(EditorManager),
         workspace: context.container.get(WorkspaceService), fileService: context.container.get(FileService),
       });
