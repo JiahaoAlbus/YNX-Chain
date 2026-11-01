@@ -16,6 +16,11 @@ async function pinned(row) {
 }
 async function jsonPin(row) { await pinned(row); return JSON.parse(await readFile(row.path)); }
 const [mode, handoff, workRoot, binary, minimumOS] = process.argv.slice(2);
+if(mode==='--isolated-supplier-qa'){
+  if(process.argv.length!==5)throw Error('Use --isolated-supplier-qa --plan|--execute exact-isolated-QA-handoff');
+  const {runIsolatedCocoaSupplierQA}=await import('./isolated-cocoa-supplier-qa.mjs');
+  console.log(JSON.stringify(await runIsolatedCocoaSupplierQA(workRoot,handoff)));process.exit(0);
+}
 if (!['--plan', '--execute'].includes(mode) || !handoff || !workRoot || !binary || !minimumOS) throw Error('Use --plan|--execute exact-wholelink-handoff fresh-work-root App-binary measured-minimum-OS');
 const h = await jsonPin({ path: resolve(handoff), bytes: 1969, sha256: '365bbc7d8259f1c14bea7c82f3f14991a204355985d831743fb2a42e85d4c096' });
 const recipe = await jsonPin(h.exactAExecutionData), sdkMap = await jsonPin(h.SDKMap), physical = await jsonPin(h.physicalReadback);

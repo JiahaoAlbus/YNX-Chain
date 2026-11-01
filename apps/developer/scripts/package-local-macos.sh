@@ -32,6 +32,7 @@ if [[ -n "$local_node_runtime" ]]; then
   macos_min_version=$(node --input-type=module - "$local_node_runtime" "$PWD/.ynx-developer-candidates" "$macos_min_version" <<'NODE'
 import {readFile,realpath,lstat,readdir} from 'node:fs/promises';import {join} from 'node:path';import {createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';
 import {verifyComposedRuntime,validateRuntimeArtifact} from './services/codeoss-service/src/composed-runtime.mjs';
+import {verifyOwnedWorkbenchBinding} from './scripts/workbench-source-binding.mjs';
 import {inspectBinary,compareVersions} from './scripts/verify-macos-compatibility.mjs';
 const [input,candidates,baseline]=process.argv.slice(2),root=await realpath(input);
 if(root!==input||!root.startsWith(candidates+'/'))throw Error('Use the exact retained owned Node runtime.');
@@ -47,6 +48,7 @@ if(execFileSync(join(root,'node'),['--version'],{encoding:'utf8'}).trim()!==reco
 const compare=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(x[i]||0)-(y[i]||0);if(d)return d;}return 0;};
 if(!runtimeFloors.length||record.minimumOS!==runtimeFloors.sort(compare).at(-1))throw Error('Runtime floor differs from its actual Mach-O bytes.');
 const core=await verifyComposedRuntime(process.env.YNX_DEVELOPER_COMPOSED_ARTIFACT,validateRuntimeArtifact(JSON.parse(await readFile(process.env.YNX_DEVELOPER_COMPOSED_PIN))));
+await verifyOwnedWorkbenchBinding(core,join(process.cwd(),'runtime/ynx-workbench'));
 // A local development App must retain the reviewed language extension closure.
 // Runtime adapters alone cannot provide Python commands or language detection.
 const pluginRoot=join(process.env.YNX_DEVELOPER_COMPOSED_ARTIFACT,'plugins');
