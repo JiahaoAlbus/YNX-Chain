@@ -20,7 +20,7 @@ async function fixture(t){
   const path=new URL(url).pathname;calls.push({path,method:options.method??'GET'});assert.equal(options.method??'GET','GET');
   if(state.hold){const h=state.hold;state.hold=null;h.enter();await h.wait;}
   if(state.status!==200)return Response.json({error:'PUBLIC revoked'},{status:state.status});
-  if(path.endsWith('/logs'))return Response.json({requestId:id,runtimeLogSource:'original-resource',runtimeLogs:'PUBLIC actual client log',operationLogs:[]});
+  if(path.endsWith('/logs'))return Response.json({requestId:id,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',slotRevision:'1',contentBinding:selection.contentBinding,runtimeLogSource:'original-resource',runtimeLogs:'PUBLIC actual client log',operationLogs:[]});
   if(path.endsWith('/usage/records'))return Response.json({requestId:'CHANGED',samples:{}});
   const op={requestId:id,manifestVersion:'2',manifestV2:structuredClone(selection.manifest),manifestBinding:selection.manifestBinding,contentBinding:selection.contentBinding,expectedSlotRevision:'0',slotRevision:'1',rollbackTarget:'',state:'completed',exitCode:0,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',catalogProjectId:'PUBLIC_PROJECT',runtimeUrl:'https://public-runtime.invalid/app'};
   state.mutate?.(op);return Response.json(op);
@@ -79,4 +79,41 @@ test('current original Native transport without Source stays UNKNOWN with zero f
  const status=h.client.originalNativeTransportStatus();assert.equal(status.acquisitionEntered,true);assert.equal(status.ownerAcquired,false);assert.equal(status.SourceAdmission,false);assert.equal(status.NativeAdmission,false);
  await h.client.closeOriginalNativeTransport();
  assert.equal(h.read().state,'unknown');
+});
+
+test('runtime view is original-resource GET only, keeps UNKNOWN and never fetches runtimeUrl',async t=>{
+ const h=await fixture(t),before=h.read();
+ const runtime=await h.caller.observe({},{requestId:h.id,view:'runtime'});
+ assert.equal(runtime.requestId,h.id);assert.equal(runtime.deploymentId,'PUBLIC_RUNTIME');
+ assert.deepEqual(h.calls,[{path:`/api/v1/ide/deployments/${h.id}/runtime`,method:'GET'}]);
+ assert.deepEqual(h.read(),before);
+});
+test('same outbox terminal refuses late running or conflicting terminal without rewriting receipt',async t=>{
+ const h=await fixture(t);
+ assert.equal((await h.caller.reconcile({},h.id)).state,'completed');const terminal=h.read();
+ for(const change of [op=>{op.state='running';delete op.exitCode;},op=>{op.resourceId='OTHER_RESOURCE';}]){
+  h.state.mutate=change;
+  await assert.rejects(h.caller.reconcile({},h.id),{code:'deployment_terminal_conflict'});
+  assert.deepEqual(h.read(),terminal);
+ }
+ h.state.mutate=op=>{op.updatedAt='2099-01-01T00:00:00Z';};
+ assert.equal((await h.caller.reconcile({},h.id)).state,'completed');assert.deepEqual(h.read(),terminal);
+ assert.ok(h.calls.every(call=>call.method==='GET'));
+});
+test('reconciliation refuses artifact tamper while original GET was in flight',async t=>{
+ const h=await fixture(t);let enter,release;const entered=new Promise(r=>enter=r),wait=new Promise(r=>release=r);h.state.hold={enter,wait};
+ const pending=h.caller.reconcile({},h.id);await entered;
+ h.db.prepare('UPDATE codeoss_cloud_operations SET artifact=?').run(Buffer.from('PUBLIC tamper'));release();
+ await assert.rejects(pending,{code:'deployment_integrity'});assert.equal(h.read().state,'unknown');
+ assert.ok(h.calls.every(call=>call.method==='GET'));
+});
+
+test('fresh runtime read rejects a conflicting stored terminal without returning cached authority',async t=>{
+ const h=await fixture(t);await h.caller.reconcile({},h.id);const terminal=h.read();
+ h.state.mutate=op=>{op.state='running';delete op.exitCode;};
+ await assert.rejects(h.caller.observe({},{requestId:h.id,view:'runtime'}),{code:'deployment_terminal_conflict'});
+ assert.deepEqual(h.read(),terminal);
+ h.state.mutate=null;h.state.status=403;
+ await assert.rejects(h.caller.observe({},{requestId:h.id,view:'runtime'}));
+ assert.deepEqual(h.read(),terminal);assert.ok(h.calls.every(call=>call.method==='GET'));
 });

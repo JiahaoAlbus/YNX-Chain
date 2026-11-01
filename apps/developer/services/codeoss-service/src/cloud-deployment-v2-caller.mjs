@@ -28,11 +28,25 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
  async function ownerFor(ctx,operation,selection){const owner=await authorize(ctx,operation,selection);if(typeof owner!=='string'||!owner||Buffer.byteLength(owner)>256)throw fault('Current original deployment authority required.','deployment_authority',403);return owner;}
  async function recheck(ctx,operation,selection,owner){if(await ownerFor(ctx,operation,selection)!==owner)throw fault('Deployment identity changed.','deployment_authority',403);}
  function selected(row){const selection=row?.selection&&JSON.parse(row.selection);if(selection?.manifestVersion!=='2')throw fault('Legacy operation remains with its original caller.','deployment_version',409);if(selection.requestId!==row.request_id||hash(Buffer.from(JSON.stringify(selection)))!==row.fingerprint)throw fault('Original selected operation changed.','deployment_integrity',409);client.verifyReadback(selection,row.manifest,row.artifact);return selection;}
+ // Match original workflow terminal DATA in the sole outbox, never a
+ // second sidecar or a cache of authorization success.
+ function verifyTerminal(current,observation){
+   if(!['completed','failed'].includes(current.state))return;
+   const previous=current.observation&&JSON.parse(current.observation);
+   const identity=value=>JSON.stringify(['requestId','state','deploymentId','resourceId','slotRevision','runtimeKind','runtimeUrl','exitCode'].map(key=>value?.[key]));
+   if(!previous||previous.state!==current.state||identity(previous)!==identity(observation))throw fault('Original terminal deployment observation changed.','deployment_terminal_conflict',409);
+ }
  function accept(row,observation){
   // lookup/submit already passed the actual original client's V2 receipt check.
   if(observation?.requestId!==row.request_id||!['unknown','running','completed','failed'].includes(observation.state))throw fault('Original deployment observation invalid.','deployment_receipt',502);
+  const unchanged=()=>{
+   const current=find(row.principal,row.request_id);
+   if(!current||current.fingerprint!==row.fingerprint||!Buffer.from(current.manifest).equals(Buffer.from(row.manifest))||!Buffer.from(current.artifact).equals(Buffer.from(row.artifact)))throw fault('Original selected operation changed.','deployment_integrity',409);
+   selected(current);return current;
+  };
+  verifyTerminal(unchanged(),observation);
   db.prepare("UPDATE codeoss_cloud_operations SET state=?,observation=? WHERE principal=? AND request_id=? AND state NOT IN ('completed','failed')").run(observation.state,JSON.stringify(observation),row.principal,row.request_id);
-  return result(find(row.principal,row.request_id));
+  const current=unchanged();verifyTerminal(current,observation);return result(current);
  }
  async function reconcile(ctx,requestId,{signal}={}){
   if(!validID(requestId))throw fault('Original request ID required.','deployment_operation',400);
@@ -153,7 +167,7 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
  // reconcile POST state, create a bill, enter Pay, or acquire a signer.
  async function observe(ctx,{requestId,view,period,productId,sourceOrder},{signal}={}) {
   signal?.throwIfAborted();
-  const method=new Map([['logs','logs'],['usage','usage'],['bill','billOriginal'],['native-invoice-intent','nativeInvoiceIntentOriginal']]).get(view);
+  const method=new Map([['runtime','runtime'],['logs','logs'],['usage','usage'],['bill','billOriginal'],['native-invoice-intent','nativeInvoiceIntentOriginal']]).get(view);
   if(!validID(requestId)||!method)throw fault('An original operation and supported observation are required.','deployment_observation',400);
   const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);
   if(!row)throw fault('Original operation not found.','deployment_not_found',404);
@@ -164,19 +178,21 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   const unchanged=()=>{
    const current=find(owner,requestId);
    if(!current||current.fingerprint!==row.fingerprint||!Buffer.from(current.manifest).equals(Buffer.from(row.manifest))||!Buffer.from(current.artifact).equals(Buffer.from(row.artifact)))throw fault('Original selected operation changed.','deployment_integrity',409);
-   selected(current);
+   selected(current);return current;
   };
   unchanged();
   let value;
   try {
-   if(view==='logs')value=await client.logs(selection,{signal});
+   if(view==='runtime')value=await client.runtime(selection,{signal});
+   else if(view==='logs')value=await client.logs(selection,{signal});
    else if(view==='usage')value=await client.usage(selection,{signal,observe:false});
    else if(view==='bill')value=await client.billOriginal(selection,period,{signal});
    else value=await client.nativeInvoiceIntentOriginal(selection,period,{productId,sourceOrder,signal});
   } catch(error) {
    await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();unchanged();throw error;
   }
-  await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();unchanged();
+  await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();
+  const current=unchanged();if(view==='runtime')verifyTerminal(current,value);
   return value;
  }
  return Object.freeze({prepare,signPrepared,finishSigningCleanup,submitSigned,submit,reconcile,observe});
