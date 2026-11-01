@@ -186,6 +186,12 @@ static SEL YNXLocalNativeEditSelector(NSString *command) {
     NSDictionary *selectors=@{@"core.undo":@"undo:",@"core.redo":@"redo:",@"core.cut":@"cut:",@"core.copy":@"copy:",@"core.paste":@"paste:",@"core.selectAll":@"selectAll:"};
     NSString *name=selectors[command];return name?NSSelectorFromString(name):NULL;
 }
+static SEL YNXLocalNativeClipboardSelector(NSString *command) {
+    // Clipboard events must originate from the user's Cocoa action. Forwarding
+    // them through an asynchronous JS registry loses WebKit's user gesture.
+    if(![@[@"core.cut",@"core.copy",@"core.paste"] containsObject:command])return NULL;
+    return YNXLocalNativeEditSelector(command);
+}
 static NSString *YNXLocalHTMLEscape(NSString *text) {
     NSString *escaped=[(text?:@"") stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
     escaped=[escaped stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
@@ -972,6 +978,13 @@ static NSString *YNXDesktopTitle(NSString *label) {
     // A workbench edit never falls back to WebKit's unrelated undo stack.
     if(!webResponder&&editSelector&&responder){[NSApp sendAction:editSelector to:responder from:sender];return;}
     if(window!=_window||!_localCommandDocumentReady||!_server.running||!YNXLocalEditorDocumentURL(_webView.URL,_port)||_localCloseRequest)return;
+    SEL clipboardSelector=YNXLocalNativeClipboardSelector(command);
+    if(webResponder&&clipboardSelector){
+        // Deliver exactly one genuine event to the current responder. Monaco
+        // retains its read-only/paste/undo semantics; no JS clipboard privilege
+        // or contents are exposed, and undo/redo stay on the workbench route.
+        [NSApp sendAction:clipboardSelector to:responder from:sender];return;
+    }
     if(!_pendingLocalCommands)_pendingLocalCommands=[NSMutableDictionary new];
     if(_pendingLocalCommands.count>=32){[self localCommandUnavailable:@"Finish the current actions before starting another one."];return;}
     NSString *request=NSUUID.UUID.UUIDString.lowercaseString;_pendingLocalCommands[request]=command;
