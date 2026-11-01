@@ -72,13 +72,15 @@ test('code pins and separate projection binding compose before any SDK public ex
  const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,5);assert.equal(result.modulesExecuted,true);assert.equal(result.SDKProtectedModulesExecuted,false);assert.equal(result.artifactVerificationIO,true);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
 });
 test('Root63 refuses a self-consistent replacement binding before its verifier executes',async t=>{
+ for(const variant of ['SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1']){
  const root=await fixture(t,{packaged:true});await projectionControl(root);
  const bindingPath=join(root,'identity-sdk-projection-binding.json'),binding=JSON.parse(await readFile(bindingPath));
- binding.sourceVariant='SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1';const raw=JSON.stringify(binding);await writeFile(bindingPath,raw);
+ binding.sourceVariant=variant;const raw=JSON.stringify(binding);await writeFile(bindingPath,raw);
  await writeFile(join(root,'../../../build-provenance.json'),JSON.stringify({packagedSDKSourceProjection:{path:'Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json',bytes:Buffer.byteLength(raw),sha256:createHash('sha256').update(raw).digest('hex')}}));
  delete globalThis.__ynxProjectionPublicControl;
  await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});
  assert.equal(globalThis.__ynxProjectionPublicControl,undefined);
+ }
 });
 test('a declared projection cannot downgrade by deleting its verifier and code-pin row',async t=>{
  for(const removeBinding of [false,true]){

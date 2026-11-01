@@ -7,24 +7,23 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {verifyPhysicalPin} from './next-product-supplier-input.mjs';
 import {ownedUndefinedSymbols} from './native-macos-link-plan.mjs';
 import {assertBundledSDKPublicExports} from '../desktop/identity-sdk-loader.mjs';
-export const ROOT63_HANDOFF='/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-root14-product45-normal-builder-successor-20261101/resource8-successor/package-consumer-successor/HANDOFF.json';
-const accepted={path:ROOT63_HANDOFF,bytes:12352,sha256:'5e0d8b088c572f71dd4a17bb419fac52c416f4d8c37a38712a94dce471b12666'};
+import {readRoot63NativeCompletion} from './root63-native-completion.mjs';
+export const ROOT63_HANDOFF='/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-root14-product45-normal-builder-successor-20261101/resource8-successor/package-consumer-successor/archive-gate-post-successor/normal-finish-successor/final-sdk-resource-successor/HANDOFF.json';
+const accepted={path:ROOT63_HANDOFF,bytes:13462,sha256:'ec37a3546dce6cb6eb0fdd6b0ec613a05dd5e3d176680d864fbd142e1285bd43'};
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const developer=fileURLToPath(new URL('../',import.meta.url));
 async function readPin(row){await verifyPhysicalPin(row);return JSON.parse(await readFile(row.path));}
 async function pin(path){const b=await readFile(path),r={path,bytes:b.length,sha256:sha(b)};await verifyPhysicalPin(r);return r;}
 export async function root63Input(){
  const h=await readPin(accepted);
- if(h.schema!=='YNX_ROOT63_COMPLETE_PROJECTED_PACKAGE_CONSUMER_HANDOFF/v1'||h.sourceCommit!=='cffe0de5967bdd132a2047f474e392752ba4be1a'||h.AppBuilt!==false||h.RootAdmission!==false||h.SourceAdmission!==false)throw Error('Exact Root63 package contract required');
- for(const key of ['SOURCEFILES','sourceBundle','FUNCTION_RESULT','supplierReadback','contract','nativeStageSuccessor','completePrefix','sourceComposition','projection','runtimeInventory','binding','codePins','actualProjectionReadback','consumer9','normalManifest','normalPlan','normalEntry','copyEntry','postNestedFinalizer','postNestedContract'])await verifyPhysicalPin(h[key]);
+ if(h.schema!=='YNX_ROOT63_795_FINAL_PRODUCTION_RESOURCE_HANDOFF/v1'||h.sourceCommit!=='c1d0af61a5b1be9b3905768c7019a9bc1d974d0d'||h.publicSDKSourceCommit!=='795991c5f2877b4abe7b555b34f0b8ffec7eea13'||h.AppBuilt!==false||h.RootAdmission!==false||h.SourceAdmission!==false)throw Error('Exact final Root63 production resource required');
+ for(const key of ['SOURCEFILES','sourceBundle','FUNCTION_RESULT','productionAuthorityH','productionDependencyReadback','sixOriginalArchiveClosure','completePrefix','sourceComposition','projection','runtimeInventory','binding','codePins','actualNativeCompletion','completeNativeOutput','finalResourceContract','normalResourcePlan','copyEntry','postNestedEntry','postNestedModule','P03FiniteLoaderDelta','actualSupplierReadback'])await verifyPhysicalPin(h[key]);
  const inventory=JSON.parse(await readFile(h.SOURCEFILES.path));
  for(const row of inventory.files)await verifyPhysicalPin(row);
- const consumer=JSON.parse(await readFile(h.consumer9.path));
- for(const row of consumer.sourceInputs??consumer.files??[])await verifyPhysicalPin(row);
- const projectionReadback=JSON.parse(await readFile(h.actualProjectionReadback.path)),code=JSON.parse(await readFile(h.codePins.path));
+ const code=JSON.parse(await readFile(h.codePins.path));
  const packagePin=code.files.find(row=>row.path==='package.json');
  if(!packagePin)throw Error('Root63 SDK package pin missing');
- const packagePath=join(projectionReadback.prefix,'package.json');await verifyPhysicalPin({...packagePin,path:packagePath});
+ const packagePath=join(h.projectedPhysicalPrefix,'package.json');await verifyPhysicalPin({...packagePin,path:packagePath});
  assertBundledSDKPublicExports(JSON.parse(await readFile(packagePath)));
  return h;
 }
@@ -34,24 +33,23 @@ export function assertRoot63Completion(e,o,h){
  if(o.schema!=='YNX_IDE_ROOT63_COLD_NORMAL_OUTPUTS/v1'||o.nativeSourceCommit!==r.NativeCompiler||o.publicSDKSourceCommit!==r.SDKPublic||o.P03NativeSourceCommit!==r.P03MainAndConsumer9||o.NativeRuntime?.length!==9||o.compiledByThisInvocation!==true||o.originalAuthComponentNotUsedAsBuildOutput!==true)throw Error('Root63 complete matching outputs required');
 }
 export async function runRoot63(mode){
- if(!['--plan','--execute'].includes(mode))throw Error('Use --plan or --execute');const h=await root63Input();
- // Original pinned normal entry enforces fresh outputs, original cold receipt,
- // exact consumer9, source Git, strict Cocoa, helper and actual output journals.
- return execFileSync(h.normalCLI[0],[h.normalEntry.path,mode],{stdio:'inherit',env:process.env});
+ if(mode!=='--plan')throw Error('Native continuation is already complete; use the normal whole-package producer');
+ const h=await root63Input(),n=await readRoot63NativeCompletion();return {resource:h.sourceCommit,native:n.o.sourceRoles,NativeCompileRepeated:false};
 }
 async function complete(h){
- const e=JSON.parse(await readFile(h.normalOutputContract.execution)),o=JSON.parse(await readFile(h.normalOutputContract.outputs));assertRoot63Completion(e,o,h);
- const contract=await readPin(h.postNestedContract),cold=await readPin(o.coldRecord);
- const verifier=await import(pathToFileURL(h.postNestedFinalizer.path));verifier.inspectColdRecordDATA(cold,contract);
- for(const row of [...o.NativeRuntime,o.CocoaExecutable,o.helper])await verifyPhysicalPin(row);
- return {e,o,cold};
+ const n=await readRoot63NativeCompletion();
+ if(h.completeNativeOutput.sha256!==n.outputsPin.sha256)throw Error('Final resource is bound to another native output');
+ const attempt=await readPin(n.o.originalFailedAttempt),gate=await readPin(n.post.compileRole.originalGatePlan);
+ return {...n,nativeManifest:JSON.parse(await readFile(n.h.normalManifest.path)),cold:{commands:attempt.ledger.slice(0,65),sourceInputs:n.post.sourceInputs,sourceRoot:n.o.sourceRoot,image:gate.image},roles:{...n.o.sourceRoles,SDKPackageFinal:h.publicSDKSourceCommit}};
 }
 export async function adoptRoot63({workRoot,binary,minimumOS,sourceCommit,sourceRoot,execute}){
- const h=await root63Input(),{e,o,cold}=await complete(h),consumer=JSON.parse(await readFile(h.consumer9.path));
- for(const row of consumer.sourceInputs){const marker='apps/developer/desktop/macos/',at=row.path.indexOf(marker);if(at<0)throw Error('Root63 consumer path differs');await verifyPhysicalPin({...row,path:join(sourceRoot,row.path.slice(at))});}
+ const h=await root63Input(),{e,o,cold,roles,post,nativeManifest}=await complete(h);
+ const nativeInputs=nativeManifest.sourcePins.filter(row=>row.path.includes('apps/developer/desktop/macos/'));
+ if(nativeInputs.length!==9)throw Error('Exact nine native consumer inputs required');
+ for(const row of nativeInputs){const marker='apps/developer/desktop/macos/',at=row.path.indexOf(marker);await verifyPhysicalPin({...row,path:join(sourceRoot,row.path.slice(at))});}
  const undefinedText=execFileSync('/usr/bin/nm',['-u',o.CocoaExecutable.path],{encoding:'utf8'});if(ownedUndefinedSymbols(undefinedText).length)throw Error('Root63 Cocoa owned symbols unresolved');
- const appCommands=e.results.filter(x=>/^normal-current-P03-|^strict-root63-Cocoa-link$/.test(x.name)).map(x=>({tool:x.argv[0],argv:x.argv.slice(1)}));
- const plan={schema:'YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1',variant:'ROOT63_RESOURCE8',sourceCommit,compiledSource:{commit:h.sourceRoles.NativeCompiler},SDKSourceCommit:h.sourceRoles.SDKPublic,root63Handoff:accepted,minimumOS,workRoot,binary,commands:[...cold.commands,...appCommands],inputs:cold.sourceInputs.map(row=>({...row,relativePath:relative(cold.sourceRoot,row.path)})),coldRecord:o.coldRecord,sourceRoles:h.sourceRoles,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+ const appCommands=e.results.map(x=>({tool:x.argv[0],argv:x.argv.slice(1)}));
+ const plan={schema:'YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1',variant:'ROOT63_RESOURCE8',sourceCommit,compiledSource:{commit:roles.nativeCompilation},SDKSourceCommit:h.publicSDKSourceCommit,root63Handoff:accepted,minimumOS,workRoot,binary,commands:[...cold.commands,...appCommands],inputs:post.sourceInputs.map(row=>({...row,relativePath:relative(o.sourceRoot,row.path)})),originalFailedAttempt:o.originalFailedAttempt,originalFailedExecution:o.originalFailedExecution,postCompletion:o.postCompletion,nativeOutputs:h.completeNativeOutput,sourceRoles:roles,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
  await mkdir(workRoot,{mode:0o700});await writeFile(join(workRoot,'plan.json'),JSON.stringify(plan,null,2)+'\n',{flag:'wx'});
  if(!execute)return plan;
  if(!binary.endsWith('/Contents/MacOS/YNXDeveloper'))throw Error('Exact normal App binary required');
@@ -59,17 +57,17 @@ export async function adoptRoot63({workRoot,binary,minimumOS,sourceCommit,source
  async function clone(row,to){await verifyPhysicalPin(row);await mkdir(dirname(to),{recursive:true});await copyFile(row.path,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);await verifyPhysicalPin({...row,path:to});}
  await clone(o.CocoaExecutable,binary);await clone(o.helper,join(app,'Contents/Resources/code/apps/developer/helper/YNXIdentityReceiver'));
  const names=['original-auth-identity.node',...['libssl.3.dylib','libcrypto.3.dylib','libuv.1.dylib','LIBUV-LICENSE-docs.txt','LIBUV-LICENSE-extra.txt','LIBUV-LICENSE.txt','OPENSSL-AUTHORS.md','OPENSSL-LICENSE.txt'].map(x=>'original-auth-runtime-libs/'+x)];
- const seen=new Set();for(const row of o.NativeRuntime){const rel=relative(dirname(cold.image.path),row.path);if(!names.includes(rel)||seen.has(rel))throw Error('Root63 native output escaped or duplicated');seen.add(rel);await clone(row,join(native,rel));}
+ const seen=new Set();for(const row of o.NativeRuntime){const rel=row.relative;if(!names.includes(rel)||seen.has(rel))throw Error('Root63 native output escaped or duplicated');seen.add(rel);await clone(row,join(native,rel));}
  if(seen.size!==9)throw Error('Exact nine native assets required');
- await writeFile(join(workRoot,'undefined.txt'),undefinedText,{flag:'wx'});await writeFile(join(workRoot,'execution.json'),JSON.stringify({sourceCommit,complete:true,ownedUndefined:[],binarySHA256:o.CocoaExecutable.sha256,compiledNativeSource:h.sourceRoles.NativeCompiler,sourceRoles:h.sourceRoles,coldRecord:o.coldRecord,RootAdmission:false,SourceAdmission:false,NativeAdmission:false},null,2)+'\n',{flag:'wx'});
+ await writeFile(join(workRoot,'undefined.txt'),undefinedText,{flag:'wx'});await writeFile(join(workRoot,'execution.json'),JSON.stringify({sourceCommit,complete:true,ownedUndefined:[],binarySHA256:o.CocoaExecutable.sha256,compiledNativeSource:roles.nativeCompilation,sourceRoles:roles,nativeOutputs:h.completeNativeOutput,originalFailedExecution:o.originalFailedExecution,RootAdmission:false,SourceAdmission:false,NativeAdmission:false},null,2)+'\n',{flag:'wx'});
  return {staged:true,binary,sourceCommit};
 }
-export async function copyRoot63(app){const h=await root63Input();return JSON.parse(execFileSync(h.normalCLI[0],[h.copyEntry.path,app],{encoding:'utf8',env:process.env,maxBuffer:4*1024**2}));}
-export async function finalizeRoot63(app){const h=await root63Input(),{o}=await complete(h);execFileSync(h.normalCLI[0],[h.postNestedFinalizer.path,app,o.coldRecord.path,h.postNestedContract.path],{stdio:'inherit',env:process.env});}
+export async function copyRoot63(app){const h=await root63Input();return JSON.parse(execFileSync(h.copyCLI[0],[h.copyEntry.path,app],{encoding:'utf8',env:process.env,maxBuffer:4*1024**2}));}
+export async function finalizeRoot63(app){const h=await root63Input();await complete(h);execFileSync(h.postNestedCLI[0],[h.postNestedEntry.path,app],{stdio:'inherit',env:process.env});}
 export async function root63SourceRoles(app,sourceCommit,sourceTree){
- const h=await root63Input(),{o}=await complete(h),p=JSON.parse(await readFile(join(app,'Contents/Resources/native-link/plan.json')));
- if(p.variant!=='ROOT63_RESOURCE8'||p.root63Handoff?.sha256!==accepted.sha256||p.sourceCommit!==sourceCommit||p.SDKSourceCommit!==h.sourceRoles.SDKPublic||p.coldRecord?.sha256!==o.coldRecord.sha256)throw Error('Root63 packaged source role differs');
+ const h=await root63Input(),{roles}=await complete(h),p=JSON.parse(await readFile(join(app,'Contents/Resources/native-link/plan.json')));
+ if(p.variant!=='ROOT63_RESOURCE8'||p.root63Handoff?.sha256!==accepted.sha256||p.sourceCommit!==sourceCommit||p.SDKSourceCommit!==h.publicSDKSourceCommit||p.nativeOutputs?.sha256!==h.completeNativeOutput.sha256)throw Error('Root63 packaged source role differs');
  const git=a=>execFileSync('/usr/bin/git',a,{cwd:developer,encoding:'utf8'}).trim();if(git(['rev-parse','HEAD'])!==sourceCommit||git(['rev-parse','HEAD^{tree}'])!==sourceTree||git(['status','--porcelain','--untracked-files=no']))throw Error('Root63 current source differs');
  const binding=join(app,'Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json');await verifyPhysicalPin({...h.binding,path:binding});
- return {schema:'YNX_IDE_CURRENT_PACKAGE_SOURCE_ROLES/v1',applicationSourceCommit:sourceCommit,assembledSourceCommit:sourceCommit,compiledNativeSourceCommit:h.sourceRoles.NativeCompiler,SDKResourceSourceCommit:h.sourceRoles.SDKPublic,consumerVariantSourceCommit:h.sourceRoles.P03MainAndConsumer9,sourceVariant:'SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1',originalNativeReceiptsPreserved:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+ return {schema:'YNX_IDE_CURRENT_PACKAGE_SOURCE_ROLES/v1',applicationSourceCommit:sourceCommit,assembledSourceCommit:sourceCommit,compiledNativeSourceCommit:roles.nativeCompilation,gatePostProducerSourceCommit:roles.gatePostProducer,normalFinishProducerSourceCommit:roles.normalFinishProducer,SDKResourceSourceCommit:h.publicSDKSourceCommit,consumerVariantSourceCommit:roles.P03Native,sourceVariant:h.sourceVariant,originalNativeReceiptsPreserved:true,originalColdFailurePreserved:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
 }
