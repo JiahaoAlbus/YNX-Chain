@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -11,12 +12,12 @@ async function fixture(t){
  const root=process.env.YNX_ORIGINAL_CLOUD_ROOT;assert.ok(root,'Matching original Cloud client and published protocol required');
  const {YNXCloudClient}=await import(pathToFileURL(join(root,'sdk/index.js')));
  const {CloudDeploymentV2Client}=await import(pathToFileURL(join(root,'client/deployment-v2-client.mjs')));
- const vector=JSON.parse(await readFile(join(root,'client/node_modules/@ynx-chain/open-protocol/test/fixtures/deployment-v2-manifest.json')));
+ const vector=JSON.parse(await readFile(new URL('../test/fixtures/deployment-v2-manifest.json',pathToFileURL(createRequire(pathToFileURL(join(root,'client/deployment-v2-client.mjs'))).resolve('@ynx-chain/open-protocol/deployment-v2')))));
  const dir=await mkdtemp(join(tmpdir(),'ynx-original-observation-')),file=join(dir,'original.sqlite'),dbs=[];
  t.after(async()=>{for(const d of dbs)try{d.close();}catch{}await rm(dir,{recursive:true,force:true});});
- const id='req_PUBLIC_original_observation_1',calls=[],state={owner:'PUBLIC_test_owner',hold:null,mutate:null,status:200};
+ const id='req_PUBLIC_original_observation_1',calls=[],state={jsPostProofs:0,owner:'PUBLIC_test_owner',hold:null,mutate:null,status:200};
  let selection;
- const client=new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-fixture.invalid/api/v1',getDeploymentRequestHeaders:async()=>({'x-ynx-product-session-proof-v5':'PUBLIC_NOT_AUTHORITY'}),fetch:async(url,options)=>{
+ const client=new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-fixture.invalid/api/v1',getDeploymentRequestHeaders:async request=>{if(request.method==='POST')state.jsPostProofs++;return {'x-ynx-product-session-proof-v5':'PUBLIC_NOT_AUTHORITY'};},fetch:async(url,options)=>{
   const path=new URL(url).pathname;calls.push({path,method:options.method??'GET'});assert.equal(options.method??'GET','GET');
   if(state.hold){const h=state.hold;state.hold=null;h.enter();await h.wait;}
   if(state.status!==200)return Response.json({error:'PUBLIC revoked'},{status:state.status});
@@ -76,7 +77,7 @@ test('current original Native transport without Source stays UNKNOWN with zero f
  const h=await fixture(t);h.db.prepare("UPDATE codeoss_cloud_operations SET state='awaiting-approval'").run();
  const outcome=await h.caller.submit({},{requestId:h.id,approval:Buffer.from('PUBLIC_NOT_AN_APPROVAL')});
  assert.equal(outcome.state,'unknown');assert.equal(outcome.unavailable.status,503);assert.equal(h.calls.length,0);
- const status=h.client.originalNativeTransportStatus();assert.equal(status.acquisitionEntered,true);assert.equal(status.ownerAcquired,false);assert.equal(status.SourceAdmission,false);assert.equal(status.NativeAdmission,false);
+ const status=h.client.originalNativeTransportStatus();assert.equal(h.state.jsPostProofs,0);assert.equal(status.acquisitionFailureCode,'AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED');assert.equal(status.acquisitionEntered,true);assert.equal(status.ownerAcquired,false);assert.equal(status.SourceAdmission,false);assert.equal(status.NativeAdmission,false);
  await h.client.closeOriginalNativeTransport();
  assert.equal(h.read().state,'unknown');
 });
