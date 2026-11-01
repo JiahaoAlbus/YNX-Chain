@@ -258,7 +258,12 @@ const record = {
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
-if(nativeLink.sourceCommit!==sourceCommit)throw Error("Native link and App source differ");
+if(nativeLink.sourceCommit!==sourceCommit){
+ const app=require("path").resolve(require("path").dirname(output),"../..");
+ const roles=JSON.parse(require("child_process").execFileSync(process.execPath,["scripts/verify-current-package-source-roles.mjs",app,sourceCommit,sourceTree],{encoding:"utf8"}));
+ if(roles.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==nativeLink.sourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error("Native link and App source roles differ");
+ record.currentPackageSourceRoles=roles;
+}
 record.nativeLink={path:"Contents/Resources/native-link/distribution.json",sha256:require("crypto").createHash("sha256").update(nativeLinkBytes).digest("hex"),SDKSourceCommit:nativeLink.SDKSourceCommit};
 if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isolated:true,defaultLaunch:"finder-launchservices",supportDirectory:`~/Library/Application Support/YNXDeveloper-QA/${qaProfileIdentifier}`};
 const sdkProjectionBinding=require("path").join(require("path").dirname(output),"code/apps/developer/identity-sdk-projection-binding.json");
