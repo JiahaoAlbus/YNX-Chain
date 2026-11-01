@@ -8,12 +8,18 @@ const binding=value=>JSON.stringify([value.selection,value.project]);
 export function createProjectServicesHost(context,{assertPathCurrent,heldRead=createOriginalIDEHeldRead(),projectReader=createOriginalProjectReader(),cloudCaller=null,contracts=null}={}){
  if(typeof assertPathCurrent!=='function'||!context?.id||!context.workspace||!context.profile)throw fail('IDE_PROJECT_CONTEXT_REQUIRED');
  const selected=Object.freeze({workspaceCanonicalAbsolutePath:context.workspace,profileCanonicalAbsolutePath:context.profile,localProjectID:context.id});
- let retired=false,closing,contractClose,firstPresent=false,firstCause;const active=new Set();
+ let retired=false,closing,contractClose,projectOpening,projectLease,firstPresent=false,firstCause;const active=new Set();
  const fence=signal=>{signal?.throwIfAborted();if(retired)throw fail('IDE_PROJECT_SERVICES_RETIRED');};
  async function current(signal){
   fence(signal);await assertPathCurrent();fence(signal);
   await heldRead.assertCurrent();fence(signal);
-  const project=await projectReader.readWorkspace(selected,{includeService:true});
+  if(!projectOpening)projectOpening=Promise.resolve().then(()=>{
+   fence(signal);if(typeof projectReader.openWorkspace!=='function')throw fail('IDE_RETAINED_PROJECT_SELECTION_NOT_SUPPLIED');
+   return projectReader.openWorkspace(selected,{includeService:true});
+  }).then(owner=>{projectLease=owner;if(retired)owner.retire();return owner;});
+  const lease=await projectOpening;fence(signal);let project;
+  try{project=await lease.read({signal});}catch(error){if(error?.code==='project_identity_changed')throw fail('IDE_PROJECT_IDENTITY_CHANGED');throw error;}
+
   fence(signal);await assertPathCurrent();await heldRead.assertCurrent();fence(signal);
   return project;
  }
@@ -40,14 +46,24 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
     // Wallet V4 held reads are not Cloud V5 deployment authority. Only the
     // already composed original same-journal V2 caller may do this query.
     if(!cloudCaller||typeof cloudCaller.observe!=='function')throw fail('IDE_CLOUD_ORIGINAL_V5_READ_SOURCE_NOT_SUPPLIED');
-    result=await cloudCaller.observe(Object.freeze({originalWorkspace:selected,originalProject:before}),captured,{signal:controller.signal});
+    result=await cloudCaller.observe(Object.freeze({originalWorkspace:selected,originalProject:before}),captured,{signal:controller.signal,projectLease});
    }
    const after=await current(controller.signal);if(binding(after)!==identity)throw fail('IDE_PROJECT_IDENTITY_CHANGED');
    fence(controller.signal);return result;
   }).catch(error=>{if(!firstPresent){firstPresent=true;firstCause=error;}throw error;}).finally(()=>{signal?.removeEventListener('abort',abort);active.delete(row);});
   active.add(row);return row.promise;
  }
- function retire(){if(retired)return;retired=true;for(const row of active)row.controller.abort(fail('IDE_PROJECT_SERVICES_RETIRED'));heldRead.retire();if(contracts){try{contractClose=Promise.resolve(contracts.close());}catch(error){contractClose=Promise.reject(error);}contractClose.catch(()=>{});}}
- function close(){retire();return closing??=(async()=>{await Promise.allSettled([...active].map(row=>row.promise));const results=await Promise.allSettled([heldRead.close(),contractClose]);const failed=results.filter(row=>row.status==='rejected');if(failed.length===1)throw failed[0].reason;if(failed.length)throw new AggregateError(failed.map(row=>row.reason),'Original project service cleanup remains uncertain.');return Object.freeze({complete:true});})();}
- return Object.freeze({read,retire,close,status:()=>Object.freeze({retired,active:active.size,firstCausePresent:firstPresent,heldRead:heldRead.status(),RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
+ function retire(){if(retired)return;retired=true;for(const row of active)row.controller.abort(fail('IDE_PROJECT_SERVICES_RETIRED'));projectLease?.retire();if(contracts){try{contractClose=Promise.resolve(contracts.close());}catch(error){contractClose=Promise.reject(error);}contractClose.catch(()=>{});}}
+ function close(){retire();return closing??=(async()=>{
+  if(projectOpening)await projectOpening.catch(()=>{});
+  await Promise.allSettled([...active].map(row=>row.promise));
+  // Original GET Source/HTTP children drain inside the retained project lease.
+  // A failure keeps the exact Native selection and admitted parent alive.
+  const results=await Promise.allSettled([projectLease?.close(),contractClose]);
+  const failed=results.filter(row=>row.status==='rejected');
+  if(failed.length===1)throw failed[0].reason;
+  if(failed.length)throw new AggregateError(failed.map(row=>row.reason),'Original project service cleanup remains uncertain.');
+  heldRead.retire();await heldRead.close();return Object.freeze({complete:true});
+ })();}
+ return Object.freeze({read,retire,close,status:()=>Object.freeze({retired,active:active.size,firstCausePresent:firstPresent,projectSelection:projectLease?.status()??null,heldRead:heldRead.status(),RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
 }

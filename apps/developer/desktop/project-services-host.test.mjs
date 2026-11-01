@@ -1,3 +1,6 @@
+// The normal workbench prebuild already runs this file. Keep the actual
+// retained reader custody regressions in that same gate.
+import '../services/codeoss-service/test/original-project-reader.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,lstat,rm,readFile} from 'node:fs/promises';
@@ -13,12 +16,13 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 async function fixture(t,{cloudCaller=null}={}){
  const root=await mkdtemp(join(tmpdir(),'ynx-project-services-')),workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
  t.after(()=>rm(root,{recursive:true,force:true}));const context={id:randomUUID(),workspace,profile},inode=(await lstat(workspace)).ino;
+ const events=[],selector=Object.freeze({PUBLIC:'actual selector'});
  const calls={acquire:0,close:0,current:0,projects:0,selections:[],proof:0},state={account:'PUBLIC_ACCOUNT',revision:1,gate:null,refuse:false};
- const held=createOriginalIDEHeldRead({originalSDK:{async acquireOriginalIDEHeldSessionRead(){calls.acquire++;return {failed:false,errorPresent:false,cleanupOnly:false,error:null,owner:Object.freeze({async assertCurrent(){calls.current++;if(state.gate){const g=state.gate;state.gate=null;g.enter.resolve();await g.release.promise;}if(state.refuse)throw Object.assign(Error('PUBLIC refused'),{code:'PUBLIC_ROOT_NOT_SUPPLIED'});},createBusinessProof(){calls.proof++;throw Error('project metadata does not mint proofs');},retire(){},status(){return {};},async close(){calls.close++;}})};}}});
+ const held=createOriginalIDEHeldRead({originalSDK:{async acquireOriginalIDEHeldSessionRead(){calls.acquire++;return {failed:false,errorPresent:false,cleanupOnly:false,error:null,owner:Object.freeze({async assertCurrent(){calls.current++;if(state.gate){const g=state.gate;state.gate=null;g.enter.resolve();await g.release.promise;}if(state.refuse)throw Object.assign(Error('PUBLIC refused'),{code:'PUBLIC_ROOT_NOT_SUPPLIED'});},createBusinessProof(){calls.proof++;throw Error('project metadata does not mint proofs');},retire(){events.push('held-retire');},status(){return {};},async close(){calls.close++;events.push('held-close');}})};}}});
  const record=()=>({principal:{account:state.account,deviceId:'PUBLIC_DEVICE',sessionRef:'PUBLIC_SESSION',currentRef:'PUBLIC_CURRENT',accountGeneration:1,sessionGeneration:1},project:{projectId:'PUBLIC_CANONICAL',ownerAccount:state.account,currentReference:'PUBLIC_PROJECT_CURRENT',projectRevision:state.revision,catalogRevision:1,read:true,publish:false,runtime:true}});
- const sdk={acquireOriginalIDEWorkspaceProjectSelection(...args){calls.selections.push(args);return {};},readOriginalIDEWorkspaceProjectSelection(){return {projectId:'PUBLIC_CANONICAL',publisherId:null,projectRevision:state.revision,catalogRevision:1};},closeOriginalIDEWorkspaceProjectSelection(){},acquireOriginalIDEProjectAuthority(){return {};},readOriginalIDECurrentProject(){calls.projects++;return record();},readOriginalIDECurrentServiceRegistration(){return {...record(),service:{registrationId:'PUBLIC_SERVICE'}};},readOriginalIDECurrentPublisher(){throw Error('not requested');},closeOriginalIDEProjectAuthority(){}};
+ const sdk={acquireOriginalIDEWorkspaceProjectSelection(...args){calls.selections.push(args);return selector;},readOriginalIDEWorkspaceProjectSelection(){return {projectId:'PUBLIC_CANONICAL',publisherId:null,projectRevision:state.revision,catalogRevision:1};},closeOriginalIDEWorkspaceProjectSelection(){events.push('selection-close');},acquireOriginalIDEProjectAuthority(){return {};},readOriginalIDECurrentProject(){calls.projects++;return record();},readOriginalIDECurrentServiceRegistration(){return {...record(),service:{registrationId:'PUBLIC_SERVICE'}};},readOriginalIDECurrentPublisher(){throw Error('not requested');},closeOriginalIDEProjectAuthority(){events.push('project-close');}};
  const host=createProjectServicesHost(context,{heldRead:held,projectReader:createOriginalProjectReader({originalSDK:sdk}),cloudCaller,async assertPathCurrent(){assert.equal((await lstat(workspace)).ino,inode);}});
- t.after(()=>host.close().catch(()=>{}));return {host,context,calls,state};
+ t.after(()=>host.close().catch(()=>{}));return {host,context,calls,state,events,selector};
 }
 test('normal project host is lazy, uses exact OS selection through original reader, and closes one held owner',async t=>{
  const h=await fixture(t);assert.equal(h.calls.acquire,0);const result=await h.host.read('project');assert.equal(result.selection.projectId,'PUBLIC_CANONICAL');
@@ -79,4 +83,23 @@ test('project retire synchronously closes contract authority and preserves uncer
  const cause=Error('PUBLIC first contract cleanup failure');let closes=0;
  const host=createProjectServicesHost({id:'PUBLIC-local',workspace:'/PUBLIC/project',profile:'/PUBLIC/profile'},{assertPathCurrent:async()=>{},contracts:{close(){closes++;throw cause;}},heldRead:{retire(){},async close(){},status(){return{};}}});
  host.retire();assert.equal(closes,1);await assert.rejects(host.close(),e=>e===cause);await assert.rejects(host.close(),e=>e===cause);assert.equal(closes,1);
+});
+
+test('normal Host retains same opaque selection for its Source and drains it before project/selection/held parent',async t=>{
+ const entered=deferred(),release=deferred(),joined=deferred();let h;
+ const source={retire(){h.events.push('source-retire');},async join(){h.events.push('source-join');await joined.promise;},close(){h.events.push('source-close');}};
+ const acquire=original=>{assert.equal(original,h.selector);return source;};
+ h=await fixture(t,{cloudCaller:{async observe(ctx,input,{projectLease}){assert.notEqual(h.selector,ctx.originalProject.selection);assert.equal(await projectLease.retainOriginalChild(acquire),source);entered.resolve();await release.promise;return{queryOnly:true};}}});
+ const pending=h.host.read('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'logs'}),failed=assert.rejects(pending);await entered.promise;
+ assert.equal(h.calls.selections.length,1);assert.deepEqual(h.events,[]);const closing=h.host.close();assert.deepEqual(h.events,['source-retire']);assert.equal(h.calls.close,0);
+ release.resolve();await failed;await new Promise(r=>setImmediate(r));assert.deepEqual(h.events,['source-retire','source-join']);joined.resolve();await closing;
+ assert.deepEqual(h.events,['source-retire','source-join','source-close','project-close','selection-close','held-retire','held-close']);assert.equal(h.calls.proof,0);
+});
+test('uncertain original Source cleanup keeps selection/project and held parent alive without reacquisition',async t=>{
+ let h,closes=0;const source={retire(){},join(){throw false;},close(){closes++;}};
+ h=await fixture(t,{cloudCaller:{async observe(ctx,input,{projectLease}){await projectLease.retainOriginalChild(original=>{assert.equal(original,h.selector);return source;});return{queryOnly:true};}}});
+ await h.host.read('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'runtime'});await assert.rejects(h.host.close(),e=>e===false);await assert.rejects(h.host.close(),e=>e===false);assert.equal(closes,0);assert.deepEqual(h.events,[]);assert.equal(h.calls.close,0);assert.equal(h.calls.acquire,1);assert.equal(h.calls.selections.length,1);
+});
+test('same Host project reads reuse live selector while another Host remains independent',async t=>{
+ const a=await fixture(t),b=await fixture(t);await a.host.read('project');await a.host.read('project');await b.host.read('project');assert.equal(a.calls.selections.length,1);assert.equal(b.calls.selections.length,1);await a.host.close();assert.equal(b.events.length,0);assert.equal((await b.host.read('project')).selection.projectId,'PUBLIC_CANONICAL');
 });

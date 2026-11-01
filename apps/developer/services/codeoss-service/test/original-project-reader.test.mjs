@@ -54,3 +54,51 @@ test('missing publisher stays absent and caller cannot override canonical projec
 test('selector read or nested authority failure preserves first cause and closes only acquired original owners',async()=>{
  for(const nested of [false,true]){const h=workspaceFixture(),cause=Error('original Source missing');if(nested)h.sdk.readOriginalIDECurrentProject=()=>{throw cause;};else h.sdk.readOriginalIDEWorkspaceProjectSelection=()=>{throw cause;};await assert.rejects(createOriginalProjectReader({originalSDK:h.sdk}).readWorkspace(workspaceInput()),error=>error===cause);assert.equal(h.calls.filter(x=>x[0]==='close-selection').length,1);assert.equal(h.owners.length,nested?1:0);assert.equal(h.calls.filter(x=>x[0]==='close').length,nested?1:0);}
 });
+
+const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};};
+test('retained workspace keeps the same Native selector/project until its original Source has joined',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput(),{includeService:true}),events=[],gate=deferred();
+ const data=await lease.read();assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);assert.equal(Object.hasOwn(data,'owner'),false);
+ const source={retire(){events.push('retire-child-source');},async join(){events.push('join-enter');await gate.promise;events.push('join-exit');},close(){events.push('close-source');}};
+ const factory=original=>{assert.equal(original,h.selector);assert.notEqual(original,data.selection);return source;};
+ assert.equal(await lease.retainOriginalChild(factory),source);assert.equal(await lease.retainOriginalChild(factory),source);assert.equal(h.owners.length,1);assert.equal(h.calls.filter(x=>x[0]==='select').length,1);
+ const closing=lease.close();await new Promise(r=>setImmediate(r));assert.deepEqual(events,['retire-child-source','join-enter']);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);
+ gate.resolve();assert.equal((await closing).complete,true);await lease.close();assert.deepEqual(events,['retire-child-source','join-enter','join-exit','close-source']);assert.deepEqual(h.calls.slice(-2).map(x=>x[0]),['close','close-selection']);
+});
+for(const phase of ['retire','join','close'])test('uncertain Source '+phase+' retains original parents and falsy failure once',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());let calls=0;
+ const source={retire(){if(phase==='retire'){calls++;throw false;}},join(){if(phase==='join'){calls++;throw false;}},close(){if(phase==='close'){calls++;throw false;}}};
+ await lease.retainOriginalChild(()=>source);await assert.rejects(lease.close(),error=>error===false);await assert.rejects(lease.close(),error=>error===false);assert.equal(calls,1);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);assert.equal(lease.status().sourceDebt,true);
+});
+test('a partial Source is adopted before an original acquisition failure and cleaned before its parents',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput()),events=[],cause=Object.assign(Error('PUBLIC source acquisition failed'),{partial:{retire(){events.push('retire');},join(){events.push('join');},close(){events.push('close');}}});
+ await assert.rejects(lease.retainOriginalChild(()=>{throw cause;}),e=>e===cause);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);await lease.close();assert.deepEqual(events,['retire','join','close']);assert.equal(lease.status().firstCausePresent,true);
+});
+test('malformed partial debt never releases the actual Native selection or admits a replacement',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput()),cause=Object.assign(Error('PUBLIC partial'),{partial:{PUBLIC:'not a cleanup owner'}});let acquisitions=0;
+ await assert.rejects(lease.retainOriginalChild(()=>{acquisitions++;throw cause;}),e=>e===cause);await assert.rejects(lease.close(),e=>e===cause);await assert.rejects(lease.retainOriginalChild(()=>{acquisitions++;}),e=>e===cause);assert.equal(acquisitions,1);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);
+});
+test('late asynchronous Source is cleanup-only and cannot escape synchronous original acquisition',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput()),late=deferred(),events=[];
+ await assert.rejects(lease.retainOriginalChild(()=>late.promise),{code:'IDE_PROJECT_SOURCE_SYNCHRONOUS_REQUIRED'});let done=false;const closing=lease.close().then(()=>{done=true;});await new Promise(r=>setImmediate(r));assert.equal(done,false);late.resolve({retire(){events.push('retire');},join(){events.push('join');},close(){events.push('close');}});await closing;assert.deepEqual(events,['retire','join','close']);assert.equal(lease.status().closed,true);
+});
+test('changed original project cannot reuse a retained Source or silently acquire a fresh selector',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());await lease.read();h.value.project.projectRevision='2';await assert.rejects(lease.read(),{code:'project_identity_changed'});await assert.rejects(lease.retainOriginalChild(()=>{throw Error('must not acquire');}),{code:'project_identity_changed'});assert.equal(h.owners.length,1);assert.equal(h.calls.filter(x=>x[0]==='select').length,1);await lease.close();
+});
+
+for(const phase of ['project','selection'])test('retained '+phase+' close needs exact void and cannot release a successor parent after uncertainty',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());await lease.read();let closes=0;
+ h.sdk[phase==='project'?'closeOriginalIDEProjectAuthority':'closeOriginalIDEWorkspaceProjectSelection']=()=>{closes++;return false;};
+ await assert.rejects(lease.close(),{code:phase==='project'?'IDE_PROJECT_PARENT_CLOSE_UNCONFIRMED':'IDE_PROJECT_SELECTION_CLOSE_UNCONFIRMED'});await assert.rejects(lease.close());assert.equal(closes,1);assert.equal(lease.status().closed,false);if(phase==='project')assert.equal(h.calls.some(x=>x[0]==='close-selection'),false);
+});
+for(const phase of ['selection','project'])test('thrown original '+phase+' partial is adopted for exact cleanup without new acquisition',async()=>{
+ const h=workspaceFixture(),partial=phase==='selection'?h.selector:{PUBLIC:'project partial'},cause=Object.assign(Error('PUBLIC partial parent'),{partial});
+ if(phase==='selection')h.sdk.acquireOriginalIDEWorkspaceProjectSelection=()=>{throw cause;};else {h.sdk.acquireOriginalIDEProjectAuthority=()=>{throw cause;};h.sdk.closeOriginalIDEProjectAuthority=owner=>{assert.equal(owner,partial);h.calls.push(['close',owner]);};}
+ const lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput());await assert.rejects(lease.read(),e=>e===cause);await lease.close();assert.equal(h.calls.filter(x=>x[0]==='close-selection').length,1);assert.equal(h.calls.filter(x=>x[0]==='close').length,phase==='selection'?0:1);
+});
+
+test('abort during synchronous original Source acquisition retires its owned result before any reuse',async()=>{
+ const h=workspaceFixture(),lease=await createOriginalProjectReader({originalSDK:h.sdk}).openWorkspace(workspaceInput()),abort=new AbortController(),events=[];
+ const source={retire(){events.push('retire');},join(){events.push('join');},close(){events.push('close');}};
+ await assert.rejects(lease.retainOriginalChild(()=>{abort.abort(false);return source;},{signal:abort.signal}),e=>e===false);assert.deepEqual(events,['retire']);assert.equal(h.calls.some(x=>x[0].startsWith('close')),false);await assert.rejects(lease.retainOriginalChild(()=>{throw Error('new factory must not enter');}),e=>e===false);await lease.close();assert.deepEqual(events,['retire','join','close']);
+});

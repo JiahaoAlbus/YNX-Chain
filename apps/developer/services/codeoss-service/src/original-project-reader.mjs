@@ -1,4 +1,5 @@
 import {loadBundledIdentitySDK} from '../../../desktop/identity-sdk-loader.mjs';
+import {types} from 'node:util';
 import { fault } from './central-identity.mjs';
 
 const methods = ['acquireOriginalIDEProjectAuthority','readOriginalIDECurrentProject',
@@ -75,5 +76,94 @@ export function createOriginalProjectReader({originalSDK,loadSDK=()=>loadBundled
   if(failed)throw firstCause;
   return result;
  }
- return Object.freeze({readCurrent,readWorkspace});
+ // Backend custody only. The same Native selection/project objects remain
+ // private until every attached original Source has drained. DATA reads never
+ // become the selector passed to an Auth/SDK producer.
+ async function openWorkspace(selection,{includeService=false}={}) {
+  const fields=['workspaceCanonicalAbsolutePath','profileCanonicalAbsolutePath','localProjectID'];
+  if(!selection||Object.keys(selection).sort().join()!==[...fields].sort().join()||fields.some(key=>typeof selection[key]!=='string'||!selection[key])||typeof includeService!=='boolean')throw fault('Original workspace selection required.','project_selection',400);
+  const args=fields.map(key=>selection[key]),sdk=originalSDK??await loadSDK();
+  if([...methods,'acquireOriginalIDEWorkspaceProjectSelection','readOriginalIDEWorkspaceProjectSelection','closeOriginalIDEWorkspaceProjectSelection'].some(key=>typeof sdk?.[key]!=='function'))throw fault('Original retained project implementation unavailable.','IDE_PROJECT_IMPLEMENTATION_NOT_SUPPLIED',503);
+  const fail=code=>Object.assign(Error(code),{code});
+  let selector,project,selectionEntered=false,projectEntered=false,retired=false,closed=false,closing,baseline,firstPresent=false,firstCause,sourceSelected=false,sourceFactory,source;
+  let projectCloseEntered=false,selectionCloseEntered=false;
+  const flights=new Set(),loans=[];
+  const remember=error=>{if(!firstPresent){firstPresent=true;firstCause=error;}};
+  const active=signal=>{signal?.throwIfAborted();if(firstPresent)throw firstCause;if(retired||closed)throw fail('IDE_PROJECT_SELECTION_RETIRED');};
+  function stop(row){
+   if(row.retired)return;row.retired=true;
+   if(!row.methods)throw fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
+   try{if(Reflect.apply(row.methods.retire,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_RETIRE_UNCONFIRMED');}catch(error){row.retireFailed=true;row.retireCause=error;throw error;}
+  }
+  function retire(){retired=true;for(const row of loans)try{stop(row);}catch(error){remember(error);}}
+  function adopt(owner){
+   if(owner===null||owner===undefined)return;
+   const existing=loans.find(row=>row.owner===owner);if(existing)return existing;
+   const row={owner,methods:null,retired:false,joined:false,closed:false};loans.push(row);
+   if(!types.isProxy(owner)&&['object','function'].includes(typeof owner)){
+    const ds=Object.fromEntries(['retire','join','close'].map(key=>[key,Object.getOwnPropertyDescriptor(owner,key)]));
+    if(['retire','join','close'].every(key=>ds[key]&&Object.hasOwn(ds[key],'value')&&typeof ds[key].value==='function'))row.methods=Object.fromEntries(['retire','join','close'].map(key=>[key,ds[key].value]));
+   }
+   if(retired)try{stop(row);}catch(error){remember(error);}
+   return row;
+  }
+  const originalPartial=error=>{if(error&&['object','function'].includes(typeof error)&&!types.isProxy(error)){const d=Object.getOwnPropertyDescriptor(error,'partial');if(d&&Object.hasOwn(d,'value'))return d.value;}};
+  const adoptPartial=error=>{if(error&&['object','function'].includes(typeof error)&&!types.isProxy(error)){const d=Object.getOwnPropertyDescriptor(error,'partial');if(d&&Object.hasOwn(d,'value'))adopt(d.value);}};
+  function tracked(work,signal,sourceEntered=()=>false){
+   const pending=Promise.resolve().then(()=>{active(signal);return work();}).catch(error=>{if(!signal?.aborted||sourceEntered()){remember(error);retire();}throw error;}).finally(()=>flights.delete(pending));
+   flights.add(pending);return pending;
+  }
+  function readOriginal(signal){
+   active(signal);
+   if(!selectionEntered){selectionEntered=true;try{selector=sdk.acquireOriginalIDEWorkspaceProjectSelection(...args);}catch(error){selector=originalPartial(error);throw error;}if(selector===null||selector===undefined)throw fail('IDE_WORKSPACE_PROJECT_SOURCE_REQUIRED');}
+   const selected=sdk.readOriginalIDEWorkspaceProjectSelection(selector),selectionBinding=JSON.stringify([selected.projectId,selected.publisherId,selected.projectRevision,selected.catalogRevision]);
+   if(!projectEntered){projectEntered=true;try{project=sdk.acquireOriginalIDEProjectAuthority();}catch(error){project=originalPartial(error);throw error;}if(project===null||project===undefined)throw fail('IDE_PROJECT_DEDICATED_SOURCE_REQUIRED');}
+   const before=sdk.readOriginalIDECurrentProject(project,selected.projectId);
+   const service=includeService?sdk.readOriginalIDECurrentServiceRegistration(project,selected.projectId):undefined;
+   const publisher=selected.publisherId==null?undefined:sdk.readOriginalIDECurrentPublisher(project,selected.projectId,selected.publisherId);
+   const after=sdk.readOriginalIDECurrentProject(project,selected.projectId),latest=sdk.readOriginalIDEWorkspaceProjectSelection(selector),binding=currentBinding(before);
+   const actual=JSON.stringify([selectionBinding,binding]);
+   if(before?.project?.projectId!==selected.projectId||currentBinding(after)!==binding||(service&&currentBinding(service)!==binding)||(publisher&&(currentBinding(publisher)!==binding||publisher.publisher?.publisherId!==selected.publisherId))||JSON.stringify([latest.projectId,latest.publisherId,latest.projectRevision,latest.catalogRevision])!==selectionBinding||after.project.projectRevision!==selected.projectRevision||after.project.catalogRevision!==selected.catalogRevision||baseline!==undefined&&baseline!==actual)throw fail('project_identity_changed');
+   baseline??=actual;active(signal);return Object.freeze({selection:latest,project:after,...(service?{service}:{}),...(publisher?{publisher}:{})});
+  }
+  function read({signal}={}){return tracked(()=>readOriginal(signal),signal);}
+  // This callback is backend composition, never accepted from an RPC body.
+  // It receives the SAME opaque Native selector; it cannot derive authority
+  // from a workspace path or the DATA returned by read(). No draft getter is
+  // imported here. The formal SDK producer must still authenticate the owner.
+  function retainOriginalChild(acquire,{signal}={}){let entered=false;return tracked(()=>{
+   readOriginal(signal);
+   if(typeof acquire!=='function')throw fail('IDE_PROJECT_SOURCE_FACTORY_REQUIRED');
+   if(sourceSelected){if(acquire!==sourceFactory)throw fail('IDE_PROJECT_SOURCE_ALREADY_SELECTED');return source;}
+   sourceSelected=true;sourceFactory=acquire;entered=true;
+   let owned;
+   try{owned=acquire(selector);}catch(error){adoptPartial(error);throw error;}
+   if(types.isPromise(owned)){
+    const late=owned.then(value=>{adopt(value);},error=>{adoptPartial(error);remember(error);}).finally(()=>flights.delete(late));flights.add(late);
+    throw fail('IDE_PROJECT_SOURCE_SYNCHRONOUS_REQUIRED');
+   }
+   const row=adopt(owned);
+   if(!row?.methods)throw fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
+   source=owned;readOriginal(signal);return source;
+  },signal,()=>entered);}
+  function close(){
+   retire();return closing??=(async()=>{
+    await Promise.allSettled([...flights]);retire();
+    // A source owns its HTTP children. Its join must finish before either
+    // actual Native project/selection owner is released.
+    for(const row of loans){
+     if(row.retireFailed)throw row.retireCause;
+     if(!row.methods)throw firstPresent?firstCause:fail('IDE_PROJECT_SOURCE_PARTIAL_UNCLASSIFIED');
+     if(!row.joined){if(await Reflect.apply(row.methods.join,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_JOIN_UNCONFIRMED');row.joined=true;}
+     if(!row.closed){if(await Reflect.apply(row.methods.close,row.owner,[])!==undefined)throw fail('IDE_PROJECT_SOURCE_CLOSE_UNCONFIRMED');row.closed=true;}
+    }
+    if(firstPresent&&loans.some(row=>!row.closed))throw firstCause;
+    if(project!==null&&project!==undefined&&!projectCloseEntered){projectCloseEntered=true;if(sdk.closeOriginalIDEProjectAuthority(project)!==undefined)throw fail('IDE_PROJECT_PARENT_CLOSE_UNCONFIRMED');}
+    if(selector!==null&&selector!==undefined&&!selectionCloseEntered){selectionCloseEntered=true;if(sdk.closeOriginalIDEWorkspaceProjectSelection(selector)!==undefined)throw fail('IDE_PROJECT_SELECTION_CLOSE_UNCONFIRMED');}
+    closed=true;return Object.freeze({complete:true});
+   })().catch(error=>{remember(error);throw error;});
+  }
+  return Object.freeze({read,retainOriginalChild,retire,close,status:()=>Object.freeze({retired,closed,selectionRetained:selector!==null&&selector!==undefined,projectRetained:project!==null&&project!==undefined,activeOperations:flights.size,sourceLoans:loans.length,sourceDebt:loans.some(row=>!row.closed),firstCausePresent:firstPresent,RootAdmission:false,SourceAdmission:false,NativeAdmission:false})});
+ }
+ return Object.freeze({readCurrent,readWorkspace,openWorkspace});
 }
