@@ -15,7 +15,7 @@ source_date=$(/usr/bin/git -C "$repo_root" show -s --format=%cI HEAD)
 runtime_checkpoint="$source_commit"
 native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
 [[ -n "$native_link_input" ]] || { echo "The exact matching normal Cocoa whole-link handoff is required for this source." >&2; exit 1; }
-node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs
+node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
 qa_profile_identifier=""
@@ -258,7 +258,7 @@ const record = {
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
-if(nativeLink.sourceCommit!==sourceCommit||nativeLink.sourceVariant==='ROOT63_RESOURCE8'){
+if(nativeLink.sourceCommit!==sourceCommit||nativeLink.sourceVariant==="ROOT63_RESOURCE8"){
  const app=require("path").resolve(require("path").dirname(output),"../..");
  const roles=JSON.parse(require("child_process").execFileSync(process.execPath,["scripts/verify-current-package-source-roles.mjs",app,sourceCommit,sourceTree],{encoding:"utf8"}));
  if(roles.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==nativeLink.sourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error("Native link and App source roles differ");
