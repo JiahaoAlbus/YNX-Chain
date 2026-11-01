@@ -15,7 +15,7 @@ source_date=$(/usr/bin/git -C "$repo_root" show -s --format=%cI HEAD)
 runtime_checkpoint="$source_commit"
 native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
 [[ -n "$native_link_input" ]] || { echo "The exact matching normal Cocoa whole-link handoff is required for this source." >&2; exit 1; }
-node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs
+node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
 qa_profile_identifier=""
@@ -336,7 +336,18 @@ NODE
 if [[ -n "$local_node_runtime" ]]; then
   node scripts/package-node-pty-distribution.mjs seal "$app/Contents/Resources"
 fi
+# The matching current-product adapter must first regenerate the original
+# component record and strong gate AFTER nested signing. This extra record is
+# artifact data only; it cannot replace that SDK/Auth image or Source guard.
+node scripts/native-runtime-seal.mjs capture "$app" > "$root/native-runtime-seal.json"
+node --input-type=module - "$app/Contents/Resources/build-provenance.json" "$root/native-runtime-seal.json" <<'NODE'
+import {readFile,writeFile} from 'node:fs/promises';
+const [path,seal]=process.argv.slice(2),record=JSON.parse(await readFile(path));
+record.packagedNativeRuntime=JSON.parse(await readFile(seal));
+await writeFile(path,JSON.stringify(record,null,2)+'\n');
+NODE
 /usr/bin/codesign --force --deep --sign - "$app"
+node scripts/native-runtime-seal.mjs verify "$app" > "$root/native-runtime-seal-postouter.json"
 if [[ -n "$local_node_runtime" ]]; then
   node scripts/package-node-pty-distribution.mjs verify "$app/Contents/Resources"
 fi
