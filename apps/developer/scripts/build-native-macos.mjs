@@ -16,6 +16,11 @@ async function pinned(row) {
 }
 async function jsonPin(row) { await pinned(row); return JSON.parse(await readFile(row.path)); }
 const [mode, handoff, workRoot, binary, minimumOS] = process.argv.slice(2);
+if(mode==='--current-product-supplier-qa'){
+  if(process.argv.length!==5)throw Error('Use --current-product-supplier-qa --plan|--execute exact-current-handoff');
+  const {runCurrentProductQA}=await import('./current-product-supplier-qa.mjs');
+  console.log(JSON.stringify(await runCurrentProductQA(workRoot,handoff)));process.exit(0);
+}
 if(mode==='--isolated-supplier-qa'){
   if(process.argv.length!==5)throw Error('Use --isolated-supplier-qa --plan|--execute exact-isolated-QA-handoff');
   const {runIsolatedCocoaSupplierQA}=await import('./isolated-cocoa-supplier-qa.mjs');
