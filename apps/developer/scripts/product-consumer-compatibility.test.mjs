@@ -69,5 +69,5 @@ test('projected SDK requires independent package binding before the pinned IO ve
  for(const options of [{unbound:true},{altered:true}]){const root=await fixture(t,{packaged:true});await projectionControl(root,options);delete globalThis.__ynxProjectionPublicControl;await assert.rejects(verifyPackagedSDKResolution(root),{code:'YNX_PRODUCT_SDK_RESOLUTION_MISMATCH'});assert.equal(globalThis.__ynxProjectionPublicControl,undefined);}
 });
 test('code pins and separate projection binding compose before any SDK public export executes',async t=>{
- const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,5);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
+ const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,5);assert.equal(result.modulesExecuted,true);assert.equal(result.SDKProtectedModulesExecuted,false);assert.equal(result.artifactVerificationIO,true);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
 });

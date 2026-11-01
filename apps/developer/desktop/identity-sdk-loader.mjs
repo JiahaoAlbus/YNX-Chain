@@ -56,7 +56,7 @@ async function verify() {
   }else{
     try{await lstat(join(prefix,projectionModule));throw fail();}catch(error){if(error.code!=='ENOENT')throw error;}
   }
-  return {pins, pkg};
+  return {pins, pkg, artifactVerifierExecuted:pins.has(projectionModule)};
 }
 // Failure is sticky for this process. Installing a corrected package requires
 // a normal restart; a callback cannot swap the SDK under a held owner.
@@ -89,7 +89,7 @@ async function resolveEntry(name, state) {
 export async function inspectBundledIdentitySDK() {
   const records = [], state = await verified();
   for (const name of [...publicNames, ...privateNames]) records.push({name, url:await resolveEntry(name, state)});
-  return {schema:'YNX_PRODUCT_SDK_RESOLUTION/v2', records, modulesExecuted:false, RootAdmission:false, SourceAdmission:false, NativeAdmission:false};
+  return {schema:'YNX_PRODUCT_SDK_RESOLUTION/v2', records, modulesExecuted:state.artifactVerifierExecuted, SDKProtectedModulesExecuted:false, artifactVerificationIO:state.artifactVerifierExecuted, RootAdmission:false, SourceAdmission:false, NativeAdmission:false};
 }
 export async function loadBundledIdentitySDK(name) {
   return import(await resolveEntry(name));
