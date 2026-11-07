@@ -162,6 +162,9 @@ cp scripts/compiler-worker.mjs scripts/compiler-pin.mjs scripts/solidity-semanti
 if [[ -n "${YNX_DEVELOPER_SOLIDITY_INPUT:-}" ]]; then
   node scripts/bundle-solidity-runtime.mjs "$YNX_DEVELOPER_SOLIDITY_INPUT" "$app/Contents/Resources/code/apps/developer/compiler-runtime"
   node scripts/bundle-solidity-language-runtime.mjs "$YNX_DEVELOPER_SOLIDITY_INPUT" "$app/Contents/Resources/code/apps/developer/native/ynx-tools"
+  # Real pinned compiler, saved settings, cancellation and nonblocking notices
+  # must work with this candidate's copied extension before it can ship.
+  YNX_SOLIDITY_LANGUAGE_EXTENSION_INPUT="$app/Contents/Resources/code/apps/developer/native/ynx-tools" node --test services/codeoss-service/test/solidity-build.test.mjs
 fi
 if [[ "${YNX_DEVELOPER_SOLIDITY_FORMAT_INPUT:-}" == retained ]]; then
   node scripts/bundle-solidity-format-runtime.mjs "$app/Contents/Resources/code/apps/developer/native/ynx-tools"
