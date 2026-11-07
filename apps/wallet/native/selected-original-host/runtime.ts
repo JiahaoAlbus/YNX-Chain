@@ -8,6 +8,7 @@ import {
 type Child = {closed:boolean; lastOutcome?:PQPublicOutcome; firstCause?:unknown; failureCount:number};
 const children=new Map<PQHeldOperation,Child>();
 let bootAttempted=false,closing=false,bootFailed=false,bootError:unknown;
+let bootFailureCount=0;
 let shutdownFlight:Promise<ReturnType<typeof readPQNativeHostStatus>>|null=null;
 let shutdownSettled=false;
 let cleanupFlight:Promise<ReturnType<typeof readPQNativeHostStatus>>|null=null;
@@ -20,16 +21,27 @@ export function readPQNativeHostStatus(){
     cleanupConfirmed:false as const,
     retainedChildren:[...children.values()].filter(row=>!row.closed).length,
     historicalFailures:[...children.values()].reduce((n,row)=>n+row.failureCount,0),
-    bootFailed,appRetireFailed});
+    bootFailed,bootFailureCount,appRetireFailed});
 }
 
 export function initializePQNativeHost(){
   if(closing)throw Error('PQ_MAIN_APP_CLOSING');
   if(!bootAttempted){
     bootAttempted=true;
-    try{initializePQNativeRuntime();}catch(error){bootFailed=true;bootError=error;}
+    try{initializePQNativeRuntime();}catch(error){bootFailed=true;bootError=error;bootFailureCount++;}
   }
   // Failed or uncertain initialization is not silently replayed by a rerender.
+  return readPQNativeHostStatus();
+}
+
+/** Explicit initialization recovery only. The original Native installer/cache
+ * still decides whether a prior failed install is safe to resume. */
+export function retryPQNativeHostInitialization(){
+  if(closing)throw Error('PQ_MAIN_APP_CLOSING');
+  if([...children.values()].some(row=>!row.closed))throw Error('PQ_MAIN_CHILDREN_STILL_HELD');
+  bootAttempted=true;
+  try{initializePQNativeRuntime();bootFailed=false;}
+  catch(error){if(bootFailureCount===0)bootError=error;bootFailed=true;bootFailureCount++;}
   return readPQNativeHostStatus();
 }
 
@@ -85,7 +97,7 @@ function requestAppRetireAfterChildren(){
 /** Actual APP shutdown only. Never call for a project/dialog close, blur,
  * background, or an ordinary React effect cleanup. No sign/send/retry here. */
 export function retirePQNativeHostForAppShutdown(){
-  if(shutdownFlight)return shutdownFlight;
+  if(shutdownFlight)return shutdownSettled?retryPQNativeHostShutdownCleanup():shutdownFlight;
   closing=true;
   // Install the single-flight before executing any child callback, including
   // synchronous throws. Every sibling gets its own complete drain attempt.

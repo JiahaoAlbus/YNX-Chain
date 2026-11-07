@@ -202,3 +202,7 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// YNX_PQ_NATIVE_DEPENDENCY_BEGIN
+dependencies { implementation project(':ynx-pq-custody') }
+// YNX_PQ_NATIVE_DEPENDENCY_END

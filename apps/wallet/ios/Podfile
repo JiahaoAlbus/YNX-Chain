@@ -28,6 +28,9 @@ prepare_react_native_project!
 
 target 'YNXWallet' do
   use_expo_modules!
+  # YNX_PQ_NATIVE_POD_BEGIN
+  pod 'YNXPQCustody', :path => '../modules/ynx-pq-custody'
+  # YNX_PQ_NATIVE_POD_END
 
   if ENV['EXPO_USE_COMMUNITY_AUTOLINKING'] == '1'
     config_command = ['node', '-e', "process.argv=['', '', 'config'];require('@react-native-community/cli').run()"];

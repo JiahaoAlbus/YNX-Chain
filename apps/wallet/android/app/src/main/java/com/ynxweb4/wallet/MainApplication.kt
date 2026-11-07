@@ -1,5 +1,7 @@
 package com.ynxweb4.wallet
 
+import com.ynx.wallet.pq.YNXPQCustodyPackage
+
 import android.app.Application
 import android.content.res.Configuration
 
@@ -21,6 +23,9 @@ class MainApplication : Application(), ReactApplication {
       context = applicationContext,
       packageList =
         PackageList(this).packages.apply {
+  // YNX_PQ_NATIVE_PACKAGE_BEGIN
+          add(YNXPQCustodyPackage())
+          // YNX_PQ_NATIVE_PACKAGE_END
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
         },

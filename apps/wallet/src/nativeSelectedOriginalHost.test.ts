@@ -62,6 +62,16 @@ test('even undefined initialization failure remains failed and is not retried by
   assert.equal(f.calls.filter(x=>x==='install').length,1);
 });
 
+test('explicit initialization recovery uses the same Native cache and retains prior failure metadata',()=>{
+  let failed=true;const f=fixture({assertRuntimeCurrent(){if(failed)throw undefined;}});
+  assert.equal(f.host.initializePQNativeHost().bootFailed,true);failed=false;
+  assert.equal(f.host.initializePQNativeHost().bootFailed,true);
+  const result=f.host.retryPQNativeHostInitialization();
+  assert.equal(result.bootFailed,false);assert.equal(result.bootFailureCount,1);
+  f.host.assertPQNativeHostCurrent();
+  assert.equal(f.calls.filter(x=>x==='install').length,1);
+});
+
 test('synchronous child failure cannot skip sibling drains; App retire waits for actual child closed witnesses',async()=>{
   const f=fixture();f.boot();let finish!:(v:unknown)=>void;
   const a=operation({cancel(){throw Error('PUBLIC_CANCEL_FAILURE');},join:()=>new Promise(r=>{finish=r;})}),b=operation();
@@ -96,7 +106,8 @@ test('explicit cleanup recovery closes only the same UNKNOWN child, with no repe
 test('an explicit original query resolving closed cleanup lets App retirement finish without another close',async()=>{
   const f=fixture();f.boot();const child=operation({close:()=>outcome(false),copyOriginalPublicOutcome:()=>outcome(false),queryOriginal:()=>outcome(true)});
   f.host.retainIssuedPQOperation(child.value);await f.host.retirePQNativeHostForAppShutdown();
-  await f.host.queryRetainedPQOriginal(child.value);await f.host.retryPQNativeHostShutdownCleanup();
+  await f.host.queryRetainedPQOriginal(child.value);const again=await f.host.retirePQNativeHostForAppShutdown();
+  assert.equal(again.retainedChildren,0);assert.equal(again.appRetireRequested,true);
   assert.equal(child.calls.filter(x=>x==='close').length,1);
   assert.equal(f.calls.filter(x=>x==='app-retire').length,1);
 });

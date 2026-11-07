@@ -39,7 +39,8 @@
       ["expo-local-authentication", {"faceIDPermission": "YNX Wallet uses Face ID to unlock keys and approve exact requests."}],
       ["expo-camera", {"cameraPermission": "YNX Wallet uses the camera only when you choose to scan a receiving, invoice or connection code.", "microphonePermission": false, "recordAudioAndroid": false}],
       "./plugins/withYnxAndroidReleaseSigning",
-      "./plugins/withYnxSecureStoreWriteBarrier"
+      "./plugins/withYnxSecureStoreWriteBarrier",
+      "./plugins/withYnxPQCustody"
     ],
     "extra": {
       "product": "wallet",

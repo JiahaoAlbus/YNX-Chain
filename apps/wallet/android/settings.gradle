@@ -37,3 +37,8 @@ expoAutolinking.useExpoVersionCatalog()
 
 include ':app'
 includeBuild(expoAutolinking.reactNativeGradlePlugin)
+
+// YNX_PQ_NATIVE_SETTINGS_BEGIN
+include ':ynx-pq-custody'
+project(':ynx-pq-custody').projectDir = new File(rootProject.projectDir, '../modules/ynx-pq-custody/android')
+// YNX_PQ_NATIVE_SETTINGS_END

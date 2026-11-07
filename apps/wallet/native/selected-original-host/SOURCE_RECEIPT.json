@@ -20,5 +20,6 @@
   "RootAdmission": false,
   "SourceAdmission": false,
   "sign": false,
-  "broadcast": false
+  "broadcast": false,
+  "platformRegistrationSource": true
 }
