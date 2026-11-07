@@ -165,8 +165,20 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
  }
  // Read only from the SAME durable operation. These observations never
  // reconcile POST state, create a bill, enter Pay, or acquire a signer.
- async function observe(ctx,{requestId,view,period,productId,sourceOrder},{signal}={}) {
+ async function observe(ctx,{requestId,view,period,productId,sourceOrder},{signal,originalRequestContext}={}) {
   signal?.throwIfAborted();
+  // Host owns this lifecycle object. Preserve its identity for the original
+  // client/sender; it is neither project authority nor a new request proof.
+  // Legacy callers may omit it, but an invalid supplied context must not fall
+  // back to a different signal or silently start an uncancellable read.
+  if(originalRequestContext!==undefined){
+   if(originalRequestContext===null||typeof originalRequestContext!=='object')throw fault('The original read context must retain its Host signal.','deployment_read_context',400);
+   const keys=Reflect.ownKeys(originalRequestContext),descriptor=Object.getOwnPropertyDescriptor(originalRequestContext,'signal');
+   let actualSignal=false;
+   try{Object.getOwnPropertyDescriptor(AbortSignal.prototype,'aborted').get.call(signal);actualSignal=true;}catch{}
+   if(!Object.isFrozen(originalRequestContext)||keys.length!==1||keys[0]!=='signal'||!descriptor||!Object.hasOwn(descriptor,'value')||descriptor.value!==signal||!actualSignal)throw fault('The original read context must retain its Host signal.','deployment_read_context',400);
+  }
+  const readOptions=originalRequestContext===undefined?{signal}:{signal,originalRequestContext};
   const method=new Map([['runtime','runtime'],['logs','logs'],['usage','usage'],['bill','billOriginal'],['native-invoice-intent','nativeInvoiceIntentOriginal']]).get(view);
   if(!validID(requestId)||!method)throw fault('An original operation and supported observation are required.','deployment_observation',400);
   const owner=await ownerFor(ctx,'read-deployment-v2',{requestId}),row=find(owner,requestId);
@@ -183,11 +195,11 @@ export function createCloudDeploymentV2Caller({db,authorize,client,signer=create
   unchanged();
   let value;
   try {
-   if(view==='runtime')value=await client.runtime(selection,{signal});
-   else if(view==='logs')value=await client.logs(selection,{signal});
-   else if(view==='usage')value=await client.usage(selection,{signal,observe:false});
-   else if(view==='bill')value=await client.billOriginal(selection,period,{signal});
-   else value=await client.nativeInvoiceIntentOriginal(selection,period,{productId,sourceOrder,signal});
+   if(view==='runtime')value=await client.runtime(selection,readOptions);
+   else if(view==='logs')value=await client.logs(selection,readOptions);
+   else if(view==='usage')value=await client.usage(selection,{...readOptions,observe:false});
+   else if(view==='bill')value=await client.billOriginal(selection,period,readOptions);
+   else value=await client.nativeInvoiceIntentOriginal(selection,period,{...readOptions,productId,sourceOrder});
   } catch(error) {
    await recheck(ctx,'read-deployment-v2',selection,owner);signal?.throwIfAborted();unchanged();throw error;
   }

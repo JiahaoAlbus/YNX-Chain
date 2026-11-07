@@ -118,3 +118,33 @@ test('fresh runtime read rejects a conflicting stored terminal without returning
  await assert.rejects(h.caller.observe({},{requestId:h.id,view:'runtime'}));
  assert.deepEqual(h.read(),terminal);assert.ok(h.calls.every(call=>call.method==='GET'));
 });
+
+test('every observation forwards the same Host context without changing original selection or usage semantics',async t=>{
+ const h=await fixture(t),before=h.read(),controller=new AbortController(),originalRequestContext=Object.freeze({signal:controller.signal});
+ for(const [view,method] of [['runtime','runtime'],['logs','logs'],['usage','usage'],['bill','billOriginal'],['native-invoice-intent','nativeInvoiceIntentOriginal']]){
+  let entered=0;
+  h.client[method]=async(selection,...args)=>{
+   entered++;const options=args.at(-1);
+   assert.deepEqual(selection,h.selection);assert.equal(options.signal,controller.signal);
+   assert.equal(options.originalRequestContext,originalRequestContext);
+   await Promise.resolve();assert.equal(options.originalRequestContext,originalRequestContext);
+   if(view==='usage')assert.equal(options.observe,false);
+   if(view==='bill'||view==='native-invoice-intent')assert.equal(args[0],'2026-11-07');
+   if(view==='native-invoice-intent'){assert.equal(options.productId,'cloud.ide-usage');assert.equal(options.sourceOrder,'PUBLIC_original_source');}
+   return {requestId:h.id,state:'unknown'};
+  };
+  await h.caller.observe({},{requestId:h.id,view,period:'2026-11-07',productId:'cloud.ide-usage',sourceOrder:'PUBLIC_original_source'},{signal:controller.signal,originalRequestContext});
+  assert.equal(entered,1);assert.deepEqual(h.read(),before);
+ }
+ assert.equal(h.calls.length,0); // PUBLIC client seam, not real HTTP or Native proof.
+});
+
+test('invalid supplied read context is rejected without reading accessor or entering client',async t=>{
+ const h=await fixture(t),before=h.read(),signal=new AbortController().signal,other=new AbortController().signal;
+ let accessorReads=0;
+ const accessor=Object.freeze(Object.defineProperty({},'signal',{get(){accessorReads++;return signal;},enumerable:true}));
+ for(const originalRequestContext of [null,1,{},Object.freeze({signal:other}),Object.freeze({signal,authority:true}),accessor]){
+  await assert.rejects(h.caller.observe({},{requestId:h.id,view:'logs'},{signal,originalRequestContext}),{code:'deployment_read_context'});
+ }
+ assert.equal(accessorReads,0);assert.equal(h.calls.length,0);assert.deepEqual(h.read(),before);
+});
