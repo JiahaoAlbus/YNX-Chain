@@ -14,13 +14,27 @@ async function fixture(t) {
  const profile=await fs.realpath(await fs.mkdtemp(join(tmpdir(),'ynx-contract-client-')));await fs.chmod(profile,0o700);t.after(()=>fs.rm(profile,{recursive:true}));
  const state={kind:'ide-contract-relay-v1',origin:'https://developer.ynxweb4.com',chainId:'eip155:6423',projectId:'PUBLIC-canonical-project',projectGeneration:1,callerIdentity:'PUBLIC-signed-node-identity',expiresMS:Date.now()+60000,relayURL:'wss://relay.walletconnect.org',methods:['ynx_preparePQContractAction','ynx_preparePQContractBroadcast','ynx_getPQContractOriginal'],dataOnly:true,authorized:false,nativeAdmission:false};
  let calls=0, connects=0, cancels=0, handle, listener;
- const result=deferred();
- const connection={connect:async()=>{connects++;return {request:async({method})=>method==='eth_accounts'?[account]:'0x1917'};},cancel:async()=>{cancels++;},cleanupSnapshot:()=>({scope:'local-only'}),beginContractRequest(request){calls++;let snapshot={scope:'local-only',origin:'https://developer.ynxweb4.com',method:request.method,account,chainId:'eip155:6423',requestPayloadSHA256:createHash('sha256').update(JSON.stringify(request)).digest('hex'),state:'pending',originalRequestKeyHash:null,correlation:'missing',remoteOutcome:'not-proven',replayAllowed:false};handle={snapshot:()=>({...snapshot}),onCorrelation(fn){listener=fn;return()=>{};},outcome:result.promise.then(value=>{snapshot.state='fulfilled';return value;},error=>{snapshot.state='unknown';throw error;})};handle.event=(hash=key,conflict=false)=>{snapshot.originalRequestKeyHash=hash;snapshot.correlation=conflict?'conflict':'observed';return listener({...snapshot});};return handle;}};
+ const result=deferred(),handleReady=deferred();
+ const connection={connect:async()=>{connects++;return {request:async({method})=>method==='eth_accounts'?[account]:'0x1917'};},cancel:async()=>{cancels++;},cleanupSnapshot:()=>({scope:'local-only'}),beginContractRequest(request){calls++;let snapshot={scope:'local-only',origin:'https://developer.ynxweb4.com',method:request.method,account,chainId:'eip155:6423',requestPayloadSHA256:createHash('sha256').update(JSON.stringify(request)).digest('hex'),state:'pending',originalRequestKeyHash:null,correlation:'missing',remoteOutcome:'not-proven',replayAllowed:false};handle={snapshot:()=>({...snapshot}),onCorrelation(fn){listener=fn;return()=>{};},outcome:result.promise.then(value=>{snapshot.state='fulfilled';return value;},error=>{snapshot.state='unknown';throw error;})};handle.event=(hash=key,conflict=false)=>{snapshot.originalRequestKeyHash=hash;snapshot.correlation=conflict?'conflict':'observed';return listener({...snapshot});};handleReady.resolve(handle);return handle;}};
  const options={context:{profile,id,workspace:'/PUBLIC/project'},relayAuthority:{assertCurrent:async()=>({...state})},createConnection:()=>connection};
  const client=await openProjectContractClient(options);
- return {profile,state,client,options,result,connection,get calls(){return calls;},get connects(){return connects;},get cancels(){return cancels;},get handle(){return handle;},file:join(profile,'wallet-contract-query-references-v2',id+'.jsonl')};
+ return {profile,state,client,options,result,handleReady:handleReady.promise,signal:t.signal,connection,get calls(){return calls;},get connects(){return connects;},get cancels(){return cancels;},get handle(){return handle;},file:join(profile,'wallet-contract-query-references-v2',id+'.jsonl')};
 }
-async function started(f) {for(let i=0;i<100&&!f.handle;i++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(f.handle);}
+// Wait for the actual fixture send after the durable pending write, not an IO
+// timing guess. An earlier operation failure must surface its original cause.
+async function started(f,pending) {
+ const cancelled=deferred(),abort=()=>cancelled.reject(f.signal.reason);
+ f.signal.addEventListener('abort',abort,{once:true});if(f.signal.aborted)abort();
+ try{
+  const handle=await Promise.race([f.handleReady,cancelled.promise,pending.then(()=>{throw Error('Operation completed before the original send began');})]);
+  assert.equal(handle,f.handle);assert.ok(handle);
+ }finally{f.signal.removeEventListener('abort',abort);}
+}
+test('original send barrier stops on runner cancellation without invoking a request or a timer',async()=>{
+ const abort=new AbortController(),cause=Error('PUBLIC original test cancellation');
+ const pending=started({handleReady:deferred().promise,signal:abort.signal},deferred().promise);
+ abort.abort(cause);await assert.rejects(pending,error=>error===cause);
+});
 test('empty legacy directory does not invent unavailable request history',async t=>{const f=await fixture(t);await openContractReferenceJournal({profile:f.profile,projectId:id,owner:'PUBLIC-old-owner',account:'PUBLIC-old-principal'});const history=await f.client.listReferences();assert.equal(history.legacy.state,'none');assert.deepEqual(history.references,[]);await f.client.close();});
 test('legacy UNKNOWN history is visibly retained without adopting its principal or returning empty history',async t=>{
  const f=await fixture(t),legacy=await openContractReferenceJournal({profile:f.profile,projectId:id,owner:'PUBLIC-old-owner',account:'PUBLIC-old-account'});
@@ -29,7 +43,7 @@ test('legacy UNKNOWN history is visibly retained without adopting its principal 
  assert.equal(history.legacy?.state,'retained-scope-unavailable');assert.deepEqual(history.references,[]);assert.equal(history.legacy.queryOnly,true);assert.equal(history.legacy.readable,false);assert.equal(JSON.stringify(history).includes(key),false);assert.deepEqual(await fs.readFile(originalFile),before);assert.equal(f.connects,0);assert.equal(f.calls,0);await f.client.close();
 });
 test('construction is offline; a single request returns only after actual durable correlation and survives reopen',async t=>{
- const f=await fixture(t);assert.equal(f.connects,0);assert.equal(f.calls,0);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);
+ const f=await fixture(t);assert.equal(f.connects,0);assert.equal(f.calls,0);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);
  const first=JSON.parse((await fs.readFile(f.file,'utf8')).trim());assert.equal(first.value.state,'pending');assert.equal(first.value.originalRequestKeyHash,null);
  await f.handle.event();f.result.resolve({PUBLIC:'Wallet result'});const result=await pending;assert.equal(result.reference.originalRequestKeyHash,key);assert.equal(result.reference.state,'saved');assert.equal(f.calls,1);
  const reopened=await openProjectContractClient(f.options);assert.equal((await reopened.read(id)).originalRequestKeyHash,key);assert.equal(f.connects,1);assert.equal(f.calls,1);
@@ -38,17 +52,23 @@ test('construction is offline; a single request returns only after actual durabl
 test('project generation change before action prevents the original send',async t=>{
  const f=await fixture(t);await f.client.connect();f.state.projectGeneration++;await assert.rejects(f.client.request({referenceId:id,input:input()}),{code:'IDE_CONTRACT_RETIRED'});assert.equal(f.calls,0);await assert.rejects(fs.readFile(f.file),{code:'ENOENT'});
 });
+test('waiting for original send surfaces an earlier real operation failure without a timer or resend',async t=>{
+ const f=await fixture(t);await f.client.connect();f.state.projectGeneration++;
+ const pending=f.client.request({referenceId:id,input:input()});
+ await assert.rejects(started(f,pending),{code:'IDE_CONTRACT_RETIRED'});
+ assert.equal(f.calls,0);assert.equal(f.handle,undefined);await assert.rejects(fs.readFile(f.file),{code:'ENOENT'});await f.client.close();
+});
 test('timeout retains original cause and a late original correlation is durable without resend',async t=>{
- const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);const cause=Error('PUBLIC original timeout');f.result.reject(cause);await assert.rejects(pending,error=>error===cause);await f.handle.event();const row=await f.client.read(id);assert.equal(row.state,'unknown');assert.equal(row.originalRequestKeyHash,key);assert.equal(f.calls,1);
+ const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);const cause=Error('PUBLIC original timeout');f.result.reject(cause);await assert.rejects(pending,error=>error===cause);await f.handle.event();const row=await f.client.read(id);assert.equal(row.state,'unknown');assert.equal(row.originalRequestKeyHash,key);assert.equal(f.calls,1);
 });
 test('cancellation fences late success while preserving original request coordinates',async t=>{
- const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);await f.handle.event();await f.client.close();f.result.resolve({PUBLIC:'late'});await assert.rejects(pending,{code:'IDE_CONTRACT_RETIRED'});const reopened=await openProjectContractClient(f.options);assert.equal((await reopened.read(id)).state,'unknown');assert.equal(f.calls,1);assert.equal(f.cancels,1);
+ const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);await f.handle.event();await f.client.close();f.result.resolve({PUBLIC:'late'});await assert.rejects(pending,{code:'IDE_CONTRACT_RETIRED'});const reopened=await openProjectContractClient(f.options);assert.equal((await reopened.read(id)).state,'unknown');assert.equal(f.calls,1);assert.equal(f.cancels,1);
 });
 test('a conflicting original callback never overwrites the first hash or returns successful completion',async t=>{
- const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);await f.handle.event();await f.handle.event('c'.repeat(64),true);f.result.resolve({PUBLIC:'not accepted'});await assert.rejects(pending,{code:'IDE_CONTRACT_REFERENCE_NOT_DURABLE'});const row=await f.client.read(id);assert.equal(row.originalRequestKeyHash,key);assert.equal(row.state,'unknown');assert.equal(f.calls,1);
+ const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);await f.handle.event();await f.handle.event('c'.repeat(64),true);f.result.resolve({PUBLIC:'not accepted'});await assert.rejects(pending,{code:'IDE_CONTRACT_REFERENCE_NOT_DURABLE'});const row=await f.client.read(id);assert.equal(row.originalRequestKeyHash,key);assert.equal(row.state,'unknown');assert.equal(f.calls,1);
 });
 test('a failed durable write after send does not become an RPC replay or a success',async t=>{
- const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);await f.handle.event();await fs.writeFile(f.file+'.lock','PUBLIC original writer',{mode:0o600,flag:'wx'});f.result.resolve({PUBLIC:'not durable'});await assert.rejects(pending,{code:'IDE_CONTRACT_REFERENCE_NOT_DURABLE'});assert.equal(await fs.readFile(f.file+'.lock','utf8'),'PUBLIC original writer');assert.equal(f.calls,1);
+ const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);await f.handle.event();await fs.writeFile(f.file+'.lock','PUBLIC original writer',{mode:0o600,flag:'wx'});f.result.resolve({PUBLIC:'not durable'});await assert.rejects(pending,{code:'IDE_CONTRACT_REFERENCE_NOT_DURABLE'});assert.equal(await fs.readFile(f.file+'.lock','utf8'),'PUBLIC original writer');assert.equal(f.calls,1);
 });
 
 for(const namespace of ['legacy','previous-caller'])test('same unresolved action cannot cross '+namespace+' with a new UUID',async t=>{
@@ -68,7 +88,7 @@ test('damaged legacy data remains visible and blocks sensitive preparation witho
  const f=await fixture(t),journal=await openContractReferenceJournal({profile:f.profile,projectId:id,owner:'PUBLIC-old-owner',account:'PUBLIC-old-principal'});await journal.append(id,{account,method:input().method,requestPayloadSHA256:'d'.repeat(64),originalRequestKeyHash:key,operationId:null,transportHash:null,memberHash:null,state:'unknown'});const file=join(f.profile,'wallet-contract-query-references',id+'.jsonl');await fs.appendFile(file,'{');const before=await fs.readFile(file);assert.equal((await f.client.listReferences()).legacy.state,'retained-scope-unavailable');await f.client.connect();await assert.rejects(f.client.request({referenceId:id,input:input()}));assert.equal(f.calls,0);assert.deepEqual(await fs.readFile(file),before);await f.client.close();
 });
 test('another payload is not stopped merely because the profile retains old UNKNOWN data',async t=>{
- const f=await fixture(t),journal=await openContractReferenceJournal({profile:f.profile,projectId:id,owner:'PUBLIC-old-owner',account:'PUBLIC-old-principal'}),oldId='22222222-2222-3333-4444-555555555555';await journal.append(oldId,{account,method:input().method,requestPayloadSHA256:'d'.repeat(64),originalRequestKeyHash:key,operationId:null,transportHash:null,memberHash:null,state:'unknown'});await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f);await f.handle.event();f.result.resolve({PUBLIC:'different approved operation'});await pending;assert.equal(f.calls,1);await f.client.close();
+ const f=await fixture(t),journal=await openContractReferenceJournal({profile:f.profile,projectId:id,owner:'PUBLIC-old-owner',account:'PUBLIC-old-principal'}),oldId='22222222-2222-3333-4444-555555555555';await journal.append(oldId,{account,method:input().method,requestPayloadSHA256:'d'.repeat(64),originalRequestKeyHash:key,operationId:null,transportHash:null,memberHash:null,state:'unknown'});await f.client.connect();const pending=f.client.request({referenceId:id,input:input()});await started(f,pending);await f.handle.event();f.result.resolve({PUBLIC:'different approved operation'});await pending;assert.equal(f.calls,1);await f.client.close();
 });
 
 for(const orphan of [false,true])test('uncertain retained writer cannot grant a new preparation: '+(orphan?'orphan lock':'saved row with lock'),async t=>{
@@ -80,7 +100,7 @@ for(const orphan of [false,true])test('uncertain retained writer cannot grant a 
 test('closing current project settles an unanswered original Wallet request and durably retains UNKNOWN',async t=>{
  const f=await fixture(t);await f.client.connect();
  const pending=f.client.request({referenceId:id,input:input()}),observed=pending.then(()=>({success:true}),error=>({code:error.code}));
- await started(f);await f.handle.event();await f.client.close();
+ await started(f,pending);await f.handle.event();await f.client.close();
  assert.deepEqual(await Promise.race([observed,new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]),{code:'IDE_CONTRACT_RETIRED'});
  const reopened=await openProjectContractClient(f.options);
  const row=await reopened.read(id);assert.equal(row.state,'unknown');assert.equal(row.originalRequestKeyHash,key);
@@ -91,7 +111,7 @@ test('closing current project settles an unanswered original Wallet request and 
 test('late original Wallet correlation after close remains query-only without another request',async t=>{
  const f=await fixture(t);await f.client.connect();
  const pending=f.client.request({referenceId:id,input:input()}),observed=pending.catch(error=>error.code);
- await started(f);await f.client.close();
+ await started(f,pending);await f.client.close();
  assert.equal(await Promise.race([observed,new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]),'IDE_CONTRACT_RETIRED');
  await f.handle.event();const reopened=await openProjectContractClient(f.options);const row=await reopened.read(id);
  assert.equal(row.state,'unknown');assert.equal(row.originalRequestKeyHash,key);
@@ -101,7 +121,7 @@ test('late original Wallet correlation after close remains query-only without an
 
 test('close never reports clean retirement when UNKNOWN persistence is blocked by the original writer',async t=>{
  const f=await fixture(t);await f.client.connect();const pending=f.client.request({referenceId:id,input:input()}),observed=pending.catch(error=>error.code);
- await started(f);await f.handle.event();const bytes=await fs.readFile(f.file);
+ await started(f,pending);await f.handle.event();const bytes=await fs.readFile(f.file);
  await fs.writeFile(f.file+'.lock','PUBLIC uncertain original writer',{mode:0o600,flag:'wx'});
  const closed=f.client.close().then(()=>({success:true}),error=>({code:error.code}));
  assert.deepEqual(await closed,{code:'CONTRACT_REFERENCE_BUSY'});assert.equal(await observed,'IDE_CONTRACT_RETIRED');
@@ -129,7 +149,7 @@ test('close retires unanswered original scope check before constructing a Wallet
 test('same request ID in a different project is not retired by the first project close',async t=>{
  const first=await fixture(t),second=await fixture(t);await first.client.connect();await second.client.connect();
  const old=first.client.request({referenceId:id,input:input()}),oldOutcome=old.catch(e=>e.code),live=second.client.request({referenceId:id,input:input()});
- await started(first);await started(second);await first.handle.event();await second.handle.event('c'.repeat(64));
+ await started(first,old);await started(second,live);await first.handle.event();await second.handle.event('c'.repeat(64));
  await first.client.close();assert.equal(await oldOutcome,'IDE_CONTRACT_RETIRED');
  first.result.resolve({PUBLIC:'late first session'});second.result.resolve({PUBLIC:'live second session'});
  const result=await live;assert.equal(result.reference.originalRequestKeyHash,'c'.repeat(64));assert.equal(result.reference.state,'saved');
@@ -137,7 +157,7 @@ test('same request ID in a different project is not retired by the first project
 });
 test('failed cancellation is retained once after original pending state becomes UNKNOWN',async t=>{
  const f=await fixture(t),cancel=f.connection.cancel;f.connection.cancel=async()=>{await cancel();throw false;};
- await f.client.connect();const pending=f.client.request({referenceId:id,input:input()}),observed=pending.catch(e=>e.code);await started(f);await f.handle.event();
+ await f.client.connect();const pending=f.client.request({referenceId:id,input:input()}),observed=pending.catch(e=>e.code);await started(f,pending);await f.handle.event();
  const first=f.client.close(),second=f.client.close();assert.equal(first,second);
  assert.equal(await first.then(()=>true,cause=>cause),false);assert.equal(await observed,'IDE_CONTRACT_RETIRED');assert.equal(f.cancels,1);
  const reopened=await openProjectContractClient(f.options);assert.equal((await reopened.read(id)).state,'unknown');f.result.reject(Error('PUBLIC late failure'));await new Promise(resolve=>setImmediate(resolve));
@@ -166,7 +186,7 @@ for(const action of ['connect','deployment-prepare'])test('actual fd8 abort reti
  const [a,b]=duplexPair(),server=channel.serve(a,host),client=channel.client(b),abort=new AbortController();
  t.after(async()=>{client.close();await server.close();});
  const request=client.request('contract',{action,body:action==='connect'?{}:{draftId:id}},abort.signal),observed=assert.rejects(request,{code:'IDE_PROJECT_REQUEST_CANCELLED'});
- if(action==='connect'){while(!pairOptions)await new Promise(r=>setImmediate(r));pairOptions.onURI('wc:PUBLIC-pending');}else {await started(f);await f.handle.event();}
+ if(action==='connect'){while(!pairOptions)await new Promise(r=>setImmediate(r));pairOptions.onURI('wc:PUBLIC-pending');}else {await started(f,request);await f.handle.event();}
  abort.abort();await observed;
  for(let i=0;i<100&&f.cancels!==1;i++)await new Promise(r=>setImmediate(r));assert.equal(f.cancels,1);assert.equal(host.status().retired,false);
  // Wait for the real cancelled attempt, not a timed replacement.
