@@ -4,6 +4,18 @@
 // pack supplies the host/editor translations; this contribution never claims
 // to be a complete display language on its own.
 const entries = [
+  ['deployMaterialsStep', '1 · Contract and materials', '1 · 合约与材料'],
+  ['deployPreviewStep', '2 · Review current inputs', '2 · 审阅当前输入'],
+  ['deployWalletStep', '3 · Wallet approval', '3 · 钱包批准'],
+  ['deployHistoryStep', '4 · Original requests and recovery', '4 · 原请求与恢复'],
+  ['deployResultDetails', 'Original result details', '原始结果详情'],
+  ['deployCopyDetails', 'Copy result details', '复制结果详情'],
+  ['deployCopyFallback', 'Select the result details and use Copy from the Edit menu.', '请选择结果详情，再使用编辑菜单中的“复制”。'],
+  ['deployBusyHint', 'A project request is pending. Cancel it before starting another.', '当前项目请求正在处理中；请先取消，再开始其他请求。'],
+  ['deployReviewHint', 'Review current inputs first. Signing remains disabled until that review succeeds.', '请先审阅当前输入；审阅通过后才能请求签名。'],
+  ['deploySignHint', 'Approve signing in Wallet. This does not submit a transaction.', '请在钱包中批准签名；此步骤不会提交交易。'],
+  ['deployBroadcastHint', 'Signing preparation is saved. Broadcasting needs its own Wallet approval.', '签名准备已保存；广播仍需在钱包中独立批准。'],
+
   ['runTsFile', 'Run TypeScript File', '运行 TypeScript 文件'],
   ['debugTsFile', 'Debug TypeScript File', '调试 TypeScript 文件'],
   ['cancelTsBuild', 'Cancel TypeScript Build', '取消 TypeScript 编译'],

@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from'node:assert/strict';import vm from'node:vm';import fs from'node:fs/promises';
 const source=await fs.readFile(new URL('../runtime/ynx-workbench/lib/contract-deployment-view.js',import.meta.url),'utf8'),tick=()=>new Promise(resolve=>setImmediate(resolve));
 class Node{constructor(document,tag){this.ownerDocument=document;this.tag=tag;this.children=[];this.listeners=new Map();}append(...nodes){this.children.push(...nodes);}replaceChildren(...nodes){this.children=[...nodes];}setAttribute(){}addEventListener(event,fn){this.listeners.set(event,fn);}click(){if(!this.disabled)this.listeners.get('click')?.();}}
+const descendants=node=>[node,...node.children.flatMap(descendants)];
 const document={createElement:tag=>new Node(document,tag)};class Widget{constructor(){this.node=new Node(document,'root');this.title={};this.toDispose=[];}dispose(){for(const item of this.toDispose)item.dispose();}}
 const loaded={exports:{}};vm.runInNewContext(source,{module:loaded,require:name=>name==='@theia/core/lib/browser/widgets'?{BaseWidget:Widget}:{CommonMenus:{VIEW_VIEWS:[]}}});
 const referenceId='11111111-2222-3333-4444-555555555555',broadcastReferenceId='22222222-2222-3333-4444-555555555555';
@@ -51,7 +52,7 @@ test('Chinese contract call fields, cancellation and failure guidance use owned 
  const translate=(key,fallback)=>locale.TRANSLATIONS['ynx/workbench/'+key]??fallback;
  const f=fixture(async action=>{if(action==='inspect')return{onlineConfigured:true};throw Object.assign(Error('SECRET'),{code:'PQ_NATIVE_ACTION_INVALID'});},translate);await tick();fillCall(f.widget);
  assert.equal(f.widget.fields.mode.children[0].textContent,'部署受支持的合约');assert.equal(f.widget.fields.mode.children[1].textContent,'调用已部署合约');
- for(const caption of ['已部署合约地址','已登记的源码哈希','已部署字节码哈希','编译配置哈希','预期存储承诺','已编码的函数调用'])assert.ok(f.widget.node.children.some(n=>n.tag==='label'&&n.textContent===caption),caption);
+ for(const caption of ['已部署合约地址','已登记的源码哈希','已部署字节码哈希','编译配置哈希','预期存储承诺','已编码的函数调用'])assert.ok(descendants(f.widget.node).some(n=>n.tag==='label'&&n.textContent===caption),caption);
  assert.equal(f.widget.buttons.review.textContent,'审阅合约调用');assert.equal(f.widget.buttons.cancel.textContent,'取消待处理请求');
  f.widget.buttons.review.click();await tick();assert.equal(f.widget.status.textContent,'请核对受支持的合约、已登记哈希、当前存储承诺和已编码调用。本次没有自动重试交易。');
  assert.equal(f.widget.buttons.prepare.disabled,true);assert.equal(f.widget.buttons.broadcast.disabled,true);assert.ok(!f.widget.status.textContent.includes('SECRET'));f.widget.dispose();
@@ -112,4 +113,29 @@ test('missing call data is explained before any project request',async()=>{
 test('closing deployment review cancels the pending original preparation and rejects late enablement',async()=>{
  let resolve;const pending={promise:new Promise(r=>{resolve=r;}),resolve:value=>resolve(value)},f=fixture(async action=>action==='inspect'?{onlineConfigured:true}:action==='deployment-preview'?{draftId:referenceId,referenceId,broadcastReferenceId}:action==='deployment-prepare'?pending.promise:{state:'cancelled'});
  await tick();for(const key of ['sourceURI','artifactURI','buildInfoURI'])f.widget.fields[key].value='file:///PUBLIC/'+key;f.widget.fields.name.value='SampleEVMWriteCounter';f.widget.fields.constructorArg.value='1';f.widget.buttons.review.click();await tick();f.widget.buttons.prepare.click();await tick();f.widget.dispose();await tick();assert.equal(f.calls.filter(row=>row.action==='cancel').length,1);pending.resolve({reference:{state:'saved',operationId:'PUBLIC-late'},result:{savedLocally:true,submitted:false}});await tick();assert.equal(f.widget.buttons.broadcast.disabled,true);
+});
+
+test('result details remain collapsed and explicit copy cannot sign, query or broadcast',async()=>{
+ const copied=[],calls=[];
+ const widget=new loaded.exports.ContractDeploymentWidget({call:async(action)=>{calls.push(action);return action==='inspect'?{onlineConfigured:true}:{requestId:'PUBLIC-query',queryOnly:true,consensusFinality:false};}},{navigator:{clipboard:{writeText:async value=>copied.push(value)}}},{executeCommand:async()=>{}},(_key,text)=>text);
+ await tick();assert.equal(widget.resultDetails.open,false);assert.equal(widget.copyDetails.disabled,true);
+ widget.fields.referenceId.value=referenceId;widget.buttons.query.click();await tick();
+ assert.equal(widget.resultDetails.open,false,'do not expand raw result over normal workflow');
+ const before=[...calls],original=widget.output.textContent;widget.copyDetails.click();await tick();
+ assert.deepEqual(copied,[original]);assert.deepEqual(calls,before);assert.equal(widget.buttons.broadcast.disabled,true);
+ widget.copyDetails.click();widget.dispose();await tick();assert.equal(copied.length,1,'retired view must not copy a late callback');
+});
+
+test('clipboard refusal exposes selectable details without changing request or approval state',async()=>{
+ const f=fixture();await tick();f.widget.fields.referenceId.value=referenceId;f.widget.buttons.query.click();await tick();
+ const before=f.calls.length;f.widget.copyDetails.click();await tick();assert.equal(f.widget.resultDetails.open,true);
+ assert.match(f.widget.status.textContent,/Edit menu/);assert.equal(f.calls.length,before);assert.equal(f.widget.buttons.prepare.disabled,true);assert.equal(f.widget.buttons.broadcast.disabled,true);f.widget.dispose();
+});
+
+test('an entered signing failure explains query-only recovery rather than suggesting another approval',async()=>{
+ const f=fixture(async action=>{if(action==='inspect')return{onlineConfigured:true};if(action==='deployment-preview')return{draftId:referenceId,referenceId,broadcastReferenceId};throw Object.assign(Error('PUBLIC lost acknowledgement'),{code:'IDE_CONTRACT_ORIGINAL_QUERY_REQUIRED'});});
+ await tick();for(const key of ['sourceURI','artifactURI','buildInfoURI'])f.widget.fields[key].value='file:///PUBLIC/'+key;f.widget.fields.name.value='SampleEVMWriteCounter';f.widget.fields.constructorArg.value='1';
+ f.widget.buttons.review.click();await tick();f.widget.buttons.prepare.click();await tick();
+ assert.equal(f.widget.buttons.prepare.disabled,true);assert.match(f.widget.buttons.prepare.title,/queried/);assert.doesNotMatch(f.widget.buttons.prepare.title,/Approve signing/);
+ assert.equal(f.widget.buttons.broadcast.disabled,true);assert.equal(f.calls.filter(c=>c.action==='deployment-prepare').length,1);f.widget.dispose();
 });
