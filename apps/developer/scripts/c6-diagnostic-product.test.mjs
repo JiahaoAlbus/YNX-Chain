@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertC6CocoaReceiptDATA,assertC6CocoaDependenciesDATA,rethrowC6Primary} from './c6-diagnostic-product.mjs';
+import {assertC6CocoaReceiptDATA,assertC6CocoaDependenciesDATA,assertC6CocoaReuseDATA,rethrowC6Primary} from './c6-diagnostic-product.mjs';
 const hash='a'.repeat(64),p={outputRoot:'/PUBLIC/cocoa',output:'/PUBLIC/cocoa/UNINSTALLED.app/Contents/MacOS/YNXDeveloper',sourceRoles:{CPP:'original-cpp',Swift:'original-swift',P03:'original-consumer'},commands:[{name:'compile-main',argv:['/usr/bin/clang','PUBLIC-main.m']},{name:'strict-link',argv:['/usr/bin/xcrun','swiftc','PUBLIC-object']} ]};
 const complete=()=>({schema:'YNX_IDE_C6_PRODUCT_COCOA_EXECUTION/v1',complete:true,error:null,inputContractSHA256:hash,outputRoot:p.outputRoot,sourceRoles:structuredClone(p.sourceRoles),commands:structuredClone(p.commands),results:p.commands.map(x=>({name:x.name,status:0,signal:null})),ownedUndefined:[],output:{path:p.output,bytes:123,sha256:hash}});
 test('completed Cocoa is accepted only with its exact executed commands, roles and output',()=>{
@@ -32,5 +32,14 @@ test('relinked Cocoa retains exact original failed execution, contract and two s
  assert.equal(assertC6CocoaReceiptDATA(make(),expected,hash),true);
  for(const mutate of [r=>{delete r.normalContinuation;},r=>{r.normalContinuation.originalFailedExecution.path='/PUBLIC/another/failure.json';},r=>{r.normalContinuation.originalInputContract.sha256='b'.repeat(64);},r=>{r.normalContinuation.reusedMainParentObjects.reverse();},r=>{r.normalContinuation.reusedMainParentObjects[0].bytes++;},r=>{r.normalContinuation.reusedMainParentObjects[1].sha256='b'.repeat(64);}]){
   const r=make();mutate(r);assert.throws(()=>assertC6CocoaReceiptDATA(r,expected,hash),/continuation custody/);
+ }
+});
+
+test('resource successor adopts only exact original Cocoa receipt without relabeling or rerunning commands',()=>{
+ const pin={path:'/PUBLIC/original/cocoa-execution.json',bytes:123,sha256:hash};
+ const make=()=>({plan:{reusedCocoaExecution:structuredClone(pin),commands:[],sourceRoles:structuredClone(p.sourceRoles),CocoaPlan:structuredClone(p)},execution:{cocoaExecution:structuredClone(pin),compiledCocoaReused:true,sourceRoles:structuredClone(p.sourceRoles)}});
+ const valid=make();assert.equal(assertC6CocoaReuseDATA(valid.plan,valid.execution,pin),true);
+ for(const change of [f=>{f.plan.reusedCocoaExecution.sha256='b'.repeat(64);},f=>{f.execution.cocoaExecution.path='/PUBLIC/new';},f=>{f.execution.compiledCocoaReused=false;},f=>{f.plan.commands.push(p.commands[0]);},f=>{f.plan.sourceRoles.P03='new-uncompiled';},f=>{f.execution.sourceRoles.P03='new-uncompiled';}]){
+  const f=make();change(f);assert.throws(()=>assertC6CocoaReuseDATA(f.plan,f.execution,pin),/original Cocoa custody/);
  }
 });

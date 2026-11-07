@@ -18,3 +18,9 @@ test('C6 SBOM refuses legacy counts, substituted source roles and a changed obje
   const f=c6();change(f);assert.throws(()=>assertNativeSBOMSourceShape(f.n,current,f.p,f.r),/C6 native SBOM/);
  }
 });
+
+test('resource-only C6 SBOM keeps 13 objects and zero new commands with original compiled SDK custody',()=>{
+ const make=()=>{const f=c6();f.p.commands=[];f.n.commandCount=0;f.p.reusedCocoaExecution={path:'/PUBLIC/r11/receipt.json',bytes:1,sha256:'a'.repeat(64)};f.r.compiledCocoaReceipt=structuredClone(f.p.reusedCocoaExecution);f.r.compiledSDKSourceCommit='98956ed2bbac8bb5c86de83c4f1df24314e19bf0';return f;};
+ const valid=make();assert.doesNotThrow(()=>assertNativeSBOMSourceShape(valid.n,current,valid.p,valid.r));
+ for(const change of [f=>{f.n.commandCount=3;},f=>{f.p.commands.push({name:'strict-link'});},f=>{f.r.compiledSDKSourceCommit=sdk;},f=>{f.r.compiledCocoaReceipt.sha256='b'.repeat(64);},f=>{f.p.CocoaPlan.commands=[];}]){const f=make();change(f);assert.throws(()=>assertNativeSBOMSourceShape(f.n,current,f.p,f.r),/C6 native SBOM/);}
+});
