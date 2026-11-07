@@ -4,6 +4,10 @@ import projectProtocol from '../runtime/ynx-workbench/lib/project-services-chann
 import {types} from 'node:util';
 const fail=code=>Object.assign(new Error(code),{code});
 const binding=value=>JSON.stringify([value.selection,value.project]);
+// SDK bounded diagnostic V1. Values are diagnostics only, never authority.
+const relayStages=new Set(["NATIVE_LOAD", "NATIVE_EXPORTS", "NATIVE_ACQUIRE", "NATIVE_ACQUIRE_EMPTY", "SCOPE_INITIAL", "CURRENT_INITIAL", "SCOPE_RECHECK", "CURRENT_LIVE"]);
+const relayCauses=new Set(["ERR_DLOPEN_FAILED", "ERR_REQUIRE_ASYNC_MODULE", "ERR_REQUIRE_ESM", "IDE_CONTRACT_RELAY_ACQUIRE_UNKNOWN", "IDE_CONTRACT_RELAY_ACTUAL_ENTRY_REQUIRED", "IDE_CONTRACT_RELAY_CALLER_IDENTITY_MISMATCH", "IDE_CONTRACT_RELAY_CLOSE_UNKNOWN", "IDE_CONTRACT_RELAY_CODE_BINDING_CHANGED", "IDE_CONTRACT_RELAY_JOIN_PENDING", "IDE_CONTRACT_RELAY_KERNEL_OR_RESOURCE_CHANGED", "IDE_CONTRACT_RELAY_LOCAL_DIRECTORY_IDENTITY_MISMATCH", "IDE_CONTRACT_RELAY_LOCAL_DIRECTORY_UNAVAILABLE", "IDE_CONTRACT_RELAY_LOCAL_NOT_CURRENT", "IDE_CONTRACT_RELAY_LOCAL_PROJECT_CURRENT_CHANGED", "IDE_CONTRACT_RELAY_LOCAL_PROJECT_LAUNCH_MISMATCH", "IDE_CONTRACT_RELAY_LOCAL_UNKNOWN", "IDE_CONTRACT_RELAY_OBSERVER_REFUSED", "IDE_CONTRACT_RELAY_OBSERVER_UNKNOWN", "IDE_CONTRACT_RELAY_ORIGINAL_ENDPOINT_REQUIRED", "IDE_CONTRACT_RELAY_PEER_CHANGED", "IDE_CONTRACT_RELAY_PEER_LINEAGE_REQUIRED", "IDE_CONTRACT_RELAY_PEER_REQUIRED", "IDE_CONTRACT_RELAY_POST_CURRENT_REFUSED", "IDE_CONTRACT_RELAY_PRIVATE_PROFILE_REQUIRED", "IDE_CONTRACT_RELAY_PROCESS_OR_CAPACITY_REQUIRED", "IDE_CONTRACT_RELAY_PROJECT_CURRENT_CHANGED", "IDE_CONTRACT_RELAY_PROJECT_SOURCE_REQUIRED", "IDE_CONTRACT_RELAY_RUNTIME_CURRENT_CHANGED", "IDE_CONTRACT_RELAY_RUNTIME_NOT_QUALIFIED", "IDE_CONTRACT_RELAY_SOURCE_UNAVAILABLE", "IDE_CONTRACT_RELAY_THREAD_REQUIRED", "MODULE_NOT_FOUND", "UNCLASSIFIED", "YNX_CONTRACT_RELAY_ARGUMENTS_INVALID", "YNX_CONTRACT_RELAY_CANCEL_UNKNOWN", "YNX_CONTRACT_RELAY_CAPACITY", "YNX_CONTRACT_RELAY_CAPTURE_UNKNOWN", "YNX_CONTRACT_RELAY_CLEANUP_PENDING", "YNX_CONTRACT_RELAY_GUARD_SCOPE_INVALID", "YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE", "YNX_CONTRACT_RELAY_INITIATOR_ROLE_BOUNDARY_UNQUALIFIED", "YNX_CONTRACT_RELAY_NATIVE_UNKNOWN", "YNX_CONTRACT_RELAY_NOT_RETIRED", "YNX_CONTRACT_RELAY_OBSERVER_INVALID", "YNX_CONTRACT_RELAY_OBSERVER_UNKNOWN", "YNX_CONTRACT_RELAY_ORIGINAL_REQUIRED", "YNX_CONTRACT_RELAY_PROJECT_MISMATCH", "YNX_CONTRACT_RELAY_RETIRED"]);
+const ownData=(value,key)=>value&&['object','function'].includes(typeof value)&&!types.isProxy(value)?Object.getOwnPropertyDescriptor(value,key)?.value:undefined;
 // Private Resource/server composition. Context comes from localProjectContext,
 // not an RPC body. A local UUID/path never supplies canonical project authority.
 export function createProjectServicesHost(context,{assertPathCurrent,heldRead=createOriginalIDEHeldRead(),projectReader=createOriginalProjectReader(),cloudCaller=null,contracts=null,reportFailure=event=>console.warn('YNX_PROJECT_SERVICE_FAILURE '+JSON.stringify(event))}={}){
@@ -15,11 +19,13 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
   // Local diagnostics only. Never log request DATA, raw error messages or
   // project/account/session identifiers. Logging must not replace the cause.
   try{
-   const descriptor=error&&['object','function'].includes(typeof error)&&!types.isProxy(error)?Object.getOwnPropertyDescriptor(error,'code'):null;
-   const code=typeof descriptor?.value==='string'&&/^[A-Z][A-Z0-9_]{0,99}$/.test(descriptor.value)?descriptor.value:'UNCLASSIFIED';
-   const operation=action==='contract'?input.action:action==='project'?'read':'observe',key=JSON.stringify([action,operation,code]);
+   const rawCode=ownData(error,'code');
+   const code=typeof rawCode==='string'&&/^[A-Z][A-Z0-9_]{0,99}$/.test(rawCode)?rawCode:'UNCLASSIFIED';
+   const stage=ownData(error,'relayGuardFailureStage'),cause=ownData(error,'relayGuardCauseCode');
+   const relay=action==='contract'&&relayStages.has(stage)?{relayGuardFailureStage:stage,relayGuardCauseCode:relayCauses.has(cause)?cause:'UNCLASSIFIED'}:{};
+   const operation=action==='contract'?input.action:action==='project'?'read':'observe',key=JSON.stringify([action,operation,code,relay]);
    if(reported.size>=32||reported.has(key))return;reported.add(key);
-   reportFailure(Object.freeze({service:action,operation,code}));
+   reportFailure(Object.freeze({service:action,operation,code,...relay}));
   }catch{} // The original failure and its cleanup custody remain authoritative.
  }
  const fence=signal=>{signal?.throwIfAborted();if(retired)throw fail('IDE_PROJECT_SERVICES_RETIRED');};

@@ -180,3 +180,30 @@ test('failure diagnostic volume is bounded without swallowing later original fai
  for(let i=0;i<36;i++){code='IDE_PUBLIC_FAILURE_'+i;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),{code});}
  assert.equal(events.length,32);assert.equal(h.host.status().firstCausePresent,true);
 });
+
+test('relay diagnostics distinguish real failure stages while retaining original cause and cleanup owner',async t=>{
+ const events=[],cause=Error('PRIVATE_RAW_CAUSE'),cleanupOwner=Object.freeze({PUBLIC:'original cleanup'});let error;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ for(const stage of ['NATIVE_LOAD','NATIVE_EXPORTS','NATIVE_ACQUIRE','NATIVE_ACQUIRE_EMPTY','SCOPE_INITIAL','CURRENT_INITIAL','SCOPE_RECHECK','CURRENT_LIVE']){
+  error=Object.assign(Error('PRIVATE_RAW_TOP'),{code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardFailureStage:stage,relayGuardCauseCode:'IDE_CONTRACT_RELAY_SOURCE_UNAVAILABLE',cause,cleanupOwner});
+  await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error&&actual.cause===cause&&actual.cleanupOwner===cleanupOwner);
+ }
+ assert.equal(events.length,8);assert.equal(new Set(events.map(event=>event.relayGuardFailureStage)).size,8);
+ for(const event of events){assert.equal(event.relayGuardCauseCode,'IDE_CONTRACT_RELAY_SOURCE_UNAVAILABLE');assert.deepEqual(Object.keys(event).sort(),['code','operation','relayGuardCauseCode','relayGuardFailureStage','service']);assert.equal(Object.isFrozen(event),true);}
+ assert.ok(!JSON.stringify(events).includes('PRIVATE'));assert.equal(h.calls.acquire,0);
+});
+
+test('relay diagnostic allowlists reject private values, accessors and Proxy reflection',async t=>{
+ const events=[];let error,touches=0;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ const base={code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE'};
+ const accessor=Object.defineProperties({...base},{relayGuardFailureStage:{get(){touches++;return 'NATIVE_LOAD';}},relayGuardCauseCode:{get(){touches++;return 'MODULE_NOT_FOUND';}}});
+ const proxy=new Proxy({...base},{getOwnPropertyDescriptor(){touches++;throw Error('must not reflect');}});
+ for(const value of [Object.assign({...base},{relayGuardFailureStage:'PRIVATE_STAGE',relayGuardCauseCode:'MODULE_NOT_FOUND'}),accessor,proxy,Object.assign({...base},{relayGuardFailureStage:'NATIVE_LOAD',relayGuardCauseCode:'PRIVATE_CODE'})]){
+  error=value;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error);
+ }
+ assert.equal(touches,0);assert.equal(events.length,3);
+ assert.deepEqual(events[0],{service:'contract',operation:'references',code:base.code});
+ assert.deepEqual(events[1],{service:'contract',operation:'references',code:'UNCLASSIFIED'});
+ assert.equal(events[2].relayGuardFailureStage,'NATIVE_LOAD');assert.equal(events[2].relayGuardCauseCode,'UNCLASSIFIED');assert.ok(!JSON.stringify(events).includes('PRIVATE'));
+});
