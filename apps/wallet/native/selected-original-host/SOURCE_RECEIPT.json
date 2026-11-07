@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "producer": "0f6111b175f15bf0ef819070af08284933de6b3e",
+  "wholeLeaves": 67,
+  "deltaLeaves": 18,
+  "handoffSHA256": "7a2621dbd2f287a2c0ed2903848b658e58d4613857073f823d0e62b6be9dc246",
+  "sourcePinsSHA256": "c07ed254e69542150f973ce351cdd90f45bdef8c88d16761ba04023183b5da36",
+  "casSHA256": "b02ec5a09b8e269386be9b59d71f12513ba157c0e99d252c4e5f958a43af5115",
+  "copiedWithoutChanges": true,
+  "consumedExports": [
+    "initializePQNativeRuntime",
+    "assertPQNativeRuntimeCurrent",
+    "requestPQNativeAppRetire"
+  ],
+  "scope": "Normal Main application boot and SAME held-child lifetime only",
+  "accountReceiptToSlot": false,
+  "wholeArchiveLinked": false,
+  "platformRegistered": false,
+  "installed": false,
+  "RootAdmission": false,
+  "SourceAdmission": false,
+  "sign": false,
+  "broadcast": false
+}
