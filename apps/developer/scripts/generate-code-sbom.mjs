@@ -7,6 +7,11 @@ import { fileURLToPath } from "node:url";
 export function assertNativeSBOMSourceShape(native,sourceCommit,plan,roles){
  if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit))throw Error('Native SBOM closure identity differs');
  if(!plan){if(native.sourceCommit!==sourceCommit||native.objects!==36)throw Error('Native SBOM closure identity differs');return;}
+ if(native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'){
+  const cocoa=plan.CocoaPlan;
+  if(plan.schema!=='YNX_IDE_C6_PRODUCT_PLAN/v1'||plan.variant!==native.sourceVariant||!Array.isArray(plan.commands)||!Array.isArray(cocoa?.qualifiedObjects)||!Array.isArray(cocoa.retainedRootObjects)||cocoa.retainedRootObjects.length!==2||!cocoa.qualifiedObjects.length||plan.objectCount!==cocoa.qualifiedObjects.length+cocoa.retainedRootObjects.length||cocoa.objectCount!==plan.objectCount||native.objects!==plan.objectCount||native.commandCount!==plan.commands.length||JSON.stringify(plan.commands)!==JSON.stringify(cocoa.commands)||plan.sourceCommit!==sourceCommit||native.sourceCommit!==sourceCommit||roles?.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==sourceCommit||roles.compiledNativeSourceCommit!==cocoa.sourceRoles?.CPP||roles.SDKResourceSourceCommit!==native.SDKSourceCommit||plan.SDKSourceCommit!==native.SDKSourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error('C6 native SBOM source roles differ');
+  return;
+ }
  if(plan.schema!=='YNX_IDE_CURRENT_PRODUCT_QA_LINK_PLAN/v1'||!Array.isArray(plan.commands)||native.objects!==plan.commands.length||roles?.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==native.sourceCommit||roles.compiledNativeSourceCommit!==plan.compiledSource?.commit||roles.SDKResourceSourceCommit!==native.SDKSourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error('Current native SBOM source roles differ');
 }
 
@@ -67,7 +72,7 @@ if(existsSync(nativeReceiptPath)) {
   }
   assertNativeSBOMSourceShape(native,sourceCommit,currentPlan,currentRoles);
   components.push({type:'library','bom-ref':`ynx:wallet-auth-native:${native.SDKSourceCommit}`,name:'YNX Wallet/Auth native Cocoa source',version:native.SDKSourceCommit,scope:'required',properties:[{name:'ynx:linkPlanSHA256',value:native.planSHA256},{name:'ynx:redistributionNoticeStatus',value:native.redistributionNoticeStatus}]});
-  if(currentRoles)components.at(-1).properties.push({name:'ynx:compiledNativeSourceCommit',value:currentRoles.compiledNativeSourceCommit},{name:'ynx:assemblyProducerCommit',value:currentRoles.assembledSourceCommit},{name:'ynx:recordedProducerCommands',value:String(native.objects)},{name:'ynx:recordedObjectsFieldMeaning',value:'Legacy field name; exact original plan command count, not a claim of translation-unit count'});
+  if(currentRoles)components.at(-1).properties.push({name:'ynx:compiledNativeSourceCommit',value:currentRoles.compiledNativeSourceCommit},{name:'ynx:assemblyProducerCommit',value:currentRoles.assembledSourceCommit},{name:'ynx:recordedProducerCommands',value:String(native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'?native.commandCount:native.objects)},{name:'ynx:recordedObjects',value:String(native.objects)},{name:'ynx:recordedObjectsFieldMeaning',value:native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'?'Exact reused object count; actual compiler/link commands recorded separately':'Legacy field name; exact original plan command count, not a claim of translation-unit count'});
   for(const archive of native.originalCoreArchives) {
     if(!/^[a-f0-9]{64}$/.test(archive.sha256))throw Error('Native Core archive identity differs');
     components.push({type:'library','bom-ref':`ynx:artifact-release-core:sha256:${archive.sha256}`,name:'YNX original artifact release Core archive',scope:'required',hashes:[{alg:'SHA-256',content:archive.sha256}]});
