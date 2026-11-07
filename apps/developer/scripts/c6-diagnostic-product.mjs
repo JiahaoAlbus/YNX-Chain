@@ -73,9 +73,13 @@ export async function buildC6Product({workRoot,binary,minimumOS,sourceCommit,sou
   await mkdir(workRoot,{mode:0o700});await writeFile(join(workRoot,'plan.json'),JSON.stringify(plan,null,2)+'\n',{flag:'wx'});
   if(!execute)return plan;
   await module.adoptDiagnosticCocoa({receipt:C6_SCOPE_INPUTS.originalCocoaReceipt.path,binary});
+  const undefinedText=(await exec('/usr/bin/nm',['-u',binary],{maxBuffer:16*1024**2})).stdout;
+  const ownedUndefined=module.ownedCocoaUndefinedDATA(undefinedText);
+  if(ownedUndefined.length)throw Error('Reused Cocoa owned undefined symbols remain');
+  await writeFile(join(workRoot,'undefined.txt'),undefinedText,{flag:'wx'});
   await module.stageDiagnosticAssets(binary.slice(0,-'/Contents/MacOS/YNXDeveloper'.length)+'/Contents/Resources/code/apps/developer');
   await assertCommitted(sourceRoot,sourceCommit);
-  await writeFile(join(workRoot,'execution.json'),JSON.stringify({sourceCommit,complete:true,ownedUndefined:[],binarySHA256:receipt.output.sha256,cocoaExecution:C6_SCOPE_INPUTS.originalCocoaReceipt,sourceRoles:p.sourceRoles,compiledCocoaReused:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false},null,2)+'\n',{flag:'wx'});
+  await writeFile(join(workRoot,'execution.json'),JSON.stringify({sourceCommit,complete:true,ownedUndefined,binarySHA256:receipt.output.sha256,cocoaExecution:C6_SCOPE_INPUTS.originalCocoaReceipt,sourceRoles:p.sourceRoles,compiledCocoaReused:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false},null,2)+'\n',{flag:'wx'});
   return{staged:true,binary,sourceCommit,sourceRoles:p.sourceRoles,compiledCocoaReused:true};
  }
  const cocoaRoot=join(workRoot,'cocoa'),p=planner.cocoaPlan(cocoaRoot);
