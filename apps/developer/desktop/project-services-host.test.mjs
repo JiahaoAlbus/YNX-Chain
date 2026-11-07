@@ -13,7 +13,7 @@ import {createOriginalProjectReader} from '../services/codeoss-service/src/origi
 import {createProjectServicesHost} from './project-services-host.mjs';
 import channel from '../runtime/ynx-workbench/lib/project-services-channel.js';
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {resolve,promise};};
-async function fixture(t,{cloudCaller=null}={}){
+async function fixture(t,{cloudCaller=null,contracts=null,reportFailure}={}){
  const root=await mkdtemp(join(tmpdir(),'ynx-project-services-')),workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
  t.after(()=>rm(root,{recursive:true,force:true}));const context={id:randomUUID(),workspace,profile},inode=(await lstat(workspace)).ino;
  const events=[],selector=Object.freeze({PUBLIC:'actual selector'});
@@ -21,7 +21,7 @@ async function fixture(t,{cloudCaller=null}={}){
  const held=createOriginalIDEHeldRead({originalSDK:{async acquireOriginalIDEHeldSessionRead(){calls.acquire++;return {failed:false,errorPresent:false,cleanupOnly:false,error:null,owner:Object.freeze({async assertCurrent(){calls.current++;if(state.gate){const g=state.gate;state.gate=null;g.enter.resolve();await g.release.promise;}if(state.refuse)throw Object.assign(Error('PUBLIC refused'),{code:'PUBLIC_ROOT_NOT_SUPPLIED'});},createBusinessProof(){calls.proof++;throw Error('project metadata does not mint proofs');},retire(){events.push('held-retire');},status(){return {};},async close(){calls.close++;events.push('held-close');}})};}}});
  const record=()=>({principal:{account:state.account,deviceId:'PUBLIC_DEVICE',sessionRef:'PUBLIC_SESSION',currentRef:'PUBLIC_CURRENT',accountGeneration:1,sessionGeneration:1},project:{projectId:'PUBLIC_CANONICAL',ownerAccount:state.account,currentReference:'PUBLIC_PROJECT_CURRENT',projectRevision:state.revision,catalogRevision:1,read:true,publish:false,runtime:true}});
  const sdk={acquireOriginalIDEWorkspaceProjectSelection(...args){calls.selections.push(args);return selector;},readOriginalIDEWorkspaceProjectSelection(){return {projectId:'PUBLIC_CANONICAL',publisherId:null,projectRevision:state.revision,catalogRevision:1};},closeOriginalIDEWorkspaceProjectSelection(){events.push('selection-close');},acquireOriginalIDEProjectAuthority(){return {};},readOriginalIDECurrentProject(){calls.projects++;return record();},readOriginalIDECurrentServiceRegistration(){return {...record(),service:{registrationId:'PUBLIC_SERVICE'}};},readOriginalIDECurrentPublisher(){throw Error('not requested');},closeOriginalIDEProjectAuthority(){events.push('project-close');}};
- const host=createProjectServicesHost(context,{heldRead:held,projectReader:createOriginalProjectReader({originalSDK:sdk}),cloudCaller,async assertPathCurrent(){assert.equal((await lstat(workspace)).ino,inode);}});
+ const host=createProjectServicesHost(context,{heldRead:held,projectReader:createOriginalProjectReader({originalSDK:sdk}),cloudCaller,contracts,reportFailure,async assertPathCurrent(){assert.equal((await lstat(workspace)).ino,inode);}});
  t.after(()=>host.close().catch(()=>{}));return {host,context,calls,state,events,selector};
 }
 test('normal project host is lazy, uses exact OS selection through original reader, and closes one held owner',async t=>{
@@ -156,4 +156,27 @@ test('cancelling one original Cloud read cannot abort the next read of the same 
 });
 test('frontend cannot supply the backend original Cloud cancellation context',async t=>{
  const h=await fixture(t);assert.throws(()=>h.host.read('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'logs',originalRequestContext:{signal:'PUBLIC-forged'}}),{code:'IDE_PROJECT_SERVICE_REQUEST_INVALID'});assert.equal(h.calls.acquire,0);assert.equal(h.calls.selections.length,0);
+});
+
+test('original backend failure diagnostics retain only action and code, never project or request DATA',async t=>{
+ const events=[],referenceId=randomUUID(),error=Object.assign(Error('PRIVATE_MESSAGE_NOT_FOR_LOGS'),{code:'IDE_CONTRACT_NOT_SUPPLIED'});
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ for(let i=0;i<3;i++)await assert.rejects(h.host.read('contract',{action:'query',body:{referenceId,refresh:true}}),value=>value===error);
+ assert.equal(events.length,1);assert.deepEqual(events[0],{service:'contract',operation:'query',code:'IDE_CONTRACT_NOT_SUPPLIED'});
+ const text=JSON.stringify(events);for(const privateValue of [referenceId,h.context.id,h.context.workspace,h.context.profile,error.message])assert.ok(!text.includes(privateValue));
+ assert.equal(h.calls.acquire,0);assert.equal(h.calls.proof,0);assert.equal(h.host.status().firstCausePresent,true);
+});
+
+test('diagnostics do not invoke code accessors or replace falsy causes when their sink fails',async t=>{
+ let cause=0,getters=0;const error=Object.defineProperty(Error('PRIVATE'), 'code',{get(){getters++;throw Error('must not read');}});
+ const h=await fixture(t,{reportFailure(){throw Error('PUBLIC diagnostic sink failure');},contracts:{async call(){throw cause;},async close(){}}});
+ for(const value of [0,error]){cause=value;const actual=await h.host.read('contract',{action:'references',body:{}}).then(()=>assert.fail('must refuse'),error=>error);assert.equal(actual,value);}
+ assert.equal(getters,0);assert.equal(h.host.status().firstCausePresent,true);assert.equal(h.calls.acquire,0);
+});
+
+test('failure diagnostic volume is bounded without swallowing later original failures',async t=>{
+ const events=[];let code;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw Object.assign(Error('PUBLIC'),{code});},async close(){}}});
+ for(let i=0;i<36;i++){code='IDE_PUBLIC_FAILURE_'+i;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),{code});}
+ assert.equal(events.length,32);assert.equal(h.host.status().firstCausePresent,true);
 });

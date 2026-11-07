@@ -1,14 +1,27 @@
 import {createOriginalIDEHeldRead} from '../services/codeoss-service/src/original-held-session-read.mjs';
 import {createOriginalProjectReader} from '../services/codeoss-service/src/original-project-reader.mjs';
 import projectProtocol from '../runtime/ynx-workbench/lib/project-services-channel.js';
+import {types} from 'node:util';
 const fail=code=>Object.assign(new Error(code),{code});
 const binding=value=>JSON.stringify([value.selection,value.project]);
 // Private Resource/server composition. Context comes from localProjectContext,
 // not an RPC body. A local UUID/path never supplies canonical project authority.
-export function createProjectServicesHost(context,{assertPathCurrent,heldRead=createOriginalIDEHeldRead(),projectReader=createOriginalProjectReader(),cloudCaller=null,contracts=null}={}){
+export function createProjectServicesHost(context,{assertPathCurrent,heldRead=createOriginalIDEHeldRead(),projectReader=createOriginalProjectReader(),cloudCaller=null,contracts=null,reportFailure=event=>console.warn('YNX_PROJECT_SERVICE_FAILURE '+JSON.stringify(event))}={}){
  if(typeof assertPathCurrent!=='function'||!context?.id||!context.workspace||!context.profile)throw fail('IDE_PROJECT_CONTEXT_REQUIRED');
  const selected=Object.freeze({workspaceCanonicalAbsolutePath:context.workspace,profileCanonicalAbsolutePath:context.profile,localProjectID:context.id});
  let retired=false,closing,continuing,contractClose,projectOpening,projectLease,firstPresent=false,firstCause;const active=new Set();
+ const reported=new Set();
+ function diagnose(action,input,error){
+  // Local diagnostics only. Never log request DATA, raw error messages or
+  // project/account/session identifiers. Logging must not replace the cause.
+  try{
+   const descriptor=error&&['object','function'].includes(typeof error)&&!types.isProxy(error)?Object.getOwnPropertyDescriptor(error,'code'):null;
+   const code=typeof descriptor?.value==='string'&&/^[A-Z][A-Z0-9_]{0,99}$/.test(descriptor.value)?descriptor.value:'UNCLASSIFIED';
+   const operation=action==='contract'?input.action:action==='project'?'read':'observe',key=JSON.stringify([action,operation,code]);
+   if(reported.size>=32||reported.has(key))return;reported.add(key);
+   reportFailure(Object.freeze({service:action,operation,code}));
+  }catch{} // The original failure and its cleanup custody remain authoritative.
+ }
  const fence=signal=>{signal?.throwIfAborted();if(retired)throw fail('IDE_PROJECT_SERVICES_RETIRED');};
  async function current(signal){
   fence(signal);await assertPathCurrent();fence(signal);
@@ -53,7 +66,7 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
    }
    const after=await current(controller.signal);if(binding(after)!==identity)throw fail('IDE_PROJECT_IDENTITY_CHANGED');
    fence(controller.signal);return result;
-  }).catch(error=>{if(!firstPresent){firstPresent=true;firstCause=error;}throw error;}).finally(()=>{signal?.removeEventListener('abort',abort);active.delete(row);});
+  }).catch(error=>{if(!firstPresent){firstPresent=true;firstCause=error;}diagnose(action,captured,error);throw error;}).finally(()=>{signal?.removeEventListener('abort',abort);active.delete(row);});
   active.add(row);return row.promise;
  }
  function retire(){if(retired)return;retired=true;for(const row of active)row.controller.abort(fail('IDE_PROJECT_SERVICES_RETIRED'));projectLease?.retire();if(contracts){try{contractClose=Promise.resolve(contracts.close());}catch(error){contractClose=Promise.reject(error);}contractClose.catch(()=>{});}}
