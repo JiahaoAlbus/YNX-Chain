@@ -9,6 +9,9 @@ async function pinned(path,expected){const s=await lstat(path),b=await readFile(
 export async function verifyCurrentPackageSourceRoles(app,applicationCommit,applicationTree){
  if(resolve(app)!==app||await realpath(app)!==app)throw Error('Canonical current candidate required');await assertBuildOutputDirectory(app);
  const candidatePlan=JSON.parse(await readFile(join(app,'Contents/Resources/native-link/plan.json')));
+ if(candidatePlan.variant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'){
+  const {c6SourceRoles}=await import('./c6-diagnostic-product.mjs');return c6SourceRoles(app,applicationCommit,applicationTree);
+ }
  if(candidatePlan.variant==='ROOT63_RESOURCE8'){
   const {root63SourceRoles}=await import('./root63-product.mjs');return root63SourceRoles(app,applicationCommit,applicationTree);
  }

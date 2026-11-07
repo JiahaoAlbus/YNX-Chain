@@ -15,7 +15,7 @@ source_date=$(/usr/bin/git -C "$repo_root" show -s --format=%cI HEAD)
 runtime_checkpoint="$source_commit"
 native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
 [[ -n "$native_link_input" ]] || { echo "The exact matching normal Cocoa whole-link handoff is required for this source." >&2; exit 1; }
-node --test scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js
+node --test scripts/c6-diagnostic-product.test.mjs scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
 qa_profile_identifier=""
@@ -106,7 +106,7 @@ node --input-type=module - "$app/Contents/Resources/native-link" <<'NODE'
 import {readFile,writeFile} from 'node:fs/promises';import{join}from'node:path';import{createHash}from'node:crypto';
 const root=process.argv[2],raw=await readFile(join(root,'plan.json')),plan=JSON.parse(raw),executionRaw=await readFile(join(root,'execution.json')),execution=JSON.parse(executionRaw),sha=b=>createHash('sha256').update(b).digest('hex');
 if(execution.complete!==true||execution.sourceCommit!==plan.sourceCommit||execution.ownedUndefined?.length!==0)throw Error('Native whole link is incomplete');
-const record={schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:plan.sourceCommit,SDKSourceCommit:plan.SDKSourceCommit,sourceVariant:plan.variant,objects:plan.commands.length,planSHA256:sha(raw),executionSHA256:sha(executionRaw),linkedBinarySHA256BeforeAdhocSigning:execution.binarySHA256,originalCoreArchives:plan.inputs.filter(p=>p.relativePath.endsWith('.a')).map(p=>({path:p.relativePath,bytes:p.bytes,sha256:p.sha256})),redistributionNoticeStatus:'NOT_SUPPLIED_BY_WHOLELINK_HANDOFF',RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
+const record={schema:'YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1',sourceCommit:plan.sourceCommit,SDKSourceCommit:plan.SDKSourceCommit,sourceVariant:plan.variant,objects:plan.objectCount??plan.commands.length,commandCount:plan.commands.length,planSHA256:sha(raw),executionSHA256:sha(executionRaw),linkedBinarySHA256BeforeAdhocSigning:execution.binarySHA256,originalCoreArchives:plan.inputs.filter(p=>p.relativePath.endsWith('.a')).map(p=>({path:p.relativePath,bytes:p.bytes,sha256:p.sha256})),redistributionNoticeStatus:'NOT_SUPPLIED_BY_WHOLELINK_HANDOFF',RootAdmission:false,SourceAdmission:false,NativeAdmission:false};
 await writeFile(join(root,'distribution.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
 NODE
 cp desktop/macos/Info.plist "$app/Contents/Info.plist"
@@ -262,7 +262,7 @@ const record = {
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
-if(nativeLink.sourceCommit!==sourceCommit||nativeLink.sourceVariant==="ROOT63_RESOURCE8"){
+if(nativeLink.sourceCommit!==sourceCommit||["ROOT63_RESOURCE8","C6_DIAGNOSTIC_NORMAL_PRODUCT"].includes(nativeLink.sourceVariant)){
  const app=require("path").resolve(require("path").dirname(output),"../..");
  const roles=JSON.parse(require("child_process").execFileSync(process.execPath,["scripts/verify-current-package-source-roles.mjs",app,sourceCommit,sourceTree],{encoding:"utf8"}));
  if(roles.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==nativeLink.sourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error("Native link and App source roles differ");
@@ -273,7 +273,7 @@ if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isol
 const sdkProjectionBinding=require("path").join(require("path").dirname(output),"code/apps/developer/identity-sdk-projection-binding.json");
 if(fs.existsSync(sdkProjectionBinding)){
   const binding=fs.readFileSync(sdkProjectionBinding),metadata=JSON.parse(binding);
-  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||!["SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1"].includes(metadata.sourceVariant))throw Error("Exact current SDK projection binding required");
+  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||!["SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-C6-DIAGNOSTIC-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1"].includes(metadata.sourceVariant))throw Error("Exact current SDK projection binding required");
   record.packagedSDKSourceProjection={path:"Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json",bytes:binding.length,sha256:require("crypto").createHash("sha256").update(binding).digest("hex"),sourceVariant:metadata.sourceVariant};
 }
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
@@ -288,7 +288,18 @@ node scripts/verify-packaged-sdk-resolution.mjs "$app/Contents/Resources/code/ap
 # that mixed-Team process. This entire unsigned Preview must therefore use one
 # explicit no-Team-ID ad-hoc class for every bundled Mach-O before sealing the
 # outer app.
+c6_preserved_signatures=""
+if node -e 'const fs=require("fs");process.exit(JSON.parse(fs.readFileSync(process.argv[1])).variant==="C6_DIAGNOSTIC_NORMAL_PRODUCT"?0:1)' "$root/native-build/plan.json"; then
+  c6_preserved_signatures="$root/c6-preserved-signatures.json"
+  node scripts/c6-diagnostic-product.mjs --preserved-signatures "$app" > "$c6_preserved_signatures"
+fi
 while IFS= read -r bundled_binary; do
+  # Only this frozen cohort's exact previously signed components may retain
+  # their bytes. They passed pins, strict signatures and no-Team checks above;
+  # the supplier rechecks original bytes again after all nested signing.
+  if [[ -n "$c6_preserved_signatures" ]] && node -e 'const fs=require("fs");process.exit(JSON.parse(fs.readFileSync(process.argv[1])).some(row=>row.path===process.argv[2])?0:1)' "$c6_preserved_signatures" "$bundled_binary"; then
+    continue
+  fi
   # Signing the alias separately derives a filename-specific CodeDirectory and
   # breaks the debug supervisor's exact-runtime check. Seal Node once, then
   # derive its launcher alias from those signed bytes before recording hashes.

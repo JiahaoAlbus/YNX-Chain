@@ -31,6 +31,12 @@ if(mode==='--isolated-supplier-qa'){
 }
 if (!['--plan', '--execute'].includes(mode) || !handoff || !workRoot || !binary || !minimumOS) throw Error('Use --plan|--execute exact-wholelink-handoff fresh-work-root App-binary measured-minimum-OS');
 const root63=await import('./root63-product.mjs');
+const c6=await import('./c6-diagnostic-product.mjs');
+if(resolve(handoff)===c6.C6_HANDOFF.path){
+ const sourceRoot=(await exec('/usr/bin/git',['rev-parse','--show-toplevel'],{cwd:developer})).stdout.trim();
+ const sourceCommit=(await exec('/usr/bin/git',['rev-parse','HEAD'],{cwd:sourceRoot})).stdout.trim();
+ console.log(JSON.stringify(await c6.buildC6Product({workRoot:resolve(workRoot),binary:resolve(binary),minimumOS,sourceCommit,sourceRoot,execute:mode==='--execute'})));process.exit(0);
+}
 if(resolve(handoff)===root63.ROOT63_HANDOFF){
  const sourceRoot=(await exec('/usr/bin/git',['rev-parse','--show-toplevel'],{cwd:developer})).stdout.trim();
  const sourceCommit=(await exec('/usr/bin/git',['rev-parse','HEAD'],{cwd:sourceRoot})).stdout.trim();
