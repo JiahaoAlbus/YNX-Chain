@@ -4,6 +4,17 @@
 // pack supplies the host/editor translations; this contribution never claims
 // to be a complete display language on its own.
 const entries = [
+  ['deployServiceMissing', 'The project deployment service is not connected yet. Local file editing remains available.', '项目部署服务尚未接通。本地文件编辑不受影响。'],
+  ['deployServiceRetry', 'The project service connection is unavailable. Retry the read or open project Wallet to check it.', '项目服务连接暂不可用。可重试读取，或打开项目钱包检查连接。'],
+  ['deployCancellingHint', 'The current request is being cancelled.', '正在取消当前请求。'],
+  ['deployNoPending', 'There is no pending request to cancel.', '当前没有待处理请求可取消。'],
+  ['deployAlreadyPrepared', 'This signing request is already recorded. Continue with its separate broadcast review or query its original result.', '这次签名请求已有记录。请继续独立广播审阅，或查询原结果，不要重复签名。'],
+  ['deployMaterialsFirst', 'Choose the contract, matching compiler files and constructor value, then review them.', '请先选择合约、匹配的编译文件和构造参数，再完成审阅。'],
+  ['deployCallReviewFirst', 'Complete and review the contract call before requesting signing.', '请先填写并审阅合约调用，再请求签名。'],
+  ['deploySignatureFirst', 'Complete the separate Wallet signing review before requesting broadcast.', '请先在钱包中完成独立签名审阅，再请求广播。'],
+  ['deployNoResult', 'There is no result to copy yet.', '当前还没有可复制的结果。'],
+  ['deployPickerUnavailable', 'The system file window could not be opened. Retry choosing the file; existing requests are preserved.', '系统文件窗口暂时无法打开。请重试选择文件；已有请求均保留。'],
+
   ['deployMaterialsStep', '1 · Contract and materials', '1 · 合约与材料'],
   ['deployPreviewStep', '2 · Review current inputs', '2 · 审阅当前输入'],
   ['deployWalletStep', '3 · Wallet approval', '3 · 钱包批准'],

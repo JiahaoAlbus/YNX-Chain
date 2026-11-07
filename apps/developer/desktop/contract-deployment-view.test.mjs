@@ -139,3 +139,36 @@ test('an entered signing failure explains query-only recovery rather than sugges
  assert.equal(f.widget.buttons.prepare.disabled,true);assert.match(f.widget.buttons.prepare.title,/queried/);assert.doesNotMatch(f.widget.buttons.prepare.title,/Approve signing/);
  assert.equal(f.widget.buttons.broadcast.disabled,true);assert.equal(f.calls.filter(c=>c.action==='deployment-prepare').length,1);f.widget.dispose();
 });
+
+test('disabled explanations follow material review, signing and original recorded request stages',async()=>{
+ const f=fixture();await tick();
+ assert.match(f.widget.disabledReasons.prepare.textContent,/matching compiler files/);assert.match(f.widget.disabledReasons.broadcast.textContent,/Wallet signing review/);
+ assert.match(f.widget.disabledReasons.cancel.textContent,/no pending request/);
+ for(const key of ['sourceURI','artifactURI','buildInfoURI'])f.widget.fields[key].value='file:///PUBLIC/'+key;
+ f.widget.fields.name.value='SampleEVMWriteCounter';f.widget.fields.constructorArg.value='1';
+ f.widget.buttons.review.click();await tick();assert.equal(f.widget.buttons.prepare.disabled,false);
+ assert.match(f.widget.disabledReasons.broadcast.textContent,/Wallet signing review/);
+ assert.equal(f.calls.filter(c=>c.action==='deployment-prepare').length,0);
+ f.widget.buttons.prepare.click();await tick();assert.match(f.widget.disabledReasons.prepare.textContent,/already recorded/);
+ assert.equal(f.widget.buttons.broadcast.disabled,false);assert.equal(f.calls.filter(c=>c.action==='deployment-broadcast').length,0);f.widget.dispose();
+});
+
+test('missing service is explicit while local material pickers remain usable',async()=>{
+ const f=fixture(async action=>action==='inspect'?{onlineConfigured:false}:null);await tick();
+ for(const key of ['prepare','broadcast','query']){assert.equal(f.widget.buttons[key].disabled,true);assert.match(f.widget.disabledReasons[key].textContent,/service is not connected/);}
+ assert.equal(f.widget.buttons.sourceURI.disabled,false);f.widget.buttons.sourceURI.click();await tick();
+ assert.equal(f.widget.fields.sourceURI.value,'file:///PUBLIC/Counter.sol');assert.equal(f.calls.length,1);
+ f.widget.buttons.prepare.click();f.widget.buttons.query.click();await tick();assert.equal(f.calls.length,1);f.widget.dispose();
+});
+
+test('real service refusal and missing Wallet have distinct reasons; recovery needs an explicit successful review',async()=>{
+ for(const [code,reason] of [['IDE_CONTRACT_NOT_SUPPLIED',/service is not connected/],['IDE_CONTRACT_NOT_CONNECTED',/Connect this project in Wallet/]]){
+  const f=fixture(async action=>{if(action==='inspect')return{onlineConfigured:true};if(action==='query')throw Object.assign(Error('PRIVATE not displayed'),{code});if(action==='deployment-preview')return{draftId:referenceId,referenceId,broadcastReferenceId};return{};});await tick();
+  for(const key of ['sourceURI','artifactURI','buildInfoURI'])f.widget.fields[key].value='file:///PUBLIC/'+key;f.widget.fields.name.value='SampleEVMWriteCounter';f.widget.fields.constructorArg.value='1';
+  f.widget.buttons.review.click();await tick();assert.equal(f.widget.buttons.prepare.disabled,false);
+  f.widget.buttons.query.click();await tick();assert.equal(f.widget.buttons.prepare.disabled,true);assert.match(f.widget.disabledReasons.prepare.textContent,reason);
+  const before=f.calls.length;f.widget.buttons.prepare.click();await tick();assert.equal(f.calls.length,before);assert.ok(!f.widget.status.textContent.includes('PRIVATE'));
+  f.widget.buttons.review.click();await tick();assert.equal(f.widget.buttons.prepare.disabled,false);assert.equal(f.widget.buttons.broadcast.disabled,true);
+  assert.equal(f.calls.filter(c=>c.action==='deployment-prepare'||c.action==='deployment-broadcast').length,0);f.widget.dispose();
+ }
+});

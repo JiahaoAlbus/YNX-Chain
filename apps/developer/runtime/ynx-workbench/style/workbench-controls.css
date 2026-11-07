@@ -48,3 +48,11 @@
 .ynx-contract-deployment .ynx-contract-details { margin: 16px 0; max-width: 100%; }
 .ynx-contract-deployment summary { padding: 8px 0; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .ynx-contract-deployment pre { width: 100%; max-height: 280px; padding: 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; background: var(--theia-editor-background); border: 1px solid var(--theia-panel-border); border-radius: 5px; font-family: var(--theia-code-font-family); font-size: 12px; }
+
+.ynx-contract-deployment { --ynx-contract-accent: #002fa7; }
+.ynx-contract-deployment button.theia-button:not(:disabled) { background: var(--ynx-contract-accent); color: #fff; border: 1px solid var(--ynx-contract-accent); }
+.ynx-contract-deployment button.theia-button:not(:disabled):hover { background: #00288e; border-color: #00288e; }
+.ynx-contract-deployment button.theia-button:not(:disabled):active { background: #002276; border-color: #002276; }
+.ynx-contract-deployment button.theia-button:focus-visible, .ynx-contract-deployment select.theia-select:focus-visible { outline-color: var(--ynx-contract-accent); }
+.ynx-contract-deployment select.theia-select { border-color: var(--ynx-contract-accent); }
+.ynx-contract-deployment .ynx-contract-disabled-reason { font-size: 12px; line-height: 1.45; color: var(--theia-foreground); font-weight: 400; }
