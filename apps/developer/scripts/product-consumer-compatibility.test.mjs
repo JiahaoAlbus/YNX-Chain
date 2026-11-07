@@ -72,7 +72,7 @@ test('code pins and separate projection binding compose before any SDK public ex
  const root=await fixture(t,{packaged:true});await projectionControl(root);delete globalThis.__ynxProjectionPublicControl;const result=await verifyPackagedSDKResolution(root);assert.equal(result.records.length,9);assert.equal(result.modulesExecuted,true);assert.equal(result.SDKProtectedModulesExecuted,false);assert.equal(result.artifactVerificationIO,true);assert.equal(globalThis.__ynxProjectionPublicControl,1);delete globalThis.__ynxProjectionPublicControl;
 });
 test('Root63 refuses a self-consistent replacement binding before its verifier executes',async t=>{
- for(const variant of ['SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1']){
+ for(const variant of ['SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-CONTROL-MATCHED-WHOLE-SOURCE-ARCHIVE-RUNTIME/v1']){
  const root=await fixture(t,{packaged:true});await projectionControl(root);
  const bindingPath=join(root,'identity-sdk-projection-binding.json'),binding=JSON.parse(await readFile(bindingPath));
  binding.sourceVariant=variant;const raw=JSON.stringify(binding);await writeFile(bindingPath,raw);

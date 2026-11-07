@@ -4,6 +4,12 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, lstatSync, realpa
 import { join, dirname, resolve, relative, sep } from "node:path";
 
 import { fileURLToPath } from "node:url";
+import {CONTROL_MATCHED_VARIANT,matchedNodePackageSourceRoles} from './c6-control-matched-input.mjs';
+export function addMatchedNodeSBOMComponent(components,roles){
+ if(roles?.sourceVariant!==CONTROL_MATCHED_VARIANT)return;
+ const checked=matchedNodePackageSourceRoles({schema:'YNX_IDE_CONTROL_MATCHED_WHOLE_NORMAL_PRODUCT/v1',NativeBuildOrRelinkRequested:false,SDKResourceOnlySuccessor:true,roles:{CocoaCompiledSDK:roles.CocoaCompiledSDK,CocoaCPPBase:roles.compiledCocoaNativeSourceCommit},matchedNode:{sourceRoles:roles.matchedNodeSourceRoles,record:roles.matchedNodeRecord,image:roles.matchedNodeImage}});
+ components.push({type:'library','bom-ref':'ynx:wallet-control-node:sha256:'+checked.matchedNodeImage.sha256,name:'YNX matched Wallet Control Node composite',version:checked.matchedNodeImage.sha256,scope:'required',hashes:[{alg:'SHA-256',content:checked.matchedNodeImage.sha256}],properties:[...Object.entries(checked.matchedNodeSourceRoles).map(([name,value])=>({name:'ynx:'+name,value:String(value)})),{name:'ynx:originalMatchingRecordSHA256',value:checked.matchedNodeRecord.sha256},{name:'ynx:recordedObjectCount',value:'87'},{name:'ynx:inheritedCocoaCompiledSDK',value:checked.CocoaCompiledSDK}]});
+}
 export function assertNativeSBOMSourceShape(native,sourceCommit,plan,roles){
  if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit))throw Error('Native SBOM closure identity differs');
  if(!plan){if(native.sourceCommit!==sourceCommit||native.objects!==36)throw Error('Native SBOM closure identity differs');return;}
@@ -72,6 +78,7 @@ if(existsSync(nativeReceiptPath)) {
     currentPlan=JSON.parse(raw);
   }
   assertNativeSBOMSourceShape(native,sourceCommit,currentPlan,currentRoles);
+  addMatchedNodeSBOMComponent(components,currentRoles);
   components.push({type:'library','bom-ref':`ynx:wallet-auth-native:${native.SDKSourceCommit}`,name:'YNX Wallet/Auth native Cocoa source',version:native.SDKSourceCommit,scope:'required',properties:[{name:'ynx:linkPlanSHA256',value:native.planSHA256},{name:'ynx:redistributionNoticeStatus',value:native.redistributionNoticeStatus}]});
   if(currentRoles)components.at(-1).properties.push({name:'ynx:compiledNativeSourceCommit',value:currentRoles.compiledNativeSourceCommit},{name:'ynx:assemblyProducerCommit',value:currentRoles.assembledSourceCommit},{name:'ynx:recordedProducerCommands',value:String(native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'?native.commandCount:native.objects)},{name:'ynx:recordedObjects',value:String(native.objects)},{name:'ynx:recordedObjectsFieldMeaning',value:native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'?'Exact reused object count; actual compiler/link commands recorded separately':'Legacy field name; exact original plan command count, not a claim of translation-unit count'});
   for(const archive of native.originalCoreArchives) {

@@ -16,7 +16,7 @@ test('normal producer shell preserves the Root63 provenance branch and actually 
  // Exercise the actual shell-decoded producer, including its independent SDK
  // binding branch. A valid new resource-only variant must not be rejected by
  // the older provenance list after the runtime loader has already admitted it.
- for(const variant of ['SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1','PUBLIC_UNREVIEWED_VARIANT']){
+ for(const variant of ['SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1','SDK49-IDE-CONTROL-MATCHED-WHOLE-SOURCE-ARCHIVE-RUNTIME/v1','PUBLIC_UNREVIEWED_VARIANT']){
   const binding=Buffer.from(JSON.stringify({schema:'YNX_IDE_SDK_PROJECTION_BINDING/v1',sourceVariant:variant}));written=undefined;
   const bindingFS={...fakeFS,existsSync:p=>p.endsWith('identity-sdk-projection-binding.json'),readFileSync:p=>p.endsWith('identity-sdk-projection-binding.json')?binding:fakeFS.readFileSync(p)};
   const boundRequire=n=>n==='fs'?bindingFS:require(n);

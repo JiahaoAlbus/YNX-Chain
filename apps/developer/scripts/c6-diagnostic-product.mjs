@@ -8,7 +8,8 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {verifyPhysicalPin} from './next-product-supplier-input.mjs';
 import {C6_HANDOFF as ORIGINAL_C6_HANDOFF,C6_INPUTS} from './c6-diagnostic-input.mjs';
 import {C6_SCOPE_HANDOFF,C6_SCOPE_INPUTS} from './c6-scope-phase-input.mjs';
-export const C6_HANDOFF=C6_SCOPE_HANDOFF;
+import {CONTROL_MATCHED_HANDOFF,CONTROL_MATCHED_VARIANT,controlMatchedInput,matchedNodePackageSourceRoles} from './c6-control-matched-input.mjs';
+export const C6_HANDOFF=CONTROL_MATCHED_HANDOFF;
 const exec=promisify(execFile),sha=b=>createHash('sha256').update(b).digest('hex');
 export const C6_VARIANT='C6_DIAGNOSTIC_NORMAL_PRODUCT';
 export function assertC6CocoaReuseDATA(plan,execution,originalPin){
@@ -32,6 +33,11 @@ export function assertC6CocoaDependenciesDATA(text,rewrites){
 }
 async function pin(path){const b=await readFile(path);return{path,bytes:b.length,sha256:sha(b)};}
 export async function c6Input(){
+ // Preserve and verify the original compile/custody branch independently.
+ await c6ScopePhaseInput();
+ return controlMatchedInput();
+}
+export async function c6ScopePhaseInput(){
  await verifyPhysicalPin(ORIGINAL_C6_HANDOFF);
  for(const row of Object.values(C6_INPUTS))await verifyPhysicalPin(row);
  const base=JSON.parse(await readFile(C6_INPUTS.baseSourceFiles.path)),baseRoot=dirname(C6_INPUTS.baseSourceFiles.path);
@@ -167,7 +173,7 @@ export async function c6SourceRoles(app,applicationCommit,applicationTree){
  assertC6CocoaReceiptDATA(original,expected,C6_INPUTS.contract.sha256);
  if(!isDeepStrictEqual(plan.CocoaPlan,expected)||!isDeepStrictEqual(execution.sourceRoles,expected.sourceRoles)||execution.binarySHA256!==original.output.sha256)throw Error('c6 role receipt differs from actual Cocoa execution');
  module.verifyDiagnosticAssets(join(app,'Contents/Resources/code/apps/developer'));
- return{schema:'YNX_IDE_CURRENT_PACKAGE_SOURCE_ROLES/v1',applicationSourceCommit:applicationCommit,applicationSourceTree:applicationTree,assembledSourceCommit:applicationCommit,compiledNativeSourceCommit:contract.roles.NativeCPP,compiledNativeSwiftSourceCommit:contract.roles.NativeSwift,SDKResourceSourceCommit:contract.roles.SDKPublic,consumerVariantSourceCommit:contract.roles.P03Consumer,diagnosticConsumerSourceCommit:contract.roles.P03DiagnosticConsumer,compiledSDKSourceCommit:originalContract.roles.SDKPublic,compiledCocoaReceipt:C6_SCOPE_INPUTS.originalCocoaReceipt,helperCompileSourceCommit:contract.roles.helperCompile,sourceVariant:'SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1',originalNativeReceiptsPreserved:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false,finite7:false};
+ return{schema:'YNX_IDE_CURRENT_PACKAGE_SOURCE_ROLES/v1',applicationSourceCommit:applicationCommit,applicationSourceTree:applicationTree,assembledSourceCommit:applicationCommit,compiledNativeSourceCommit:contract.roles.NativeCPP,compiledNativeSwiftSourceCommit:contract.roles.NativeSwift,SDKResourceSourceCommit:contract.roles.SDKPublic,consumerVariantSourceCommit:contract.roles.P03Consumer,diagnosticConsumerSourceCommit:contract.roles.P03DiagnosticConsumer,compiledSDKSourceCommit:originalContract.roles.SDKPublic,compiledCocoaReceipt:C6_SCOPE_INPUTS.originalCocoaReceipt,helperCompileSourceCommit:contract.roles.helperCompile,sourceVariant:CONTROL_MATCHED_VARIANT,...matchedNodePackageSourceRoles(contract),originalNativeReceiptsPreserved:true,RootAdmission:false,SourceAdmission:false,NativeAdmission:false,finite7:false};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  if(process.argv.length!==4||process.argv[2]!=='--preserved-signatures')throw Error('Exact c6 signature-preservation input required');

@@ -276,7 +276,7 @@ if (qaProfileIdentifier) record.qaProfile = {identifier:qaProfileIdentifier,isol
 const sdkProjectionBinding=require("path").join(require("path").dirname(output),"code/apps/developer/identity-sdk-projection-binding.json");
 if(fs.existsSync(sdkProjectionBinding)){
   const binding=fs.readFileSync(sdkProjectionBinding),metadata=JSON.parse(binding);
-  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||!["SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-C6-DIAGNOSTIC-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1"].includes(metadata.sourceVariant))throw Error("Exact current SDK projection binding required");
+  if(metadata.schema!=="YNX_IDE_SDK_PROJECTION_BINDING/v1"||!["SDK49-IDE-R2-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-ROOT63-CURRENT-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-C6-DIAGNOSTIC-PRODUCTION-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-C6-SCOPE-PHASE-SOURCE-ARCHIVE-RUNTIME/v1","SDK49-IDE-CONTROL-MATCHED-WHOLE-SOURCE-ARCHIVE-RUNTIME/v1"].includes(metadata.sourceVariant))throw Error("Exact current SDK projection binding required");
   record.packagedSDKSourceProjection={path:"Contents/Resources/code/apps/developer/identity-sdk-projection-binding.json",bytes:binding.length,sha256:require("crypto").createHash("sha256").update(binding).digest("hex"),sourceVariant:metadata.sourceVariant};
 }
 if (fs.existsSync(coreReceipt)) record.composedCoreDistribution = JSON.parse(fs.readFileSync(coreReceipt, "utf8"));
