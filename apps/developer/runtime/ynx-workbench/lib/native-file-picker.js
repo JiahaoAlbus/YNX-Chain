@@ -12,7 +12,30 @@ function workspaceMatchesRoot(data, fileUri, rootUri) {
   // Do not normalize arbitrary ../ or symlink-containing paths into authority.
   return folder.path === rootPath || (folder.path === '.' && parent === rootPath);
 }
-function install({ Contribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
+// Adapt only the framework's DEFAULT contributions. WKWebView is a browser
+// target to Theia, whose CmdO workspace-symbol binding otherwise consumes the
+// native menu shortcut. User/workspace remaps still resolve above these defaults.
+function installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands }) {
+  for (const [Type, transform] of [
+    [Contribution, binding => binding.command === commands.OPEN.id && binding.keybinding === 'ctrlcmd+alt+o'
+      ? { ...binding, command: commands.OPEN_FILE.id, keybinding: 'ctrlcmd+o' } : binding],
+    [SymbolContribution, binding => binding.command === 'languages.workspace.symbol' && binding.keybinding === 'ctrlcmd+o'
+      ? { ...binding, keybinding: 'ctrlcmd+t' } : binding],
+  ]) {
+    if (!Type || Object.hasOwn(Type.prototype, '__ynxNativeOpenKeybindings')) continue;
+    const original = Type.prototype.registerKeybindings;
+    if (typeof original !== 'function') continue;
+    Object.defineProperty(Type.prototype, '__ynxNativeOpenKeybindings', { value: true });
+    Type.prototype.registerKeybindings = function (registry) {
+      if (!target.ynxDesktopFiles) return original.call(this, registry);
+      const defaults = Object.create(registry);
+      defaults.registerKeybinding = binding => registry.registerKeybinding(transform(binding));
+      return original.call(this, defaults);
+    };
+  }
+}
+function install({ Contribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
+  installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands });
   const prototype = Contribution.prototype;
   if (prototype.__ynxNativeFilePicker) return;
   Object.defineProperty(prototype, '__ynxNativeFilePicker', { value: true });
@@ -98,4 +121,4 @@ function installProjectSaveDefault({ dialogs, editors, workspace, fileService, t
     return original(props, start);
   };
 }
-module.exports = { install, workspaceMatchesRoot, NativeInitialFile, installProjectSaveDefault };
+module.exports = { install, installNativeOpenKeybindings, workspaceMatchesRoot, NativeInitialFile, installProjectSaveDefault };
