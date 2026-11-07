@@ -6,6 +6,7 @@
 const entries = [
   ['deployServiceMissing', 'The project deployment service is not connected yet. Local file editing remains available.', '项目部署服务尚未接通。本地文件编辑不受影响。'],
   ['deployServiceRetry', 'The project service connection is unavailable. Retry the read or open project Wallet to check it.', '项目服务连接暂不可用。可重试读取，或打开项目钱包检查连接。'],
+  ['deployWalletVerification', 'The local Wallet connection could not be verified. Check Wallet setup before reconnecting. Local development remains available.', '本地钱包连接无法验证。请检查钱包配置后重新连接。本地开发不受影响。'],
   ['deployCancellingHint', 'The current request is being cancelled.', '正在取消当前请求。'],
   ['deployNoPending', 'There is no pending request to cancel.', '当前没有待处理请求可取消。'],
   ['deployAlreadyPrepared', 'This signing request is already recorded. Continue with its separate broadcast review or query its original result.', '这次签名请求已有记录。请继续独立广播审阅，或查询原结果，不要重复签名。'],

@@ -172,3 +172,43 @@ test('real service refusal and missing Wallet have distinct reasons; recovery ne
   assert.equal(f.calls.filter(c=>c.action==='deployment-prepare'||c.action==='deployment-broadcast').length,0);f.widget.dispose();
  }
 });
+
+test('native Wallet verification refusal explains setup without signing, auto retry or exposing private diagnostics',async()=>{
+ let refused=true;
+ const f=fixture(async action=>{
+  if(action==='inspect')return{onlineConfigured:true};
+  if(refused)throw Object.assign(Error('PRIVATE /Library/example credential'),{code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardCauseCode:'AUTH_IDENTITY_IDE_EXTERNAL_ORIGINALS_NOT_PROTECTED'});
+  if(action==='deployment-preview')return{draftId:referenceId,referenceId,broadcastReferenceId};
+  return{version:2,references:[],legacy:{state:'none'}};
+ });
+ try{
+  await tick();f.widget.fields.referenceId.value=referenceId;
+  for(const key of ['sourceURI','artifactURI','buildInfoURI'])f.widget.fields[key].value='file:///PUBLIC/'+key;
+  f.widget.fields.name.value='SampleEVMWriteCounter';f.widget.fields.constructorArg.value='1';
+  f.widget.buttons.references.click();await tick();
+  assert.match(f.widget.status.textContent,/local Wallet connection could not be verified/);
+  assert.match(f.widget.disabledReasons.prepare.textContent,/Check Wallet setup/);
+  assert.equal(f.widget.buttons.prepare.disabled,true);assert.equal(f.widget.buttons.broadcast.disabled,true);
+  assert.equal(f.widget.buttons.references.disabled,false);assert.equal(f.widget.buttons.cancel.disabled,true);
+  assert.equal(f.widget.fields.referenceId.value,referenceId);
+  const before=f.calls.length;await tick();assert.equal(f.calls.length,before,'verification failure cannot trigger an automatic retry');
+  f.widget.buttons.prepare.click();f.widget.buttons.broadcast.click();await tick();assert.equal(f.calls.length,before);
+  for(const node of descendants(f.widget.node))assert.doesNotMatch(node.textContent||'',/PRIVATE|\/Library|AUTH_IDENTITY/);
+  refused=false;f.widget.buttons.references.click();await tick();
+  assert.equal(f.widget.buttons.prepare.disabled,true,'successful history read does not restore signing eligibility');
+  f.widget.buttons.review.click();await tick();assert.equal(f.widget.buttons.prepare.disabled,false);assert.equal(f.widget.buttons.broadcast.disabled,true);
+  assert.equal(f.calls.filter(c=>c.action==='deployment-prepare'||c.action==='deployment-broadcast').length,0);
+ }finally{f.widget.dispose();}
+});
+
+test('Wallet verification guidance is localized and an ordinary unavailable service retains explicit retry guidance',async()=>{
+ const {TRANSLATIONS}=await import('../runtime/ynx-workbench/lib/ynx-localization.js');
+ for(const [code,chinese]of[['YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',true],['ECONNRESET',false]]){
+  const f=fixture(async action=>{if(action==='inspect')return{onlineConfigured:true};throw Object.assign(Error('PRIVATE'),{code});},chinese?(key,text)=>TRANSLATIONS['ynx/workbench/'+key]||text:undefined);
+  try{await tick();f.widget.buttons.references.click();await tick();
+   if(chinese)assert.match(f.widget.status.textContent,/本地钱包连接无法验证/);
+   else assert.match(f.widget.status.textContent,/Retry the read/);
+   assert.equal(f.widget.buttons.prepare.disabled,true);assert.equal(f.widget.buttons.broadcast.disabled,true);
+  }finally{f.widget.dispose();}
+ }
+});
