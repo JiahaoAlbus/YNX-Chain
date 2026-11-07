@@ -40,7 +40,15 @@ async function selectNativeGoToolchain(target, ...args) {
   if(args.length)throw Error('Go toolchain selection accepts no supplied paths or arguments.');
   const bridge=target.ynxDesktopGo;
   if(!bridge || typeof bridge.selectToolchain!=='function')throw Error('Go toolchain selection requires the native YNX Developer App.');
-  const result=await bridge.selectToolchain();
+  let result;
+  try { result=await bridge.selectToolchain(); }
+  catch(error) {
+    // The native picker marks explicit cancellation with its own DATA field.
+    // Preserve every other failure, including identical error text and getters.
+    try { if(error && Object.getOwnPropertyDescriptor(error,'cancelled')?.value===true)return {cancelled:true}; }
+    catch { /* An unreadable marker cannot replace the original failure. */ }
+    throw error;
+  }
   if(result?.effective!=='after-reopen' || typeof result.version!=='string')throw Error('Go toolchain selection did not return a verified selection.');
   return result;
 }

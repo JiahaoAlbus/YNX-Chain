@@ -41,6 +41,13 @@ test('native Go selection preserves real errors instead of interpreting their te
  const failure=Error('Go toolchain selection cancelled.');
  await assert.rejects(selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>{throw failure;}}}),error=>error===failure);
 });
+test('native Go cancellation requires its own true DATA marker and preserves every other original failure',async()=>{
+ const getter=Object.defineProperty({},'cancelled',{get(){throw Error('PRIVATE getter');}});
+ const computed=Object.defineProperty({},'cancelled',{get(){return true;}});
+ for(const failure of [undefined,null,false,0,{cancelled:false},{cancelled:'true'},Object.create({cancelled:true}),getter,computed]){
+  await assert.rejects(selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>{throw failure;}}}),error=>error===failure);
+ }
+});
 test('actual injected native Go bridge cancellation becomes a serializable result, then selects on retry',async()=>{
  const source=await readFile(new URL('../../../desktop/macos/main.m',import.meta.url),'utf8');
  const injected=source.match(/NSString \*goScript=@"(.*)";/)[1];const posted=[];let sequence=0;
@@ -341,7 +348,7 @@ test('switching editor during a pending save cancels the old request without wai
  }finally{await f.close();}
 });
 
-// R36 joins the real generic Run handler, real Go extension registration and
+// Join the real toolbar method/current-editor handler, Go registration and
 // retained requestFixture's original Go workflow/task callbacks. Toolchain and
 // task-process boundaries stay fixture controls, not a real compiler or App run.
 async function currentGoButtonFixture() {
@@ -356,18 +363,20 @@ async function currentGoButtonFixture() {
  const editors={currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'go'}}}},configurations={};
  const contribution=new DebugSelectionContribution(api.commands,editors,configurations);
  contribution.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
- return {...f,api,handlers,calls,warnings,errors,editors,configurations,contribution,workflow:f.workflow};
+ const {WorkbenchControlsContribution}=require('../../../runtime/ynx-workbench/lib/workbench-controls.js');
+ const clickTriangle=()=>WorkbenchControlsContribution.prototype.runEditor.call({editors,run:id=>api.commands.executeCommand(id),closeRunMenu(){},translate:(_key,text)=>text},editors.currentEditor);
+ return {...f,api,handlers,calls,warnings,errors,editors,configurations,contribution,clickTriangle,workflow:f.workflow};
 }
-test('R36 normal generic Run reaches original Go task terminal, cwd and repeat result with first notice open',{timeout:2000},async()=>{
+test('normal toolbar triangle reaches original Go task terminal, cwd and repeat result with first notice open',{timeout:2000},async()=>{
  const f=await currentGoButtonFixture();try {
-  const run=f.handlers.get('ynx.workbench.runCurrentFile');assert.equal(run.isEnabled(),true);
-  assert.equal((await run.execute()).exitCode,0);assert.deepEqual(f.executions,['build','run']);assert.deepEqual(f.counts(),{picks:1,notices:1});
+  const run=f.handlers.get('ynx.workbench.runEditorFile');assert.equal(run.isEnabled(),true);
+  assert.equal((await f.clickTriangle()).exitCode,0);assert.deepEqual(f.executions,['build','run']);assert.deepEqual(f.counts(),{picks:1,notices:1});
   for(const task of f.submitted){assert.equal(task.execution.options.cwd,join(f.document.uri.fsPath,'..'));assert.equal(task.presentationOptions.reveal,f.api.TaskRevealKind.Always);assert.equal(task.presentationOptions.panel,f.api.TaskPanelKind.Shared);}
-  const first=f.submitted[0].definition.runId;assert.equal((await run.execute()).exitCode,0);assert.deepEqual(f.executions,['build','run','build','run']);assert.notEqual(f.submitted[2].definition.runId,first);
-  assert.deepEqual(f.counts(),{picks:1,notices:1});assert.deepEqual(f.errors,[]);assert.deepEqual(f.warnings,[]);assert.equal(f.workflow.status().running,false);assert.deepEqual(f.calls,['ynx.go.run','ynx.go.run']);
+  const first=f.submitted[0].definition.runId;assert.equal((await f.clickTriangle()).exitCode,0);assert.deepEqual(f.executions,['build','run','build','run']);assert.notEqual(f.submitted[2].definition.runId,first);
+  assert.deepEqual(f.counts(),{picks:1,notices:1});assert.deepEqual(f.errors,[]);assert.deepEqual(f.warnings,[]);assert.equal(f.workflow.status().running,false);assert.deepEqual(f.calls,['ynx.workbench.runEditorFile','ynx.go.run','ynx.workbench.runEditorFile','ynx.go.run']);
  }finally{await f.close();}
 });
-test('R36 generic Run retains owned cancel, terminal exit and retry instead of starting stale run',{timeout:2000},async()=>{
+test('toolbar triangle retains owned cancel, terminal exit and retry instead of starting stale run',{timeout:2000},async()=>{
  const f=await currentGoButtonFixture();try {
   // A stale C++ debugger must not steal the current Go Run or its cancel.
   const selected={configuration:{name:'TEST_ONLY_cpp_launch',type:'lldb-dap'}};
@@ -375,20 +384,20 @@ test('R36 generic Run retains owned cancel, terminal exit and retry instead of s
   let deliver,terminated=0,entered;
   const entry=new Promise(resolve=>{entered=resolve;});
   f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{execution.terminate=()=>{terminated++;for(const fn of listeners)fn({execution,exitCode:143});};deliver=()=>resolve(execution);entered();});
-  const pending=f.handlers.get('ynx.workbench.runCurrentFile').execute();
+  const pending=f.clickTriangle();
   // Abort quickly on the old incorrect fallback, without a timeout polling loop.
   await Promise.race([pending.then(()=>{throw Error('Run returned before Go task entry');}),entry]);
   assert.equal(await f.handlers.get('ynx.go.cancel').execute(),true);deliver();assert.equal((await pending).cancelled,true);assert.equal(terminated,1);assert.deepEqual(f.executions,['build']);assert.equal(f.workflow.status().running,false);
-  delete f.hooks.execute;assert.equal((await f.handlers.get('ynx.workbench.runCurrentFile').execute()).exitCode,0);assert.deepEqual(f.executions,['build','build','run']);assert.deepEqual(f.errors,[]);assert.equal(f.workflow.status().running,false);assert.equal(f.configurations.current,selected);
+  delete f.hooks.execute;assert.equal((await f.clickTriangle()).exitCode,0);assert.deepEqual(f.executions,['build','build','run']);assert.deepEqual(f.errors,[]);assert.equal(f.workflow.status().running,false);assert.equal(f.configurations.current,selected);
  }finally{await f.close();}
 });
-test('current Go Run owns its real task while explicit Debug preserves project launch selection',async()=>{
+test('current Go triangle owns its real task while explicit project Run and Debug preserve launch selection',async()=>{
  const f=await currentGoButtonFixture();try {
   assert.equal(f.contribution.currentFileCommand(true),'select.debug.configuration');
   const selected={configuration:{name:'TEST_ONLY_user_launch',type:'lldb-dap'}};
   f.configurations.current=selected;
-  assert.equal(f.contribution.currentFileCommand(false),'ynx.go.run');
-  assert.equal((await f.handlers.get('ynx.workbench.runCurrentFile').execute()).exitCode,0);
+  assert.equal(f.contribution.fileCommands()[0],'ynx.go.run');assert.equal(f.contribution.currentFileCommand(false),'workbench.action.debug.run');
+  assert.equal((await f.clickTriangle()).exitCode,0);
   assert.deepEqual(f.executions,['build','run']);assert.equal(f.workflow.status().running,false);
   assert.equal(f.configurations.current,selected);
   assert.equal(f.contribution.currentFileCommand(true),'workbench.action.debug.start');
@@ -399,9 +408,9 @@ test('current Go Run owns its real task while explicit Debug preserves project l
   // must not run a stale project launcher; explicit project commands remain
   // available through their own framework command IDs and saved selection.
   f.editors.currentEditor.editor.uri.scheme='debug';
-  assert.equal(f.contribution.currentFileCommand(false),undefined);
-  assert.equal(f.handlers.get('ynx.workbench.runCurrentFile').isEnabled(),false);
-  assert.throws(()=>f.handlers.get('ynx.workbench.runCurrentFile').execute(),/No applicable current-file command/);
+  assert.equal(f.contribution.fileCommands(),undefined);
+  assert.equal(f.handlers.get('ynx.workbench.runEditorFile').isEnabled(),false);
+  await assert.rejects(f.clickTriangle(),/No current-file runner/);
   let projectRuns=0;f.handlers.set('workbench.action.debug.run',{execute:()=>{projectRuns++;return 'explicit-project-run';}});
   assert.equal(await f.api.commands.executeCommand('workbench.action.debug.run'),'explicit-project-run');
   assert.equal(projectRuns,1);
