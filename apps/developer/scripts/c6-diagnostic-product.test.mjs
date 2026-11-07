@@ -25,3 +25,12 @@ test('actual linked dependency data rejects original absolute libraries and unre
  assert.throws(()=>assertC6CocoaDependenciesDATA(text.replace('@rpath/libssl.3.dylib',rewrites[0].from),rewrites),/exact relative/);
  assert.throws(()=>assertC6CocoaDependenciesDATA(text+'\t@rpath/unrelated.dylib (compatibility version 1)\n',rewrites),/exact relative/);
 });
+
+test('relinked Cocoa retains exact original failed execution, contract and two successful root objects',()=>{
+ const expected={...p,originalFailedExecution:{path:'/PUBLIC/r8/failure.json',bytes:10,sha256:hash},originalInputContract:{path:'/PUBLIC/r8/contract.json',bytes:20,sha256:hash},retainedRootObjects:[{path:'/PUBLIC/r8/main.o',bytes:30,sha256:hash},{path:'/PUBLIC/r8/parent.o',bytes:40,sha256:hash}]};
+ const make=()=>({...complete(),normalContinuation:{originalFailedExecution:structuredClone(expected.originalFailedExecution),originalInputContract:structuredClone(expected.originalInputContract),reusedMainParentObjects:structuredClone(expected.retainedRootObjects)}});
+ assert.equal(assertC6CocoaReceiptDATA(make(),expected,hash),true);
+ for(const mutate of [r=>{delete r.normalContinuation;},r=>{r.normalContinuation.originalFailedExecution.path='/PUBLIC/another/failure.json';},r=>{r.normalContinuation.originalInputContract.sha256='b'.repeat(64);},r=>{r.normalContinuation.reusedMainParentObjects.reverse();},r=>{r.normalContinuation.reusedMainParentObjects[0].bytes++;},r=>{r.normalContinuation.reusedMainParentObjects[1].sha256='b'.repeat(64);}]){
+  const r=make();mutate(r);assert.throws(()=>assertC6CocoaReceiptDATA(r,expected,hash),/continuation custody/);
+ }
+});

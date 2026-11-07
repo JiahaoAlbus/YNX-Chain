@@ -15,6 +15,7 @@ export async function rethrowC6Primary(error,record,onSecondary=()=>{}){
  throw error;
 }
 export function assertC6CocoaReceiptDATA(r,p,contractSHA){
+ if(p.retainedRootObjects&&!isDeepStrictEqual(r?.normalContinuation,{originalFailedExecution:p.originalFailedExecution,originalInputContract:p.originalInputContract,reusedMainParentObjects:p.retainedRootObjects}))throw Error('Complete same-plan Cocoa continuation custody required');
  if(r?.schema!=='YNX_IDE_C6_PRODUCT_COCOA_EXECUTION/v1'||r.complete!==true||r.error!==null||r.inputContractSHA256!==contractSHA||r.outputRoot!==p.outputRoot||!isDeepStrictEqual(r.sourceRoles,p.sourceRoles)||!isDeepStrictEqual(r.commands,p.commands)||r.results?.length!==p.commands.length||r.results.some((x,i)=>x.name!==p.commands[i].name||x.status!==0||x.signal!==null)||!Array.isArray(r.ownedUndefined)||r.ownedUndefined.length||r.output?.path!==p.output||!Number.isSafeInteger(r.output.bytes)||r.output.bytes<1||!/^[a-f0-9]{64}$/.test(r.output.sha256||''))throw Error('Complete same-plan c6 Cocoa execution required');
  return true;
 }
@@ -28,9 +29,12 @@ async function pin(path){const b=await readFile(path);return{path,bytes:b.length
 export async function c6Input(){
  await verifyPhysicalPin(C6_HANDOFF);
  for(const row of Object.values(C6_INPUTS))await verifyPhysicalPin(row);
+ const base=JSON.parse(await readFile(C6_INPUTS.baseSourceFiles.path)),baseRoot=dirname(C6_INPUTS.baseSourceFiles.path);
+ if(base.privateSupplierCodeCommit!=='5869cd914cf62659adcaa904a3aef1d1a1090cdd'||base.files?.length!==28)throw Error('Exact original c6 supplier source required');
+ for(const row of base.files){const path=resolve(baseRoot,row.path);if(!path.startsWith(baseRoot+'/'))throw Error('c6 base supplier path escaped');await verifyPhysicalPin({...row,path});}
  const source=JSON.parse(await readFile(C6_INPUTS.sourceFiles.path)),supplierRoot=dirname(C6_INPUTS.sourceFiles.path);
- if(source.privateSupplierCodeCommit!=='5869cd914cf62659adcaa904a3aef1d1a1090cdd'||source.files?.length!==28)throw Error('Exact frozen c6 supplier source required');
- for(const row of source.files){const path=resolve(supplierRoot,row.path);if(!path.startsWith(supplierRoot+'/'))throw Error('c6 supplier path escaped');await verifyPhysicalPin({...row,path});}
+ if(source.privateSupplierCodeCommit!=='115d4942d33378fea69e51ce55a446c4cd64bae1'||source.sourceBase!==base.privateSupplierCodeCommit||source.files?.length!==10)throw Error('Exact frozen c6 repair source required');
+ for(const row of source.files){const path=resolve(supplierRoot,row.path);if(!path.startsWith(supplierRoot+'/')||row.after?.path!==path)throw Error('c6 repair supplier path escaped');await verifyPhysicalPin({...row.after,path});}
  const contract=JSON.parse(await readFile(C6_INPUTS.contract.path));
  if(contract.schema!=='YNX_IDE_C6_DIAGNOSTIC_NORMAL_PRODUCT/v1'||contract.roles.SDKPublic!=='98956ed2bbac8bb5c86de83c4f1df24314e19bf0'||contract.roles.NativeCPP!=='3c9ead1f8a5920fb2428553dfed4e6943f882968'||contract.roles.NativeSwift!=='c6af5521c96433f44b5fa91597fb30415a47c1d6'||contract.finite7!==false||contract.RootAdmission!==false||contract.SourceAdmission!==false)throw Error('Exact ordinary c6 diagnostic cohort required');
  const module=await import(pathToFileURL(C6_INPUTS.module.path));
@@ -62,7 +66,7 @@ export async function buildC6Product({workRoot,binary,minimumOS,sourceCommit,sou
  const{mkdtemp}=await import('node:fs/promises');
  const aliasRoot=await mkdtemp('/private/tmp/ynx-c6-build-'),alias=join(aliasRoot,'tmp');
  await symlink(temporary,alias);
- const receipt={schema:'YNX_IDE_C6_PRODUCT_COCOA_EXECUTION/v1',outputRoot:cocoaRoot,inputContractSHA256:C6_INPUTS.contract.sha256,sourceRoles:p.sourceRoles,commands:p.commands,results:[],complete:false,error:null};
+ const receipt={schema:'YNX_IDE_C6_PRODUCT_COCOA_EXECUTION/v1',outputRoot:cocoaRoot,inputContractSHA256:C6_INPUTS.contract.sha256,sourceRoles:p.sourceRoles,commands:p.commands,results:[],complete:false,error:null,...(p.retainedRootObjects?{normalContinuation:{originalFailedExecution:p.originalFailedExecution,originalInputContract:p.originalInputContract,reusedMainParentObjects:p.retainedRootObjects}}:{})};
  const receiptPath=join(workRoot,'cocoa-execution.json');
  const save=()=>writeFile(receiptPath,JSON.stringify(receipt,null,2)+'\n');
  const secondary=error=>{(receipt.secondaryErrors??=[]).push(String(error?.code||'C6_RECORD_WRITE_FAILED'));console.warn('C6_SECONDARY_RECORD_FAILED');};
