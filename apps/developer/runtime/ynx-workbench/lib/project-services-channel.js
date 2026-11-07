@@ -3,7 +3,20 @@ const {randomUUID}=require('node:crypto');
 const contractProtocol=require('./contract-request-protocol');
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,LIMIT=1024*1024;
 const failure=code=>Object.assign(Error(code||'IDE_PROJECT_SERVICE_UNAVAILABLE'),{code:code||'IDE_PROJECT_SERVICE_UNAVAILABLE'});
-function valid(action,input){return input&&Object.getPrototypeOf(input)===Object.prototype&&(action==='contract'?Object.keys(input).sort().join()==='action,body'&&contractProtocol.valid(input.action,input.body)&&Buffer.byteLength(JSON.stringify(input))<=65536:['project','cloud-observation'].includes(action)&&Buffer.byteLength(JSON.stringify(input))<=4096&&(action!=='project'||Object.keys(input).length===0));}
+// Only request DATA crosses fd8. An endpoint, account, selector or provider
+// must never be selected by a frontend/plugin body, even when a caller would
+// otherwise ignore the extra field. Use this same check before Native reads.
+function valid(action,input){
+ try{
+  if(!input||Object.getPrototypeOf(input)!==Object.prototype)return false;
+  const descriptors=Object.getOwnPropertyDescriptors(input),keys=Reflect.ownKeys(descriptors);
+  if(keys.some(key=>typeof key!=='string'||!Object.hasOwn(descriptors[key],'value')||!descriptors[key].enumerable))return false;
+  if(action==='contract')return keys.sort().join()==='action,body'&&contractProtocol.valid(input.action,input.body)&&Buffer.byteLength(JSON.stringify(input))<=65536;
+  if(action==='project')return keys.length===0;
+  if(action!=='cloud-observation'||keys.some(key=>!['requestId','view','period','productId','sourceOrder'].includes(key)))return false;
+  return typeof input.requestId==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(input.requestId)&&typeof input.view==='string'&&input.view.length>0&&input.view.length<=64&&Buffer.byteLength(JSON.stringify(input))<=4096;
+ }catch{return false;}
+}
 function wire(stream,receive,onClose){
  let buffer='',closed=false;
  const close=()=>{if(closed)return;closed=true;stream.destroy();onClose();};
@@ -44,4 +57,4 @@ function client(stream){
 }
 function inherited(){try{if(process.env.YNX_PROJECT_SERVICES_PIPE!=='8'||!require('node:fs').fstatSync(8).isSocket())throw failure();return client(new(require('node:net').Socket)({fd:8,readable:true,writable:true}));}catch{return {request:async()=>{throw failure();},close(){}};}}
 function rpc(caller){const active=new Map();return {async read(id,action,input){if(!UUID.test(id||'')||active.has(id)||active.size>=8||!valid(action,input))throw failure();const controller=new AbortController();active.set(id,controller);try{return await caller.request(action,input,controller.signal);}finally{active.delete(id);}},cancel(id){active.get(id)?.abort();},close(){for(const controller of active.values())controller.abort();active.clear();caller.close();}};}
-module.exports={serve,client,inherited,rpc};
+module.exports={serve,client,inherited,rpc,valid};

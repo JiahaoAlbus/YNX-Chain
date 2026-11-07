@@ -113,3 +113,27 @@ test('Host explicit cleanup continuation releases held parent only after same pr
 test('cleanup continuation never infers independent contract debt resolved from successful workspace drain',async()=>{
  const cause=Error('PUBLIC original contract debt');let heldCloses=0;const host=createProjectServicesHost({id:'PUBLIC',workspace:'/PUBLIC/workspace',profile:'/PUBLIC/profile'},{assertPathCurrent:async()=>{},contracts:{close(){throw cause;}},heldRead:{retire(){},async close(){heldCloses++;},status(){return{};}}});await assert.rejects(host.close(),e=>e===cause);await assert.rejects(host.continueCleanup(),e=>e===cause);assert.equal(heldCloses,0);
 });
+
+test('Cloud observation rejects frontend authority overrides before any Native selection',async t=>{
+ const h=await fixture(t);const base={requestId:'req_PUBLIC_original_operation',view:'logs'};
+ for(const key of ['endpoint','account','originalSelector','projectLease','headers','provider','originalProject']){
+  assert.throws(()=>h.host.read('cloud-observation',{...base,[key]:'PUBLIC-forged'}),{code:'IDE_PROJECT_SERVICE_REQUEST_INVALID'});
+ }
+ let getterReads=0;const accessor={...base};Object.defineProperty(accessor,'endpoint',{enumerable:true,get(){getterReads++;throw Error('must not read frontend getter');}});
+ assert.throws(()=>h.host.read('cloud-observation',accessor),{code:'IDE_PROJECT_SERVICE_REQUEST_INVALID'});
+ assert.equal(getterReads,0);assert.equal(h.calls.acquire,0);assert.equal(h.calls.projects,0);assert.equal(h.calls.selections.length,0);
+});
+test('Cloud observation protocol rejects forged inputs before client or RPC dispatch',async()=>{
+ let requests=0;const rpc=channel.rpc({request(){requests++;return Promise.resolve({queryOnly:true});},close(){}});
+ const body={requestId:'req_PUBLIC_original_operation',view:'logs',endpoint:'https://PUBLIC.invalid'};
+ await assert.rejects(rpc.read(randomUUID(),'cloud-observation',body));assert.equal(requests,0);
+ const cyclic={requestId:'req_PUBLIC_original_operation',view:'logs'};cyclic.sourceOrder=cyclic;
+ await assert.rejects(rpc.read(randomUUID(),'cloud-observation',cyclic));assert.equal(requests,0);rpc.close();
+});
+test('actual fd8 Cloud observation preserves original request DATA without making it authority',async t=>{
+ let seen;const h=await fixture(t,{cloudCaller:{async observe(ctx,input,options){seen={ctx,input,options};return {queryOnly:true};}}});
+ const p=await pipe(t,h.host),body={requestId:'req_PUBLIC_original_operation',view:'native-invoice-intent',period:'2026-11-07',productId:'PUBLIC-product',sourceOrder:'PUBLIC-original-order'};
+ assert.deepEqual(await p.client.request('cloud-observation',body),{queryOnly:true});assert.deepEqual(seen.input,body);
+ assert.equal(seen.ctx.originalWorkspace.localProjectID,h.context.id);assert.notEqual(seen.ctx.originalProject.selection,h.selector);
+ assert.equal(typeof seen.options.projectLease.retainOriginalChild,'function');assert.equal(h.calls.proof,0);
+});

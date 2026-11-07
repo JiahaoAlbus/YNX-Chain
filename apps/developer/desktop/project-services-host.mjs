@@ -1,6 +1,6 @@
 import {createOriginalIDEHeldRead} from '../services/codeoss-service/src/original-held-session-read.mjs';
 import {createOriginalProjectReader} from '../services/codeoss-service/src/original-project-reader.mjs';
-import contractProtocol from '../runtime/ynx-workbench/lib/contract-request-protocol.js';
+import projectProtocol from '../runtime/ynx-workbench/lib/project-services-channel.js';
 const fail=code=>Object.assign(new Error(code),{code});
 const binding=value=>JSON.stringify([value.selection,value.project]);
 // Private Resource/server composition. Context comes from localProjectContext,
@@ -25,8 +25,7 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
  }
  function read(action,input={},signal){
   fence(signal);
-  if(!['project','cloud-observation','contract'].includes(action)||!input||Object.getPrototypeOf(input)!==Object.prototype||action==='project'&&Object.keys(input).length)throw fail('IDE_PROJECT_SERVICE_REQUEST_INVALID');
-  if(action==='contract'&&(Object.keys(input).sort().join()!=='action,body'||!contractProtocol.valid(input.action,input.body)))throw fail('IDE_PROJECT_SERVICE_REQUEST_INVALID');
+  if(!projectProtocol.valid(action,input))throw fail('IDE_PROJECT_SERVICE_REQUEST_INVALID');
   const captured=structuredClone(input);
   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason);
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
