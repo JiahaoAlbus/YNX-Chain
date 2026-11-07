@@ -16,9 +16,10 @@ async function fixture(t){
  const dir=await mkdtemp(join(tmpdir(),'ynx-original-observation-')),file=join(dir,'original.sqlite'),dbs=[];
  t.after(async()=>{for(const d of dbs)try{d.close();}catch{}await rm(dir,{recursive:true,force:true});});
  const id='req_PUBLIC_original_observation_1',calls=[],state={jsPostProofs:0,owner:'PUBLIC_test_owner',hold:null,mutate:null,status:200};
+ state.headerRequests=[];state.httpSignals=[];
  let selection;
- const client=new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-fixture.invalid/api/v1',getDeploymentRequestHeaders:async request=>{if(request.method==='POST')state.jsPostProofs++;return {'x-ynx-product-session-proof-v5':'PUBLIC_NOT_AUTHORITY'};},fetch:async(url,options)=>{
-  const path=new URL(url).pathname;calls.push({path,method:options.method??'GET'});assert.equal(options.method??'GET','GET');
+ const client=new CloudDeploymentV2Client(new YNXCloudClient({product:'cloud',endpoint:'https://public-fixture.invalid/api/v1',getDeploymentRequestHeaders:async(request,context)=>{state.headerRequests.push({request,context});if(request.method==='POST')state.jsPostProofs++;return {'x-ynx-product-session-proof-v5':'PUBLIC_NOT_AUTHORITY'};},fetch:async(url,options)=>{
+  state.httpSignals.push(options.signal);const path=new URL(url).pathname;calls.push({path,method:options.method??'GET'});assert.equal(options.method??'GET','GET');
   if(state.hold){const h=state.hold;state.hold=null;h.enter();await h.wait;}
   if(state.status!==200)return Response.json({error:'PUBLIC revoked'},{status:state.status});
   if(path.endsWith('/logs'))return Response.json({requestId:id,deploymentId:'PUBLIC_RUNTIME',resourceId:'PUBLIC_RESOURCE',slotRevision:'1',contentBinding:selection.contentBinding,runtimeLogSource:'original-resource',runtimeLogs:'PUBLIC actual client log',operationLogs:[]});
@@ -147,4 +148,18 @@ test('invalid supplied read context is rejected without reading accessor or ente
   await assert.rejects(h.caller.observe({},{requestId:h.id,view:'logs'},{signal,originalRequestContext}),{code:'deployment_read_context'});
  }
  assert.equal(accessorReads,0);assert.equal(h.calls.length,0);assert.deepEqual(h.read(),before);
+});
+
+
+test('original client carries the caller Host context through status and logs to the exact-four-key hook',async t=>{
+ const h=await fixture(t),before=h.read(),signal=new AbortController().signal,originalRequestContext=Object.freeze({signal});
+ const logs=await h.caller.observe({},{requestId:h.id,view:'logs'},{signal,originalRequestContext});
+ assert.equal(logs.runtimeLogs,'PUBLIC actual client log');assert.equal(h.state.headerRequests.length,2);
+ for(const {request,context} of h.state.headerRequests){
+  assert.deepEqual(Object.keys(request).sort(),['method','operationRequestId','path','url']);
+  assert.equal(request.method,'GET');assert.equal(request.operationRequestId,h.id);
+  assert.equal(context,originalRequestContext);assert.equal(context.signal,signal);
+ }
+ assert.equal(h.state.httpSignals.length,2);assert.ok(h.state.httpSignals.every(value=>value===signal));
+ assert.deepEqual(h.read(),before);assert.equal(h.state.jsPostProofs,0);
 });
