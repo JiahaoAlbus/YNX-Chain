@@ -101,3 +101,15 @@ test("production native shell translation unit compiles with 13.5 availability e
   assert.ok(slices.length > 0);
   for (const slice of slices) { assert.equal(compareVersions(slice.minimumOS, "13.5"), 0); assert.equal(slice.platform, "1"); }
 });
+
+test('actual Cocoa rpaths resolve only one inspected in-bundle image of the same architecture',()=>{
+ const value=inventory(),main=value.binaries[0].slices[0],folder='Contents/Resources/code/apps/developer/apps/wallet-desktop/native/original-auth-runtime-libs',target=folder+'/libssl.3.dylib';
+ main.rpaths=['/usr/lib/swift','@executable_path/../Resources/code/apps/developer/apps/wallet-desktop/native/original-auth-runtime-libs'];
+ const dependency={command:'LC_LOAD_DYLIB',path:'@rpath/libssl.3.dylib',bundledPath:target};main.dependencies.push(dependency);value.binaries.push({path:target,slices:[slice()]});
+ assert.deepEqual(validateCompatibility(value,'13.5','arm64'),[]);
+ for(const mutate of [v=>{v.binaries[0].slices[0].rpaths=[];},v=>{v.binaries[0].slices[0].rpaths=['/opt/homebrew/lib'];},v=>{v.binaries[0].slices[0].rpaths=['@executable_path/../../../outside'];},v=>{v.binaries[0].slices[0].rpaths.push('/tmp/injected');},v=>{v.binaries[0].slices[0].rpaths.push('/usr/lib/swift/../../../tmp');},v=>{v.binaries.at(-1).slices[0].architecture='x86_64';},v=>{v.binaries[0].slices[0].dependencies[0].bundledPath='Contents/Resources/unrelated.dylib';},v=>{v.binaries.pop();},v=>{v.binaries[0].slices[0].rpaths.push('@executable_path/../Resources/another');v.binaries.push({path:'Contents/Resources/another/libssl.3.dylib',slices:[slice()]});}]){
+  const changed=structuredClone(value);mutate(changed);assert.match(validateCompatibility(changed,'13.5','arm64').join('\n'),/explicit bundled resolution/);
+ }
+ const parsed=parseLoadCommands('fixture:\nLoad command 0\n cmd LC_RPATH\n cmdsize 80\n path @executable_path/../Resources/runtime/lib (offset 12)\n');
+ assert.deepEqual(parsed.rpaths,['@executable_path/../Resources/runtime/lib']);
+});
