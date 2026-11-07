@@ -137,3 +137,23 @@ test('actual fd8 Cloud observation preserves original request DATA without makin
  assert.equal(seen.ctx.originalWorkspace.localProjectID,h.context.id);assert.notEqual(seen.ctx.originalProject.selection,h.selector);
  assert.equal(typeof seen.options.projectLease.retainOriginalChild,'function');assert.equal(h.calls.proof,0);
 });
+
+test('Cloud read gives its actual backend caller one frozen original cancellation context',async t=>{
+ const captures=[];const h=await fixture(t,{cloudCaller:{async observe(_ctx,_input,options){
+  const original=options.originalRequestContext;assert.equal(Object.isFrozen(original),true);assert.deepEqual(Object.keys(original),['signal']);assert.equal(original.signal,options.signal);
+  const prepare=ctx=>captures.push(ctx);prepare(original);await Promise.resolve();prepare(original);
+  assert.equal(Reflect.set(original,'signal',new AbortController().signal),false);assert.equal(original.signal,options.signal);return {queryOnly:true};
+ }}});const p=await pipe(t,h.host);
+ assert.deepEqual(await p.client.request('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'logs'}),{queryOnly:true});assert.equal(captures.length,2);assert.equal(captures[0],captures[1]);assert.equal(h.calls.proof,0);
+});
+test('cancelling one original Cloud read cannot abort the next read of the same operation',async t=>{
+ const entered=deferred(),release=deferred(),contexts=[];let lease;
+ const h=await fixture(t,{cloudCaller:{async observe(_ctx,input,options){contexts.push(options.originalRequestContext);if(lease)assert.equal(options.projectLease,lease);else lease=options.projectLease;
+  if(input.view==='logs'){entered.resolve();await release.promise;}return {queryOnly:true,view:input.view};
+ }}});const p=await pipe(t,h.host),controller=new AbortController();
+ const first=p.client.request('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'logs'},controller.signal),cancelled=assert.rejects(first,{code:'IDE_PROJECT_REQUEST_CANCELLED'});await entered.promise;controller.abort();await cancelled;
+ const next=await p.client.request('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'runtime'});assert.equal(next.view,'runtime');assert.notEqual(contexts[0],contexts[1]);assert.equal(contexts[0].signal.aborted,true);assert.equal(contexts[1].signal.aborted,false);release.resolve();await new Promise(resolve=>setImmediate(resolve));assert.equal(h.calls.proof,0);
+});
+test('frontend cannot supply the backend original Cloud cancellation context',async t=>{
+ const h=await fixture(t);assert.throws(()=>h.host.read('cloud-observation',{requestId:'req_PUBLIC_original_operation',view:'logs',originalRequestContext:{signal:'PUBLIC-forged'}}),{code:'IDE_PROJECT_SERVICE_REQUEST_INVALID'});assert.equal(h.calls.acquire,0);assert.equal(h.calls.selections.length,0);
+});

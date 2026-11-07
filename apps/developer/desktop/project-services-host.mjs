@@ -45,7 +45,11 @@ export function createProjectServicesHost(context,{assertPathCurrent,heldRead=cr
     // Wallet V4 held reads are not Cloud V5 deployment authority. Only the
     // already composed original same-journal V2 caller may do this query.
     if(!cloudCaller||typeof cloudCaller.observe!=='function')throw fail('IDE_CLOUD_ORIGINAL_V5_READ_SOURCE_NOT_SUPPLIED');
-    result=await cloudCaller.observe(Object.freeze({originalWorkspace:selected,originalProject:before}),captured,{signal:controller.signal,projectLease});
+    // This is the owning backend's one per-read cancellation context, not
+    // frontend DATA or an authority token. The original SDK/Native sender must
+    // receive this SAME frozen object for all callbacks belonging to this read.
+    const originalRequestContext=Object.freeze({signal:controller.signal});
+    result=await cloudCaller.observe(Object.freeze({originalWorkspace:selected,originalProject:before}),captured,{signal:controller.signal,projectLease,originalRequestContext});
    }
    const after=await current(controller.signal);if(binding(after)!==identity)throw fail('IDE_PROJECT_IDENTITY_CHANGED');
    fence(controller.signal);return result;
