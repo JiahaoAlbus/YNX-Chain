@@ -232,3 +232,31 @@ test('scope phase diagnostics omit getters, inherited data, proxies and out-of-s
  }
  assert.equal(touches,0);assert.equal(events.length,3);assert.ok(events.every(e=>!Object.hasOwn(e,'relayGuardScopePhase')));assert.ok(!JSON.stringify(events).includes('PRIVATE'));
 });
+
+test('native custody causes retain exactly the supplier fixed codes and keep original failures',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const contract=JSON.parse(await readFile(new URL('../test/fixtures/relay-guard-diagnostic-contract.json',import.meta.url),'utf8'));
+ assert.equal(contract.nativeCaptureSource.commit,'3c9ead1f8a5920fb2428553dfed4e6943f882968');
+ assert.equal(contract.nativeCaptureSource.sha256,'bb68851033b9e39f5561734ba0499c3d600ceee666f29a9607018bd597175da6');
+ assert.equal(contract.nativeCaptureCauseAllowlist.length,11);
+ const events=[],cause=Error('PRIVATE_NATIVE_CAUSE'),cleanupOwner=Object.freeze({PUBLIC:'original'});let error;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ for(const code of contract.nativeCaptureCauseAllowlist){
+  error=Object.assign(Error('PRIVATE_NATIVE_TOP'),{code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardFailureStage:'SCOPE_INITIAL',relayGuardScopePhase:'NATIVE_READ',relayGuardCauseCode:code,cause,cleanupOwner});
+  await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error&&actual.cause===cause&&actual.cleanupOwner===cleanupOwner);
+ }
+ assert.deepEqual(events.map(e=>e.relayGuardCauseCode),contract.nativeCaptureCauseAllowlist);
+ assert.ok(events.every(e=>e.relayGuardScopePhase==='NATIVE_READ'));assert.ok(!JSON.stringify(events).includes('PRIVATE'));assert.equal(h.calls.acquire,0);
+});
+
+test('native custody cause lookalikes, accessors and inherited values remain unclassified',async t=>{
+ const events=[];let error,touches=0;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ const base={code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardFailureStage:'SCOPE_RECHECK',relayGuardScopePhase:'NATIVE_READ'};
+ const accessor=Object.defineProperty({...base},'relayGuardCauseCode',{get(){touches++;throw Error('PRIVATE');}});
+ const inherited=Object.assign(Object.create({relayGuardCauseCode:'AUTH_IDENTITY_ORIGINAL_SOURCE_NOT_SUPPLIED'}),base);
+ for(const value of [accessor,inherited,...['AUTH_IDENTITY_PRIVATE_SECRET','AUTH_IDENTITY_ORIGINAL_SOURCE_NOT_SUPPLIED_EXTRA','AUTH_IDENTITY_ORIGINAL_SOURCE_NOT_SUPPLIED\nPRIVATE'].map(relayGuardCauseCode=>({...base,relayGuardCauseCode}))]){
+  error=value;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error);
+ }
+ assert.equal(touches,0);assert.equal(events.length,1);assert.equal(events[0].relayGuardCauseCode,'UNCLASSIFIED');assert.ok(!JSON.stringify(events).includes('PRIVATE'));
+});
