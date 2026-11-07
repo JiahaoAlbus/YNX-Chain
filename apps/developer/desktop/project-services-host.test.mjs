@@ -207,3 +207,28 @@ test('relay diagnostic allowlists reject private values, accessors and Proxy ref
  assert.deepEqual(events[1],{service:'contract',operation:'references',code:'UNCLASSIFIED'});
  assert.equal(events[2].relayGuardFailureStage,'NATIVE_LOAD');assert.equal(events[2].relayGuardCauseCode,'UNCLASSIFIED');assert.ok(!JSON.stringify(events).includes('PRIVATE'));
 });
+
+test('scope phase diagnostics distinguish same-code failures without changing original cleanup custody',async t=>{
+ const events=[],cause=Error('PRIVATE_CAUSE'),cleanupOwner=Object.freeze({PUBLIC:'original owner'});let error;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ for(const stage of ['SCOPE_INITIAL','SCOPE_RECHECK'])for(const phase of ['NATIVE_READ','VALIDATE','MATCH_CAPTURE']){
+  error=Object.assign(Error('PRIVATE_TOP'),{code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardFailureStage:stage,relayGuardCauseCode:'UNCLASSIFIED',relayGuardScopePhase:phase,cause,cleanupOwner});
+  for(let i=0;i<2;i++)await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error&&actual.cause===cause&&actual.cleanupOwner===cleanupOwner);
+ }
+ assert.equal(events.length,6,'different phases survive deduplication; identical failures remain bounded');
+ assert.deepEqual(events.map(e=>e.relayGuardScopePhase),['NATIVE_READ','VALIDATE','MATCH_CAPTURE','NATIVE_READ','VALIDATE','MATCH_CAPTURE']);
+ assert.ok(events.every(e=>Object.isFrozen(e)));assert.ok(!JSON.stringify(events).includes('PRIVATE'));assert.equal(h.calls.acquire,0);
+});
+
+test('scope phase diagnostics omit getters, inherited data, proxies and out-of-stage values',async t=>{
+ const events=[];let error,touches=0;
+ const h=await fixture(t,{reportFailure:event=>events.push(event),contracts:{async call(){throw error;},async close(){}}});
+ const base={code:'YNX_CONTRACT_RELAY_GUARD_UNAVAILABLE',relayGuardFailureStage:'SCOPE_INITIAL',relayGuardCauseCode:'UNCLASSIFIED'};
+ const accessor=Object.defineProperty({...base},'relayGuardScopePhase',{get(){touches++;throw Error('PRIVATE_GETTER');}});
+ const inherited=Object.assign(Object.create({relayGuardScopePhase:'NATIVE_READ'}),base);
+ const proxy=new Proxy({...base,relayGuardScopePhase:'NATIVE_READ'},{getOwnPropertyDescriptor(){touches++;throw Error('PRIVATE_PROXY');}});
+ for(const value of [accessor,inherited,proxy,{...base,relayGuardScopePhase:'PRIVATE_VALUE'},{...base,relayGuardFailureStage:'NATIVE_LOAD',relayGuardScopePhase:'NATIVE_READ'}]){
+  error=value;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error);
+ }
+ assert.equal(touches,0);assert.equal(events.length,3);assert.ok(events.every(e=>!Object.hasOwn(e,'relayGuardScopePhase')));assert.ok(!JSON.stringify(events).includes('PRIVATE'));
+});
