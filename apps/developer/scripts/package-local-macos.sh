@@ -15,7 +15,8 @@ source_date=$(/usr/bin/git -C "$repo_root" show -s --format=%cI HEAD)
 runtime_checkpoint="$source_commit"
 native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
 [[ -n "$native_link_input" ]] || { echo "The exact matching normal Cocoa whole-link handoff is required for this source." >&2; exit 1; }
-node --test scripts/native-sbom-source-shape.test.mjs scripts/c6-diagnostic-product.test.mjs scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js desktop/bundled-execution-runtime.test.mjs desktop/local-js-execution-node.test.mjs
+node --test scripts/native-sbom-source-shape.test.mjs scripts/c6-diagnostic-product.test.mjs scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js desktop/bundled-execution-runtime.test.mjs desktop/runtime-cache-support.test.mjs desktop/local-js-execution-node.test.mjs
+node --test --test-name-pattern='two QA candidates reuse' desktop/local-workbench.test.mjs
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
 qa_profile_identifier=""

@@ -1,7 +1,8 @@
 import { lstat, realpath, readdir, readFile, mkdir, mkdtemp, copyFile, chmod, rename, statfs } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -19,6 +20,29 @@ async function privateDirectory(path) {
   const s = await lstat(path);
   if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== process.getuid() || (s.mode & 0o077) || await realpath(path) !== path)
     throw Error('Execution cache must be private and canonical.');
+}
+// QA profiles isolate project state, credentials and settings. Immutable,
+// reverified runtime bytes need not be extracted once per candidate UUID.
+// Only the normal QA namespace uses this store; explicit/custom profiles keep
+// their original cache location. Never migrate or remove an existing cache.
+export async function runtimeCacheSupportRoot(supportRoot, { home = homedir() } = {}) {
+  const profiles = join(home, 'Library/Application Support/YNXDeveloper-QA');
+  const candidate = typeof supportRoot === 'string' && supportRoot.startsWith(profiles + '/') ? supportRoot.slice(profiles.length + 1) : '';
+  if (!/^[a-f0-9]{40}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(candidate)) return supportRoot;
+  if (resolve(supportRoot) !== supportRoot || resolve(home) !== home) throw Error('Runtime cache roots must be canonical.');
+  const parent = dirname(profiles);
+  for (let p = parent; ; p = dirname(p)) {
+    const s = await lstat(p);
+    if (!s.isDirectory() || s.isSymbolicLink() || ![0, process.getuid()].includes(s.uid) ||
+        ((s.mode & 0o022) && !(s.uid === 0 && (s.mode & 0o1000))))
+      throw Error('Shared runtime cache has an unsafe ancestor.');
+    if (p === '/') break;
+  }
+  await privateDirectory(profiles);
+  await privateDirectory(supportRoot);
+  const shared = join(parent, 'YNXDeveloper-RuntimeCache');
+  await privateDirectory(shared);
+  return shared;
 }
 const executionFiles = ['local-js-debug-launcher.mjs', 'local-js-debug-launcher.sh', 'node', 'workspace-path-identity', 'ynx-js-node', 'ynx-local-workbench-lock'];
 async function inventory(root, source = false) {

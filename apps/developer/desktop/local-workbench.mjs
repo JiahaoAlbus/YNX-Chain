@@ -25,7 +25,7 @@ import { assertAdmittedLocalGoToolchain } from './local-go-selection.mjs';
 import { inspectTrustedLocalPython } from './local-python-toolchain.mjs';
 import { copyPrivatePluginTree, preparePrivatePluginCopy, verifiedPluginSessionExit } from './local-plugin-copy.mjs';
 import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
-import { prepareBundledExecutionRuntime } from './bundled-execution-runtime.mjs';
+import { prepareBundledExecutionRuntime, runtimeCacheSupportRoot } from './bundled-execution-runtime.mjs';
 import { verifyComposedRuntime, validateRuntimeArtifact, sameRuntimeArtifact, composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -268,11 +268,12 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   await regular(node);
   if (!exact(lockHelper)) throw Error('The bundled local profile lock helper is required.');
   await regular(lockHelper);
-  const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot });
+  const cacheSupportRoot = await runtimeCacheSupportRoot(supportRoot);
+  const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot: cacheSupportRoot });
   node = executionInputs.node; lockHelper = executionInputs.lockHelper;
   const version = (await exec(node, ['--version'], { timeout: 5000 })).stdout.trim();
   if (!isSupportedLocalNodeVersion(version)) throw Error('The sealed macOS workbench requires an exact reviewed bundled Node runtime.');
-  const runtime = await prepareLocalRuntime({ payload, supportRoot });
+  const runtime = await prepareLocalRuntime({ payload, supportRoot: cacheSupportRoot });
   if (runtime.distribution.requiredNodeVersion !== version) throw Error('Bundled Node version does not match the workbench build.');
   const context = await localProjectContext({ supportRoot, projectDirectory });
   if (goToolchain !== undefined) await admitLocalGoReadScope(goToolchain, context);

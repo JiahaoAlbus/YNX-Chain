@@ -12,6 +12,7 @@ import { localProjectContext, prepareLocalRuntime, prepareLocalPlugins, findTrus
 import { createRequire } from 'node:module';
 const { cppProjectRoot } = createRequire(import.meta.url)('../native/ynx-cpp/src/project-root.cjs');
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
+import { runtimeCacheSupportRoot } from './bundled-execution-runtime.mjs';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 async function fixture(task) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-local-workbench-test-')));
@@ -44,6 +45,26 @@ test('real sealed tar extracts, verifies immutable cache and rejects later cache
     await writeFile(metadata, JSON.stringify({ ...original, localWorkspace }));
     await assert.rejects(prepareLocalRuntime(input), /distribution is invalid/);
   }
+}));
+test('two QA candidates reuse the actual verified tar tree without sharing project profiles or replacing corrupt bytes', async () => fixture(async root => {
+  const home = join(root, 'home'), qa = join(home, 'Library/Application Support/YNXDeveloper-QA');
+  await mkdir(qa, { recursive: true, mode: 0o700 });
+  const profile = n => join(qa, 'a'.repeat(40) + `-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`);
+  const a = profile(1), b = profile(2), artifact = await payload(root);
+  const first = await prepareLocalRuntime({ payload: artifact, supportRoot: await runtimeCacheSupportRoot(a, { home }) });
+  const inode = (await lstat(join(first.root, 'package-lock.json'))).ino;
+  const second = await prepareLocalRuntime({ payload: artifact, supportRoot: await runtimeCacheSupportRoot(b, { home }) });
+  assert.equal(first.root, second.root);
+  assert.equal((await lstat(join(second.root, 'package-lock.json'))).ino, inode);
+  const workspace = join(root, 'project'); await mkdir(workspace);
+  const contextA = await localProjectContext({ supportRoot: a, projectDirectory: workspace });
+  const contextB = await localProjectContext({ supportRoot: b, projectDirectory: workspace });
+  assert.notEqual(contextA.profile, contextB.profile);
+  await writeFile(join(contextA.profile, 'settings.json'), 'A only');
+  await assert.rejects(lstat(join(contextB.profile, 'settings.json')), { code: 'ENOENT' });
+  await writeFile(join(first.root, 'unexpected'), 'preserve failed evidence');
+  await assert.rejects(prepareLocalRuntime({ payload: artifact, supportRoot: await runtimeCacheSupportRoot(b, { home }) }), /reviewed artifact/);
+  assert.equal(await readFile(join(first.root, 'unexpected'), 'utf8'), 'preserve failed evidence');
 }));
 test('local Git selector refuses arbitrary tool roots and never executes a project Git substitute', async () => fixture(async root => {
   const marker = join(root, 'executed');

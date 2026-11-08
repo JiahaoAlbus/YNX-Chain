@@ -50,6 +50,25 @@ test('sealed bundle below writable installation ancestry uses private verified e
     assert.deepEqual(await f.shipped.prepareBundledExecutionRuntime(f.input), staged);
     await assert.rejects(f.paths.inspectWorkspacePathIdentity({ helper: join(dirname(staged.node), 'workspace-path-identity'), path: f.runtime }), { code: 'YNX_PATH_UNSAFE_ANCESTOR' });
   });
+  await t.test('distinct signed QA bundles reuse one execution inode after each package is independently checked', async () => {
+    const home = join(base, 'qa-home'), parent = join(home, 'Library/Application Support');
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const profile = n => join(parent, 'YNXDeveloper-QA', 'b'.repeat(40) + `-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`);
+    const firstRoot = await f.shipped.runtimeCacheSupportRoot(profile(1), { home });
+    const first = await f.shipped.prepareBundledExecutionRuntime({ ...f.input, supportRoot: firstRoot });
+    const g = await fixture('second-qa-bundle');
+    const secondRoot = await g.shipped.runtimeCacheSupportRoot(profile(2), { home });
+    const second = await g.shipped.prepareBundledExecutionRuntime({ ...g.input, supportRoot: secondRoot });
+    assert.equal(firstRoot, secondRoot);
+    assert.equal(first.node, second.node);
+    assert.equal((await lstat(first.node)).ino, (await lstat(second.node)).ino);
+    assert.deepEqual(await readFile(first.node), await readFile(g.input.node));
+    // Sharing a verified cache must not turn it into authority for a modified
+    // package with the same claimed candidate identity.
+    await writeFile(join(g.runtime, 'local-js-debug-launcher.mjs'), '// package tampered after signing\n');
+    await assert.rejects(g.shipped.prepareBundledExecutionRuntime({ ...g.input, supportRoot: secondRoot }));
+    assert.equal(await readFile(join(dirname(first.node), 'local-js-debug-launcher.mjs'), 'utf8'), '// original launcher\n');
+  });
   await t.test('cache content mutation rejects and is preserved, never silently repaired', async () => {
     const staged = await f.shipped.prepareBundledExecutionRuntime(f.input);
     await writeFile(join(dirname(staged.node), 'local-js-debug-launcher.mjs'), '// altered cache\n');
