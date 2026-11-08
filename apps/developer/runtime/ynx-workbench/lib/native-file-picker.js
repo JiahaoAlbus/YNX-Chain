@@ -34,8 +34,9 @@ function installNativeOpenKeybindings({ Contribution, SymbolContribution, target
     };
   }
 }
-function install({ Contribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
+function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
   installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands });
+  installNativeNewFile({ WorkspaceContribution, URI, open, target, localize, commands });
   const prototype = Contribution.prototype;
   if (prototype.__ynxNativeFilePicker) return;
   Object.defineProperty(prototype, '__ynxNativeFilePicker', { value: true });
@@ -78,6 +79,75 @@ function install({ Contribution, SymbolContribution, URI, open, parse, target, l
       }
     };
   }
+}
+// The Explorer toolbar invokes WorkspaceCommands.NEW_FILE, independently of
+// CmdN's untitled editor and Save As. Adapt that original handler as well, so
+// native creation does not fall back to the browser's name-only dialog.
+function installNativeNewFile({ WorkspaceContribution, URI, open, target, localize, commands }) {
+  const prototype = WorkspaceContribution?.prototype;
+  if (!prototype || Object.hasOwn(prototype, '__ynxNativeNewFile')) return;
+  const register = prototype.registerCommands, active = new WeakSet();
+  Object.defineProperty(prototype, '__ynxNativeNewFile', { value: true });
+  prototype.registerCommands = function (registry) {
+    const contribution = this, adapted = Object.create(registry);
+    adapted.registerCommand = (command, handler, ...rest) => {
+      if (command.id !== commands.NEW_FILE.id) return registry.registerCommand(command, handler, ...rest);
+      // Inherit the framework handler's visibility, enablement and URI-aware
+      // selection behavior instead of replacing its trust/permission surface.
+      const nativeHandler = contribution.newWorkspaceRootUriAwareCommandHandler({ execute: async selected => {
+        if (active.has(contribution)) return undefined;
+        active.add(contribution);
+        const subscriptions = [];
+        try {
+          const workspace = contribution.workspaceService, root = workspace.tryGetRoots()[0];
+          if (!root || root.resource.scheme !== 'file') return undefined;
+          let invalidated = false;
+          for (const event of ['onWorkspaceChanged', 'onWorkspaceLocationChanged']) {
+            if (typeof workspace[event] === 'function') subscriptions.push(workspace[event](() => { invalidated = true; }));
+          }
+          const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
+          const parent = await contribution.getDirectory(selected);
+          if (!current() || !parent || !root.resource.isEqualOrParent(parent.resource)) return undefined;
+          const defaults = contribution.getDefaultFileConfig();
+          const result = await target.ynxDesktopFiles.open({ kind: 'save', name: defaults.fileName + defaults.fileExtension });
+          if (!current() || result?.cancelled) return undefined;
+          if (!result || result.openedInNewWindow || !Array.isArray(result.uris) || result.uris.length !== 1) throw Error(localize('nativeNewFileSelection', 'The selected new file could not be opened.'));
+          const uri = new URI(result.uris[0]);
+          if (uri.scheme !== 'file' || !root.resource.isEqualOrParent(uri) || uri.isEqual(root.resource) ||
+              (result.rootUri && !new URI(result.rootUri).isEqual(root.resource))) throw Error(localize('nativeNewFileScope', 'Create the file inside the current project.'));
+          const exists = await contribution.fileService.exists(uri);
+          if (!current()) return undefined;
+          if (exists) {
+            const stat = await contribution.fileService.resolve(uri);
+            if (!current()) return undefined;
+            if (!stat.isFile) throw Error(localize('nativeNewFileDirectory', 'Choose a file, not a folder.'));
+            // A new-file action must never truncate an existing document,
+            // including an unsaved editor or a file created by another writer.
+          } else {
+            await contribution.fileService.create(uri, undefined, { overwrite: false });
+            // A completed write belongs to its original project. Keep it, but
+            // never activate it in a project selected by a late callback.
+            if (!current()) return undefined;
+            contribution.fireCreateNewFile({ parent: uri.parent, uri });
+          }
+          if (!current()) return undefined;
+          await open(contribution.openerService, uri);
+          return uri;
+        } catch (error) {
+          // Error reporting cannot keep the picker operation indefinitely busy.
+          try { Promise.resolve(contribution.messageService.error(error.message || localize('nativeNewFileFailed', 'The new file could not be created or opened.'))).catch(() => {}); } catch {}
+          return undefined;
+        } finally {
+          for (const subscription of subscriptions) { try { subscription?.dispose(); } catch {} }
+          active.delete(contribution);
+        }
+      } });
+      const replacement = Object.create(handler);
+      replacement.execute = (...args) => target.ynxDesktopFiles ? nativeHandler.execute(...args) : handler.execute(...args);
+      return registry.registerCommand(command, replacement, ...rest);
+    };
+    return register.call(this, adapted);
+  };
 }
 class NativeInitialFile {
   constructor(editors, workspace, messages, target, URI, localize = (_, text) => text) { Object.assign(this, { editors, workspace, messages, target, URI, localize }); }

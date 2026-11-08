@@ -151,6 +151,7 @@ const nativeFilePicker = require('./native-file-picker');
 const NativeFileURI = require('@theia/core/lib/common/uri').default;
 nativeFilePicker.install({
   Contribution: require('@theia/workspace/lib/browser/workspace-frontend-contribution').WorkspaceFrontendContribution,
+  WorkspaceContribution: require('@theia/workspace/lib/browser/workspace-commands').WorkspaceCommandContribution,
   SymbolContribution: require('@theia/monaco/lib/browser/workspace-symbol-command').WorkspaceSymbolCommand,
   URI: NativeFileURI, open: require('@theia/core/lib/browser').open,
   parse: require('jsonc-parser').parse, target: window, localize: translateWorkbench,
