@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { prepareBundledExecutionRuntime } from './bundled-execution-runtime.mjs';
+import { withRuntimeCacheBudget } from './runtime-cache-budget.mjs';
 const exec = promisify(execFile), native = process.platform === 'darwin';
 
 test('source use does not relabel arbitrary supplied paths as bundled inputs', async () => {
@@ -68,6 +69,15 @@ test('sealed bundle below writable installation ancestry uses private verified e
     await writeFile(join(g.runtime, 'local-js-debug-launcher.mjs'), '// package tampered after signing\n');
     await assert.rejects(g.shipped.prepareBundledExecutionRuntime({ ...g.input, supportRoot: secondRoot }));
     assert.equal(await readFile(join(dirname(first.node), 'local-js-debug-launcher.mjs'), 'utf8'), '// original launcher\n');
+  });
+  await t.test('execution allocation refusal leaves no partial copy, and a budgeted retry can reuse the verified result', async () => {
+    const g = await fixture('budgeted-inputs');
+    await mkdir(g.input.supportRoot, { mode: 0o700 });
+    const prepare = reserveAllocation => g.shipped.prepareBundledExecutionRuntime({ ...g.input, reserveAllocation });
+    await assert.rejects(withRuntimeCacheBudget(g.input.supportRoot, prepare, { limitBytes: 64 * 1024 ** 2 }), { code: 'YNX_RUNTIME_CACHE_LIMIT' });
+    assert.deepEqual(await readdir(join(g.input.supportRoot, 'bundled-execution')), []);
+    const staged = await withRuntimeCacheBudget(g.input.supportRoot, prepare);
+    assert.deepEqual(await withRuntimeCacheBudget(g.input.supportRoot, prepare, { limitBytes: 1 }), staged);
   });
   await t.test('cache content mutation rejects and is preserved, never silently repaired', async () => {
     const staged = await f.shipped.prepareBundledExecutionRuntime(f.input);

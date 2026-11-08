@@ -18,7 +18,7 @@ test('fresh normal App resource copying creates channel parents before first cop
  assert.ok(start>0&&end>start);const commands=lines.slice(start,end);
  assert.ok(commands.every(l=>l.startsWith('cp ')||l.startsWith('mkdir -p ')));
  execFileSync('/bin/bash',['-e','-c',commands.join('\n')],{cwd:developer,env:{...process.env,app},stdio:'pipe'});
- for(const rel of ['desktop/bundled-execution-runtime.mjs','desktop/identity-sdk-loader.mjs','desktop/wallet-admission-startup.mjs','desktop/project-services-host.mjs','runtime/ynx-workbench/lib/project-services-channel.js'])assert.ok((await readFile(join(app,'Contents/Resources/code/apps/developer',rel))).length>0);
+ for(const rel of ['desktop/runtime-cache-budget.mjs','desktop/bundled-execution-runtime.mjs','desktop/identity-sdk-loader.mjs','desktop/wallet-admission-startup.mjs','desktop/project-services-host.mjs','runtime/ynx-workbench/lib/project-services-channel.js'])assert.ok((await readFile(join(app,'Contents/Resources/code/apps/developer',rel))).length>0);
  // Resolve the copied tree, not the warm checkout. Include the actual normal
  // producer's remaining desktop/channel and service copy commands.
  const restStart=lines.findIndex(l=>l.startsWith('cp runtime/ynx-workbench/package.json '));

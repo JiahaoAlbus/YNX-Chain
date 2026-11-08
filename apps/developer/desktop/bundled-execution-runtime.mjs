@@ -70,7 +70,7 @@ async function inventory(root, source = false) {
 // Data/project proofs remain strict. Only this running package's sealed inputs
 // can be copied into an owner-private executable cache when installation
 // ancestry is writable (for example a removable-volume mount point).
-export async function prepareBundledExecutionRuntime({ node, lockHelper, supportRoot }) {
+export async function prepareBundledExecutionRuntime({ node, lockHelper, supportRoot, reserveAllocation }) {
   const own = fileURLToPath(import.meta.url), suffix = '/Contents/Resources/code/apps/developer/desktop/bundled-execution-runtime.mjs';
   if (process.platform !== 'darwin' || !own.endsWith(suffix)) return { node, lockHelper };
   const app = own.slice(0, -suffix.length), resources = join(app, 'Contents/Resources'), runtime = join(resources, 'runtime');
@@ -127,6 +127,7 @@ export async function prepareBundledExecutionRuntime({ node, lockHelper, support
   try { await lstat(destination); existing = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (!existing) {
     const bytes = rows.reduce((sum, r) => sum + (r.bytes || 0), bootstrapStat.size), space = await statfs(parent, { bigint: true });
+    if (reserveAllocation) await reserveAllocation(bytes, rows.length + 2);
     if (space.bavail * space.bsize < BigInt(bytes) + 2n * 1024n ** 3n + 64n * 1024n ** 2n)
       throw Object.assign(Error('Insufficient space for private execution inputs and the 2 GiB reserve.'), { code: 'YNX_EXECUTION_CACHE_SPACE' });
     const staging = await mkdtemp(join(parent, '.pending-'));

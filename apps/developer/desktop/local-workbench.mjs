@@ -26,6 +26,7 @@ import { inspectTrustedLocalPython } from './local-python-toolchain.mjs';
 import { copyPrivatePluginTree, preparePrivatePluginCopy, verifiedPluginSessionExit } from './local-plugin-copy.mjs';
 import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 import { prepareBundledExecutionRuntime, runtimeCacheSupportRoot } from './bundled-execution-runtime.mjs';
+import { withRuntimeCacheBudget } from './runtime-cache-budget.mjs';
 import { verifyComposedRuntime, validateRuntimeArtifact, sameRuntimeArtifact, composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -176,7 +177,7 @@ export async function localWorkbenchPathIdentities({ helper, node, lockHelper, r
 
 // Only producer-sealed distribution bytes select executable content. Failed
 // extractions remain available for recovery; an existing cache is never replaced.
-export async function prepareLocalRuntime({ payload, supportRoot }) {
+export async function prepareLocalRuntime({ payload, supportRoot, reserveAllocation }) {
   if (!exact(payload) || await realpath(payload) !== payload) throw Error('Invalid bundled workbench location.');
   for (const name of ['distribution.json', 'workbench.pin.json', 'workbench.tar']) await regular(join(payload, name));
   const distribution = JSON.parse(await readFile(join(payload, 'distribution.json'), 'utf8'));
@@ -194,13 +195,24 @@ export async function prepareLocalRuntime({ payload, supportRoot }) {
     if (!existing.isDirectory() || existing.isSymbolicLink() || await realpath(root) !== root || existing.uid !== process.getuid() || (existing.mode & 0o022)) throw Error('Local runtime cache changed ownership or location.');
     await verifyComposedRuntime(root, pin); return { root, pin, distribution };
   }
-  const staging = await mkdtemp(join(caches, '.pending-'));
   // Reject absolute/traversing names and all links/device entries before tar
   // sees the destination. The archive hash and final tree must both match.
   const archive = join(payload, 'workbench.tar');
   const names = (await exec('/usr/bin/tar', ['-tf', archive], { maxBuffer: 32 * 1024 * 1024 })).stdout.split('\n').filter(Boolean);
-  const details = (await exec('/usr/bin/tar', ['-tvf', archive], { maxBuffer: 64 * 1024 * 1024 })).stdout.split('\n').filter(Boolean);
+  const details = (await exec('/usr/bin/tar', ['-tvf', archive], { env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 })).stdout.split('\n').filter(Boolean);
   if (names.length > 100000 || names.some(name => name.startsWith('/') || name.includes('\\') || name.split('/').includes('..')) || details.some(line => !['-', 'd'].includes(line[0]))) throw Error('Bundled archive contains unsupported paths or entries.');
+  if (reserveAllocation) {
+    // BSD tar's C-locale verbose listing reports the expanded logical sizes,
+    // including sparse files, rather than assuming archive bytes equal disk use.
+    let bytes = 0;
+    for (const line of details) {
+      const fields = line.match(/^[-d][rwxStTs-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s/);
+      if (!fields || !Number.isSafeInteger(bytes += Number(fields[1]))) throw Error('Expanded runtime archive size could not be bounded.');
+    }
+    if (details.length !== names.length) throw Error('Runtime archive member count is inconsistent.');
+    await reserveAllocation(bytes, names.length + 1);
+  }
+  const staging = await mkdtemp(join(caches, '.pending-'));
   await exec('/usr/bin/tar', ['-xpf', archive, '-C', staging], { env: { PATH: '/usr/bin:/bin', COPYFILE_DISABLE: '1' }, maxBuffer: 1024 * 1024 });
   await verifyComposedRuntime(staging, pin);
   // Another local launch may finish the same immutable version first.
@@ -269,12 +281,17 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   if (!exact(lockHelper)) throw Error('The bundled local profile lock helper is required.');
   await regular(lockHelper);
   const cacheSupportRoot = await runtimeCacheSupportRoot(supportRoot);
-  const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot: cacheSupportRoot });
+  const prepare = async reserveAllocation => {
+    const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot: cacheSupportRoot, reserveAllocation });
+    const version = (await exec(executionInputs.node, ['--version'], { timeout: 5000 })).stdout.trim();
+    if (!isSupportedLocalNodeVersion(version)) throw Error('The sealed macOS workbench requires an exact reviewed bundled Node runtime.');
+    const runtime = await prepareLocalRuntime({ payload, supportRoot: cacheSupportRoot, reserveAllocation });
+    if (runtime.distribution.requiredNodeVersion !== version) throw Error('Bundled Node version does not match the workbench build.');
+    return { executionInputs, runtime };
+  };
+  const prepared = cacheSupportRoot === supportRoot ? await prepare() : await withRuntimeCacheBudget(cacheSupportRoot, prepare);
+  const { runtime, executionInputs } = prepared;
   node = executionInputs.node; lockHelper = executionInputs.lockHelper;
-  const version = (await exec(node, ['--version'], { timeout: 5000 })).stdout.trim();
-  if (!isSupportedLocalNodeVersion(version)) throw Error('The sealed macOS workbench requires an exact reviewed bundled Node runtime.');
-  const runtime = await prepareLocalRuntime({ payload, supportRoot: cacheSupportRoot });
-  if (runtime.distribution.requiredNodeVersion !== version) throw Error('Bundled Node version does not match the workbench build.');
   const context = await localProjectContext({ supportRoot, projectDirectory });
   if (goToolchain !== undefined) await admitLocalGoReadScope(goToolchain, context);
   const ipc = await createLocalIpcSession(context);

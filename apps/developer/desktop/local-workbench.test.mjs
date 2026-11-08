@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath, lstat, chmod, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath, lstat, chmod, link, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 const { cppProjectRoot } = createRequire(import.meta.url)('../native/ynx-cpp/src/project-root.cjs');
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 import { runtimeCacheSupportRoot } from './bundled-execution-runtime.mjs';
+import { withRuntimeCacheBudget } from './runtime-cache-budget.mjs';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 async function fixture(task) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-local-workbench-test-')));
@@ -51,9 +52,14 @@ test('two QA candidates reuse the actual verified tar tree without sharing proje
   await mkdir(qa, { recursive: true, mode: 0o700 });
   const profile = n => join(qa, 'a'.repeat(40) + `-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`);
   const a = profile(1), b = profile(2), artifact = await payload(root);
-  const first = await prepareLocalRuntime({ payload: artifact, supportRoot: await runtimeCacheSupportRoot(a, { home }) });
+  const cacheRoot = await runtimeCacheSupportRoot(a, { home });
+  const extract = reserveAllocation => prepareLocalRuntime({ payload: artifact, supportRoot: cacheRoot, reserveAllocation });
+  await assert.rejects(withRuntimeCacheBudget(cacheRoot, extract, { limitBytes: 64 * 1024 ** 2 }), { code: 'YNX_RUNTIME_CACHE_LIMIT' });
+  assert.deepEqual(await readdir(join(cacheRoot, 'workbench-runtimes')), [], 'Refused allocation must not create an extraction staging directory.');
+  const first = await withRuntimeCacheBudget(cacheRoot, extract);
   const inode = (await lstat(join(first.root, 'package-lock.json'))).ino;
-  const second = await prepareLocalRuntime({ payload: artifact, supportRoot: await runtimeCacheSupportRoot(b, { home }) });
+  assert.equal(await runtimeCacheSupportRoot(b, { home }), cacheRoot);
+  const second = await withRuntimeCacheBudget(cacheRoot, extract, { limitBytes: 1 });
   assert.equal(first.root, second.root);
   assert.equal((await lstat(join(second.root, 'package-lock.json'))).ino, inode);
   const workspace = join(root, 'project'); await mkdir(workspace);
