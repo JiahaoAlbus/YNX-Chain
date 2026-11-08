@@ -25,6 +25,7 @@ import { assertAdmittedLocalGoToolchain } from './local-go-selection.mjs';
 import { inspectTrustedLocalPython } from './local-python-toolchain.mjs';
 import { copyPrivatePluginTree, preparePrivatePluginCopy, verifiedPluginSessionExit } from './local-plugin-copy.mjs';
 import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
+import { prepareBundledExecutionRuntime } from './bundled-execution-runtime.mjs';
 import { verifyComposedRuntime, validateRuntimeArtifact, sameRuntimeArtifact, composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -162,7 +163,13 @@ export async function localWorkbenchPathIdentities({ helper, node, lockHelper, r
   // Validate every data role strictly before adding read-only installation
   // evidence. A caller cannot relabel the same path as a runtime read root.
   for (const path of new Set([dirname(node), lockHelper])) {
-    if (!proofs.some(proof => proof.canonical === path)) proofs.push(await inspectBundledRuntimePathIdentity({ helper, path }));
+    if (!proofs.some(proof => proof.canonical === path)) {
+      try { proofs.push(await inspectWorkspacePathIdentity({ helper, path })); }
+      catch (error) {
+        if (error.code !== 'YNX_PATH_UNSAFE_ANCESTOR') throw error;
+        proofs.push(await inspectBundledRuntimePathIdentity({ helper, path }));
+      }
+    }
   }
   return proofs;
 }
@@ -261,6 +268,8 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   await regular(node);
   if (!exact(lockHelper)) throw Error('The bundled local profile lock helper is required.');
   await regular(lockHelper);
+  const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot });
+  node = executionInputs.node; lockHelper = executionInputs.lockHelper;
   const version = (await exec(node, ['--version'], { timeout: 5000 })).stdout.trim();
   if (!isSupportedLocalNodeVersion(version)) throw Error('The sealed macOS workbench requires an exact reviewed bundled Node runtime.');
   const runtime = await prepareLocalRuntime({ payload, supportRoot });
@@ -287,8 +296,8 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   const pathIdentities = await localWorkbenchPathIdentities({ helper: pathIdentityHelper, node, lockHelper, runtime, context, git, goToolchain });
   const policy = localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context, port, git, goToolchain, pathIdentities });
   debugSupervisor = await createDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy,
-    pathIdentities, pathIdentityHelper, warn: error => log.write(`YNX_LOCAL_DEBUG_CLEANUP_FAILED: ${error.message}\n`), env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, goToolchain }) });
-  jsDebugSupervisor = await createJsDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy, pathIdentities, warn: error => log.write(`YNX_LOCAL_JS_DEBUG_CLEANUP_FAILED: ${error.message}\n`) });
+    pathIdentities, pathIdentityHelper, ...(executionInputs.bootstrap ? { bootstrap: executionInputs.bootstrap } : {}), warn: error => log.write(`YNX_LOCAL_DEBUG_CLEANUP_FAILED: ${error.message}\n`), env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, goToolchain }) });
+  jsDebugSupervisor = await createJsDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy, pathIdentities, node, warn: error => log.write(`YNX_LOCAL_JS_DEBUG_CLEANUP_FAILED: ${error.message}\n`) });
   const workspaceProof = pathIdentities.find(proof => proof.canonical === context.workspace);
   const assertProjectPathCurrent=async()=>{
     await assertWorkspacePathIdentity(workspaceProof);

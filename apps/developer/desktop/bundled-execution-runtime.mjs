@@ -1,0 +1,133 @@
+import { lstat, realpath, readdir, readFile, mkdir, mkdtemp, copyFile, chmod, rename, statfs } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
+
+const exec = promisify(execFile);
+const digest = value => createHash('sha256').update(value).digest('hex');
+async function hash(path) {
+  const h = createHash('sha256');
+  for await (const b of createReadStream(path)) h.update(b);
+  return h.digest('hex');
+}
+async function privateDirectory(path) {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const s = await lstat(path);
+  if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== process.getuid() || (s.mode & 0o077) || await realpath(path) !== path)
+    throw Error('Execution cache must be private and canonical.');
+}
+const executionFiles = ['local-js-debug-launcher.mjs', 'local-js-debug-launcher.sh', 'node', 'workspace-path-identity', 'ynx-js-node', 'ynx-local-workbench-lock'];
+async function inventory(root, source = false) {
+  const rows = [];
+  async function visit(relative) {
+    const path = join(root, relative), s = await lstat(path);
+    if (s.isSymbolicLink() || s.uid !== process.getuid() && s.uid !== 0 || (s.mode & 0o022))
+      throw Error('Bundled execution input has unsafe ownership or mode.');
+    if (s.isDirectory()) {
+      rows.push({ path: relative, type: 'directory' });
+      const names = (await readdir(path)).sort();
+      // npm/notices stay in the sealed App and are not subordinate runtime
+      // executables. In particular do not follow npm's normal .bin symlinks.
+      const selected = source ? names.filter(n => !['distribution.json', 'npm', 'notices'].includes(n)) : names;
+      if (JSON.stringify(selected) !== JSON.stringify(executionFiles)) throw Error('Unexpected bundled execution input closure.');
+      for (const name of selected) await visit(name);
+    } else if (s.isFile()) {
+      rows.push({ path: relative, type: 'file', bytes: s.size, executable: !!(s.mode & 0o111), sha256: await hash(path) });
+    } else throw Error('Unsupported bundled execution input.');
+  }
+  await visit('');
+  return rows;
+}
+
+// Data/project proofs remain strict. Only this running package's sealed inputs
+// can be copied into an owner-private executable cache when installation
+// ancestry is writable (for example a removable-volume mount point).
+export async function prepareBundledExecutionRuntime({ node, lockHelper, supportRoot }) {
+  const own = fileURLToPath(import.meta.url), suffix = '/Contents/Resources/code/apps/developer/desktop/bundled-execution-runtime.mjs';
+  if (process.platform !== 'darwin' || !own.endsWith(suffix)) return { node, lockHelper };
+  const app = own.slice(0, -suffix.length), resources = join(app, 'Contents/Resources'), runtime = join(resources, 'runtime');
+  const helper = join(runtime, 'workspace-path-identity');
+  if (node !== join(runtime, 'node') || lockHelper !== join(runtime, 'ynx-local-workbench-lock') || await realpath(app) !== app)
+    throw Error('Execution staging requires this canonical package and its exact runtime inputs.');
+  const packageStat = await lstat(app);
+  if (!packageStat.isDirectory() || packageStat.isSymbolicLink() || ![0, process.getuid()].includes(packageStat.uid) || (packageStat.mode & 0o022))
+    throw Error('Package ownership or mode is unsafe.');
+  for (const path of [runtime, ...executionFiles.map(name => join(runtime, name))]) {
+    const s = await lstat(path);
+    if (s.isSymbolicLink() || ![0, packageStat.uid].includes(s.uid) || (s.mode & 0o022) || (path === runtime ? !s.isDirectory() : !s.isFile()))
+      throw Error('Bundled execution input has unsafe ownership or mode.');
+  }
+  try {
+    await inspectWorkspacePathIdentity({ helper, path: runtime });
+    return { node, lockHelper };
+  } catch (error) {
+    if (error.code !== 'YNX_PATH_UNSAFE_ANCESTOR') throw error;
+  }
+  if (dirname(app) === '/Applications') {
+    await inspectBundledRuntimePathIdentity({ helper, path: runtime });
+    return { node, lockHelper };
+  }
+  const verify = () => exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout: 30000, maxBuffer: 16384 });
+  await verify();
+  const provenance = JSON.parse(await readFile(join(resources, 'build-provenance.json'), 'utf8'));
+  if (provenance.productId !== 'ynx-developer-v1' || provenance.sourceDirty !== false || provenance.platform !== `macos-${process.arch}`)
+    throw Error('Package execution provenance is invalid.');
+  const bootstrapSource = join(dirname(own), 'local-debugpy-bootstrap.py'), bootstrapStat = await lstat(bootstrapSource);
+  if (!bootstrapStat.isFile() || bootstrapStat.isSymbolicLink() || (bootstrapStat.mode & 0o022) || ![0, packageStat.uid].includes(bootstrapStat.uid))
+    throw Error('Bundled Python bootstrap is unsafe.');
+  const rows = await inventory(runtime, true), bootstrapHash = await hash(bootstrapSource);
+  const key = digest(JSON.stringify({ rows, bootstrapHash }));
+  await privateDirectory(supportRoot);
+  // Check the destination ancestry without executing the bundled helper through
+  // an untrusted path. The real native proof follows once its copy is sealed.
+  for (let p = supportRoot; ; p = dirname(p)) {
+    const s = await lstat(p);
+    if (!s.isDirectory() || s.isSymbolicLink() || ((s.mode & 0o022) && !(s.uid === 0 && (s.mode & 0o1000))))
+      throw Error('Execution cache has an unsafe writable ancestor.');
+    if (p === '/') break;
+  }
+  const parent = join(supportRoot, 'bundled-execution'); await privateDirectory(parent);
+  const destination = join(parent, key);
+  async function check(root) {
+    await privateDirectory(root);
+    if (JSON.stringify(await inventory(join(root, 'runtime'))) !== JSON.stringify(rows) || await hash(join(root, 'local-debugpy-bootstrap.py')) !== bootstrapHash)
+      throw Error('Cached execution inputs changed.');
+    const b = await lstat(join(root, 'local-debugpy-bootstrap.py'));
+    if (!b.isFile() || b.isSymbolicLink() || b.uid !== process.getuid() || (b.mode & 0o022)) throw Error('Cached Python bootstrap is unsafe.');
+  }
+  let existing = false;
+  try { await lstat(destination); existing = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!existing) {
+    const bytes = rows.reduce((sum, r) => sum + (r.bytes || 0), bootstrapStat.size), space = await statfs(parent, { bigint: true });
+    if (space.bavail * space.bsize < BigInt(bytes) + 2n * 1024n ** 3n + 64n * 1024n ** 2n)
+      throw Object.assign(Error('Insufficient space for private execution inputs and the 2 GiB reserve.'), { code: 'YNX_EXECUTION_CACHE_SPACE' });
+    const staging = await mkdtemp(join(parent, '.pending-'));
+    for (const row of rows) {
+      const target = join(staging, 'runtime', row.path);
+      if (row.type === 'directory') await mkdir(target, { mode: 0o700 });
+      else { await copyFile(join(runtime, row.path), target, constants.COPYFILE_EXCL); await chmod(target, row.executable ? 0o700 : 0o600); }
+    }
+    await copyFile(bootstrapSource, join(staging, 'local-debugpy-bootstrap.py'), constants.COPYFILE_EXCL);
+    await chmod(join(staging, 'local-debugpy-bootstrap.py'), 0o600);
+    await check(staging);
+    if (JSON.stringify(await inventory(runtime, true)) !== JSON.stringify(rows) || await hash(bootstrapSource) !== bootstrapHash)
+      throw Error('Package execution inputs changed during staging.');
+    await verify();
+    const current = await lstat(app);
+    if (current.dev !== packageStat.dev || current.ino !== packageStat.ino || current.uid !== packageStat.uid || current.mode !== packageStat.mode)
+      throw Error('Package changed during execution staging.');
+    // Never replace an existing cache, including another launch's winner.
+    try { await lstat(destination); throw Error('Execution cache appeared during staging; retry after reconciliation.'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    await rename(staging, destination);
+  }
+  await check(destination);
+  const stagedRuntime = join(destination, 'runtime'), stagedHelper = join(stagedRuntime, 'workspace-path-identity');
+  const proof = await inspectWorkspacePathIdentity({ helper: stagedHelper, path: stagedRuntime });
+  await assertWorkspacePathIdentity(proof);
+  return { node: join(stagedRuntime, 'node'), lockHelper: join(stagedRuntime, 'ynx-local-workbench-lock'), bootstrap: join(destination, 'local-debugpy-bootstrap.py') };
+}
