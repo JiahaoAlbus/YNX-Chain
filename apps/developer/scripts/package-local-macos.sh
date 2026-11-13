@@ -267,7 +267,7 @@ const record = {
 const coreReceipt = require("path").join(require("path").dirname(output), "composed-core/distribution.json");
 record.desktopEntry = JSON.parse(fs.readFileSync(require("path").join(require("path").dirname(output), "desktop-entry.json"), "utf8"));
 const nativeLinkPath=require("path").join(require("path").dirname(output),"native-link/distribution.json"),nativeLinkBytes=fs.readFileSync(nativeLinkPath),nativeLink=JSON.parse(nativeLinkBytes);
-if(nativeLink.sourceCommit!==sourceCommit||["ROOT63_RESOURCE8","C6_DIAGNOSTIC_NORMAL_PRODUCT"].includes(nativeLink.sourceVariant)){
+if(nativeLink.sourceCommit!==sourceCommit||["ROOT63_RESOURCE8","C6_DIAGNOSTIC_NORMAL_PRODUCT","R21_COCOA_SUCCESSOR_NORMAL_PRODUCT"].includes(nativeLink.sourceVariant)){
  const app=require("path").resolve(require("path").dirname(output),"../..");
  const roles=JSON.parse(require("child_process").execFileSync(process.execPath,["scripts/verify-current-package-source-roles.mjs",app,sourceCommit,sourceTree],{encoding:"utf8"}));
  if(roles.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==nativeLink.sourceCommit||roles.originalNativeReceiptsPreserved!==true)throw Error("Native link and App source roles differ");
@@ -294,7 +294,8 @@ node scripts/verify-packaged-sdk-resolution.mjs "$app/Contents/Resources/code/ap
 # explicit no-Team-ID ad-hoc class for every bundled Mach-O before sealing the
 # outer app.
 c6_preserved_signatures=""
-if node -e 'const fs=require("fs");process.exit(JSON.parse(fs.readFileSync(process.argv[1])).variant==="C6_DIAGNOSTIC_NORMAL_PRODUCT"?0:1)' "$root/native-build/plan.json"; then
+native_variant="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).variant' "$root/native-build/plan.json")"
+if [[ "$native_variant" == "C6_DIAGNOSTIC_NORMAL_PRODUCT" || "$native_variant" == "R21_COCOA_SUCCESSOR_NORMAL_PRODUCT" ]]; then
   c6_preserved_signatures="$root/c6-preserved-signatures.json"
   node scripts/c6-diagnostic-product.mjs --preserved-signatures "$app" > "$c6_preserved_signatures"
 fi
@@ -384,6 +385,9 @@ NODE
 # without recursively re-signing the already recorded Native image/libraries.
 /usr/bin/codesign --force --sign - "$app"
 node scripts/native-runtime-seal.mjs verify "$app" > "$root/native-runtime-seal-postouter.json"
+if [[ "$native_variant" == "R21_COCOA_SUCCESSOR_NORMAL_PRODUCT" ]]; then
+  node scripts/r21-cocoa-product.mjs --post-outer "$app" "$root/native-post-nested-current.json" > "$root/r21-cocoa-post-outer.json"
+fi
 if [[ -n "$local_node_runtime" ]]; then
   node scripts/package-node-pty-distribution.mjs verify "$app/Contents/Resources"
 fi

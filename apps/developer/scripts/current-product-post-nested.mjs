@@ -4,6 +4,8 @@ import {currentSourceProjectionInput} from './current-source-projection-input.mj
 import {resolve} from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';
 import {currentProductQAInput} from './current-product-supplier-qa.mjs';
 export async function finalizeCurrentProduct(handoff,app){
+ const r21=await import('./r21-cocoa-product.mjs');
+ if(resolve(handoff)===r21.R21_HANDOFF.path){console.log(JSON.stringify(await r21.finalizeR21(resolve(app))));return;}
  const c6=await import('./c6-diagnostic-product.mjs');
  if(resolve(handoff)===c6.C6_HANDOFF.path){await c6.finalizeC6(resolve(app));return;}
  const root63=await import('./root63-product.mjs');
