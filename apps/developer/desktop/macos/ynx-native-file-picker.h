@@ -7,7 +7,10 @@ static BOOL YNXNativePickerPayload(id body) {
     return [body isKindOfClass:NSDictionary.class]&&[body count]==3&&[body[@"action"] isEqual:@"pick-file"]&&[body[@"requestId"] isKindOfClass:NSString.class]&&[[NSUUID alloc]initWithUUIDString:body[@"requestId"]]&&[@[@"file",@"folder",@"workspace",@"any"] containsObject:body[@"kind"]];
 }
 static BOOL YNXNativeSavePickerPayload(id body) {
-    if(![body isKindOfClass:NSDictionary.class]||[body count]!=4||![body[@"action"] isEqual:@"pick-file"]||![body[@"kind"] isEqual:@"save"]||![body[@"requestId"] isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:body[@"requestId"]])return NO;
+    if(![body isKindOfClass:NSDictionary.class]||([body count]!=4&&[body count]!=5)||![body[@"action"] isEqual:@"pick-file"]||![body[@"kind"] isEqual:@"save"]||![body[@"requestId"] isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:body[@"requestId"]])return NO;
+    id directory=body[@"directoryUri"];
+    if([body count]!=(directory?5:4)||
+       (directory&&(![directory isKindOfClass:NSString.class]||![directory length]||[directory lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>16384)))return NO;
     NSString *name=body[@"name"];
     return [name isKindOfClass:NSString.class]&&name.length>0&&[name lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=255&&![name isEqual:@"."]&&![name isEqual:@".."]&&[name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\"]].location==NSNotFound&&[name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
 }
@@ -19,6 +22,21 @@ static NSString *YNXNativePickedPath(NSURL *url) {
 }
 static BOOL YNXNativePathInside(NSString *path,NSString *root) {
     return path&&root&&([path isEqual:root]||[path hasPrefix:[root stringByAppendingString:@"/"]]);
+}
+// The Explorer hint can place the panel, but cannot admit a project or
+// authorize a destination. Verify it against the already admitted root.
+static NSString *YNXNativeSaveDirectory(id hint,NSString *root) {
+    if(!hint)return root;
+    if(![hint isKindOfClass:NSString.class])return nil;
+    NSURLComponents *components=[NSURLComponents componentsWithString:hint];
+    if(![components.scheme isEqual:@"file"]||components.host.length||components.user||components.password||components.port||components.query||components.fragment)return nil;
+    NSURL *url=components.URL;
+    NSString *path=url.path;
+    if(!path.isAbsolutePath||[path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound||
+       !YNXNativePathInside(path,root))return nil;
+    NSString *canonical=YNXNativePickedPath(url);struct stat st;
+    if(![canonical isEqual:path]||lstat(canonical.fileSystemRepresentation,&st)!=0||!S_ISDIR(st.st_mode))return nil;
+    return canonical;
 }
 static NSString *YNXNativeSavePath(NSURL *url,NSString *root) {
     if(![url isKindOfClass:NSURL.class]||!url.isFileURL||!url.path.isAbsolutePath)return nil;

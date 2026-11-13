@@ -107,9 +107,9 @@ function installNativeNewFile({ WorkspaceContribution, URI, open, target, locali
           }
           const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
           const parent = await contribution.getDirectory(selected);
-          if (!current() || !parent || !root.resource.isEqualOrParent(parent.resource)) return undefined;
+          if (!current() || !parent?.isDirectory || !root.resource.isEqualOrParent(parent.resource)) return undefined;
           const defaults = contribution.getDefaultFileConfig();
-          const result = await target.ynxDesktopFiles.open({ kind: 'save', name: defaults.fileName + defaults.fileExtension });
+          const result = await target.ynxDesktopFiles.open({ kind: 'save', name: defaults.fileName + defaults.fileExtension, directoryUri: parent.resource.toString() });
           if (!current() || result?.cancelled) return undefined;
           if (!result || result.openedInNewWindow || !Array.isArray(result.uris) || result.uris.length !== 1) throw Error(localize('nativeNewFileSelection', 'The selected new file could not be opened.'));
           const uri = new URI(result.uris[0]);

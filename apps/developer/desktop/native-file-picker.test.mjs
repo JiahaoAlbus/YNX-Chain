@@ -68,10 +68,12 @@ test('native canonical boundary rejects sibling-prefix/symlink escape and invali
   const { spawnSync } = await import('node:child_process');
   const directory = await mkdtemp(join(tmpdir(), 'ynx-native-picker-boundary-'));
   try {
-    await mkdir(join(directory, 'project')); await mkdir(join(directory, 'outside'));
+    await mkdir(join(directory, 'project', 'src space'), { recursive: true }); await mkdir(join(directory, 'outside'));
     await writeFile(join(directory, 'project', 'hello.cpp'), 'int main(){}');
     await writeFile(join(directory, 'outside', 'other.cpp'), 'int main(){}');
     await symlink(join(directory, 'outside', 'other.cpp'), join(directory, 'project', 'escape.cpp'));
+    await symlink(join(directory, 'outside'), join(directory, 'project', 'dir-escape'));
+    await symlink(join(directory, 'project', 'src space'), join(directory, 'project', 'dir-alias'));
     await writeFile(join(directory, 'test.m'), `#import "ynx-native-file-picker.h"
 #include <assert.h>
 int main(int argc,const char **argv){@autoreleasepool{
@@ -91,10 +93,28 @@ assert([YNXNativeSavePath([NSURL fileURLWithPath:[root stringByAppendingPathComp
 assert(!YNXNativeSavePath([NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"outside/new.js"]],root));
 assert(!YNXNativeSavePath([NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"escape.cpp"]],root));
 assert(!YNXNativeSavePath([NSURL fileURLWithPath:root],root));
+NSString *src=[root stringByAppendingPathComponent:@"src space"];
+assert([YNXNativeSaveDirectory(nil,root) isEqual:root]);
+assert([YNXNativeSaveDirectory([NSURL fileURLWithPath:root isDirectory:YES].absoluteString,root) isEqual:root]);
+assert([YNXNativeSaveDirectory([NSURL fileURLWithPath:src isDirectory:YES].absoluteString,root) isEqual:src]);
+for(NSString *leaf in @[@"missing",@"hello.cpp",@"dir-escape",@"dir-alias"]){
+ assert(!YNXNativeSaveDirectory([NSURL fileURLWithPath:[root stringByAppendingPathComponent:leaf]].absoluteString,root));
+}
+assert(!YNXNativeSaveDirectory([NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"outside"]].absoluteString,root));
+assert(!YNXNativeSaveDirectory(@"file://foreign/project",root));
+assert(!YNXNativeSaveDirectory(@"https://example.com/project",root));
+assert(!YNXNativeSaveDirectory(@"file:relative",root));
+assert(!YNXNativeSaveDirectory([[NSURL fileURLWithPath:root].absoluteString stringByAppendingString:@"?changed"],root));
+assert(!YNXNativeSaveDirectory([[NSURL fileURLWithPath:root].absoluteString stringByAppendingString:@"/%00bad"],root));
 NSDictionary *body=@{@"action":@"pick-file",@"kind":@"file",@"requestId":NSUUID.UUID.UUIDString};
 assert(YNXNativePickerPayload(body));
 NSDictionary *save=@{@"action":@"pick-file",@"kind":@"save",@"requestId":NSUUID.UUID.UUIDString,@"name":@"hello.js"};
 assert(YNXNativeSavePickerPayload(save));assert(!YNXNativePickerPayload(save));
+NSMutableDictionary *withDirectory=[save mutableCopy];withDirectory[@"directoryUri"]=[NSURL fileURLWithPath:src].absoluteString;
+assert(YNXNativeSavePickerPayload(withDirectory));assert(!YNXNativePickerPayload(withDirectory));
+withDirectory[@"extra"]=@"reject";assert(!YNXNativeSavePickerPayload(withDirectory));[withDirectory removeObjectForKey:@"extra"];
+withDirectory[@"directoryUri"]=@"";assert(!YNXNativeSavePickerPayload(withDirectory));
+withDirectory[@"directoryUri"]=@42;assert(!YNXNativeSavePickerPayload(withDirectory));
 NSMutableDictionary *badSave=[save mutableCopy];badSave[@"name"]=@"../escape.js";assert(!YNXNativeSavePickerPayload(badSave));
 badSave[@"name"]=@"hello.js";badSave[@"path"]=file;assert(!YNXNativeSavePickerPayload(badSave));
 NSMutableDictionary *bad=[body mutableCopy];bad[@"path"]=file;assert(!YNXNativePickerPayload(bad));
@@ -137,8 +157,17 @@ test('injected native save rejects malformed names before dispatch and settles t
  for(const name of ['', '.', '..','../escape.js','bad\\name.js','line\nname.js','bad\u0000name.js','汉'.repeat(86)])await assert.rejects(window.ynxDesktopFiles.open({kind:'save',name}),/Invalid file name/);
  assert.equal(requests.length,0);
  const saving=window.ynxDesktopFiles.open({kind:'save',name:'hello.js'});
- assert.equal(requests.length,1);assert.equal(requests[0].name,'hello.js');assert.equal(requests[0].kind,'save');
+ assert.equal(requests.length,1);assert.equal(requests[0].name,'hello.js');assert.equal(requests[0].kind,'save');assert.equal(Object.hasOwn(requests[0],'directoryUri'),false);
  window.__ynxNativeFileReply({requestId:'save-request',uris:['file:///project/hello.js']});
  assert.equal((await saving).uris[0],'file:///project/hello.js');
  window.__ynxNativeFileReply({requestId:'save-request',error:'late'});
+ for(const directoryUri of [null, '', 7, 'a'.repeat(16385)])await assert.rejects(window.ynxDesktopFiles.open({kind:'save',name:'hello.js',directoryUri}),/Invalid starting directory/);
+ await assert.rejects(window.ynxDesktopFiles.open({kind:'file',directoryUri:'file:///project/src'}),/Invalid starting directory/);
+ assert.equal(requests.length,1);
+ const creating=window.ynxDesktopFiles.open({kind:'save',name:'hello.js',directoryUri:'file:///project/src%20space'});
+ assert.equal(requests[1].directoryUri,'file:///project/src%20space');
+ await assert.rejects(window.ynxDesktopFiles.open({kind:'save',name:'another.js',directoryUri:'file:///another/src'}),/already pending/);
+ assert.equal(requests.length,2);
+ window.__ynxNativeFileReply({requestId:'save-request',cancelled:true});
+ assert.equal((await creating).cancelled,true);
 });

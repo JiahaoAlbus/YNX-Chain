@@ -15,7 +15,7 @@ function fixture(native=true){
    registry.registerCommand({id:'file.newFolder'},{execute:()=>events.push('browser-folder')});
   }
   newWorkspaceRootUriAwareCommandHandler(handler){return {execute:(uri=roots[0]?.resource)=>handler.execute(uri),isEnabled:()=>roots.length>0,isVisible:()=>true};}
-  async getDirectory(uri){events.push('directory');return {resource:uri};}
+  async getDirectory(uri){events.push('directory');return {resource:uri,isDirectory:true};}
   getDefaultFileConfig(){return {fileName:'Untitled',fileExtension:'.txt'};}
   fireCreateNewFile(value){events.push(['created-event',value.parent.toString(),value.uri.toString()]);}
  }
@@ -26,12 +26,28 @@ function fixture(native=true){
  instance.fileService={exists:async()=>false,create:async(uri,value,options)=>events.push(['create',uri.toString(),value,options]),resolve:async()=>({isFile:true})};
  instance.messageService={error:text=>events.push(['error',text])};
  instance.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
- return {instance,roots,events,listeners,handlers,run:()=>handlers.get('file.newFile').execute(),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
+ return {instance,roots,events,listeners,handlers,run:(selected)=>handlers.get('file.newFile').execute(selected),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
 }
 test('native Explorer New File uses the OS save picker, exclusive create, notification and normal opener',async()=>{
  const f=fixture();await f.run();
- assert.deepEqual(f.events,[ 'directory',['picker',{kind:'save',name:'Untitled.txt'}],['create','file:///project/new.py',undefined,{overwrite:false}],['created-event','file:///project','file:///project/new.py'],['open','file:///project/new.py'] ]);
+ assert.deepEqual(f.events,[ 'directory',['picker',{kind:'save',name:'Untitled.txt',directoryUri:'file:///project'}],['create','file:///project/new.py',undefined,{overwrite:false}],['created-event','file:///project','file:///project/new.py'],['open','file:///project/new.py'] ]);
  assert.equal(f.listeners.size,0);
+});
+test('selected Explorer subdirectory becomes the native start directory and opens the new file there',async()=>{
+ const f=fixture(),selected=new URI('file:///project/src');
+ f.reply({uris:['file:///project/src/new.py'],rootUri:'file:///project'});
+ await f.run(selected);
+ assert.deepEqual(f.events,[
+  'directory',['picker',{kind:'save',name:'Untitled.txt',directoryUri:'file:///project/src'}],
+  ['create','file:///project/src/new.py',undefined,{overwrite:false}],['created-event','file:///project/src','file:///project/src/new.py'],
+  ['open','file:///project/src/new.py']
+ ]);
+});
+test('foreign, unresolved, or non-directory Explorer selections never open a picker',async()=>{
+ for(const directory of [undefined,{resource:new URI('file:///outside'),isDirectory:true},{resource:new URI('file:///project/src.js'),isDirectory:false}]){
+  const f=fixture();f.instance.getDirectory=async()=>directory;await f.run(new URI('file:///project/src'));
+  assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
+ }
 });
 test('browser creation, folder creation and original command availability are retained',async()=>{
  const f=fixture(false);await f.run();await f.handlers.get('file.newFolder').execute();
@@ -51,7 +67,7 @@ test('foreign roots, non-file destinations and malformed native replies never cr
  }
 });
 test('workspace switch during directory lookup opens no picker',async()=>{
- const f=fixture();f.instance.getDirectory=async()=>{f.changed();return {resource:new URI('file:///project')};};
+ const f=fixture();f.instance.getDirectory=async()=>{f.changed();return {resource:new URI('file:///project'),isDirectory:true};};
  await f.run();assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
 });
 test('a root switch and switch back while the OS picker is pending cancels the original request',async()=>{
