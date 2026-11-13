@@ -19,7 +19,7 @@ node --test scripts/native-sbom-source-shape.test.mjs scripts/c6-diagnostic-prod
 # These small fixtures model a private macOS home directory. The packaging
 # volume can have writable ancestors which the production cache must reject.
 TMPDIR=/private/tmp node --test desktop/runtime-cache-support.test.mjs
-node --test --test-name-pattern='two QA candidates reuse' desktop/local-workbench.test.mjs
+TMPDIR=/private/tmp node --test --test-name-pattern='two QA candidates reuse' desktop/local-workbench.test.mjs
 node --test desktop/wallet-admission-startup.test.mjs desktop/native-file-picker.test.mjs
 qa_profile="${YNX_DEVELOPER_QA_PROFILE:-0}"
 [[ "$qa_profile" == 0 || "$qa_profile" == 1 ]] || { echo "YNX_DEVELOPER_QA_PROFILE must be 0 or 1" >&2; exit 1; }
