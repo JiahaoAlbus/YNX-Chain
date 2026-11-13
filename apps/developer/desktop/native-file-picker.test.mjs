@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { install, workspaceMatchesRoot, NativeInitialFile } = require('../runtime/ynx-workbench/lib/native-file-picker');
 function fixture(result, native = true) {
@@ -64,7 +65,7 @@ test('native canonical boundary rejects sibling-prefix/symlink escape and invali
   if (process.platform !== 'darwin') return t.skip('Cocoa boundary runs on macOS');
   const { mkdtemp, writeFile, mkdir, symlink, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
-  const { join, resolve } = await import('node:path');
+  const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const directory = await mkdtemp(join(tmpdir(), 'ynx-native-picker-boundary-'));
   try {
@@ -120,7 +121,8 @@ badSave[@"name"]=@"hello.js";badSave[@"path"]=file;assert(!YNXNativeSavePickerPa
 NSMutableDictionary *bad=[body mutableCopy];bad[@"path"]=file;assert(!YNXNativePickerPayload(bad));
 [bad removeObjectForKey:@"path"];bad[@"kind"]=@"execute";assert(!YNXNativePickerPayload(bad));
 }return 0;}`);
-    const compiled = spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang', ['-fobjc-arc', '-isysroot', '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk', '-I', resolve('apps/developer/desktop/macos'), join(directory, 'test.m'), '-framework', 'Foundation', '-o', join(directory, 'test')], { encoding: 'utf8' });
+    const includeDirectory = fileURLToPath(new URL('./macos/', import.meta.url));
+    const compiled = spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang', ['-fobjc-arc', '-isysroot', '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk', '-I', includeDirectory, join(directory, 'test.m'), '-framework', 'Foundation', '-o', join(directory, 'test')], { encoding: 'utf8' });
     assert.equal(compiled.status, 0, compiled.stderr);
     const ran = spawnSync(join(directory, 'test'), [directory], { encoding: 'utf8' });
     assert.equal(ran.status, 0, ran.stderr);
