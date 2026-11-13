@@ -12,12 +12,15 @@ export async function openBundledWalletAdmission(runningBackendModuleURL) {
       const { prepareOriginalIDEServiceAdmissionStartup } = await loadBundledIdentitySDK('src/original-ide-service-admission-startup.js');
       return prepareOriginalIDEServiceAdmissionStartup(selection, actualEntry, () => new Date());
     },
-  }); } catch (error) {
+  });
+    // Await inside the same boundary: supplier refusal disables connected
+    // services, but must not prevent the ordinary local workbench from opening.
+    return delivery || await supplier.openOriginalIDEServiceAdmissionSupplier(runningBackendModuleURL);
+  } catch (error) {
     // A rejected connected-service input is not a prerequisite for local
     // coding. An acquired binding returns its retained cleanup-only facade
     // from delivery; a failure here occurred before any binding was supplied.
     return Object.freeze({ assertCurrent() { throw error; }, close() {},
       async finishCleanup() { return { complete: true }; } });
   }
-  return delivery || await supplier.openOriginalIDEServiceAdmissionSupplier(runningBackendModuleURL);
 }
