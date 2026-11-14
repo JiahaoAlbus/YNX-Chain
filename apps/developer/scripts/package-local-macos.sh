@@ -18,7 +18,7 @@ native_link_input="${YNX_DEVELOPER_NATIVE_LINK_INPUT:-}"
 if [[ "${native_link_input##*/}" == "R22_ACTUAL_PACKAGE_SUPPLIER.json" ]]; then
   node scripts/r21-cocoa-product.mjs --verify-core "${YNX_DEVELOPER_COMPOSED_ARTIFACT:-}" "${YNX_DEVELOPER_COMPOSED_PIN:-}"
 fi
-node --test scripts/native-sbom-source-shape.test.mjs scripts/c6-diagnostic-product.test.mjs scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js desktop/bundled-execution-runtime.test.mjs desktop/runtime-cache-budget.test.mjs desktop/local-js-execution-node.test.mjs
+node --test scripts/native-sbom-source-shape.test.mjs scripts/c6-diagnostic-product.test.mjs scripts/native-macos-link-plan.test.mjs scripts/normal-sdk-prefix.test.mjs scripts/product-consumer-compatibility.test.mjs scripts/normal-product-resource-copy.test.mjs scripts/native-runtime-seal.test.mjs scripts/current-cold-completion.test.mjs test/normal-provenance-shell.test.js desktop/bundled-execution-runtime.test.mjs desktop/bundled-signature-verification.test.mjs desktop/native-signature-budget.test.mjs desktop/runtime-cache-budget.test.mjs desktop/local-js-execution-node.test.mjs
 # These small fixtures model a private macOS home directory. The packaging
 # volume can have writable ancestors which the production cache must reject.
 TMPDIR=/private/tmp node --test desktop/runtime-cache-support.test.mjs
