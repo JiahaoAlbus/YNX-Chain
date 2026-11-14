@@ -12,6 +12,7 @@ export function addMatchedNodeSBOMComponent(components,roles){
  components.push({type:'library','bom-ref':'ynx:wallet-control-node:sha256:'+checked.matchedNodeImage.sha256,name:'YNX matched Wallet Control Node composite',version:checked.matchedNodeImage.sha256,scope:'required',hashes:[{alg:'SHA-256',content:checked.matchedNodeImage.sha256}],properties:[...Object.entries(checked.matchedNodeSourceRoles).map(([name,value])=>({name:'ynx:'+name,value:String(value)})),{name:'ynx:originalMatchingRecordSHA256',value:checked.matchedNodeRecord.sha256},{name:'ynx:recordedObjectCount',value:'87'},{name:'ynx:inheritedCocoaCompiledSDK',value:checked.CocoaCompiledSDK}]});
 }
 const R21_VARIANT='R21_COCOA_SUCCESSOR_NORMAL_PRODUCT';
+const cocoaRevision = variant => ({ [R21_VARIANT]:'R21', R22_COCOA_SUCCESSOR_NORMAL_PRODUCT:'R22' })[variant];
 const R21_GO_ARCHIVE='packages/wallet-auth/native/vendor/link/libynx_artifact_release.a';
 const R21_OBJECTS=[1,10,11,12,13,14,18,19,22,24,25].map(n=>`original-auth-common.arm64.${n}.o`);
 const R21_COMMANDS=['compile-new-main','strict-c6-Cocoa-napi-free-closure-relink','normal-c6-Cocoa-relative-libssl.3.dylib','normal-c6-Cocoa-relative-libcrypto.3.dylib'];
@@ -32,14 +33,15 @@ function readR21CocoaReceipt(pin){
 
 function assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,receipt){
  const refuse=()=>{throw Error('R21 Cocoa SBOM source roles or linked roster differ');};
- if(plan?.schema!=='YNX_IDE_R21_COCOA_PRODUCT_PLAN/v1'||plan.variant!==R21_VARIANT||
+ const revision=cocoaRevision(native.sourceVariant);
+ if(plan?.schema!==`YNX_IDE_${revision}_COCOA_PRODUCT_PLAN/v1`||plan.variant!==native.sourceVariant||
     !isCommit(sourceCommit)||plan.sourceCommit!==sourceCommit||native.sourceCommit!==sourceCommit||execution?.sourceCommit!==sourceCommit||
     roles?.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==sourceCommit||roles.originalNativeReceiptsPreserved!==true||
     roles.sourceVariant!==CONTROL_MATCHED_VARIANT||plan.SDKSourceCommit!==native.SDKSourceCommit||roles.SDKResourceSourceCommit!==native.SDKSourceCommit||
     native.objects!==13||plan.objectCount!==13||native.commandCount!==0||!equal(plan.commands,[])||
     execution.complete!==true||!equal(execution.ownedUndefined,[])||!isPin(plan.cocoaExecution)||
     !equal(execution.cocoaExecution,plan.cocoaExecution)||!equal(roles.compiledCocoaReceipt,plan.cocoaExecution)||
-    receipt?.schema!=='YNX_IDE_R21_COCOA_EXECUTION/v1'||receipt.complete!==true||receipt.error!==null||
+    receipt?.schema!==`YNX_IDE_${revision}_COCOA_EXECUTION/v1`||receipt.complete!==true||receipt.error!==null||
     !isPin(receipt.output)||execution.binarySHA256!==receipt.output.sha256||
     native.linkedBinarySHA256BeforeAdhocSigning!==receipt.output.sha256||
     !equal(plan.sourceRoles,receipt.sourceRoles)||!equal(execution.sourceRoles,receipt.sourceRoles))refuse();
@@ -71,7 +73,7 @@ function assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,receipt){
 
 export function assertNativeSBOMSourceShape(native,sourceCommit,plan,roles,execution,cocoaReceipt){
  if(native.schema!=='YNX_IDE_NORMAL_COCOA_LINK_DISTRIBUTION/v1'||!/^[a-f0-9]{40}$/.test(native.SDKSourceCommit))throw Error('Native SBOM closure identity differs');
- if(native.sourceVariant===R21_VARIANT){assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,cocoaReceipt);return;}
+ if(cocoaRevision(native.sourceVariant)){assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,cocoaReceipt);return;}
  if(!plan){if(native.sourceCommit!==sourceCommit||native.objects!==36)throw Error('Native SBOM closure identity differs');return;}
  if(native.sourceVariant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'){
   const cocoa=plan.CocoaPlan;
@@ -136,7 +138,7 @@ if(existsSync(nativeReceiptPath)) {
     const raw=readFileSync(join(dirname(output),'native-link/plan.json')),execution=readFileSync(join(dirname(output),'native-link/execution.json'));
     if(createHash('sha256').update(raw).digest('hex')!==native.planSHA256||createHash('sha256').update(execution).digest('hex')!==native.executionSHA256)throw Error('Native SBOM original receipts changed');
     currentPlan=JSON.parse(raw);
-    if(native.sourceVariant===R21_VARIANT){
+    if(cocoaRevision(native.sourceVariant)){
       currentExecution=JSON.parse(execution);
       if(!equal(currentPlan.cocoaExecution,currentRoles.compiledCocoaReceipt))throw Error('R21 Cocoa SBOM execution custody differs');
       cocoaReceipt=readR21CocoaReceipt(currentPlan.cocoaExecution);
@@ -145,7 +147,7 @@ if(existsSync(nativeReceiptPath)) {
   assertNativeSBOMSourceShape(native,sourceCommit,currentPlan,currentRoles,currentExecution,cocoaReceipt);
   addMatchedNodeSBOMComponent(components,currentRoles);
   components.push({type:'library','bom-ref':`ynx:wallet-auth-native:${native.SDKSourceCommit}`,name:'YNX Wallet/Auth native Cocoa source',version:native.SDKSourceCommit,scope:'required',properties:[{name:'ynx:linkPlanSHA256',value:native.planSHA256},{name:'ynx:redistributionNoticeStatus',value:native.redistributionNoticeStatus}]});
-  if(native.sourceVariant===R21_VARIANT){
+  if(cocoaRevision(native.sourceVariant)){
     const properties=components.at(-1).properties;
     const retained=cocoaReceipt.retainedLinkInputs.slice(0,-1);
     const objectRoster=[...retained.slice(0,11).map(row=>({role:'retained CPP object',...row})),

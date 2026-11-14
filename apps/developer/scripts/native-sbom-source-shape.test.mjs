@@ -60,6 +60,14 @@ function r21(){
  return {n:structuredClone(n),p:structuredClone(p),r:structuredClone(r),e:structuredClone(e),actual:structuredClone(actual)};
 }
 const assertR21=f=>assertNativeSBOMSourceShape(f.n,current,f.p,f.r,f.e,f.actual);
+test('R22 keeps the same roster and refuses an R21 Cocoa receipt',()=>{
+ const f=r21();
+ f.n.sourceVariant=f.p.variant='R22_COCOA_SUCCESSOR_NORMAL_PRODUCT';
+ f.p.schema='YNX_IDE_R22_COCOA_PRODUCT_PLAN/v1';
+ assert.throws(()=>assertR21(f),/Cocoa SBOM/);
+ f.actual.schema='YNX_IDE_R22_COCOA_EXECUTION/v1';
+ assert.doesNotThrow(()=>assertR21(f));
+});
 test('R21 keeps 13 linked objects, the Go archive, four proven Cocoa commands and no assembly compiler work',()=>{
  const f=r21();assert.doesNotThrow(()=>assertR21(f));
  const components=[];addMatchedNodeSBOMComponent(components,f.r);

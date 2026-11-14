@@ -32,8 +32,9 @@ if(mode==='--isolated-supplier-qa'){
 if (!['--plan', '--execute'].includes(mode) || !handoff || !workRoot || !binary || !minimumOS) throw Error('Use --plan|--execute exact-wholelink-handoff fresh-work-root App-binary measured-minimum-OS');
 const root63=await import('./root63-product.mjs');
 const r21=await import('./r21-cocoa-product.mjs');
-if(resolve(handoff)===r21.R21_HANDOFF.path){
- console.log(JSON.stringify(await r21.buildR21Product({workRoot:resolve(workRoot),binary:resolve(binary),minimumOS,execute:mode==='--execute'})));process.exit(0);
+const cocoaVariant=r21.cocoaVariantForHandoff(resolve(handoff));
+if(cocoaVariant){
+ console.log(JSON.stringify(await r21.buildR21Product({workRoot:resolve(workRoot),binary:resolve(binary),minimumOS,execute:mode==='--execute',variant:cocoaVariant})));process.exit(0);
 }
 const c6=await import('./c6-diagnostic-product.mjs');
 if(resolve(handoff)===c6.C6_HANDOFF.path){
