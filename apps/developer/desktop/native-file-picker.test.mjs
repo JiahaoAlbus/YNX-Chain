@@ -19,7 +19,13 @@ function fixture(result, native = true) {
     fileOpenMenu: ['file'], commands: { OPEN_FILE: { id: 'file' }, OPEN_FOLDER: { id: 'folder' } } });
   const instance = new Contribution();
   instance.fileService = { resolve: async () => ({ isFile: true }), readFile: async () => ({ value: Buffer.from('{"folders":[{"path":"."}]}') }) };
-  instance.workspaceService = { open: async uri => events.push(['workspace', uri.value]) };
+  // Theia exposes stable FileStat entries through tryGetRoots() while the
+  // project is unchanged. Native Open now snapshots those entries.
+  const roots = [{ resource: new URI('file:///qa'), isDirectory: true }];
+  instance.workspaceService = {
+    tryGetRoots: () => roots,
+    open: async uri => events.push(['workspace', uri.value]),
+  };
   instance.messageService = { error: async text => events.push(['error', text]) };
   return { events, instance, target, URI };
 }
