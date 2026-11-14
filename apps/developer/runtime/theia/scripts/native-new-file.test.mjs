@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
+import {createRequire,registerHooks} from 'node:module';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 const require=createRequire(import.meta.url);
 const {install}=require('../../ynx-workbench/lib/native-file-picker');
 const URI=require('../node_modules/@theia/core/lib/common/uri').default;
@@ -192,4 +196,92 @@ test('a confirmed file selection opens its directory and cancellation performs n
  assert.deepEqual(reads,[file.toString(),dir.toString()]);
  assert.deepEqual(f.events,[['picker',{kind:'create',name:'Untitled.txt',directoryUri:dir.toString()}]]);
  assert.equal(f.listeners.size,0);
+});
+
+test('Explorer shortcut, Refresh command and root reopen use the actual navigator model and disk files',async t=>{
+ const css=registerHooks({load(url,context,next){
+  return url.endsWith('.css')?{format:'module',source:'export default {};',shortCircuit:true}:next(url,context);
+ }});
+ t.after(()=>css.deregister());
+ await import('./python-terminal-test-fixture.mjs');
+ window.location={href:'http://127.0.0.1:43119'};
+ globalThis.UIEvent=class {};
+ const {CommandRegistry}=require('@theia/core/lib/common/command');
+ const {FileService}=require('@theia/filesystem/lib/browser/file-service');
+ const {DiskFileSystemProvider}=require('@theia/filesystem/lib/node/disk-file-system-provider');
+ const {FileNavigatorContribution}=require('@theia/navigator/lib/browser/navigator-contribution');
+ const {FileNavigatorCommands}=require('@theia/navigator/lib/browser/file-navigator-commands');
+ const {FileNavigatorModel}=require('@theia/navigator/lib/browser/navigator-model');
+ const {FileNavigatorTree}=require('@theia/navigator/lib/browser/navigator-tree');
+ const {FileNavigatorWidget,FILE_NAVIGATOR_ID}=require('@theia/navigator/lib/browser/navigator-widget');
+ const {TreeExpansionServiceImpl}=require('@theia/core/lib/browser/tree/tree-expansion');
+
+ const scratch=await mkdtemp(join(process.env.YNX_EXPLORER_TEST_TMP || tmpdir(),'ynx-navigator-reopen-'));
+ t.after(()=>rm(scratch,{recursive:true,force:true}));
+ const root=new URI(pathToFileURL(scratch).href),src=root.resolve('source files');
+ const python=root.resolve('main.py'),go=src.resolve('main.go');
+ await mkdir(src.path.toString());
+ const files=new FileService(),disk=new DiskFileSystemProvider();
+ const provider=files.registerProvider('file',disk);
+ t.after(()=>{provider.dispose();disk.dispose();});
+ const tree=new FileNavigatorTree();
+ tree.fileService=files;
+ tree.filter={filter:children=>children};
+ tree.messagingService={error:error=>assert.fail(error)};
+ const model=new FileNavigatorModel();
+ model.tree=tree;
+ model.focusService={};
+ model.selectionService={selectedNodes:[]};
+ model.workspaceService={opened:true,workspace:await files.resolve(root),roots:[await files.resolve(root)]};
+ const expansion=new TreeExpansionServiceImpl();
+ expansion.tree=tree;
+ expansion.init();
+ model.expansionService=expansion;
+ model.compressionToggle={compress:false};
+ t.after(()=>{expansion.dispose();tree.dispose();});
+
+ const navigator=new FileNavigatorContribution({},null,null,model.workspaceService,{});
+ const widget=Object.create(FileNavigatorWidget.prototype,{id:{value:FILE_NAVIGATOR_ID},model:{value:model}});
+ navigator.widgetManager={getOrCreateWidget:async()=>widget};
+ const openings=[];
+ navigator.openView=async options=>{openings.push(options);return widget;};
+ const commands=new CommandRegistry();
+ navigator.registerCommands(commands);
+ const bindings=[];
+ navigator.registerKeybindings({registerKeybinding:binding=>bindings.push(binding)});
+ const binding=bindings.find(item=>item.keybinding==='ctrlcmd+shift+e');
+ assert.equal(binding?.command,'fileNavigator:toggle');
+ assert.equal(await commands.executeCommand(binding.command),widget);
+ assert.deepEqual(openings,[{toggle:true,activate:true}]);
+
+ await model.updateRoot();
+ assert.equal((await model.revealFile(src)).expanded,true);
+ assert.deepEqual([...model.getNodesByUri(python)],[]);
+ assert.deepEqual([...model.getNodesByUri(go)],[]);
+
+ // Simulate a watcher gap with real disk writes and no delivered events.
+ const pyText='print("explorer reopen")\n',goText='package main\n';
+ await writeFile(python.path.toString(),pyText);
+ await writeFile(go.path.toString(),goText);
+ await commands.executeCommand(FileNavigatorCommands.REFRESH_NAVIGATOR.id,widget);
+ for(const uri of [python,go]){
+  const nodes=[...model.getNodesByUri(uri)];
+  assert.equal(nodes.length,1);
+  assert.equal(nodes[0].uri.toString(),uri.toString());
+ }
+
+ model.workspaceService.opened=false;
+ await model.updateRoot();
+ assert.equal(model.root,undefined);
+ assert.deepEqual([...model.getNodesByUri(python),...model.getNodesByUri(go)],[]);
+ model.workspaceService.opened=true;
+ model.workspaceService.roots=[await files.resolve(root)];
+ await model.updateRoot();
+ assert.equal((await model.revealFile(src)).expanded,true);
+ for (const [uri,content] of [[python,pyText],[go,goText]]) {
+  const node=await model.revealFile(uri);
+  assert.equal(node.fileStat.isFile,true);
+  assert.equal(node.uri.toString(),uri.toString());
+  assert.equal(await readFile(node.uri.path.toString(),'utf8'),content);
+ }
 });
