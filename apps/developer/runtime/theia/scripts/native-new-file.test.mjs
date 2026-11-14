@@ -16,7 +16,6 @@ function fixture(native=true){
    registry.registerCommand({id:'file.newFolder'},{execute:()=>events.push('browser-folder')});
   }
   newWorkspaceRootUriAwareCommandHandler(handler){return {execute:(uri=roots[0]?.resource)=>handler.execute(uri),isEnabled:()=>roots.length>0,isVisible:()=>true};}
-  async getDirectory(uri){events.push('directory');return {resource:uri,isDirectory:true};}
   getDefaultFileConfig(){return {fileName:'Untitled',fileExtension:'.txt'};}
   fireCreateNewFile(value){events.push(['created-event',value.parent.toString(),value.uri.toString()]);}
   fireCreateNewFolder(value){events.push(['folder-event',value.parent.toString(),value.uri.toString()]);}
@@ -25,13 +24,17 @@ function fixture(native=true){
  install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,fileStatFromNative:(uri,stat,kind)=>({resource:uri,stat,kind}),commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
  const instance=new WorkspaceContribution();
  instance.workspaceService={tryGetRoots:()=>roots,onWorkspaceChanged:callback=>{listeners.add(callback);return {dispose:()=>listeners.delete(callback)};}};
- instance.fileService=new Proxy({},{get(_,name){unexpectedFileCalls.push(name);assert.fail('Renderer must not perform a second file operation: '+String(name));}});
+ const fileService={async resolve(uri){events.push('directory');return {resource:uri,isDirectory:true};}};
+ instance.fileService=new Proxy(fileService,{get(target,name){
+  if(Reflect.has(target,name))return Reflect.get(target,name);
+  unexpectedFileCalls.push(name);assert.fail('Renderer must not perform a second file operation: '+String(name));
+ }});
  instance.messageService={error:text=>events.push(['error',text])};
  instance.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
  const run=async (selected,command)=>{const value=await handlers.get(command).execute(selected);assert.deepEqual(unexpectedFileCalls,[]);return value;};
- return {instance,roots,events,listeners,handlers,success,bridge:target.ynxDesktopFiles,run:(selected)=>run(selected,'file.newFile'),folder:(selected)=>run(selected,'file.newFolder'),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
+ return {instance,roots,events,listeners,handlers,success,bridge:target.ynxDesktopFiles,run:(selected)=>run(selected,'file.newFile'),folder:(selected)=>run(selected,'file.newFolder'),resolve(handler){fileService.resolve=handler;},reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
 }
-test('native Explorer New File reveals and opens a confirmed Python file, without another filesystem call',async()=>{
+test('native Explorer New File reveals and opens a confirmed Python file without a renderer write',async()=>{
  const f=fixture();const uri=await f.run();
  assert.equal(uri.toString(),'file:///project/new.py');
  assert.deepEqual(f.events,['directory',['picker',{kind:'create',name:'Untitled.txt',directoryUri:'file:///project'}],['created-event','file:///project','file:///project/new.py'],['open','file:///project/new.py']]);
@@ -62,7 +65,7 @@ test('a folder response cannot select a different directory of the same project'
 });
 test('foreign, unresolved, or non-directory Explorer selections never open a picker',async()=>{
  for(const directory of [undefined,{resource:new URI('file:///outside'),isDirectory:true},{resource:new URI('file:///project/src.js'),isDirectory:false}]){
-  const f=fixture();f.instance.getDirectory=async()=>directory;await f.run(new URI('file:///project/src'));
+  const f=fixture();f.resolve(async()=>directory);await f.run(new URI('file:///project/src'));
   assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
  }
 });
@@ -93,8 +96,15 @@ test('foreign roots, non-file destinations or unconfirmed replies never reveal o
  }
 });
 test('workspace switch during directory lookup opens no picker',async()=>{
- const f=fixture();f.instance.getDirectory=async()=>{f.changed();return {resource:new URI('file:///project'),isDirectory:true};};
- await f.run();assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
+ for(const vanished of [false,true]){
+  const f=fixture();
+  f.resolve(async()=>{
+   f.changed();
+   if(vanished)throw Error('Old project no longer exists');
+   return {resource:new URI('file:///project'),isDirectory:true};
+  });
+  await f.run();assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
+ }
 });
 test('a project switch and switch back while native create is pending does not activate its confirmed file or folder',async()=>{
  for(const action of ['run','folder']){
@@ -141,7 +151,7 @@ test('the original Explorer commands use the preferred bridge and the prepared U
    async commitCreate(confirmed){assert.equal(confirmed,token);f.events.push(['commit']);return {...f.success(chosen),stat};},
    cancelCreate:()=>assert.fail('Already confirmed commit must not clean up a consumed token'),
   });
-  f.instance.fileService={async createExplorerResource(uri,{current,commit}){
+  f.instance.fileService={resolve:f.instance.fileService.resolve,async createExplorerResource(uri,{current,commit}){
    f.events.push(['will',uri.toString()]);assert.ok(current());
    const result=await commit(uri);
    assert.deepEqual(result,{resource:uri,stat,kind});
@@ -151,4 +161,35 @@ test('the original Explorer commands use the preferred bridge and the prepared U
   assert.deepEqual(f.events,['directory',['prepare',{kind,name:mode==='run'?'Untitled.txt':'Untitled',directoryUri:parent.toString()}],
    ['will',chosen],['commit'],['did',chosen],[event,parent.toString(),chosen],...(mode==='run'?[['open',chosen]]:[])]);
  }
+});
+
+test('missing or inaccessible Explorer selections report an error without opening the parent picker',async()=>{
+ for(const [action,path,message] of [
+  ['run','deleted.py','File not found'],['folder','removed','File not found'],
+  ['run','private.py','Permission denied'],['folder','private','Permission denied'],
+ ]){
+  const f=fixture(),selected=new URI('file:///project/'+path),reads=[];
+  f.resolve(async uri=>{
+   reads.push(uri.toString());
+   if(uri.isEqual(selected))throw Error(message);
+   return {resource:uri,isDirectory:true};
+  });
+  await f[action](selected);
+  assert.deepEqual(reads,[selected.toString()]);
+  assert.deepEqual(f.events,[['error',message]]);
+  assert.equal(f.listeners.size,0);
+ }
+});
+
+test('a confirmed file selection opens its directory and cancellation performs no creation',async()=>{
+ const f=fixture(),file=new URI('file:///project/src/main.go'),dir=file.parent,reads=[];
+ f.resolve(async uri=>{
+  reads.push(uri.toString());
+  return {resource:uri,isFile:uri.isEqual(file),isDirectory:uri.isEqual(dir)};
+ });
+ f.reply({cancelled:true});
+ await f.run(file);
+ assert.deepEqual(reads,[file.toString(),dir.toString()]);
+ assert.deepEqual(f.events,[['picker',{kind:'create',name:'Untitled.txt',directoryUri:dir.toString()}]]);
+ assert.equal(f.listeners.size,0);
 });

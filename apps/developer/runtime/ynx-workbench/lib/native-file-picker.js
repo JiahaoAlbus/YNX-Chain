@@ -116,7 +116,20 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, open, targe
             if (typeof workspace[event] === 'function') subscriptions.push(workspace[event](() => { invalidated = true; }));
           }
           const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
-          const parent = await contribution.getDirectory(selected);
+          const selection = localExplorerFileUri(selected);
+          if (!selection || !workspaceRoot.isEqualOrParent(selection)) return undefined;
+          // The upstream helper falls back to the parent even after a failed
+          // resolve. Only a confirmed existing file may select its parent here.
+          let parent;
+          try {
+            const item = await contribution.fileService.resolve(selection);
+            if (!current()) return undefined;
+            if (item?.isDirectory) parent = item;
+            else if (item?.isFile) parent = await contribution.fileService.resolve(selection.parent);
+          } catch (error) {
+            if (!current()) return undefined;
+            throw error;
+          }
           const directory = localExplorerFileUri(parent?.resource);
           if (!current() || !parent?.isDirectory || !directory || !workspaceRoot.isEqualOrParent(directory)) return undefined;
           const defaults = folder ? { fileName: 'Untitled', fileExtension: '' } : contribution.getDefaultFileConfig();
