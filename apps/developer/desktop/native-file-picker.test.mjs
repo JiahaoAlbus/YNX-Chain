@@ -95,6 +95,23 @@ assert(!YNXNativeSavePath([NSURL fileURLWithPath:[base stringByAppendingPathComp
 assert(!YNXNativeSavePath([NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"escape.cpp"]],root));
 assert(!YNXNativeSavePath([NSURL fileURLWithPath:root],root));
 NSString *src=[root stringByAppendingPathComponent:@"src space"];
+struct stat rootIdentity;assert(lstat(root.fileSystemRepresentation,&rootIdentity)==0);
+assert(YNXNativeCreateEntry(root,src,@"hello.py",NO,&rootIdentity)==0);
+assert(YNXNativeCreateEntry(root,src,@"hello.go",NO,&rootIdentity)==0);
+NSString *python=[src stringByAppendingPathComponent:@"hello.py"];
+assert([@"print('saved')" writeToFile:python atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+assert(YNXNativeCreateEntry(root,src,@"hello.py",NO,&rootIdentity)==EEXIST);
+assert([[NSString stringWithContentsOfFile:python encoding:NSUTF8StringEncoding error:nil] isEqual:@"print('saved')"]);
+assert(YNXNativeCreateEntry(root,src,@"folder",YES,&rootIdentity)==0);
+assert(YNXNativeCreateEntry(root,src,@"folder",YES,&rootIdentity)==EEXIST);
+assert(YNXNativeCreateEntry(root,src,@"folder",NO,&rootIdentity)==EEXIST);
+assert(YNXNativeCreateEntry(root,src,@"../outside",NO,&rootIdentity)==EINVAL);
+assert(YNXNativeCreateEntry(root,[base stringByAppendingPathComponent:@"outside"],@"escape.py",NO,&rootIdentity)==EINVAL);
+assert(YNXNativeCreateEntry(root,[root stringByAppendingPathComponent:@"dir-alias"],@"alias.go",NO,&rootIdentity)!=0);
+assert(YNXNativeCreateEntry(root,root,@"escape.cpp",NO,&rootIdentity)==EEXIST);
+struct stat wrongRootIdentity=rootIdentity;wrongRootIdentity.st_ino++;
+assert(YNXNativeCreateEntry(root,src,@"stale.py",NO,&wrongRootIdentity)==EINVAL);
+assert(![NSFileManager.defaultManager fileExistsAtPath:[src stringByAppendingPathComponent:@"stale.py"]]);
 assert([YNXNativeSaveDirectory(nil,root) isEqual:root]);
 assert([YNXNativeSaveDirectory([NSURL fileURLWithPath:root isDirectory:YES].absoluteString,root) isEqual:root]);
 assert([YNXNativeSaveDirectory([NSURL fileURLWithPath:src isDirectory:YES].absoluteString,root) isEqual:src]);
@@ -113,6 +130,8 @@ NSDictionary *save=@{@"action":@"pick-file",@"kind":@"save",@"requestId":NSUUID.
 assert(YNXNativeSavePickerPayload(save));assert(!YNXNativePickerPayload(save));
 NSMutableDictionary *withDirectory=[save mutableCopy];withDirectory[@"directoryUri"]=[NSURL fileURLWithPath:src].absoluteString;
 assert(YNXNativeSavePickerPayload(withDirectory));assert(!YNXNativePickerPayload(withDirectory));
+withDirectory[@"kind"]=@"create";assert(YNXNativeSavePickerPayload(withDirectory));
+withDirectory[@"kind"]=@"create-folder";assert(YNXNativeSavePickerPayload(withDirectory));
 withDirectory[@"extra"]=@"reject";assert(!YNXNativeSavePickerPayload(withDirectory));[withDirectory removeObjectForKey:@"extra"];
 withDirectory[@"directoryUri"]=@"";assert(!YNXNativeSavePickerPayload(withDirectory));
 withDirectory[@"directoryUri"]=@42;assert(!YNXNativeSavePickerPayload(withDirectory));
@@ -172,4 +191,13 @@ test('injected native save rejects malformed names before dispatch and settles t
  assert.equal(requests.length,2);
  window.__ynxNativeFileReply({requestId:'save-request',cancelled:true});
  assert.equal((await creating).cancelled,true);
+ for(const [kind,name] of [['create','hello.py'],['create','hello.go'],['create-folder','scripts']]){
+  await assert.rejects(window.ynxDesktopFiles.open({kind,name:'../invalid'}),/Invalid file name/);
+  const pending=window.ynxDesktopFiles.open({kind,name,directoryUri:'file:///project/src'});
+  assert.equal(requests.at(-1).kind,kind);
+  assert.equal(requests.at(-1).name,name);
+  const uri='file:///project/src/'+name;
+  window.__ynxNativeFileReply({requestId:'save-request',created:true,uris:[uri],rootUri:'file:///project/'});
+  assert.equal((await pending).uris[0],uri);
+ }
 });

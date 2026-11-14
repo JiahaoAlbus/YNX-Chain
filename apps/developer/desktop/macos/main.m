@@ -755,7 +755,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(walletScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSString *goScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();Object.defineProperty(window,'__ynxNativeGoReply',{value:r=>{const j=jobs.get(r.id);if(!j)return;jobs.delete(r.id);r.status==='selected'?j.resolve({effective:'after-reopen',version:r.version}):j.reject(Object.assign(new Error(r.error||'Go toolchain selection cancelled.'),{cancelled:r.status==='cancelled'}));}});Object.defineProperty(window,'ynxDesktopGo',{value:Object.freeze({selectToolchain(){if(jobs.size)return Promise.reject(new Error('Go selection is already pending.'));return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();jobs.set(requestId,{resolve,reject});window.webkit.messageHandlers.ynxLocalWorkbench.postMessage({action:'select-go-toolchain',requestId});});}})});addEventListener('pagehide',()=>{for(const j of jobs.values())j.reject(new Error('Go selection document closed.'));jobs.clear();},{once:true});})();";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(goScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    NSString *fileScript=[NSString stringWithFormat:@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();let initial=%@;Object.defineProperty(window,'__ynxNativeFileReply',{value:r=>{const j=jobs.get(r.requestId);if(!j)return;jobs.delete(r.requestId);r.error?j.reject(new Error(r.error)):j.resolve(r);}});Object.defineProperty(window,'ynxDesktopFiles',{value:Object.freeze({takeInitialFile(){const value=initial;initial=null;return value;},open(options){if(!options||!['file','folder','workspace','any','save'].includes(options.kind)||jobs.size)return Promise.reject(new Error('A file selection is already pending or invalid.'));if(options.kind==='save'&&(typeof options.name!=='string'||!options.name||new TextEncoder().encode(options.name).length>255||['.','..'].includes(options.name)||([47,92].some(c=>options.name.includes(String.fromCharCode(c)))||new RegExp(String.fromCharCode(92)+'p{C}','u').test(options.name))))return Promise.reject(new Error('Invalid file name.'));if(options.directoryUri!==undefined&&(options.kind!=='save'||typeof options.directoryUri!=='string'||!options.directoryUri||new TextEncoder().encode(options.directoryUri).length>16384))return Promise.reject(new Error('Invalid starting directory.'));return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();jobs.set(requestId,{resolve,reject});window.webkit.messageHandlers.ynxLocalWorkbench.postMessage({action:'pick-file',requestId,kind:options.kind,...(options.kind==='save'?{name:options.name,...(options.directoryUri!==undefined?{directoryUri:options.directoryUri}:{})}: {})});});}})});addEventListener('pagehide',()=>{for(const j of jobs.values())j.reject(new Error('File selection document closed.'));jobs.clear();},{once:true});})();",YNXJSON(_localInitialFile?[NSURL fileURLWithPath:_localInitialFile].absoluteString:NSNull.null)];
+    NSString *fileScript=[NSString stringWithFormat:@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();let initial=%@;Object.defineProperty(window,'__ynxNativeFileReply',{value:r=>{const j=jobs.get(r.requestId);if(!j)return;jobs.delete(r.requestId);r.error?j.reject(new Error(r.error)):j.resolve(r);}});Object.defineProperty(window,'ynxDesktopFiles',{value:Object.freeze({takeInitialFile(){const value=initial;initial=null;return value;},open(options){if(!options||!['file','folder','workspace','any','save','create','create-folder'].includes(options.kind)||jobs.size)return Promise.reject(new Error('A file selection is already pending or invalid.'));const names=['save','create','create-folder'].includes(options.kind);if(names&&(typeof options.name!=='string'||!options.name||new TextEncoder().encode(options.name).length>255||['.','..'].includes(options.name)||([47,92].some(c=>options.name.includes(String.fromCharCode(c)))||new RegExp(String.fromCharCode(92)+'p{C}','u').test(options.name))))return Promise.reject(new Error('Invalid file name.'));if(options.directoryUri!==undefined&&(!names||typeof options.directoryUri!=='string'||!options.directoryUri||new TextEncoder().encode(options.directoryUri).length>16384))return Promise.reject(new Error('Invalid starting directory.'));return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();jobs.set(requestId,{resolve,reject});window.webkit.messageHandlers.ynxLocalWorkbench.postMessage({action:'pick-file',requestId,kind:options.kind,...(names?{name:options.name,...(options.directoryUri!==undefined?{directoryUri:options.directoryUri}:{})}: {})});});}})});addEventListener('pagehide',()=>{for(const j of jobs.values())j.reject(new Error('File selection document closed.'));jobs.clear();},{once:true});})();",YNXJSON(_localInitialFile?[NSURL fileURLWithPath:_localInitialFile].absoluteString:NSNull.null)];
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(fileScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSString *trashScript=@"(()=>{if(location.pathname!=='/')return;const jobs=new Map();Object.defineProperty(window,'__ynxNativeTrashReply',{value:r=>{const j=jobs.get(r.requestId);if(!j)return;jobs.delete(r.requestId);r.ok?j.resolve():j.reject(Object.assign(new Error(r.error||'Move to Trash failed.'),{cancelled:r.cancelled===true,recoveryPath:r.recoveryPath}));}});Object.defineProperty(window,'ynxDesktopTrash',{value:Object.freeze({trash(relativePath){return new Promise((resolve,reject)=>{if(typeof relativePath!=='string'||jobs.size>=32){reject(new Error('Invalid or excessive native Trash requests.'));return;}const requestId=crypto.randomUUID();jobs.set(requestId,{resolve,reject});window.webkit.messageHandlers.ynxLocalWorkbench.postMessage({action:'trash',requestId,relativePath});});}})});addEventListener('pagehide',()=>{for(const j of jobs.values())j.reject(new Error('Native Trash document closed.'));jobs.clear();},{once:true});})();";
     [configuration.userContentController addUserScript:[[WKUserScript alloc]initWithSource:YNXOriginBoundScript(trashScript,_port) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -1031,25 +1031,77 @@ static NSString *YNXDesktopTitle(NSString *label) {
     NSAlert *consent=_localFileConsent;_localFileConsent=nil;
     if(consent)[_window endSheet:consent.window returnCode:NSModalResponseCancel];
 }
+- (NSDictionary *)localCreateEntry:(NSString *)name parent:(NSString *)parent binding:(NSDictionary *)binding rootIdentity:(struct stat)identity folder:(BOOL)folder {
+    NSString *root=binding[@"workspace"];
+    BOOL chinese=[_localLocale isEqual:@"zh-cn"];
+    if(_localCloseRequest||!_localCommandDocumentReady||![[self localTrashAdmittedBinding] isEqual:binding])
+        return @{@"error":chinese?@"项目已切换，请重新新建。":@"The project changed. Start a new creation request."};
+    int result=YNXNativeCreateEntry(root,parent,name,folder,&identity);
+    if(result){
+        NSString *message;
+        switch(result){
+            case EEXIST: message=chinese?@"此目录中已有同名文件或文件夹。":@"A file or folder with this name already exists."; break;
+            case EINVAL: case ENAMETOOLONG: message=chinese?@"名称无效，或目标不在当前项目内。":@"The name is invalid or the destination is outside the current project."; break;
+            case EACCES: case EPERM: case EROFS: message=chinese?@"没有权限在此目录创建。":@"You do not have permission to create items in this folder."; break;
+            case ENOSPC: message=chinese?@"目标磁盘空间不足。":@"The destination disk is full."; break;
+            default: message=chinese?@"无法在所选目录创建，请确认目录仍可用。":@"Could not create the item. Check that the selected folder is still available."; break;
+        }
+        return @{@"error":message};
+    }
+    NSURL *destination=[NSURL fileURLWithPath:[parent stringByAppendingPathComponent:name] isDirectory:folder];
+    return @{@"created":@YES,@"uris":@[destination.absoluteString],@"rootUri":[NSURL fileURLWithPath:root isDirectory:YES].absoluteString};
+}
 - (void)pickLocalFile:(NSDictionary *)body {
     NSString *request=body[@"requestId"],*kind=body[@"kind"],*document=_webView.URL.absoluteString;
     if(!YNXNativePickerPayload(body)&&!YNXNativeSavePickerPayload(body))return;
-    if(!_localCommandDocumentReady||!_server.running||_localCloseRequest||_window.attachedSheet||_localFolderPanel||_localFilePanel){[self replyLocalFile:request document:document value:@{@"error":@"Finish the current dialog before opening another file."}];return;}
+    if(!_localCommandDocumentReady||!_server.running||_localCloseRequest||_window.attachedSheet||_localFolderPanel||_localFilePanel||_localFileConsent){[self replyLocalFile:request document:document value:@{@"error":@"Finish the current dialog before opening another file."}];return;}
     _localFileRequest=request;_localFileDocument=document;
     NSUInteger generation=++_localFileGeneration;
-    if([kind isEqual:@"save"]){
-        NSString *root=[self localTrashAdmittedBinding][@"workspace"];
+    BOOL createFile=[kind isEqual:@"create"],createFolder=[kind isEqual:@"create-folder"];
+    if([kind isEqual:@"save"]||createFile||createFolder){
+        NSDictionary *binding=[self localTrashAdmittedBinding];
+        NSString *root=binding[@"workspace"];
         if(!root){[self replyLocalFile:request document:document value:@{@"error":@"The current project is unavailable."}];return;}
         NSString *directory=YNXNativeSaveDirectory(body[@"directoryUri"],root);
         if(!directory){[self replyLocalFile:request document:document value:@{@"error":@"The selected folder is unavailable inside the current project."}];return;}
+        struct stat rootIdentity={0};
+        if((createFile||createFolder)&&(lstat(root.fileSystemRepresentation,&rootIdentity)||!S_ISDIR(rootIdentity.st_mode))){
+            [self replyLocalFile:request document:document value:@{@"error":@"The current project is unavailable."}];return;
+        }
+        BOOL chinese=[_localLocale isEqual:@"zh-cn"];
+        if(createFolder){
+            NSAlert *alert=[NSAlert new];_localFileConsent=alert;
+            alert.messageText=chinese?@"新建文件夹":@"New Folder";
+            [alert addButtonWithTitle:chinese?@"创建":@"Create"];
+            [alert addButtonWithTitle:chinese?@"取消":@"Cancel"];
+            NSTextField *name=[[NSTextField alloc]initWithFrame:NSMakeRect(0,0,300,24)];
+            name.stringValue=body[@"name"];
+            alert.accessoryView=name;
+            alert.window.initialFirstResponder=name;
+            [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result){
+                if(self.localFileConsent!=alert||self.localFileGeneration!=generation)return;
+                self.localFileConsent=nil;
+                if(![document isEqual:self.webView.URL.absoluteString])return;
+                NSDictionary *reply=result==NSAlertFirstButtonReturn?[self localCreateEntry:name.stringValue parent:directory binding:binding rootIdentity:rootIdentity folder:YES]:@{@"cancelled":@YES};
+                [self replyLocalFile:request document:document value:reply];
+            }];return;
+        }
         NSSavePanel *save=[NSSavePanel savePanel];_localFilePanel=save;
-        save.title=YNXLocalMenuLabel(@"Save As…",_localLocale);save.canCreateDirectories=YES;
+        save.title=createFile?(chinese?@"新建文件":@"New File"):YNXLocalMenuLabel(@"Save As…",_localLocale);
+        if(createFile)save.prompt=chinese?@"创建":@"Create";
+        save.canCreateDirectories=!createFile;
         save.directoryURL=[NSURL fileURLWithPath:directory isDirectory:YES];save.nameFieldStringValue=body[@"name"];
         [save beginWithCompletionHandler:^(NSModalResponse result){
             if(self.localFilePanel!=save||self.localFileGeneration!=generation)return;
             self.localFilePanel=nil;
             if(![document isEqual:self.webView.URL.absoluteString])return;
             if(result!=NSModalResponseOK){[self replyLocalFile:request document:document value:@{@"cancelled":@YES}];return;}
+            if(createFile){
+                NSURL *selected=save.URL;
+                NSString *parent=selected.isFileURL?selected.URLByDeletingLastPathComponent.path:nil;
+                [self replyLocalFile:request document:document value:[self localCreateEntry:selected.lastPathComponent parent:parent binding:binding rootIdentity:rootIdentity folder:NO]];
+                return;
+            }
             NSString *currentRoot=[self localTrashAdmittedBinding][@"workspace"];
             NSString *selected=[root isEqual:currentRoot]?YNXNativeSavePath(save.URL,root):nil;
             if(!selected){[self replyLocalFile:request document:document value:@{@"error":@"Save the file inside the current project."}];return;}

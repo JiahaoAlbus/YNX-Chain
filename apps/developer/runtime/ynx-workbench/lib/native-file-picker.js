@@ -36,7 +36,7 @@ function installNativeOpenKeybindings({ Contribution, SymbolContribution, target
 }
 function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
   installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands });
-  installNativeNewFile({ WorkspaceContribution, URI, open, target, localize, commands });
+  installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands });
   const prototype = Contribution.prototype;
   if (prototype.__ynxNativeFilePicker) return;
   Object.defineProperty(prototype, '__ynxNativeFilePicker', { value: true });
@@ -80,18 +80,26 @@ function install({ Contribution, WorkspaceContribution, SymbolContribution, URI,
     };
   }
 }
-// The Explorer toolbar invokes WorkspaceCommands.NEW_FILE, independently of
-// CmdN's untitled editor and Save As. Adapt that original handler as well, so
-// native creation does not fall back to the browser's name-only dialog.
-function installNativeNewFile({ WorkspaceContribution, URI, open, target, localize, commands }) {
+function localExplorerFileUri(uri) {
+  if (uri?.scheme !== 'file' || uri.authority || uri.query || uri.fragment) return undefined;
+  const path = uri.path.toString();
+  if (!path.startsWith('/') || path.split('/').some(part => part === '.' || part === '..')) return undefined;
+  // Foundation's directory file URLs include a terminal slash; Theia may
+  // represent the same Explorer directory without one.
+  return uri.withPath(path.replace(/\/+$/, '') || '/');
+}
+// The bridge performs the exclusive filesystem create. A successful Explorer
+// reply only reveals or opens the resource; the renderer must not write it again.
+function installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands }) {
   const prototype = WorkspaceContribution?.prototype;
-  if (!prototype || Object.hasOwn(prototype, '__ynxNativeNewFile')) return;
+  if (!prototype || Object.hasOwn(prototype, '__ynxNativeExplorerCreation')) return;
   const register = prototype.registerCommands, active = new WeakSet();
-  Object.defineProperty(prototype, '__ynxNativeNewFile', { value: true });
+  Object.defineProperty(prototype, '__ynxNativeExplorerCreation', { value: true });
   prototype.registerCommands = function (registry) {
     const contribution = this, adapted = Object.create(registry);
     adapted.registerCommand = (command, handler, ...rest) => {
-      if (command.id !== commands.NEW_FILE.id) return registry.registerCommand(command, handler, ...rest);
+      const folder = command.id === commands.NEW_FOLDER?.id;
+      if (!folder && command.id !== commands.NEW_FILE?.id) return registry.registerCommand(command, handler, ...rest);
       // Inherit the framework handler's visibility, enablement and URI-aware
       // selection behavior instead of replacing its trust/permission surface.
       const nativeHandler = contribution.newWorkspaceRootUriAwareCommandHandler({ execute: async selected => {
@@ -100,42 +108,44 @@ function installNativeNewFile({ WorkspaceContribution, URI, open, target, locali
         const subscriptions = [];
         try {
           const workspace = contribution.workspaceService, root = workspace.tryGetRoots()[0];
-          if (!root || root.resource.scheme !== 'file') return undefined;
+          const workspaceRoot = localExplorerFileUri(root?.resource);
+          if (!workspaceRoot) return undefined;
           let invalidated = false;
           for (const event of ['onWorkspaceChanged', 'onWorkspaceLocationChanged']) {
             if (typeof workspace[event] === 'function') subscriptions.push(workspace[event](() => { invalidated = true; }));
           }
           const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
           const parent = await contribution.getDirectory(selected);
-          if (!current() || !parent?.isDirectory || !root.resource.isEqualOrParent(parent.resource)) return undefined;
-          const defaults = contribution.getDefaultFileConfig();
-          const result = await target.ynxDesktopFiles.open({ kind: 'save', name: defaults.fileName + defaults.fileExtension, directoryUri: parent.resource.toString() });
+          const directory = localExplorerFileUri(parent?.resource);
+          if (!current() || !parent?.isDirectory || !directory || !workspaceRoot.isEqualOrParent(directory)) return undefined;
+          const defaults = folder ? { fileName: 'Untitled', fileExtension: '' } : contribution.getDefaultFileConfig();
+          const result = await target.ynxDesktopFiles.open({
+            kind: folder ? 'create-folder' : 'create', name: defaults.fileName + defaults.fileExtension,
+            directoryUri: directory.toString(),
+          });
           if (!current() || result?.cancelled) return undefined;
-          if (!result || result.openedInNewWindow || !Array.isArray(result.uris) || result.uris.length !== 1) throw Error(localize('nativeNewFileSelection', 'The selected new file could not be opened.'));
-          const uri = new URI(result.uris[0]);
-          if (uri.scheme !== 'file' || !root.resource.isEqualOrParent(uri) || uri.isEqual(root.resource) ||
-              (result.rootUri && !new URI(result.rootUri).isEqual(root.resource))) throw Error(localize('nativeNewFileScope', 'Create the file inside the current project.'));
-          const exists = await contribution.fileService.exists(uri);
-          if (!current()) return undefined;
-          if (exists) {
-            const stat = await contribution.fileService.resolve(uri);
-            if (!current()) return undefined;
-            if (!stat.isFile) throw Error(localize('nativeNewFileDirectory', 'Choose a file, not a folder.'));
-            // A new-file action must never truncate an existing document,
-            // including an unsaved editor or a file created by another writer.
-          } else {
-            await contribution.fileService.create(uri, undefined, { overwrite: false });
-            // A completed write belongs to its original project. Keep it, but
-            // never activate it in a project selected by a late callback.
-            if (!current()) return undefined;
-            contribution.fireCreateNewFile({ parent: uri.parent, uri });
+          if (result?.created !== true || result.openedInNewWindow || !Array.isArray(result.uris) ||
+              result.uris.length !== 1 || typeof result.uris[0] !== 'string' || typeof result.rootUri !== 'string') {
+            throw Error(localize('nativeExplorerCreateResponse', 'The IDE could not confirm creation of the selected item.'));
           }
-          if (!current()) return undefined;
-          await open(contribution.openerService, uri);
-          return uri;
+          const uri = localExplorerFileUri(new URI(result.uris[0]));
+          const receiptRoot = localExplorerFileUri(new URI(result.rootUri));
+          if (!uri || !receiptRoot?.isEqual(workspaceRoot) || !workspaceRoot.isEqualOrParent(uri) || uri.isEqual(workspaceRoot) ||
+              (folder && !uri.parent.isEqual(directory))) {
+            throw Error(localize('nativeExplorerCreateScope', 'Create the item inside the current project.'));
+          }
+          if (folder) contribution.fireCreateNewFolder({ parent: uri.parent, uri });
+          else {
+            contribution.fireCreateNewFile({ parent: uri.parent, uri });
+            if (current()) await open(contribution.openerService, uri);
+          }
+          return current() ? uri : undefined;
         } catch (error) {
+          const fallback = folder
+            ? localize('nativeExplorerCreateFolderFailed', 'The new folder could not be created.')
+            : localize('nativeNewFileFailed', 'The new file could not be created or opened.');
           // Error reporting cannot keep the picker operation indefinitely busy.
-          try { Promise.resolve(contribution.messageService.error(error.message || localize('nativeNewFileFailed', 'The new file could not be created or opened.'))).catch(() => {}); } catch {}
+          try { Promise.resolve(contribution.messageService.error(error?.message || fallback)).catch(() => {}); } catch {}
           return undefined;
         } finally {
           for (const subscription of subscriptions) { try { subscription?.dispose(); } catch {} }

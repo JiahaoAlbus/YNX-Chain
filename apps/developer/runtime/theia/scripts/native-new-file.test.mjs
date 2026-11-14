@@ -5,8 +5,9 @@ const require=createRequire(import.meta.url);
 const {install}=require('../../ynx-workbench/lib/native-file-picker');
 const URI=require('../node_modules/@theia/core/lib/common/uri').default;
 function fixture(native=true){
- const events=[],handlers=new Map(),roots=[{resource:new URI('file:///project')}],listeners=new Set();
- let reply={uris:['file:///project/new.py']},picker;
+ const events=[],unexpectedFileCalls=[],handlers=new Map(),roots=[{resource:new URI('file:///project')}],listeners=new Set();
+ const success=uri=>({created:true,uris:[uri],rootUri:'file:///project/'});
+ let reply=success('file:///project/new.py'),picker;
  class OpenContribution{registerMenus(){}}
  class WorkspaceContribution{
   registerCommands(registry){
@@ -18,30 +19,46 @@ function fixture(native=true){
   async getDirectory(uri){events.push('directory');return {resource:uri,isDirectory:true};}
   getDefaultFileConfig(){return {fileName:'Untitled',fileExtension:'.txt'};}
   fireCreateNewFile(value){events.push(['created-event',value.parent.toString(),value.uri.toString()]);}
+  fireCreateNewFolder(value){events.push(['folder-event',value.parent.toString(),value.uri.toString()]);}
  }
  const target=native?{ynxDesktopFiles:{open:async options=>{events.push(['picker',options]);return picker?await picker():reply;}}}:{};
- install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,commands:{NEW_FILE:{id:'file.newFile'}},localize:(_,text)=>text});
+ install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
  const instance=new WorkspaceContribution();
  instance.workspaceService={tryGetRoots:()=>roots,onWorkspaceChanged:callback=>{listeners.add(callback);return {dispose:()=>listeners.delete(callback)};}};
- instance.fileService={exists:async()=>false,create:async(uri,value,options)=>events.push(['create',uri.toString(),value,options]),resolve:async()=>({isFile:true})};
+ instance.fileService=new Proxy({},{get(_,name){unexpectedFileCalls.push(name);assert.fail('Renderer must not perform a second file operation: '+String(name));}});
  instance.messageService={error:text=>events.push(['error',text])};
  instance.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
- return {instance,roots,events,listeners,handlers,run:(selected)=>handlers.get('file.newFile').execute(selected),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
+ const run=async (selected,command)=>{const value=await handlers.get(command).execute(selected);assert.deepEqual(unexpectedFileCalls,[]);return value;};
+ return {instance,roots,events,listeners,handlers,success,run:(selected)=>run(selected,'file.newFile'),folder:(selected)=>run(selected,'file.newFolder'),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
 }
-test('native Explorer New File uses the OS save picker, exclusive create, notification and normal opener',async()=>{
- const f=fixture();await f.run();
- assert.deepEqual(f.events,[ 'directory',['picker',{kind:'save',name:'Untitled.txt',directoryUri:'file:///project'}],['create','file:///project/new.py',undefined,{overwrite:false}],['created-event','file:///project','file:///project/new.py'],['open','file:///project/new.py'] ]);
+test('native Explorer New File reveals and opens a confirmed Python file, without another filesystem call',async()=>{
+ const f=fixture();const uri=await f.run();
+ assert.equal(uri.toString(),'file:///project/new.py');
+ assert.deepEqual(f.events,['directory',['picker',{kind:'create',name:'Untitled.txt',directoryUri:'file:///project'}],['created-event','file:///project','file:///project/new.py'],['open','file:///project/new.py']]);
  assert.equal(f.listeners.size,0);
 });
-test('selected Explorer subdirectory becomes the native start directory and opens the new file there',async()=>{
+test('selected Explorer subdirectory starts native creation and opens a confirmed Go file there',async()=>{
  const f=fixture(),selected=new URI('file:///project/src');
- f.reply({uris:['file:///project/src/new.py'],rootUri:'file:///project'});
+ f.reply(f.success('file:///project/src/main.go'));
  await f.run(selected);
  assert.deepEqual(f.events,[
-  'directory',['picker',{kind:'save',name:'Untitled.txt',directoryUri:'file:///project/src'}],
-  ['create','file:///project/src/new.py',undefined,{overwrite:false}],['created-event','file:///project/src','file:///project/src/new.py'],
-  ['open','file:///project/src/new.py']
+  'directory',['picker',{kind:'create',name:'Untitled.txt',directoryUri:'file:///project/src'}],
+  ['created-event','file:///project/src','file:///project/src/main.go'],['open','file:///project/src/main.go']
  ]);
+});
+test('Explorer New Folder creates in its selected directory and emits the folder selection event, without opening an editor',async()=>{
+ for(const parent of ['file:///project','file:///project/src']){
+  const f=fixture();f.reply(f.success(parent+'/new%20dir/'));
+  const uri=await f.folder(new URI(parent));
+  assert.equal(uri.toString(),parent+'/new%20dir');
+  assert.deepEqual(f.events,['directory',['picker',{kind:'create-folder',name:'Untitled',directoryUri:parent}],['folder-event',parent,parent+'/new%20dir']]);
+ }
+});
+test('a folder response cannot select a different directory of the same project',async()=>{
+ const f=fixture();f.reply(f.success('file:///project/elsewhere/new'));
+ await f.folder(new URI('file:///project/src'));
+ assert.equal(f.events.at(-1)[0],'error');
+ assert.equal(f.events.some(e=>['folder-event','open'].includes(e[0])),false);
 });
 test('foreign, unresolved, or non-directory Explorer selections never open a picker',async()=>{
  for(const directory of [undefined,{resource:new URI('file:///outside'),isDirectory:true},{resource:new URI('file:///project/src.js'),isDirectory:false}]){
@@ -49,57 +66,63 @@ test('foreign, unresolved, or non-directory Explorer selections never open a pic
   assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
  }
 });
-test('browser creation, folder creation and original command availability are retained',async()=>{
+test('browser creation and original command availability are retained',async()=>{
  const f=fixture(false);await f.run();await f.handlers.get('file.newFolder').execute();
  assert.deepEqual(f.events,['browser-new','browser-folder']);
  assert.equal(f.handlers.get('file.newFile').isEnabled(),true);f.roots.length=0;assert.equal(f.handlers.get('file.newFile').isEnabled(),false);
 });
 test('native cancel performs no filesystem operation and permits a subsequent request',async()=>{
- const f=fixture();f.reply({cancelled:true});f.instance.fileService=new Proxy({},{get(){assert.fail('cancel must not access filesystem');}});
+ const f=fixture();f.reply({cancelled:true});
  await f.run();assert.equal(f.events.filter(e=>e[0]==='error').length,0);
  f.reply({cancelled:true});await f.run();assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,2);assert.equal(f.listeners.size,0);
 });
-test('foreign roots, non-file destinations and malformed native replies never create or open',async()=>{
- for(const reply of [{uris:['file:///project-other/new.py']},{uris:['file:///project']},{uris:['https://example.com/new.py']},{uris:['file://foreign/project/new.py']},{uris:['file:///project/new.py','file:///project/other.py']},{uris:[]},{uris:['file:///project/new.py'],rootUri:'file:///different-project'},{uris:['file:///project/new.py'],openedInNewWindow:true},null]){
+test('foreign roots, non-file destinations or unconfirmed replies never reveal or open',async()=>{
+ const good={created:true,rootUri:'file:///project'};
+ for(const reply of [
+  {...good,uris:['file:///project-other/new.py']},{...good,uris:['file:///project']},{...good,uris:['https://example.com/new.py']},
+  {...good,uris:['file://foreign/project/new.py']},{...good,uris:['file:///project/new.py','file:///project/other.py']},
+  {...good,uris:['file:///project/src/../new.py']},{...good,uris:['file:///project/new.py?query']},{...good,uris:['file:///project/new.py#fragment']},
+  {...good,uris:[]},{...good,uris:['file:///project/new.py'],rootUri:'file:///different-project'},
+  {...good,uris:['file:///project/new.py'],openedInNewWindow:true},{uris:['file:///project/new.py'],rootUri:'file:///project'},
+  {created:true,uris:['file:///project/new.py']},null
+ ]){
   const f=fixture();f.reply(reply);await f.run();
-  assert.equal(f.events.some(e=>Array.isArray(e)&&['create','open'].includes(e[0])),false);assert.equal(f.listeners.size,0);
+  assert.equal(f.events.some(e=>Array.isArray(e)&&['created-event','open'].includes(e[0])),false);assert.equal(f.listeners.size,0);
   assert.equal(f.events.includes('browser-new'),false);assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,1);
+  assert.equal(f.events.at(-1)[0],'error');
  }
 });
 test('workspace switch during directory lookup opens no picker',async()=>{
  const f=fixture();f.instance.getDirectory=async()=>{f.changed();return {resource:new URI('file:///project'),isDirectory:true};};
  await f.run();assert.deepEqual(f.events,[]);assert.equal(f.listeners.size,0);
 });
-test('a root switch and switch back while the OS picker is pending cancels the original request',async()=>{
- const f=fixture();let release;f.picker(()=>new Promise(resolve=>{release=resolve;}));const pending=f.run();
- await new Promise(resolve=>setImmediate(resolve));f.changed();release({uris:['file:///project/new.py']});await pending;
- assert.equal(f.events.some(e=>Array.isArray(e)&&['create','open'].includes(e[0])),false);assert.equal(f.listeners.size,0);
+test('a project switch and switch back while native create is pending does not activate its confirmed file or folder',async()=>{
+ for(const action of ['run','folder']){
+  const f=fixture();let release;f.picker(()=>new Promise(resolve=>{release=resolve;}));const pending=f[action]();
+  await new Promise(resolve=>setImmediate(resolve));
+  const original=f.roots[0];f.roots[0]={resource:new URI('file:///another')};f.changed();f.roots[0]=original;f.changed();
+  release(f.success('file:///project/new.py'));await pending;
+  assert.equal(f.events.some(e=>Array.isArray(e)&&['created-event','folder-event','open'].includes(e[0])),false);
+  assert.equal(f.listeners.size,0);
+ }
 });
-test('project changes during destination lookup prevent late writes',async()=>{
- const f=fixture();f.instance.fileService.exists=async()=>{f.changed();return false;};await f.run();
- assert.equal(f.events.some(e=>Array.isArray(e)&&['create','open'].includes(e[0])),false);
+test('native duplicate and permission failures surface once without notification or editor activation and allow retry',async()=>{
+ for(const [action,message] of [['run','File already exists'],['folder','Folder already exists'],['run','Permission denied']]){
+  const f=fixture();f.picker(async()=>{throw Error(message);});await f[action]();
+  assert.deepEqual(f.events.at(-1),['error',message]);
+  assert.equal(f.events.some(e=>Array.isArray(e)&&['created-event','folder-event','open'].includes(e[0])),false);
+  f.picker(undefined);f.reply(f.success('file:///project/another'));await f[action]();
+  assert.equal(f.events.at(-1)[0],action==='run'?'open':'folder-event');
+ }
 });
-test('an existing file opens without truncation; a directory or denied create stays an error',async()=>{
- const existing=fixture();existing.instance.fileService.exists=async()=>true;await existing.run();
- assert.equal(existing.events.some(e=>Array.isArray(e)&&e[0]==='create'),false);assert.deepEqual(existing.events.at(-1),['open','file:///project/new.py']);
- const folder=fixture();folder.instance.fileService.exists=async()=>true;folder.instance.fileService.resolve=async()=>({isFile:false});await folder.run();
- assert.equal(folder.events.some(e=>Array.isArray(e)&&e[0]==='open'),false);
- const denied=fixture();denied.instance.fileService.create=async()=>{throw Error('EACCES');};await denied.run();
- assert.equal(denied.events.some(e=>Array.isArray(e)&&['created-event','open'].includes(e[0])),false);assert.equal(denied.events.at(-1)[0],'error');
-});
-test('overlapping clicks share one picker; cancel releases the operation for retry',async()=>{
- const f=fixture();let release;f.picker(()=>new Promise(resolve=>{release=resolve;}));const pending=f.run();await new Promise(resolve=>setImmediate(resolve));await f.run();
- assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,1);release({cancelled:true});await pending;
- f.picker(undefined);f.reply({cancelled:true});await f.run();assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,2);
-});
-test('switch during an already admitted create preserves its file but never opens it in another project',async()=>{
- const f=fixture();f.instance.fileService.create=async(uri,_,options)=>{assert.equal(options.overwrite,false);f.events.push(['created-file',uri.toString()]);f.changed();};await f.run();
- assert.deepEqual(f.events.at(-1),['created-file','file:///project/new.py']);assert.equal(f.listeners.size,0);
-});
-test('a create race cannot overwrite a file made after the picker returned',async()=>{
- const f=fixture();
- f.instance.fileService.create=async(_,value,options)=>{assert.equal(options.overwrite,false);assert.equal(value,undefined);throw Error('FILE_EXISTS');};
- await f.run();assert.equal(f.events.some(e=>Array.isArray(e)&&['created-event','open'].includes(e[0])),false);
+test('overlapping file and folder actions share one picker and cancel releases both for retry',async()=>{
+ const f=fixture();let release;f.picker(()=>new Promise(resolve=>{release=resolve;}));
+ const pending=f.run();await new Promise(resolve=>setImmediate(resolve));await f.folder();await f.run();
+ assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,1);
+ release({cancelled:true});await pending;
+ f.picker(undefined);f.reply(f.success('file:///project/another'));await f.folder();
+ assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,2);
+ assert.equal(f.events.at(-1)[0],'folder-event');
 });
 test('pending error notifications never retain the create operation or block retry',{timeout:1000},async()=>{
  const f=fixture();f.reply(null);f.instance.messageService.error=()=>new Promise(()=>{});await f.run();
