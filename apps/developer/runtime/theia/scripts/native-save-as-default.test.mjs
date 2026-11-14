@@ -50,3 +50,53 @@ test('native Save As returns only the current project destination and preserves 
  roots[0]={resource:new URI('file:///other')};releaseRoot({uris:['file:///project/hello.js']});assert.equal(await switched,undefined);
  assert.equal(requests,7);
 });
+
+test('native Save As starts in the saved file directory, honors a valid explicit folder and falls back safely', async () => {
+  const root = { resource: new URI('file:///project'), isDirectory: true };
+  const source = new URI('file:///project/src/main.py');
+  const directory = { resource: source.parent, isDirectory: true };
+  const explicit = { resource: new URI('file:///project/exports'), isDirectory: true };
+  const workspace = { tryGetRoots: () => [root] };
+  const editors = { currentEditor: { editor: { uri: source, document: {} } } };
+  const dialogs = { showSaveDialog: () => assert.fail('unexpected browser dialog') };
+  const requests = [], resolved = [];
+  let missing = false;
+  const fileService = { async resolve(uri) {
+    resolved.push(uri.toString());
+    if (missing) throw Error('Directory removed');
+    return directory;
+  } };
+  const target = { ynxDesktopFiles: { async open(request) { requests.push(request); return { cancelled: true }; } } };
+  installProjectSaveDefault({ dialogs, editors, workspace, fileService, target, URI });
+  const props = { inputValue: 'main.py' };
+  assert.equal(await dialogs.showSaveDialog(props), undefined);
+  assert.equal(await dialogs.showSaveDialog(props, explicit), undefined);
+  assert.equal(await dialogs.showSaveDialog(props, { ...explicit, resource: new URI('file:///outside') }), undefined);
+  missing = true;
+  assert.equal(await dialogs.showSaveDialog(props), undefined);
+  editors.currentEditor.editor.uri = new URI('untitled:Untitled-1');
+  assert.equal(await dialogs.showSaveDialog(props), undefined);
+  assert.deepEqual(resolved, [directory.resource.toString(), directory.resource.toString()]);
+  assert.deepEqual(requests, [
+    { kind: 'save', name: 'main.py', directoryUri: directory.resource.toString() },
+    { kind: 'save', name: 'main.py', directoryUri: explicit.resource.toString() },
+    { kind: 'save', name: 'main.py' },
+    { kind: 'save', name: 'main.py' },
+    { kind: 'save', name: 'main.py' },
+  ]);
+});
+
+test('changing the active editor during native Save As directory lookup cancels before opening the picker', async () => {
+  const root = { resource: new URI('file:///project') };
+  const editors = { currentEditor: { editor: { uri: new URI('file:///project/src/main.py'), document: {} } } };
+  const dialogs = { showSaveDialog: () => assert.fail('unexpected browser dialog') };
+  installProjectSaveDefault({
+    dialogs, editors, workspace: { tryGetRoots: () => [root] }, URI,
+    target: { ynxDesktopFiles: { open: () => assert.fail('stale request opened a native picker') } },
+    fileService: { async resolve(resource) {
+      editors.currentEditor = { editor: { uri: new URI('file:///project/another.py'), document: {} } };
+      return { resource, isDirectory: true };
+    } },
+  });
+  assert.equal(await dialogs.showSaveDialog({ inputValue: 'main.py' }), undefined);
+});

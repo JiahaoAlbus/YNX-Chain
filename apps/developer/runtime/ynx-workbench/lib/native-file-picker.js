@@ -198,8 +198,22 @@ function installProjectSaveDefault({ dialogs, editors, workspace, fileService, t
     if (target?.ynxDesktopFiles && URI) {
       const root = workspace.tryGetRoots()[0], editor = editors.currentEditor, document = editor?.editor?.document;
       if (!root || !editor || editor.isDisposed) return undefined;
-      const result = await target.ynxDesktopFiles.open({ kind: 'save', name: typeof props.inputValue === 'string' ? props.inputValue : 'Untitled' });
-      if (workspace.tryGetRoots()[0] !== root || editors.currentEditor !== editor || editor.editor?.document !== document || editor.isDisposed) return undefined;
+      const current = () => workspace.tryGetRoots()[0] === root && editors.currentEditor === editor &&
+        editor.editor?.document === document && !editor.isDisposed;
+      const workspaceRoot = localExplorerFileUri(root.resource);
+      const source = localExplorerFileUri(editor.editor?.uri);
+      let directory = folder;
+      if (!directory && source && workspaceRoot?.isEqualOrParent(source) && !source.isEqual(workspaceRoot)) {
+        try { directory = await fileService.resolve(source.parent); } catch { /* Let the native dialog use its project root. */ }
+      }
+      if (!current()) return undefined;
+      const start = directory?.isDirectory && localExplorerFileUri(directory.resource);
+      const result = await target.ynxDesktopFiles.open({
+        kind: 'save',
+        name: typeof props.inputValue === 'string' ? props.inputValue : 'Untitled',
+        ...(start && workspaceRoot?.isEqualOrParent(start) ? { directoryUri: start.toString() } : {}),
+      });
+      if (!current()) return undefined;
       if (result.cancelled || !result.uris?.length) return undefined;
       const uri = new URI(result.uris[0]);
       if (uri.scheme !== 'file' || !root.resource.isEqualOrParent(uri) || uri.isEqual(root.resource)) throw Error('Save the file inside the current project.');
