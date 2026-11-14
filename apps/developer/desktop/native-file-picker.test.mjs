@@ -98,6 +98,29 @@ NSString *src=[root stringByAppendingPathComponent:@"src space"];
 struct stat rootIdentity;assert(lstat(root.fileSystemRepresentation,&rootIdentity)==0);
 assert(YNXNativeCreateEntry(root,src,@"hello.py",NO,&rootIdentity)==0);
 assert(YNXNativeCreateEntry(root,src,@"hello.go",NO,&rootIdentity)==0);
+NSDictionary *binding=@{@"workspace":root};
+YNXNativeCreateLease *lease=YNXNativePrepareCreate(binding,@"prepared.py",src,&rootIdentity,NO,7,@"document");
+assert(lease&&![NSFileManager.defaultManager fileExistsAtPath:[src stringByAppendingPathComponent:@"prepared.py"]]);
+assert(YNXNativeCreateLeaseCurrent(lease,7,@"document",lease.expires-1));
+assert(!YNXNativeCreateLeaseCurrent(lease,8,@"document",lease.expires-1));
+assert(!YNXNativeCreateLeaseCurrent(lease,7,@"changed",lease.expires-1));
+assert(!YNXNativeCreateLeaseCurrent(lease,7,@"document",lease.expires));
+NSDictionary *metadata=nil;
+assert(YNXNativeCommitCreate(root,src,lease.name,NO,&lease->rootIdentity,&lease->parentIdentity,&metadata)==0);
+assert([metadata[@"type"] intValue]==1&&[metadata[@"size"] longLongValue]==0);
+assert(YNXNativeCommitCreate(root,src,lease.name,NO,&lease->rootIdentity,&lease->parentIdentity,NULL)==EEXIST);
+NSString *replace=[root stringByAppendingPathComponent:@"replace"];
+assert(mkdir(replace.fileSystemRepresentation,0700)==0);
+YNXNativeCreateLease *stale=YNXNativePrepareCreate(binding,@"wrong.go",replace,&rootIdentity,NO,7,@"document");
+assert(stale);
+NSString *renamed=[root stringByAppendingPathComponent:@"renamed"];
+assert(rename(replace.fileSystemRepresentation,renamed.fileSystemRepresentation)==0);
+assert(mkdir(replace.fileSystemRepresentation,0700)==0);
+assert(YNXNativeCommitCreate(root,replace,stale.name,NO,&stale->rootIdentity,&stale->parentIdentity,NULL)==EINVAL);
+assert(![NSFileManager.defaultManager fileExistsAtPath:[replace stringByAppendingPathComponent:stale.name]]);
+assert(![NSFileManager.defaultManager fileExistsAtPath:[renamed stringByAppendingPathComponent:stale.name]]);
+assert(YNXNativeCreateTokenPayload(@{@"action":@"commit-create",@"requestId":NSUUID.UUID.UUIDString,@"token":lease.token}));
+assert(!YNXNativeCreateTokenPayload(@{@"action":@"commit-create",@"requestId":NSUUID.UUID.UUIDString,@"token":lease.token,@"path":replace}));
 NSString *python=[src stringByAppendingPathComponent:@"hello.py"];
 assert([@"print('saved')" writeToFile:python atomically:YES encoding:NSUTF8StringEncoding error:nil]);
 assert(YNXNativeCreateEntry(root,src,@"hello.py",NO,&rootIdentity)==EEXIST);
@@ -132,6 +155,9 @@ NSMutableDictionary *withDirectory=[save mutableCopy];withDirectory[@"directoryU
 assert(YNXNativeSavePickerPayload(withDirectory));assert(!YNXNativePickerPayload(withDirectory));
 withDirectory[@"kind"]=@"create";assert(YNXNativeSavePickerPayload(withDirectory));
 withDirectory[@"kind"]=@"create-folder";assert(YNXNativeSavePickerPayload(withDirectory));
+withDirectory[@"action"]=@"prepare-create";assert(YNXNativeSavePickerPayload(withDirectory));
+withDirectory[@"kind"]=@"save";assert(!YNXNativeSavePickerPayload(withDirectory));
+withDirectory[@"action"]=@"pick-file";withDirectory[@"kind"]=@"create-folder";
 withDirectory[@"extra"]=@"reject";assert(!YNXNativeSavePickerPayload(withDirectory));[withDirectory removeObjectForKey:@"extra"];
 withDirectory[@"directoryUri"]=@"";assert(!YNXNativeSavePickerPayload(withDirectory));
 withDirectory[@"directoryUri"]=@42;assert(!YNXNativeSavePickerPayload(withDirectory));
@@ -200,4 +226,35 @@ test('injected native save rejects malformed names before dispatch and settles t
   window.__ynxNativeFileReply({requestId:'save-request',created:true,uris:[uri],rootUri:'file:///project/'});
   assert.equal((await pending).uris[0],uri);
  }
+});
+
+test('native creation bridge sends only the token on commit and distinguishes a lost commit receipt', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('./macos/main.m', import.meta.url), 'utf8');
+  const injected = source.match(/NSString \*fileScript=\[NSString stringWithFormat:@"(.*)",YNXJSON/)[1].replace('%@', 'null');
+  const requests = [];
+  const window = { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: request => requests.push(request) } } } };
+  let sequence = 0;
+  let expire;
+  const token = '067bb486-f70c-4305-995b-a0698747eb9d';
+  runInNewContext(injected, {
+    window, location: { pathname: '/' }, crypto: { randomUUID: () => String(++sequence) }, TextEncoder,
+    setTimeout: fn => { expire = fn; return 1; }, clearTimeout() {}, addEventListener() {},
+  });
+  assert.equal(window.ynxDesktopFiles.createProtocol, 1);
+  const preparation = window.ynxDesktopFiles.prepareCreate({ kind: 'create', name: 'main.py', directoryUri: 'file:///example' });
+  assert.equal(requests[0].action, 'prepare-create');
+  window.__ynxNativeFileReply({ requestId: requests[0].requestId, prepared: true, token });
+  assert.equal((await preparation).token, token);
+  const commit = window.ynxDesktopFiles.commitCreate(token);
+  assert.deepEqual(Object.keys(requests[1]).sort(), ['action', 'requestId', 'token']);
+  assert.equal(requests[1].action, 'commit-create');
+  expire();
+  await assert.rejects(commit, { code: 'NATIVE_CREATE_UNKNOWN' });
+  window.__ynxNativeFileReply({ requestId: requests[1].requestId, created: true });
+  const cancel = window.ynxDesktopFiles.cancelCreate(token);
+  assert.equal(requests[2].action, 'cancel-create');
+  window.__ynxNativeFileReply({ requestId: requests[2].requestId, cancelled: true });
+  assert.equal((await cancel).cancelled, true);
 });

@@ -1,3 +1,4 @@
+const { explorerCreateTransaction } = require('./explorer-create-transaction');
 // Override only the workbench's open commands. Extension dialogs retain their
 // existing scope, and an OS selection never widens the current backend root.
 function workspaceMatchesRoot(data, fileUri, rootUri) {
@@ -34,9 +35,9 @@ function installNativeOpenKeybindings({ Contribution, SymbolContribution, target
     };
   }
 }
-function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands }) {
+function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands, fileStatFromNative }) {
   installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands });
-  installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands });
+  installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands, fileStatFromNative });
   const prototype = Contribution.prototype;
   if (prototype.__ynxNativeFilePicker) return;
   Object.defineProperty(prototype, '__ynxNativeFilePicker', { value: true });
@@ -90,7 +91,7 @@ function localExplorerFileUri(uri) {
 }
 // The bridge performs the exclusive filesystem create. A successful Explorer
 // reply only reveals or opens the resource; the renderer must not write it again.
-function installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands }) {
+function installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands, fileStatFromNative }) {
   const prototype = WorkspaceContribution?.prototype;
   if (!prototype || Object.hasOwn(prototype, '__ynxNativeExplorerCreation')) return;
   const register = prototype.registerCommands, active = new WeakSet();
@@ -119,21 +120,27 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, open, targe
           const directory = localExplorerFileUri(parent?.resource);
           if (!current() || !parent?.isDirectory || !directory || !workspaceRoot.isEqualOrParent(directory)) return undefined;
           const defaults = folder ? { fileName: 'Untitled', fileExtension: '' } : contribution.getDefaultFileConfig();
-          const result = await target.ynxDesktopFiles.open({
+          const uri = await explorerCreateTransaction(target.ynxDesktopFiles, contribution.fileService, {
             kind: folder ? 'create-folder' : 'create', name: defaults.fileName + defaults.fileExtension,
             directoryUri: directory.toString(),
+          }, {
+            current,
+            toFileStat: fileStatFromNative,
+            decode(result, phase) {
+              if (result?.[phase] !== true || result.openedInNewWindow || !Array.isArray(result.uris) ||
+                  result.uris.length !== 1 || typeof result.uris[0] !== 'string' || typeof result.rootUri !== 'string') {
+                throw Error(localize('nativeExplorerCreateResponse', 'The IDE could not confirm creation of the selected item.'));
+              }
+              const uri = localExplorerFileUri(new URI(result.uris[0]));
+              const receiptRoot = localExplorerFileUri(new URI(result.rootUri));
+              if (!uri || !receiptRoot?.isEqual(workspaceRoot) || !workspaceRoot.isEqualOrParent(uri) ||
+                  uri.isEqual(workspaceRoot) || (folder && !uri.parent.isEqual(directory))) {
+                throw Error(localize('nativeExplorerCreateScope', 'Create the item inside the current project.'));
+              }
+              return uri;
+            },
           });
-          if (!current() || result?.cancelled) return undefined;
-          if (result?.created !== true || result.openedInNewWindow || !Array.isArray(result.uris) ||
-              result.uris.length !== 1 || typeof result.uris[0] !== 'string' || typeof result.rootUri !== 'string') {
-            throw Error(localize('nativeExplorerCreateResponse', 'The IDE could not confirm creation of the selected item.'));
-          }
-          const uri = localExplorerFileUri(new URI(result.uris[0]));
-          const receiptRoot = localExplorerFileUri(new URI(result.rootUri));
-          if (!uri || !receiptRoot?.isEqual(workspaceRoot) || !workspaceRoot.isEqualOrParent(uri) || uri.isEqual(workspaceRoot) ||
-              (folder && !uri.parent.isEqual(directory))) {
-            throw Error(localize('nativeExplorerCreateScope', 'Create the item inside the current project.'));
-          }
+          if (!uri || !current()) return undefined;
           if (folder) contribution.fireCreateNewFolder({ parent: uri.parent, uri });
           else {
             contribution.fireCreateNewFile({ parent: uri.parent, uri });

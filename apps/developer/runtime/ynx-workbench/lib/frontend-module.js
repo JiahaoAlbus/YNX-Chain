@@ -1,4 +1,4 @@
-const { ContainerModule } = require('@theia/core/shared/inversify');
+const { ContainerModule, decorate, injectable } = require('@theia/core/shared/inversify');
 require('./reconnection-lifecycle').install();
 require('./native-startup-frame').install();
 require('./native-terminal-frame').install();
@@ -148,6 +148,8 @@ const translateWorkbench = (key, text) => nls.localize('ynx/workbench/' + key,
   nls.locale?.toLowerCase().startsWith('zh') ? ({ ecosystemAI: 'AI 开发', ecosystemOpenAI: '打开 AI 构建助手' }[key] || text) : text);
 const LocalWorkspaceContextApi = Symbol('YNXLocalWorkspaceContextApi');
 const nativeFilePicker = require('./native-file-picker');
+const { bindNativeCreateFileService } = require('./native-create-file-service');
+const { FileStat } = require('@theia/filesystem/lib/common/files');
 const NativeFileURI = require('@theia/core/lib/common/uri').default;
 nativeFilePicker.install({
   Contribution: require('@theia/workspace/lib/browser/workspace-frontend-contribution').WorkspaceFrontendContribution,
@@ -157,8 +159,16 @@ nativeFilePicker.install({
   parse: require('jsonc-parser').parse, target: window, localize: translateWorkbench,
   fileOpenMenu: require('@theia/core/lib/browser').CommonMenus.FILE_OPEN,
   commands: require('@theia/workspace/lib/browser/workspace-commands').WorkspaceCommands,
+  fileStatFromNative(uri, stat, kind) {
+    const type = kind === 'create-folder' ? 2 : 1;
+    if (stat?.type !== type || ['ctime', 'mtime', 'size'].some(field => !Number.isFinite(stat[field]) || stat[field] < 0)) {
+      throw Error('The confirmed creation metadata is invalid.');
+    }
+    return FileStat.fromStat(uri, { type, ctime: stat.ctime, mtime: stat.mtime, size: stat.size });
+  },
 });
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
+  bindNativeCreateFileService(rebind, FileService, { decorate, injectable });
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
     onStart() {
       nativeFilePicker.installProjectSaveDefault({

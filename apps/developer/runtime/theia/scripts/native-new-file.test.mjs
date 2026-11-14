@@ -22,14 +22,14 @@ function fixture(native=true){
   fireCreateNewFolder(value){events.push(['folder-event',value.parent.toString(),value.uri.toString()]);}
  }
  const target=native?{ynxDesktopFiles:{open:async options=>{events.push(['picker',options]);return picker?await picker():reply;}}}:{};
- install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
+ install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,fileStatFromNative:(uri,stat,kind)=>({resource:uri,stat,kind}),commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
  const instance=new WorkspaceContribution();
  instance.workspaceService={tryGetRoots:()=>roots,onWorkspaceChanged:callback=>{listeners.add(callback);return {dispose:()=>listeners.delete(callback)};}};
  instance.fileService=new Proxy({},{get(_,name){unexpectedFileCalls.push(name);assert.fail('Renderer must not perform a second file operation: '+String(name));}});
  instance.messageService={error:text=>events.push(['error',text])};
  instance.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
  const run=async (selected,command)=>{const value=await handlers.get(command).execute(selected);assert.deepEqual(unexpectedFileCalls,[]);return value;};
- return {instance,roots,events,listeners,handlers,success,run:(selected)=>run(selected,'file.newFile'),folder:(selected)=>run(selected,'file.newFolder'),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
+ return {instance,roots,events,listeners,handlers,success,bridge:target.ynxDesktopFiles,run:(selected)=>run(selected,'file.newFile'),folder:(selected)=>run(selected,'file.newFolder'),reply(value){reply=value;},picker(value){picker=value;},changed(){for(const callback of listeners)callback();}};
 }
 test('native Explorer New File reveals and opens a confirmed Python file, without another filesystem call',async()=>{
  const f=fixture();const uri=await f.run();
@@ -127,4 +127,28 @@ test('overlapping file and folder actions share one picker and cancel releases b
 test('pending error notifications never retain the create operation or block retry',{timeout:1000},async()=>{
  const f=fixture();f.reply(null);f.instance.messageService.error=()=>new Promise(()=>{});await f.run();
  f.reply({cancelled:true});await f.run();assert.equal(f.events.filter(e=>Array.isArray(e)&&e[0]==='picker').length,2);assert.equal(f.listeners.size,0);
+});
+
+test('the original Explorer commands use the preferred bridge and the prepared URI, not the display name',async()=>{
+ for(const [mode,kind,event] of [['run','create','created-event'],['folder','create-folder','folder-event']]){
+  const f=fixture(),parent=new URI('file:///project/src');
+  const token='d8ae0488-3d13-421f-bbef-21e49b78c502',chosen='file:///project/src/Chosen'+(mode==='run'?'.go':'');
+  const stat={type:mode==='run'?1:2,ctime:1,mtime:1,size:0};
+  Object.assign(f.bridge,{
+   createProtocol:1,
+   open:()=>assert.fail('Must not use legacy open for v1'),
+   async prepareCreate(options){f.events.push(['prepare',options]);return {prepared:true,token,ttlMs:15000,uris:[chosen+(mode==='folder'?'/':'')],rootUri:'file:///project/'};},
+   async commitCreate(confirmed){assert.equal(confirmed,token);f.events.push(['commit']);return {...f.success(chosen),stat};},
+   cancelCreate:()=>assert.fail('Already confirmed commit must not clean up a consumed token'),
+  });
+  f.instance.fileService={async createExplorerResource(uri,{current,commit}){
+   f.events.push(['will',uri.toString()]);assert.ok(current());
+   const result=await commit(uri);
+   assert.deepEqual(result,{resource:uri,stat,kind});
+   f.events.push(['did',uri.toString()]);
+  }};
+  assert.equal((await f[mode](parent)).toString(),chosen);
+  assert.deepEqual(f.events,['directory',['prepare',{kind,name:mode==='run'?'Untitled.txt':'Untitled',directoryUri:parent.toString()}],
+   ['will',chosen],['commit'],['did',chosen],[event,parent.toString(),chosen],...(mode==='run'?[['open',chosen]]:[])]);
+ }
 });
