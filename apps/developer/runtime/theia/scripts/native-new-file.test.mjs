@@ -8,7 +8,8 @@ import {pathToFileURL} from 'node:url';
 const require=createRequire(import.meta.url);
 const {install}=require('../../ynx-workbench/lib/native-file-picker');
 const URI=require('../node_modules/@theia/core/lib/common/uri').default;
-function fixture(native=true){
+const {UriAwareCommandHandler}=require('../node_modules/@theia/core/lib/common/uri-command-handler');
+function fixture(native=true,WorkspaceRootUriAwareCommandHandler){
  const events=[],unexpectedFileCalls=[],handlers=new Map(),roots=[{resource:new URI('file:///project')}],listeners=new Set();
  const success=uri=>({created:true,uris:[uri],rootUri:'file:///project/'});
  let reply=success('file:///project/new.py'),picker;
@@ -19,15 +20,19 @@ function fixture(native=true){
    registry.registerCommand({id:'file.newFile'},handler);
    registry.registerCommand({id:'file.newFolder'},{execute:()=>events.push('browser-folder')});
   }
-  newWorkspaceRootUriAwareCommandHandler(handler){return {execute:(uri=roots[0]?.resource)=>handler.execute(uri),isEnabled:()=>roots.length>0,isVisible:()=>true};}
+  newWorkspaceRootUriAwareCommandHandler(handler){
+   if(WorkspaceRootUriAwareCommandHandler)return new WorkspaceRootUriAwareCommandHandler(this.workspaceService,this.selectionService,handler);
+   return {execute:(uri=roots[0]?.resource)=>handler.execute(uri),isEnabled:()=>roots.length>0,isVisible:()=>true};
+  }
   getDefaultFileConfig(){return {fileName:'Untitled',fileExtension:'.txt'};}
   fireCreateNewFile(value){events.push(['created-event',value.parent.toString(),value.uri.toString()]);}
   fireCreateNewFolder(value){events.push(['folder-event',value.parent.toString(),value.uri.toString()]);}
  }
  const target=native?{ynxDesktopFiles:{open:async options=>{events.push(['picker',options]);return picker?await picker():reply;}}}:{};
- install({Contribution:OpenContribution,WorkspaceContribution,URI,open:async(_,uri)=>events.push(['open',uri.toString()]),target,fileStatFromNative:(uri,stat,kind)=>({resource:uri,stat,kind}),commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
+ install({Contribution:OpenContribution,WorkspaceContribution,URI,UriAwareCommandHandler,open:async(_,uri)=>events.push(['open',uri.toString()]),target,fileStatFromNative:(uri,stat,kind)=>({resource:uri,stat,kind}),commands:{NEW_FILE:{id:'file.newFile'},NEW_FOLDER:{id:'file.newFolder'}},localize:(_,text)=>text});
  const instance=new WorkspaceContribution();
  instance.workspaceService={tryGetRoots:()=>roots,onWorkspaceChanged:callback=>{listeners.add(callback);return {dispose:()=>listeners.delete(callback)};}};
+ instance.selectionService={selection:undefined};
  const fileService={async resolve(uri){events.push('directory');return {resource:uri,isDirectory:true};}};
  instance.fileService=new Proxy(fileService,{get(target,name){
   if(Reflect.has(target,name))return Reflect.get(target,name);
@@ -215,6 +220,8 @@ test('Explorer shortcut, Refresh command and root reopen use the actual navigato
  const {FileNavigatorTree}=require('@theia/navigator/lib/browser/navigator-tree');
  const {FileNavigatorWidget,FILE_NAVIGATOR_ID}=require('@theia/navigator/lib/browser/navigator-widget');
  const {TreeExpansionServiceImpl}=require('@theia/core/lib/browser/tree/tree-expansion');
+ const {WorkspaceRootUriAwareCommandHandler}=require('@theia/workspace/lib/browser/workspace-commands');
+ const {WorkspaceService}=require('@theia/workspace/lib/browser/workspace-service');
 
  const scratch=await mkdtemp(join(process.env.YNX_EXPLORER_TEST_TMP || tmpdir(),'ynx-navigator-reopen-'));
  t.after(()=>rm(scratch,{recursive:true,force:true}));
@@ -284,4 +291,23 @@ test('Explorer shortcut, Refresh command and root reopen use the actual navigato
   assert.equal(node.uri.toString(),uri.toString());
   assert.equal(await readFile(node.uri.path.toString(),'utf8'),content);
  }
+
+ const f=fixture(true,WorkspaceRootUriAwareCommandHandler);
+ const reopened=new URI('file:///reopened');
+ f.roots[0]={resource:reopened};
+ f.instance.workspaceService.getWorkspaceRootUri=WorkspaceService.prototype.getWorkspaceRootUri;
+ f.reply({cancelled:true});
+ await f.run(go);
+ assert.deepEqual(f.events,[],'An explicit selection from the closed project must not open a picker in the reopened project');
+ f.instance.selectionService.selection=[{uri:src}];
+ await f.folder();
+ assert.deepEqual(f.events,[],'A leftover global selection must not retarget folder creation to the reopened root');
+ f.instance.selectionService.selection=undefined;
+ await f.run();
+ assert.deepEqual(f.events,['directory',['picker',{kind:'create',name:'Untitled.txt',directoryUri:reopened.toString()}]]);
+ f.events.length=0;
+ const reopenedSource=reopened.resolve('src');
+ f.instance.selectionService.selection=[{uri:reopenedSource}];
+ await f.folder();
+ assert.deepEqual(f.events,['directory',['picker',{kind:'create-folder',name:'Untitled',directoryUri:reopenedSource.toString()}]]);
 });

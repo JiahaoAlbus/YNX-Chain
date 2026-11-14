@@ -35,9 +35,9 @@ function installNativeOpenKeybindings({ Contribution, SymbolContribution, target
     };
   }
 }
-function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, open, parse, target, localize, fileOpenMenu, commands, fileStatFromNative }) {
+function install({ Contribution, WorkspaceContribution, SymbolContribution, URI, UriAwareCommandHandler, open, parse, target, localize, fileOpenMenu, commands, fileStatFromNative }) {
   installNativeOpenKeybindings({ Contribution, SymbolContribution, target, commands });
-  installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands, fileStatFromNative });
+  installNativeExplorerCreation({ WorkspaceContribution, URI, UriAwareCommandHandler, open, target, localize, commands, fileStatFromNative });
   const prototype = Contribution.prototype;
   if (prototype.__ynxNativeFilePicker) return;
   Object.defineProperty(prototype, '__ynxNativeFilePicker', { value: true });
@@ -91,7 +91,7 @@ function localExplorerFileUri(uri) {
 }
 // The bridge performs the exclusive filesystem create. A successful Explorer
 // reply only reveals or opens the resource; the renderer must not write it again.
-function installNativeExplorerCreation({ WorkspaceContribution, URI, open, target, localize, commands, fileStatFromNative }) {
+function installNativeExplorerCreation({ WorkspaceContribution, URI, UriAwareCommandHandler, open, target, localize, commands, fileStatFromNative }) {
   const prototype = WorkspaceContribution?.prototype;
   if (!prototype || Object.hasOwn(prototype, '__ynxNativeExplorerCreation')) return;
   const register = prototype.registerCommands, active = new WeakSet();
@@ -101,9 +101,10 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, open, targe
     adapted.registerCommand = (command, handler, ...rest) => {
       const folder = command.id === commands.NEW_FOLDER?.id;
       if (!folder && command.id !== commands.NEW_FILE?.id) return registry.registerCommand(command, handler, ...rest);
-      // Inherit the framework handler's visibility, enablement and URI-aware
-      // selection behavior instead of replacing its trust/permission surface.
-      const nativeHandler = contribution.newWorkspaceRootUriAwareCommandHandler({ execute: async selected => {
+      // Keep the framework's selection extraction before its workspace handler
+      // can replace an out-of-workspace URI with the current root.
+      const selectionHandler = UriAwareCommandHandler.MonoSelect(contribution.selectionService, {});
+      const create = async selected => {
         if (active.has(contribution)) return undefined;
         active.add(contribution);
         const subscriptions = [];
@@ -116,7 +117,7 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, open, targe
             if (typeof workspace[event] === 'function') subscriptions.push(workspace[event](() => { invalidated = true; }));
           }
           const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
-          const selection = localExplorerFileUri(selected);
+          const selection = localExplorerFileUri(selected ?? root.resource);
           if (!selection || !workspaceRoot.isEqualOrParent(selection)) return undefined;
           // The upstream helper falls back to the parent even after a failed
           // resolve. Only a confirmed existing file may select its parent here.
@@ -171,9 +172,9 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, open, targe
           for (const subscription of subscriptions) { try { subscription?.dispose(); } catch {} }
           active.delete(contribution);
         }
-      } });
+      };
       const replacement = Object.create(handler);
-      replacement.execute = (...args) => target.ynxDesktopFiles ? nativeHandler.execute(...args) : handler.execute(...args);
+      replacement.execute = (...args) => target.ynxDesktopFiles ? create(selectionHandler.getUri(...args)) : handler.execute(...args);
       return registry.registerCommand(command, replacement, ...rest);
     };
     return register.call(this, adapted);
