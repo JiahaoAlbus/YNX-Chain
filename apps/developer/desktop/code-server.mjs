@@ -84,6 +84,7 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   const workbench = await startLocalWorkbench({ payload: join(resources, 'composed-core'), supportRoot,
     projectDirectory: process.env.YNX_LOCAL_WORKSPACE || undefined,
     signal: startupCancellation.signal, walletAdmission, aiTools, contractRuntime, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
+      process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup);
       let contractCleanupFailed=false,contractCleanupError;
       try{await contractRuntime.close();}catch(cause){contractCleanupFailed=true;contractCleanupError=cause;}
       retireWallet();
@@ -102,31 +103,18 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
         process.exit(74);
       }
       throw error;
-    }).finally(() => { process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup); });
-  process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup);
-  const { createNativeParentControl, attachUnavailableOriginalServiceChannel } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'native-parent-control.mjs')));
-  const parentControl = createNativeParentControl({input:process.stdin,onError:error=>console.error('YNX_NATIVE_PARENT_CONTROL '+String(error.message).slice(0,240))});
-  let goChannel, originalServiceChannel;
-  if(goStore&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(process.env.YNX_NATIVE_GO_INSTANCE||'')){
-    try{const instance=process.env.YNX_NATIVE_GO_INSTANCE;const directory=await goStore.controlDirectory(instance);
-      goChannel=attachNativeGoSelectionChannel({control:parentControl,store:goStore,context,directory,onError:error=>console.error('YNX_GO_SELECTION_CONTROL '+String(error.message).slice(0,240))});
-      // The fixed original service producer is still absent. This channel only
-      // reports pre-entry unavailability, without blocking local coding/Go.
-      originalServiceChannel=attachUnavailableOriginalServiceChannel({control:parentControl,instance,context,directory,onError:error=>console.error('YNX_ORIGINAL_SERVICE_CONTROL '+String(error.message).slice(0,240))});
-    }
-    catch(error){console.error('YNX_GO_SELECTION_UNAVAILABLE '+String(error.message).slice(0,240));}
-  }
-  delete process.env.YNX_NATIVE_GO_INSTANCE;
-  console.log('YNX_LOCAL_WORKBENCH ' + JSON.stringify({ url: workbench.url, projectId: workbench.id, workspace: workbench.workspace, profile: workbench.profile }));
-  let stopping;
+    });
+  // Transfer signals synchronously once the child exists: subsequent module
+  // imports/control-directory I/O must not leave a live child unowned.
+  let stopping, parentControl, goChannel, originalServiceChannel;
   const stop = () => {
     if (stopping) return stopping;
-    parentControl.close(); goChannel?.close(); originalServiceChannel?.close(); workbench.retireProjectServices(); retireTools();
+    parentControl?.close(); goChannel?.close(); originalServiceChannel?.close(); workbench.retireProjectServices(); retireTools();
     stopping = (async () => {
       try { await workbench.stop(); }
       finally {
-        const parentCleanup = await parentControl.finishCleanup();
-        if (parentCleanup.firstFailure) process.exitCode = 1;
+        const parentCleanup = await parentControl?.finishCleanup();
+        if (parentCleanup?.firstFailure) process.exitCode = 1;
         try {
           await workbench.finishProjectServicesCleanup();
           retireWallet();
@@ -140,9 +128,36 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
   const requestStop = () => { void stop().catch(() => { process.exitCode = 1; console.error('YNX_LOCAL_WORKBENCH_STOP_FAILED'); }); };
   const parent = process.ppid;
   const monitor = setInterval(() => { if (process.ppid !== parent) requestStop(); }, 250);
-  process.once('SIGTERM', requestStop); process.once('SIGINT', requestStop);
-  const result = await workbench.exited;
-  clearInterval(monitor); await stop();
+  process.on('SIGTERM', requestStop); process.on('SIGINT', requestStop);
+  process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup);
+  if (startupCancellation.signal.aborted) requestStop();
+  let result;
+  try {
+    await (async () => {
+      if (stopping) return;
+      const { createNativeParentControl, attachUnavailableOriginalServiceChannel } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'native-parent-control.mjs')));
+      if (stopping) return;
+      parentControl = createNativeParentControl({input:process.stdin,onError:error=>console.error('YNX_NATIVE_PARENT_CONTROL '+String(error.message).slice(0,240))});
+      if(goStore&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(process.env.YNX_NATIVE_GO_INSTANCE||'')){
+        try{const instance=process.env.YNX_NATIVE_GO_INSTANCE;const directory=await goStore.controlDirectory(instance);
+          if (stopping) return;
+          goChannel=attachNativeGoSelectionChannel({control:parentControl,store:goStore,context,directory,onError:error=>console.error('YNX_GO_SELECTION_CONTROL '+String(error.message).slice(0,240))});
+          // The fixed original service producer is still absent. This channel only
+          // reports pre-entry unavailability, without blocking local coding/Go.
+          originalServiceChannel=attachUnavailableOriginalServiceChannel({control:parentControl,instance,context,directory,onError:error=>console.error('YNX_ORIGINAL_SERVICE_CONTROL '+String(error.message).slice(0,240))});
+        }
+        catch(error){console.error('YNX_GO_SELECTION_UNAVAILABLE '+String(error.message).slice(0,240));}
+      }
+      delete process.env.YNX_NATIVE_GO_INSTANCE;
+      console.log('YNX_LOCAL_WORKBENCH ' + JSON.stringify({ url: workbench.url, projectId: workbench.id, workspace: workbench.workspace, profile: workbench.profile }));
+    })();
+    result = await workbench.exited;
+  } finally {
+    clearInterval(monitor);
+    try { await stop(); } finally {
+      process.removeListener('SIGTERM', requestStop); process.removeListener('SIGINT', requestStop);
+    }
+  }
   process.exitCode = process.exitCode || (result.error ? 1 : result.code === null ? 0 : result.code);
 } else {
 const sessionKeyPath = join(supportRoot, "workspace-session.key");

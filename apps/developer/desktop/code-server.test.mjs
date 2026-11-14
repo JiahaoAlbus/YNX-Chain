@@ -174,3 +174,26 @@ for (const cleanup of ['false-rejection','incomplete-result','clean']) test('P2 
     await rm(root,{recursive:true,force:true});
   }
 });
+
+for (const phase of ['parent-import', 'control-directory']) test(`SIGTERM during ${phase} drains ready workbench and forbids late channel`, async () => {
+  const root = await resourcesFixture(join(tmpdir(), 'ynx-ready-cancel-'));
+  try {
+    const desktop = join(root, 'code/apps/developer/desktop');
+    await packageDesktopEntry(join(root, 'server.mjs'));
+    await writeFile(join(root, 'build-provenance.json'), JSON.stringify(valid));
+    const delay = "setTimeout(()=>process.kill(process.pid,'SIGTERM'),10);await new Promise(r=>setTimeout(r,50));";
+    await writeFile(join(desktop, 'native-parent-control.mjs'), `${phase === 'parent-import' ? delay : ''}export function createNativeParentControl(){console.log('PARENT');return {close(){console.log('PARENT_CLOSE');},async finishCleanup(){console.log('PARENT_DRAIN');return {};}}}export function attachUnavailableOriginalServiceChannel(){throw Error('LATE_CHANNEL');}`);
+    await writeFile(join(desktop, 'local-go-selection.mjs'), `export async function createLocalGoSelectionStore(){return {async load(){},async controlDirectory(){${phase === 'control-directory' ? delay : ''}return '/PUBLIC';}}}export function attachNativeGoSelectionChannel(){throw Error('LATE_CHANNEL');}`);
+    await writeFile(join(desktop, 'wallet-admission-startup.mjs'), "export async function openBundledWalletAdmission(){return {close(){console.log('WALLET_CLOSE');},async finishCleanup(){console.log('WALLET_DRAIN');return {complete:true};}}}");
+    await writeFile(join(desktop, 'native-tools-client.mjs'), 'export function createNativeToolsClient(){}');
+    await writeFile(join(desktop, 'admitted-local-project.mjs'), 'export function createAdmittedLocalProjectMapping(){}');
+    await writeFile(join(desktop, 'local-workbench.mjs'), "export function localProjectContext(){return {id:'PUBLIC',workspace:'/PUBLIC'};}export async function startLocalWorkbench(){let end;const exited=new Promise(r=>end=r);return {exited,retireProjectServices(){console.log('RETIRE');},async finishProjectServicesCleanup(){console.log('DRAIN');},async stop(){console.log('STOP');await new Promise(r=>setTimeout(r,5));end({code:0});}};}");
+    const result = spawnSync(process.execPath, [join(root, 'server.mjs')], { encoding:'utf8', timeout:5000, env:{PATH:'/usr/bin:/bin',YNX_DEVELOPER_DESKTOP_MODE:'local-workbench',YNX_CODE_DESKTOP_SUPPORT_DIR:join(root,'support'),YNX_NATIVE_GO_INSTANCE:'12345678-1234-1234-1234-123456789abc'} });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.split('STOP').length - 1, 1, result.stdout);
+    assert.match(result.stdout, /RETIRE\nSTOP\n/);
+    assert.match(result.stdout, /DRAIN\nWALLET_CLOSE\nWALLET_DRAIN/);
+    assert.doesNotMatch(result.stdout + result.stderr, /LATE_CHANNEL|YNX_LOCAL_WORKBENCH /);
+    if (phase === 'control-directory') assert.match(result.stdout, /PARENT_CLOSE[\s\S]*PARENT_DRAIN/);
+  } finally { await rm(root, {recursive:true,force:true}); }
+});
