@@ -1,3 +1,4 @@
+#include <math.h>
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
 #import <WebKit/WebKit.h>
@@ -679,6 +680,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
 @property(nonatomic) BOOL localReadyComplete;
 @property(nonatomic,strong) NSURLSessionDataTask *localReadyTask;
 @property(nonatomic,copy) NSString *localReadyDiagnostic;
+@property(nonatomic) NSTimeInterval signatureCreditReadAt;
+@property(nonatomic) NSTimeInterval signatureCreditCached;
 @property(nonatomic,strong) YNXWalletDeviceBridge *localWalletBridge;
 @property(nonatomic,strong) NSAlert *localWalletConsent;
 @property(nonatomic) NSUInteger localWalletGeneration;
@@ -1324,11 +1327,36 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
     return NO;
 }
+// Signature records are progress only, never a readiness or admission proof.
+// Each named phase contributes at most 92s including child drainage. Replayed
+// progress cannot renew the normal 180s budget indefinitely.
+- (NSTimeInterval)localSignatureCredit {
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if(now-_signatureCreditReadAt<1.0)return _signatureCreditCached;
+    _signatureCreditReadAt=now;
+    NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:_serverLogURL.path error:nil];
+    if([attrs[NSFileSize] unsignedLongLongValue]>1024*1024)return 0;
+    NSData *bytes=[NSData dataWithContentsOfURL:_serverLogURL];
+    if(!bytes||bytes.length>1024*1024)return 0;
+    NSString *text=[[NSString alloc]initWithData:bytes encoding:NSUTF8StringEncoding];
+    double before=0,after=0;
+    for(NSString *line in [text componentsSeparatedByString:@"\n"]){
+        if(![line hasPrefix:@"YNX_SIGNATURE_STAGE "]||line.length>1024)continue;
+        NSData *data=[[line substringFromIndex:20] dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if(![r isKindOfClass:NSDictionary.class]||![r[@"elapsedMs"] isKindOfClass:NSNumber.class]||![@[@"started",@"progress",@"verified",@"failed"] containsObject:r[@"state"]])continue;
+        double value=[r[@"elapsedMs"] doubleValue]/1000.0;if(!isfinite(value)||value<0)continue;
+        value=MIN(value,92.0);
+        if([r[@"phase"] isEqual:@"before-copy"])before=MAX(before,value);
+        if([r[@"phase"] isEqual:@"after-copy"])after=MAX(after,value);
+    }
+    _signatureCreditCached=before+after;return _signatureCreditCached;
+}
 - (void)pollLocalReadiness:(NSUInteger)generation attempt:(NSInteger)attempt {
     YNXWalletAdmissionBackendTask *child=_server;NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-_localReadyStarted;
-    YNXLocalReadinessDecision state=YNXLocalReadinessState(generation,_localReadyGeneration,_localStartupFailed,_localReadyComplete,child.running,elapsed,NO,NO);
+    YNXLocalReadinessDecision state=YNXLocalReadinessState(generation,_localReadyGeneration,_localStartupFailed,_localReadyComplete,child.running,MAX(0,elapsed-[self localSignatureCredit]),NO,NO);
     if(state==YNXLocalReadinessIgnore)return;
-    if(state==YNXLocalReadinessFail){[self showFailure:[NSString stringWithFormat:@"The local workbench could not finish starting. Log: %@",_serverLogURL.path?:@"unavailable"]];return;}
+    if(state==YNXLocalReadinessFail){[self showFailure:[NSString stringWithFormat:@"The local workbench could not finish starting. Full package verification may still be pending or have failed; its before-copy/after-copy result is recorded in: %@",_serverLogURL.path?:@"unavailable"]];return;}
     NSURL *url=[NSURL URLWithString:YNXOrigin(_port)];
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:1];
     _localReadyTask=[[NSURLSession sharedSession]dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
@@ -1343,7 +1371,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
                 NSData *json=[NSJSONSerialization dataWithJSONObject:record options:0 error:nil];NSString *line=[NSString stringWithFormat:@"YNX_NATIVE_READINESS %@\n",[[NSString alloc]initWithData:json encoding:NSUTF8StringEncoding]];
                 [self.serverLog writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
             }
-            YNXLocalReadinessDecision state=YNXLocalReadinessState(generation,self.localReadyGeneration,self.localStartupFailed,self.localReadyComplete,child.running,elapsed,YNXLocalReadinessResponse(response,error,self.port),receipt);
+            YNXLocalReadinessDecision state=YNXLocalReadinessState(generation,self.localReadyGeneration,self.localStartupFailed,self.localReadyComplete,child.running,MAX(0,elapsed-[self localSignatureCredit]),YNXLocalReadinessResponse(response,error,self.port),receipt);
             if(state==YNXLocalReadinessLoad){self.localReadyComplete=YES;[self.webView loadRequest:[NSURLRequest requestWithURL:url]];return;}
             if(state==YNXLocalReadinessFail){[self showFailure:[NSString stringWithFormat:@"The local workbench could not finish starting. Log: %@",self.serverLogURL.path?:@"unavailable"]];return;}
             if(state==YNXLocalReadinessWait)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self pollLocalReadiness:generation attempt:attempt+1];});
@@ -1353,7 +1381,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
 - (void)loadWhenReady:(NSInteger)attempt {
     if(_localWorkbenchMode){
         if(_localStartupFailed)return;
-        [self cancelLocalReadiness];_localReadyStarted=NSProcessInfo.processInfo.systemUptime;_localReadyComplete=NO;_localReadyDiagnostic=nil;
+        [self cancelLocalReadiness];_localReadyStarted=NSProcessInfo.processInfo.systemUptime;_localReadyComplete=NO;_localReadyDiagnostic=nil;_signatureCreditReadAt=0;_signatureCreditCached=0;
         [self pollLocalReadiness:_localReadyGeneration attempt:0];return;
     }
     if(attempt>=60){[self showFailure:@"Local server did not become ready. Log: ~/Library/Logs/YNXDeveloper/desktop-server.log"];return;}

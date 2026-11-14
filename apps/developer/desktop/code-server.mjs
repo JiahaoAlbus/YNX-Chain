@@ -78,9 +78,12 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
     retireTools();
     console.error('YNX_AI_NATIVE_TOOLS_NOT_SUPPLIED');
   }
+  const startupCancellation = new AbortController();
+  const cancelStartup = () => startupCancellation.abort();
+  process.once('SIGTERM', cancelStartup); process.once('SIGINT', cancelStartup);
   const workbench = await startLocalWorkbench({ payload: join(resources, 'composed-core'), supportRoot,
     projectDirectory: process.env.YNX_LOCAL_WORKSPACE || undefined,
-    walletAdmission, aiTools, contractRuntime, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
+    signal: startupCancellation.signal, walletAdmission, aiTools, contractRuntime, goToolchain, node: join(resources, 'runtime', 'node'), lockHelper: join(resources, 'runtime', 'ynx-local-workbench-lock'), port: Number(process.env.PORT || 0) }).catch(async error => {
       let contractCleanupFailed=false,contractCleanupError;
       try{await contractRuntime.close();}catch(cause){contractCleanupFailed=true;contractCleanupError=cause;}
       retireWallet();
@@ -99,7 +102,8 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
         process.exit(74);
       }
       throw error;
-    });
+    }).finally(() => { process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup); });
+  process.removeListener('SIGTERM', cancelStartup); process.removeListener('SIGINT', cancelStartup);
   const { createNativeParentControl, attachUnavailableOriginalServiceChannel } = await import(pathToFileURL(join(applicationRoot, 'desktop', 'native-parent-control.mjs')));
   const parentControl = createNativeParentControl({input:process.stdin,onError:error=>console.error('YNX_NATIVE_PARENT_CONTROL '+String(error.message).slice(0,240))});
   let goChannel, originalServiceChannel;

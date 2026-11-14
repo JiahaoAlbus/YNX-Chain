@@ -4,11 +4,43 @@ import { createHash } from 'node:crypto';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 
 const exec = promisify(execFile);
+// Each full verification owns one child. Cancellation/timeout never becomes
+// success, including late exit 0; completion waits for the original close.
+export function verifyBundledSignature(app, { signal, phase = 'before-copy', report = () => {}, spawnChild = spawn, deadlineMs = 90000, killGraceMs = 2000 } = {}) {
+  if (!['before-copy', 'after-copy'].includes(phase)) return Promise.reject(Error('Invalid signature phase'));
+  if (signal?.aborted) return Promise.reject(Object.assign(Error('Package verification cancelled.'), { code: 'YNX_SIGNATURE_CANCELLED' }));
+  return new Promise((resolve, reject) => {
+    let child, failure, timer, escalation, heartbeat, stderr = '', closed = false;
+    const started = performance.now();
+    const emit = state => { try { report({ phase, state, elapsedMs: Math.round(performance.now() - started), code: failure?.code || null }); } catch {} };
+    const fail = (code, message) => {
+      if (failure || closed) return;
+      failure = Object.assign(Error(message), { code, phase });
+      child.kill('SIGTERM');
+      escalation = setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, killGraceMs);
+    };
+    const abort = () => fail('YNX_SIGNATURE_CANCELLED', 'Package verification cancelled.');
+    try { child = spawnChild('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { stdio: ['ignore', 'ignore', 'pipe'] }); }
+    catch (error) { reject(error); return; }
+    emit('started'); heartbeat = setInterval(() => emit('progress'), 1000);
+    child.stderr?.on('data', chunk => { if (stderr.length < 16384) stderr += String(chunk).slice(0, 16384 - stderr.length); });
+    child.once('error', error => { failure ||= error; });
+    child.once('close', (code, terminationSignal) => {
+      closed = true; clearTimeout(timer); clearTimeout(escalation); clearInterval(heartbeat); signal?.removeEventListener('abort', abort);
+      if (!failure && (code !== 0 || terminationSignal)) failure = Object.assign(Error('Full package signature verification failed.'), { code: 'YNX_SIGNATURE_INVALID', phase, exitCode: code, signal: terminationSignal, stderr });
+      emit(failure ? 'failed' : 'verified');
+      if (failure) reject(failure); else resolve();
+    });
+    timer = setTimeout(() => fail('YNX_SIGNATURE_TIMEOUT', 'Full package signature verification exceeded its bounded phase budget.'), deadlineMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
 const digest = value => createHash('sha256').update(value).digest('hex');
 async function hash(path) {
   const h = createHash('sha256');
@@ -70,7 +102,7 @@ async function inventory(root, source = false) {
 // Data/project proofs remain strict. Only this running package's sealed inputs
 // can be copied into an owner-private executable cache when installation
 // ancestry is writable (for example a removable-volume mount point).
-export async function prepareBundledExecutionRuntime({ node, lockHelper, supportRoot, reserveAllocation }) {
+export async function prepareBundledExecutionRuntime({ node, lockHelper, supportRoot, reserveAllocation, signal, onVerification }) {
   const own = fileURLToPath(import.meta.url), suffix = '/Contents/Resources/code/apps/developer/desktop/bundled-execution-runtime.mjs';
   if (process.platform !== 'darwin' || !own.endsWith(suffix)) return { node, lockHelper };
   const app = own.slice(0, -suffix.length), resources = join(app, 'Contents/Resources'), runtime = join(resources, 'runtime');
@@ -95,8 +127,8 @@ export async function prepareBundledExecutionRuntime({ node, lockHelper, support
     await inspectBundledRuntimePathIdentity({ helper, path: runtime });
     return { node, lockHelper };
   }
-  const verify = () => exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout: 30000, maxBuffer: 16384 });
-  await verify();
+  const verify = phase => verifyBundledSignature(app, { signal, phase, report: onVerification });
+  await verify('before-copy');
   const provenance = JSON.parse(await readFile(join(resources, 'build-provenance.json'), 'utf8'));
   if (provenance.productId !== 'ynx-developer-v1' || provenance.sourceDirty !== false || provenance.platform !== `macos-${process.arch}`)
     throw Error('Package execution provenance is invalid.');
@@ -141,15 +173,17 @@ export async function prepareBundledExecutionRuntime({ node, lockHelper, support
     await check(staging);
     if (JSON.stringify(await inventory(runtime, true)) !== JSON.stringify(rows) || await hash(bootstrapSource) !== bootstrapHash)
       throw Error('Package execution inputs changed during staging.');
-    await verify();
+    await verify('after-copy');
     const current = await lstat(app);
     if (current.dev !== packageStat.dev || current.ino !== packageStat.ino || current.uid !== packageStat.uid || current.mode !== packageStat.mode)
       throw Error('Package changed during execution staging.');
     // Never replace an existing cache, including another launch's winner.
     try { await lstat(destination); throw Error('Execution cache appeared during staging; retry after reconciliation.'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+    signal?.throwIfAborted();
     await rename(staging, destination);
   }
+  signal?.throwIfAborted();
   await check(destination);
   const stagedRuntime = join(destination, 'runtime'), stagedHelper = join(stagedRuntime, 'workspace-path-identity');
   const proof = await inspectWorkspacePathIdentity({ helper: stagedHelper, path: stagedRuntime });

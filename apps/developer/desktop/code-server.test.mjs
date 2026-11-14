@@ -7,7 +7,7 @@ import test from 'node:test';
 import { copyFileSync } from 'node:fs';
 import {createHash} from 'node:crypto';
 import {packageDesktopEntry} from '../scripts/package-desktop-entry.mjs';
-async function resourcesFixture(template){const parent=await realpath(await mkdtemp(template));const root=join(parent,'Resources');await mkdir(root);const desktop=join(root,'code/apps/developer/desktop');await mkdir(desktop,{recursive:true});await copyFile(new URL('./native-parent-control.mjs',import.meta.url),join(desktop,'native-parent-control.mjs'));return root;}
+async function resourcesFixture(template){const parent=await realpath(await mkdtemp(template));const root=join(parent,'Resources');await mkdir(root);const desktop=join(root,'code/apps/developer/desktop');await mkdir(desktop,{recursive:true});await copyFile(new URL('./native-parent-control.mjs',import.meta.url),join(desktop,'native-parent-control.mjs'));await writeFile(join(desktop,'bundled-contract-runtime.mjs'),"export async function createBundledProjectContractRuntime(){return {async close(){}};}");return root;}
 
 const sourceCommit = 'a'.repeat(40), sourceTree = 'b'.repeat(40);
 const valid = { schemaVersion: 1, productId: 'ynx-developer-v1', version: '0.2.0', sourceDirty: false,
@@ -155,7 +155,10 @@ for (const cleanup of ['false-rejection','incomplete-result','clean']) test('P2 
     await writeFile(join(desktop,'local-go-selection.mjs'),"export async function createLocalGoSelectionStore(){throw Error('PUBLIC no Go');}export function attachNativeGoSelectionChannel(){}");
     await writeFile(join(vendor,'ynx-ide-service-admission-supplier.mjs'),
       "export function acquireOriginalIDEAdmissionParentDelivery(){return {descriptor:4,assertCurrent(){throw Error('PUBLIC_FIRST');},close(){globalThis.__ynxP2Events.push('close');"+(cleanup==='false-rejection'?"return Promise.reject(false);":cleanup==='incomplete-result'?"return {complete:false};":"")+"}};}export function openOriginalIDEServiceAdmissionSupplier(){throw Error('must not reacquire');}");
-    const sdkRoot=dirname(vendor);await writeFile(join(sdkRoot,'package.json'),JSON.stringify({name:'@ynx-chain/wallet-auth',type:'module'}));
+    const sdkRoot=dirname(vendor);const exports={};
+    for(const name of ['original-ide-held-session-read','original-ide-admission','original-ide-deployment-v2','original-ide-contract-relay-guard'])exports['./'+name]={node:'./src/'+name+'.js',browser:null,default:null};
+    for(const name of ['walletconnect-dapp-connection','pq-contract-deployment-material','pq-native-action'])exports['./'+name]={import:'./src/'+name+'.js',default:'./src/'+name+'.js',types:'./src/'+name+'.d.ts'};
+    await writeFile(join(sdkRoot,'package.json'),JSON.stringify({name:'@ynx-chain/wallet-auth',type:'module',exports}));
     const files=[];for(const rel of ['package.json','scripts/ynx-ide-service-admission-supplier.mjs']){const body=await readFile(join(sdkRoot,rel));files.push({path:rel,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});}
     await writeFile(join(desktop,'../identity-sdk-pins.json'),JSON.stringify({schema:'YNX_IDE_SDK_CODE_PINS/v1',files}));
     await writeFile(join(desktop,'local-workbench.mjs'),"export function localProjectContext(){return {id:'PUBLIC',workspace:'/PUBLIC'};}export async function startLocalWorkbench({walletAdmission}){try{walletAdmission.assertCurrent();throw Error('must refuse');}catch(e){if(e.message!=='PUBLIC_FIRST')throw e;}globalThis.__ynxP2Events.push('local');return {exited:Promise.resolve({code:0}),retireProjectServices(){},async finishProjectServicesCleanup(){},stop(){globalThis.__ynxP2Events.push('stop');}};}");

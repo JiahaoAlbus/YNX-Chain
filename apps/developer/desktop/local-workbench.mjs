@@ -274,7 +274,8 @@ export async function prepareLocalPlugins({ runtime, context, lifecycle = false 
 }
 
 export function isSupportedLocalNodeVersion(version) { return version === 'v26.7.0' || version === 'v24.19.0'; }
-export async function startLocalWorkbench({ payload, supportRoot, projectDirectory, node = process.execPath, lockHelper, goToolchain, walletAdmission, aiTools = null, contractRuntime = null, port = 0, log = process.stderr, readinessTimeoutMs = 30000 }) {
+export async function startLocalWorkbench({ payload, supportRoot, projectDirectory, node = process.execPath, lockHelper, goToolchain, walletAdmission, aiTools = null, contractRuntime = null, port = 0, log = process.stderr, readinessTimeoutMs = 30000, signal }) {
+  signal?.throwIfAborted();
   if (process.platform !== 'darwin') throw Error('Local workbench currently requires macOS.');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Local workbench port must be an integer between 0 and 65535.');
   await regular(node);
@@ -282,7 +283,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   await regular(lockHelper);
   const cacheSupportRoot = await runtimeCacheSupportRoot(supportRoot);
   const prepare = async reserveAllocation => {
-    const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot: cacheSupportRoot, reserveAllocation });
+    const executionInputs = await prepareBundledExecutionRuntime({ node, lockHelper, supportRoot: cacheSupportRoot, reserveAllocation, signal, onVerification: record => log.write('YNX_SIGNATURE_STAGE '+JSON.stringify(record)+'\n') });
     const version = (await exec(executionInputs.node, ['--version'], { timeout: 5000 })).stdout.trim();
     if (!isSupportedLocalNodeVersion(version)) throw Error('The sealed macOS workbench requires an exact reviewed bundled Node runtime.');
     const runtime = await prepareLocalRuntime({ payload, supportRoot: cacheSupportRoot, reserveAllocation });
@@ -338,6 +339,7 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   for (const proof of pathIdentities) await assertWorkspacePathIdentity(proof);
   pluginCopy.beginLaunch();
   await ipc.beginLaunch();
+  signal?.throwIfAborted();
   const child = spawn('/usr/bin/sandbox-exec', ['-p', policy, lockHelper, context.profile, node, join(runtime.root, 'lib/backend/main.js'), context.workspace, '--hostname', '127.0.0.1', '--port', String(port), '--plugins', `local-dir:${plugins}`], {
     detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'], cwd: context.workspace,
     env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, debugSupervisor, jsDebugSupervisor, goToolchain }),
@@ -413,12 +415,13 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   try {
     const deadline = Date.now() + readinessTimeoutMs;
     while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       if (ended) {
         const error = failure || Error(exitCode === 73 ? 'This local project is already open in another YNX Developer window.' : 'Local workbench exited before becoming ready.');
         if (!failure && exitCode === 73) error.code = 'YNX_LOCAL_PROJECT_ALREADY_OPEN';
         throw error;
       }
-      try { const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(1000) }); if (response.ok) return { ...runtime, ...context, url, port, pid: child.pid, stop, exited, retireProjectServices:()=>projectServices.retire(), finishProjectServicesCleanup:()=>projectPipe.close() }; } catch {}
+      try { const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(1000) }); if (response.ok && !signal?.aborted) return { ...runtime, ...context, url, port, pid: child.pid, stop, exited, retireProjectServices:()=>projectServices.retire(), finishProjectServicesCleanup:()=>projectPipe.close() }; } catch {}
       await new Promise(ok => setTimeout(ok, 150));
     }
     throw Error('Local workbench did not become ready. Project and profile were retained.');
