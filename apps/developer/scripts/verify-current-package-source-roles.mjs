@@ -9,7 +9,7 @@ async function pinned(path,expected){const s=await lstat(path),b=await readFile(
 export async function verifyCurrentPackageSourceRoles(app,applicationCommit,applicationTree){
  if(resolve(app)!==app||await realpath(app)!==app)throw Error('Canonical current candidate required');await assertBuildOutputDirectory(app);
  const candidatePlan=JSON.parse(await readFile(join(app,'Contents/Resources/native-link/plan.json')));
- if(['R21_COCOA_SUCCESSOR_NORMAL_PRODUCT','R22_COCOA_SUCCESSOR_NORMAL_PRODUCT'].includes(candidatePlan.variant)){
+ if(['R21_COCOA_SUCCESSOR_NORMAL_PRODUCT','R22_COCOA_SUCCESSOR_NORMAL_PRODUCT','R23_COCOA_SUCCESSOR_NORMAL_PRODUCT','R579_COCOA_SUCCESSOR_NORMAL_PRODUCT'].includes(candidatePlan.variant)){
   const {r21SourceRoles}=await import('./r21-cocoa-product.mjs');return r21SourceRoles(app,applicationCommit,applicationTree,candidatePlan.variant);
  }
  if(candidatePlan.variant==='C6_DIAGNOSTIC_NORMAL_PRODUCT'){

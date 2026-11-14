@@ -12,7 +12,7 @@ export function addMatchedNodeSBOMComponent(components,roles){
  components.push({type:'library','bom-ref':'ynx:wallet-control-node:sha256:'+checked.matchedNodeImage.sha256,name:'YNX matched Wallet Control Node composite',version:checked.matchedNodeImage.sha256,scope:'required',hashes:[{alg:'SHA-256',content:checked.matchedNodeImage.sha256}],properties:[...Object.entries(checked.matchedNodeSourceRoles).map(([name,value])=>({name:'ynx:'+name,value:String(value)})),{name:'ynx:originalMatchingRecordSHA256',value:checked.matchedNodeRecord.sha256},{name:'ynx:recordedObjectCount',value:'87'},{name:'ynx:inheritedCocoaCompiledSDK',value:checked.CocoaCompiledSDK}]});
 }
 const R21_VARIANT='R21_COCOA_SUCCESSOR_NORMAL_PRODUCT';
-const cocoaRevision = variant => ({ [R21_VARIANT]:'R21', R22_COCOA_SUCCESSOR_NORMAL_PRODUCT:'R22' })[variant];
+const cocoaRevision = variant => ({ [R21_VARIANT]:'R21', R22_COCOA_SUCCESSOR_NORMAL_PRODUCT:'R22', R23_COCOA_SUCCESSOR_NORMAL_PRODUCT:'R23', R579_COCOA_SUCCESSOR_NORMAL_PRODUCT:'579' })[variant];
 const R21_GO_ARCHIVE='packages/wallet-auth/native/vendor/link/libynx_artifact_release.a';
 const R21_OBJECTS=[1,10,11,12,13,14,18,19,22,24,25].map(n=>`original-auth-common.arm64.${n}.o`);
 const R21_COMMANDS=['compile-new-main','strict-c6-Cocoa-napi-free-closure-relink','normal-c6-Cocoa-relative-libssl.3.dylib','normal-c6-Cocoa-relative-libcrypto.3.dylib'];

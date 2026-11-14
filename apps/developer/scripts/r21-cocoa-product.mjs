@@ -20,7 +20,15 @@ export const R22_HANDOFF = Object.freeze({
   bytes: 4278,
   sha256: '85ecf6b998c15ab705a211eddcddc22c102b73ef86f744bc3d91d4365954beb5',
 });
+export const R23_VARIANT = 'R23_COCOA_SUCCESSOR_NORMAL_PRODUCT';
+export const R23_HANDOFF = Object.freeze({"path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-r23-explorer-cocoa-successor-20261114/R23_ACTUAL_PACKAGE_SUPPLIER.json", "bytes": 3048, "sha256": "a4b0117c8e2e45c53618c80dd90b9004e199ef8f6b34c584c97e9b5cb8aa4aed"});
+const r23VerifierFiles = Object.freeze([{"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-successor.mjs", "bytes": 7745, "sha256": "bc847a0673a4ffdae90bb30ce8b33d6b878b68042045f736808f594ec375fd44"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-package.mjs", "bytes": 7929, "sha256": "fec29312d1f6d866b76bea45d467d4518ab8838c98446257c2b2fca89a6ae45e"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r22-cocoa-successor.mjs", "bytes": 9273, "sha256": "cc7d2fcae2fea6cfcba914e53cb476c1a48548012f351418803f44077a9916e5"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r21-cocoa-successor.mjs", "bytes": 7948, "sha256": "ce5d8e69b33969b093c69025cd547f36b32ece83bbc38dbd35ea4c1db6ed98b3"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/normal-product.mjs", "bytes": 13247, "sha256": "5cc9d98893176dd7b1204387ddcb7d3ef78d9b56ce4b28d230b7e813092d6e56"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/NORMAL_PRODUCT_CONTRACT.json", "bytes": 770481, "sha256": "b45f1f4e8c7f817d5781893f048757109a46366b19966daf0682a52c71729a98"}]);
+export const R579_VARIANT = 'R579_COCOA_SUCCESSOR_NORMAL_PRODUCT';
+export const R579_HANDOFF = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-cocoa-20261114/579_ACTUAL_PACKAGE_SUPPLIER.json',bytes:3420,sha256:'dae89f5e4cca1b560b71a8e192d8c51d3b2e75c36d4c2ffde590847dda106643'});
+const r579Verifier = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-cocoa-20261114/supplier-579-cocoa.mjs',bytes:9527,sha256:'e1b5ec861fdeeeeec3158880c1df4ae6f34f6460935c348ea91c376a22f226eb'});
 const revisions = {
+  [R579_VARIANT]: { id: '579', pin: R579_HANDOFF },
+  [R23_VARIANT]: { id: 'R23', pin: R23_HANDOFF },
   [R21_VARIANT]: { id: 'R21', pin: R21_HANDOFF },
   [R22_VARIANT]: { id: 'R22', pin: R22_HANDOFF },
 };
@@ -45,6 +53,24 @@ async function readPinnedJSON(pin) {
 async function supplier(variant) {
   const { id, pin } = revisions[variant];
   const handoff = await readPinnedJSON(pin);
+  if (variant === R579_VARIANT) {
+    await verifyPhysicalPin(r579Verifier);
+    const verifier = await import(pathToFileURL(r579Verifier.path).href);
+    if (!isDeepStrictEqual(verifier.verify579Supplier(), handoff)) throw Error('Exact 579 Cocoa and Core supplier required');
+    return { handoff, pin, id, verify: () => verifier.verify579Supplier(),
+      adopt: (_receipt, binary) => verifier.adopt579Cocoa(binary),
+      verifyAssembly: verifier.verify579Assembly, verifyPostNested: verifier.verify579PostNested,
+      readOuterSignedMain: verifier.read579OuterSignedMain };
+  }
+  if (variant === R23_VARIANT) {
+    for (const record of r23VerifierFiles) await verifyPhysicalPin(record);
+    const cocoa = await import(pathToFileURL("/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-successor.mjs").href);
+    const packaging = await import(pathToFileURL("/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-package.mjs").href);
+    const verified = packaging.verifyR23Supplier({receiptPin:handoff.receipt,corePin:handoff.core.pin,coreStatePin:handoff.core.state,coreTerminalPin:handoff.core.terminal});
+    if (!isDeepStrictEqual(verified, handoff)) throw Error('Exact R23 Cocoa and Core supplier required');
+    return { handoff:handoff, pin, id, verify:cocoa.verifyR23CocoaSuccessor, adopt:cocoa.adoptR23CocoaSuccessor,
+      verifyAssembly:packaging.verifyR23Assembly, verifyPostNested:packaging.verifyR23PostNested, readOuterSignedMain:packaging.readR23OuterSignedMain };
+  }
   if (handoff.schema !== `YNX_IDE_${id}_COCOA_PACKAGE_SUPPLIER/v1` ||
       handoff.wholeLinkVerified !== true || handoff.originalMatchedResourcesUnchanged !== true ||
       Object.keys(boundaries).some(key => handoff[key] !== false)) {
@@ -157,11 +183,16 @@ export async function finalizeR21(app, variant = R21_VARIANT) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, app, before] = process.argv.slice(2);
-  if (mode === '--verify-core' && process.argv.length === 5) {
-    const { handoff } = await supplier(R22_VARIANT);
-    if (app !== handoff.core.path || before !== handoff.core.pin.path) throw Error('Exact R22 Core input required');
-    for (const record of [handoff.core.pin, handoff.core.state, handoff.core.terminal, handoff.core.manifest]) {
-      await verifyPhysicalPin(record);
+  if (mode === '--verify-core' && [5, 6].includes(process.argv.length)) {
+    const variant = process.argv.length === 6 ? cocoaVariantForHandoff(resolve(process.argv[5])) : R22_VARIANT;
+    if (![R22_VARIANT, R23_VARIANT, R579_VARIANT].includes(variant)) throw Error('Exact successor supplier required');
+    const { handoff } = await supplier(variant);
+    const pinPath = variant === R579_VARIANT ? handoff.core.pin : handoff.core.pin.path;
+    if (app !== handoff.core.path || before !== pinPath) throw Error('Exact Core input required');
+    if (variant !== R579_VARIANT) {
+      for (const record of [handoff.core.pin, handoff.core.state, handoff.core.terminal, handoff.core.manifest]) {
+        await verifyPhysicalPin(record);
+      }
     }
     process.exit(0);
   }

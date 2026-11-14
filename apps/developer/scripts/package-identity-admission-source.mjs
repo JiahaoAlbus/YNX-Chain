@@ -79,7 +79,7 @@ export async function copyIdentityAdmissionSource(destination) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if(process.argv[3]) {
     const plan=JSON.parse(await readFile(process.argv[3]));
-    if(['C6_DIAGNOSTIC_NORMAL_PRODUCT','R21_COCOA_SUCCESSOR_NORMAL_PRODUCT','R22_COCOA_SUCCESSOR_NORMAL_PRODUCT'].includes(plan.variant)){
+    if(['C6_DIAGNOSTIC_NORMAL_PRODUCT','R21_COCOA_SUCCESSOR_NORMAL_PRODUCT','R22_COCOA_SUCCESSOR_NORMAL_PRODUCT','R23_COCOA_SUCCESSOR_NORMAL_PRODUCT','R579_COCOA_SUCCESSOR_NORMAL_PRODUCT'].includes(plan.variant)){
       const {copyC6SDK}=await import('./c6-diagnostic-product.mjs');
       console.log(JSON.stringify(await copyC6SDK(process.argv[2])));process.exit(0);
     }
