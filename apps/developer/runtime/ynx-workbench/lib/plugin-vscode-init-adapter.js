@@ -24,17 +24,44 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
   const register = debug.registerDebugAdapterDescriptorFactory;
   debug.registerDebugAdapterDescriptorFactory = function (type, factory) {
     if (!['debugpy', 'python'].includes(type)) return register.call(this, type, factory);
-    return register.call(this, type, {
+    let retired = false;
+    const launches = new Set();
+    const registration = register.call(this, type, {
       async createDebugAdapterDescriptor(session, executable) {
-        const descriptor = await factory.createDebugAdapterDescriptor(session, executable);
-        if (session.configuration?.request !== 'launch') return descriptor;
-        if (!descriptor?.command || !Array.isArray(descriptor.args)) throw Error('Local Python launch requires the reviewed debugpy executable');
-        if (session.configuration.console === 'externalTerminal') throw Error('External Python debug terminals are not supported by the local sandbox; select internalConsole or integratedTerminal');
+        if (retired) throw Error('Python debug adapter factory was retired');
+        if (session.configuration?.request !== 'launch') return factory.createDebugAdapterDescriptor(session, executable);
+        let abortDescriptor, stopTransport, stopError;
+        const cancelled = new Promise((_, reject) => { abortDescriptor = reject; });
+        const stop = force => {
+          if (stopTransport) stopTransport(force);
+          else {
+            stopError ||= Error(force ? 'Python debug adapter factory was retired' : 'Python debug session was cancelled');
+            abortDescriptor(stopError);
+          }
+        };
+        const termination = debug.onDidTerminateDebugSession?.(ended => { if (ended.id === session.id) stop(false); });
+        const cleanup = () => { launches.delete(stop); termination?.dispose(); };
+        launches.add(stop);
+        let descriptor;
+        try {
+          descriptor = await Promise.race([cancelled, Promise.resolve().then(() => {
+            if (stopError) throw stopError;
+            return factory.createDebugAdapterDescriptor(session, executable);
+          })]);
+          if (stopError) throw stopError;
+          if (!descriptor?.command || !Array.isArray(descriptor.args)) throw Error('Local Python launch requires the reviewed debugpy executable');
+          if (session.configuration.console === 'externalTerminal') throw Error('External Python debug terminals are not supported by the local sandbox; select internalConsole or integratedTerminal');
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
         const { connect } = require('node:net');
         const { randomUUID } = require('node:crypto');
         const emitter = new api.EventEmitter(), writes = new api.EventEmitter(), exits = new api.EventEmitter();
-        const socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8');
-        let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest, termination;
+        let socket;
+        try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
+        catch (error) { cleanup(); socket?.destroy(); throw error; }
+        let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
@@ -58,7 +85,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           }
           if (disposed) return; send({ op: 'stop' }); disposed = true;
           if (!graceful) testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.cancel();
-          clearTimeout(timeout); clearTimeout(drainTimer); termination?.dispose(); socket.end();
+          clearTimeout(timeout); clearTimeout(drainTimer); cleanup(); socket.end();
           // Result widgets are user-owned after process completion. Disposing
           // the adapter must not discard their transcript or actual exit code.
           if (!terminal || terminalClosed) releaseTerminal();
@@ -157,10 +184,19 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             }).catch(fail);
           }
         });
-        termination = debug.onDidTerminateDebugSession?.(ended => { if (ended.id === session.id) { if (!ready) reject(Error('Python debug session was cancelled')); dispose(); } });
+        stopTransport = force => {
+          if (!ready) reject(Error(force ? 'Python debug adapter factory was retired' : 'Python debug session was cancelled'));
+          dispose(force);
+        };
         return preparation;
       },
     });
+    return { dispose() {
+      if (retired) return;
+      retired = true;
+      try { registration.dispose(); }
+      finally { for (const stop of launches) stop(true); }
+    } };
   };
 };
 const localJsApis = new WeakSet();

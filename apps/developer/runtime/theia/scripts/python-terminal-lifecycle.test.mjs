@@ -119,11 +119,49 @@ async function asyncPythonAdapterFixture(options={}) {
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
  module.exports.adaptLocalDebugging(api,{YNX_WORKSPACE_MODE:'local',YNX_DEBUG_SOCKET:'/TEST_ONLY/debug.sock',YNX_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_DEBUG_PROJECT:'TEST_ONLY',YNX_LOCAL_PROJECT_ID:'TEST_ONLY'});
- api.debug.registerDebugAdapterDescriptorFactory('debugpy',{createDebugAdapterDescriptor:async()=>({command:'/TEST_ONLY/python',args:[]})});
- const open=async()=>{const session={id:'OWNED_SESSION_'+(++sessionNumber),configuration:{type:'debugpy',request:'launch',console:'integratedTerminal'}},adapter=await factories.get('debugpy').createDebugAdapterDescriptor(session);return {session,adapter,socket:sockets.at(-1),request(){this.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'request',seq:1,command:'runInTerminal',arguments:{kind:'integrated'}}})+'\n');},cancel(){events.fire(session);}};};
- return{open,calls,errors,dispose(){for(const socket of sockets)socket.end();events.dispose();}};
+ const registration=api.debug.registerDebugAdapterDescriptorFactory('debugpy',{createDebugAdapterDescriptor:options.descriptor??(async()=>({command:'/TEST_ONLY/python',args:[]}))});
+ const open=async(session={id:'OWNED_SESSION_'+(++sessionNumber),configuration:{type:'debugpy',request:'launch',console:'integratedTerminal'}})=>{const adapter=await factories.get('debugpy').createDebugAdapterDescriptor(session);return {session,adapter,socket:sockets.at(-1),request(){this.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'request',seq:1,command:'runInTerminal',arguments:{kind:'integrated'}}})+'\n');},cancel(){events.fire(session);}};};
+ return{open,calls,errors,registration,terminate:session=>events.fire(session),dispose(){registration.dispose();for(const socket of sockets)socket.end();events.dispose();}};
 }
 const flushPythonCallbacks=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
+
+test('Python descriptor cancellation or factory disposal prevents late supervisor startup',async()=>{
+ for(const retire of ['session','factory']){
+  let reply,entered;
+  const descriptor=new Promise(resolve=>reply=resolve);
+  const creating=new Promise(resolve=>entered=resolve);
+  const f=await asyncPythonAdapterFixture({descriptor:()=>{entered();return descriptor;}});
+  try{
+   const session={id:'pending',configuration:{type:'debugpy',request:'launch',console:'internalConsole'}};
+   const launch=f.open(session);
+   await creating;
+   f.terminate({...session,id:'unrelated'});
+   if(retire==='session')f.terminate(session);
+   else f.registration.dispose();
+   await assert.rejects(launch,/cancelled|retired/);
+   reply({command:'/TEST_ONLY/python',args:[]});
+   await flushPythonCallbacks();
+   assert.deepEqual(f.calls,[]);
+  }finally{f.dispose();}
+ }
+});
+
+test('an unrelated Python termination leaves the descriptor request and running factory intact',async()=>{
+ let reply,entered;
+ const descriptor=new Promise(resolve=>reply=resolve),creating=new Promise(resolve=>entered=resolve);
+ const f=await asyncPythonAdapterFixture({descriptor:()=>{entered();return descriptor;}});
+ try{
+  const launch=f.open();
+  await creating;
+  f.terminate({id:'unrelated'});
+  reply({command:'/TEST_ONLY/python',args:[]});
+  const run=await launch;
+  assert.equal(f.calls.filter(x=>x.id==='start').length,1);
+  f.registration.dispose();
+  assert.equal(f.calls.filter(x=>x.id==='stop').length,1);
+  assert.equal(run.socket.destroyed,true);
+ }finally{f.dispose();}
+});
 
 test('cancelled Python late terminal preparation cannot create or show a Running widget',async()=>{
  let reply,entered;const preparing=new Promise(resolve=>entered=resolve),capability='11111111-1111-4111-8111-111111111111';
