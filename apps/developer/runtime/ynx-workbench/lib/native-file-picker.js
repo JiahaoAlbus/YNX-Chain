@@ -1,4 +1,19 @@
 const { explorerCreateTransaction } = require('./explorer-create-transaction');
+const workspaceSave = Symbol('workspaceSave');
+
+function trackWorkspace(workspace) {
+  const roots = [...workspace.tryGetRoots()];
+  let retired = false;
+  const retire = () => { retired = true; };
+  const subscriptions = [workspace.onWorkspaceChanged?.(retire), workspace.onWorkspaceLocationChanged?.(retire)];
+  return {
+    current() {
+      const live = workspace.tryGetRoots();
+      return !retired && roots.length === live.length && roots.every((root, index) => root === live[index]);
+    },
+    dispose() { for (const subscription of subscriptions) subscription?.dispose(); },
+  };
+}
 // Override only the workbench's open commands. Extension dialogs retain their
 // existing scope, and an OS selection never widens the current backend root.
 function workspaceMatchesRoot(data, fileUri, rootUri) {
@@ -49,24 +64,37 @@ function install({ Contribution, WorkspaceContribution, SymbolContribution, URI,
       menus.registerMenuAction(fileOpenMenu, { commandId: commands.OPEN_FOLDER.id, label: localize('openFolder', 'Open Folder…'), order: 'a02' });
     }
   };
+  const saveWorkspaceAs = prototype.saveWorkspaceAs;
+  if (saveWorkspaceAs) prototype.saveWorkspaceAs = async function (...args) {
+    if (!target.ynxDesktopFiles) return saveWorkspaceAs.apply(this, args);
+    const workspace = this.workspaceService;
+    const scope = trackWorkspace(workspace);
+    let saved = false;
+    // Scope the original method's dependencies to this invocation. Its normal
+    // extension selection and overwrite confirmation still run unchanged.
+    const invocation = Object.create(this, {
+      fileDialogService: { value: { showSaveDialog: (props, folder) => scope.current()
+        ? this.fileDialogService.showSaveDialog(props, folder, workspaceSave) : undefined } },
+      workspaceService: { value: { save: async uri => {
+        if (!scope.current()) return;
+        await workspace.save(uri);
+        saved = true;
+      } } },
+    });
+    try {
+      await saveWorkspaceAs.apply(invocation, args);
+      return saved;
+    } finally {
+      scope.dispose();
+    }
+  };
   for (const [method, kind] of Object.entries({ doOpen: 'any', doOpenFile: 'file', doOpenFolder: 'folder', doOpenWorkspace: 'workspace' })) {
     const original = prototype[method];
     prototype[method] = async function (...args) {
       const bridge = target.ynxDesktopFiles;
       if (!bridge) return original.apply(this, args);
-      const workspace = this.workspaceService;
-      const roots = [...workspace.tryGetRoots()];
-      let retired = false;
-      const retire = () => { retired = true; };
-      const subscriptions = [];
-      const current = () => {
-        if (retired) return false;
-        const live = workspace.tryGetRoots();
-        return roots.length === live.length && roots.every((root, index) => root === live[index]);
-      };
+      const { current, dispose } = trackWorkspace(this.workspaceService);
       try {
-        subscriptions.push(workspace.onWorkspaceChanged?.(retire));
-        subscriptions.push(workspace.onWorkspaceLocationChanged?.(retire));
         const result = await bridge.open({ kind });
         if (!current() || result.cancelled || result.openedInNewWindow || !result.uris?.length) return undefined;
         const uri = new URI(result.uris[0]);
@@ -90,10 +118,13 @@ function install({ Contribution, WorkspaceContribution, SymbolContribution, URI,
         await open(this.openerService, uri);
         return [uri];
       } catch (error) {
-        if (current()) await this.messageService.error(error.message || localize('nativeOpenFailed', 'The selected file could not be opened.'));
+        if (current()) {
+          try { void Promise.resolve(this.messageService.error(error.message || localize('nativeOpenFailed', 'The selected file could not be opened.'))).catch(() => {}); }
+          catch { /* The failed Open has already finished. */ }
+        }
         return undefined;
       } finally {
-        for (const subscription of subscriptions) subscription?.dispose();
+        dispose();
       }
     };
   }
@@ -211,21 +242,23 @@ class NativeInitialFile {
 // destination selection, cancellation, overwrite confirmation and saving.
 function installProjectSaveDefault({ dialogs, editors, workspace, fileService, target, URI }) {
   const original = dialogs.showSaveDialog.bind(dialogs);
-  dialogs.showSaveDialog = async (props, folder) => {
+  dialogs.showSaveDialog = async (props, folder, purpose) => {
     if (target?.ynxDesktopFiles && URI) {
-      const root = workspace.tryGetRoots()[0], editor = editors.currentEditor, document = editor?.editor?.document;
-      if (!root || !editor || editor.isDisposed) return undefined;
+      const workspaceRequest = purpose === workspaceSave;
+      const root = workspace.tryGetRoots()[0], editor = workspaceRequest ? undefined : editors.currentEditor;
+      const document = editor?.editor?.document;
+      if (!root || (!workspaceRequest && (!editor || editor.isDisposed))) return undefined;
       let retired = false;
       const retire = () => { retired = true; };
       const subscriptions = [];
-      const current = () => !retired && workspace.tryGetRoots()[0] === root && editors.currentEditor === editor &&
-        editor.editor?.document === document && !editor.isDisposed;
+      const current = () => !retired && workspace.tryGetRoots()[0] === root && (workspaceRequest ||
+        (editors.currentEditor === editor && editor.editor?.document === document && !editor.isDisposed));
       try {
         subscriptions.push(workspace.onWorkspaceChanged?.(retire));
         subscriptions.push(workspace.onWorkspaceLocationChanged?.(retire));
-        subscriptions.push(editors.onCurrentEditorChanged?.(retire));
+        if (!workspaceRequest) subscriptions.push(editors.onCurrentEditorChanged?.(retire));
         const workspaceRoot = localExplorerFileUri(root.resource);
-        const source = localExplorerFileUri(editor.editor?.uri);
+        const source = localExplorerFileUri(editor?.editor?.uri);
         let directory = folder;
         if (!directory && source && workspaceRoot?.isEqualOrParent(source) && !source.isEqual(workspaceRoot)) {
           try { directory = await fileService.resolve(source.parent); } catch { /* Let the native dialog use its project root. */ }

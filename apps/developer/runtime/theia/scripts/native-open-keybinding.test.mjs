@@ -115,3 +115,33 @@ test('native Open ignores old file and workspace replies when the workspace chan
     assert.equal(await contribution.doOpenFile(), 'browser file');
   }
 });
+
+test('native Open failure disposes listeners immediately and retry opens while its notice is pending', { timeout: 1000 }, async () => {
+  class Contribution { registerMenus() {} }
+  const root = { resource: new URI('file:///project') }, listeners = new Set(), messages = [], opened = [];
+  const subscribe = listener => {
+    listeners.add(listener);
+    return { dispose: () => listeners.delete(listener) };
+  };
+  const uri = 'file:///project/main.py';
+  let attempts = 0;
+  const target = { ynxDesktopFiles: { async open() {
+    if (++attempts === 1) throw Error('The selected file disappeared');
+    return { uris: [uri] };
+  } } };
+  install({
+    Contribution, URI, target, commands, localize: (_key, text) => text,
+    open: async (_service, selected) => opened.push(selected.toString()),
+  });
+  const contribution = Object.assign(new Contribution(), {
+    workspaceService: { tryGetRoots: () => [root], onWorkspaceChanged: subscribe, onWorkspaceLocationChanged: subscribe },
+    messageService: { error(message) { messages.push(message); return new Promise(() => {}); } },
+    fileService: { resolve: async () => ({ isFile: true }) },
+  });
+  assert.equal(await contribution.doOpenFile(), undefined);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(messages, ['The selected file disappeared']);
+  assert.equal((await contribution.doOpenFile())[0].toString(), uri);
+  assert.deepEqual(opened, [uri]);
+  assert.equal(listeners.size, 0);
+});

@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 const require = createRequire(import.meta.url);
-const { installProjectSaveDefault } = require('../../ynx-workbench/lib/native-file-picker');
+const { install, installProjectSaveDefault } = require('../../ynx-workbench/lib/native-file-picker');
 const URI = require('../node_modules/@theia/core/lib/common/uri').default;
 test('untitled and debugger views default to project; explicit folder and cancellation remain authoritative', async () => {
   const root = { resource: { isEqualOrParent: () => true } };
@@ -137,4 +139,62 @@ test('a native Save As result is retired when the editor or workspace changes an
     assert.equal((await retry).toString(), 'file:///project/main.py');
     assert.ok(Object.values(listeners).every(set => set.size === 0));
   }
+});
+
+test('the retained workspace save method uses native Save As without an editor and checks context through overwrite confirmation', async () => {
+  const source = readFileSync(new URL('../node_modules/@theia/workspace/lib/browser/workspace-frontend-contribution.js', import.meta.url), 'utf8');
+  const start = source.indexOf('    async saveWorkspaceAs() {'), end = source.indexOf('    canBeSavedAs(', start);
+  assert.ok(start >= 0 && end > start);
+  const original = vm.runInNewContext('({' + source.slice(start,end) + '}).saveWorkspaceAs', {
+    workspace_commands_1: { WorkspaceCommands: { SAVE_WORKSPACE_AS: { label: 'Localized workspace command' } } },
+  });
+  class Contribution {
+    registerMenus() {}
+    getWorkspaceDialogFileFilters() { return {}; }
+  }
+  Contribution.prototype.saveWorkspaceAs = original;
+  const root = { resource: new URI('file:///project') };
+  const listeners = new Set(), picked = [], writes = [];
+  const workspace = {
+    tryGetRoots: () => [root],
+    onWorkspaceLocationChanged(listener) {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    },
+    async save(uri) {
+      writes.push(uri.toString());
+      for (const listener of listeners) listener();
+    },
+  };
+  let confirmation = () => true, targetUri = 'file:///project/project.code-workspace';
+  const target = { ynxDesktopFiles: { async open(request) {
+    picked.push(request);
+    return targetUri ? { uris: [targetUri] } : { cancelled: true };
+  } } };
+  const dialogs = { showSaveDialog: () => assert.fail('unexpected browser dialog') };
+  install({ Contribution, URI, commands: {}, target });
+  installProjectSaveDefault({ dialogs, editors: {}, workspace, target, URI });
+  const contribution = Object.assign(new Contribution(), {
+    workspaceService: workspace, fileDialogService: dialogs, fileService: { exists: async () => true },
+    saveService: { confirmOverwrite: () => confirmation() },
+    workspaceFileService: { getWorkspaceFileExtensions: () => ['.code-workspace'] },
+  });
+  assert.equal(await dialogs.showSaveDialog({ inputValue: 'main.py' }), undefined);
+  assert.deepEqual(picked, []);
+  assert.equal(await contribution.saveWorkspaceAs(), true);
+  assert.deepEqual(writes, [targetUri]);
+  assert.equal(listeners.size, 0);
+
+  confirmation = () => { for (const listener of listeners) listener(); return true; };
+  assert.equal(await contribution.saveWorkspaceAs(), false);
+  assert.deepEqual(writes, [targetUri]);
+  assert.equal(listeners.size, 0);
+
+  targetUri = 'file:///outside/project.code-workspace';
+  await assert.rejects(contribution.saveWorkspaceAs(), /inside the current project/);
+  assert.equal(listeners.size, 0);
+  targetUri = undefined;
+  assert.equal(await contribution.saveWorkspaceAs(), false);
+  assert.equal(listeners.size, 0);
+  assert.equal(picked.length, 4);
 });
