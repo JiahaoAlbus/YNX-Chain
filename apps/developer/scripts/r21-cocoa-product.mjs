@@ -25,7 +25,8 @@ export const R23_HANDOFF = Object.freeze({"path": "/Volumes/西部数据/YNX-lar
 const r23VerifierFiles = Object.freeze([{"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-successor.mjs", "bytes": 7745, "sha256": "bc847a0673a4ffdae90bb30ce8b33d6b878b68042045f736808f594ec375fd44"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r23-cocoa-package.mjs", "bytes": 7929, "sha256": "fec29312d1f6d866b76bea45d467d4518ab8838c98446257c2b2fca89a6ae45e"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r22-cocoa-successor.mjs", "bytes": 9273, "sha256": "cc7d2fcae2fea6cfcba914e53cb476c1a48548012f351418803f44077a9916e5"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/r21-cocoa-successor.mjs", "bytes": 7948, "sha256": "ce5d8e69b33969b093c69025cd547f36b32ece83bbc38dbd35ea4c1db6ed98b3"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/normal-product.mjs", "bytes": 13247, "sha256": "5cc9d98893176dd7b1204387ddcb7d3ef78d9b56ce4b28d230b7e813092d6e56"}, {"path": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/owners/P03/qa-builds/r23-sdk-verifier-575da0c/NORMAL_PRODUCT_CONTRACT.json", "bytes": 770481, "sha256": "b45f1f4e8c7f817d5781893f048757109a46366b19966daf0682a52c71729a98"}]);
 export const R579_VARIANT = 'R579_COCOA_SUCCESSOR_NORMAL_PRODUCT';
 export const R579_HANDOFF = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-fixture-8f-20261114/579_ACTUAL_PACKAGE_SUPPLIER.json',bytes:3430,sha256:'19cedf133566afd5ae2c6c663f88c0485525bcdd1d1504faa04e46ebb1da579e'});
-const r579Verifier = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-fixture-8f-20261114/supplier-579-cocoa.mjs',bytes:10333,sha256:'abc36339ed2e0774ba553715159392357826b12566135d03764bbaa199d24984'});
+const r579Verifier = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-strict-verify-successor-20261114-B4DG51/supplier-579-cocoa.mjs',bytes:10986,sha256:'20b939041ff15feb31bf1e258ec85275a89bc0283144f855e9accff1d49dd401'});
+const r579StrictChild = Object.freeze({path:'/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-579-strict-verify-successor-20261114-B4DG51/strict-child.mjs',bytes:1801,sha256:'19fbbe16c3adf1ec37e1a629fd9fe274f221f2d0b9b7dadc1b57b87e2b335c47'});
 const revisions = {
   [R579_VARIANT]: { id: '579', pin: R579_HANDOFF },
   [R23_VARIANT]: { id: 'R23', pin: R23_HANDOFF },
@@ -55,6 +56,7 @@ async function supplier(variant) {
   const handoff = await readPinnedJSON(pin);
   if (variant === R579_VARIANT) {
     await verifyPhysicalPin(r579Verifier);
+    await verifyPhysicalPin(r579StrictChild);
     const verifier = await import(pathToFileURL(r579Verifier.path).href);
     if (!isDeepStrictEqual(verifier.verify579Supplier(), handoff)) throw Error('Exact 579 Cocoa and Core supplier required');
     return { handoff, pin, id, verify: () => verifier.verify579Supplier(),
@@ -199,5 +201,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (mode !== '--post-outer' || !app || !before || process.argv.length !== 5) throw Error('R21 App and pre-outer record required');
   const plan = await readJSON(join(resolve(app), 'Contents/Resources/native-link/plan.json'));
   const { readOuterSignedMain } = await supplier(plan.variant);
-  console.log(JSON.stringify(readOuterSignedMain(resolve(app), await readJSON(before))));
+  console.log(JSON.stringify(await readOuterSignedMain(resolve(app), await readJSON(before))));
 }
