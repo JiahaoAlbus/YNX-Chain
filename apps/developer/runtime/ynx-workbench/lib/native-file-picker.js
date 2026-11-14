@@ -54,14 +54,28 @@ function install({ Contribution, WorkspaceContribution, SymbolContribution, URI,
     prototype[method] = async function (...args) {
       const bridge = target.ynxDesktopFiles;
       if (!bridge) return original.apply(this, args);
+      const workspace = this.workspaceService;
+      const roots = [...workspace.tryGetRoots()];
+      let retired = false;
+      const retire = () => { retired = true; };
+      const subscriptions = [];
+      const current = () => {
+        if (retired) return false;
+        const live = workspace.tryGetRoots();
+        return roots.length === live.length && roots.every((root, index) => root === live[index]);
+      };
       try {
+        subscriptions.push(workspace.onWorkspaceChanged?.(retire));
+        subscriptions.push(workspace.onWorkspaceLocationChanged?.(retire));
         const result = await bridge.open({ kind });
-        if (result.cancelled || result.openedInNewWindow || !result.uris?.length) return undefined;
+        if (!current() || result.cancelled || result.openedInNewWindow || !result.uris?.length) return undefined;
         const uri = new URI(result.uris[0]);
         if (kind === 'workspace') {
           const info = await this.fileService.resolve(uri);
+          if (!current()) return undefined;
           if (!info.isFile || info.size > 2 * 1024 * 1024) throw new Error(localize('nativeWorkspaceTooLarge', 'Choose a workspace file smaller than 2 MiB.'));
           const content = await this.fileService.readFile(uri);
+          if (!current()) return undefined;
           if (content.value.byteLength > 2 * 1024 * 1024) throw new Error(localize('nativeWorkspaceTooLarge', 'Choose a workspace file smaller than 2 MiB.'));
           const errors = [], data = parse(content.value.toString(), errors, { allowTrailingComma: true });
           if (errors.length || !workspaceMatchesRoot(data, result.uris[0], result.rootUri)) {
@@ -71,12 +85,15 @@ function install({ Contribution, WorkspaceContribution, SymbolContribution, URI,
           return uri;
         }
         const stat = await this.fileService.resolve(uri);
+        if (!current()) return undefined;
         if (!stat.isFile) throw new Error(localize('nativeSelectedFileMissing', 'The selected file is no longer available.'));
         await open(this.openerService, uri);
         return [uri];
       } catch (error) {
-        await this.messageService.error(error.message || localize('nativeOpenFailed', 'The selected file could not be opened.'));
+        if (current()) await this.messageService.error(error.message || localize('nativeOpenFailed', 'The selected file could not be opened.'));
         return undefined;
+      } finally {
+        for (const subscription of subscriptions) subscription?.dispose();
       }
     };
   }
