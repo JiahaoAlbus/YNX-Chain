@@ -86,3 +86,8 @@ for(const [name,change]of [
  f.vscode.workspace.getWorkspaceFolder=()=>f.folder;f.vscode.extensions.getExtension=()=>({activate:async()=>{}});
  assert.equal(await f.run(true),true);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].console,'integratedTerminal');
 }));
+
+test('extension activation gives the runner its lifecycle owner', async () => {
+ const source = await (await import('node:fs/promises')).readFile(new URL('./extension.cjs', import.meta.url), 'utf8');
+ assert.match(source, /createJsCurrentFile\(vscode,\s*process\.env,\s*context\)/);
+});
