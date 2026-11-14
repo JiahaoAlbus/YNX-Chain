@@ -100,3 +100,41 @@ test('changing the active editor during native Save As directory lookup cancels 
   });
   assert.equal(await dialogs.showSaveDialog({ inputValue: 'main.py' }), undefined);
 });
+
+test('a native Save As result is retired when the editor or workspace changes and returns', async () => {
+  for (const event of ['editor', 'roots', 'location']) {
+    const root = { resource: new URI('file:///project') };
+    const editor = { editor: { document: {} } };
+    const listeners = { editor: new Set(), roots: new Set(), location: new Set() };
+    const subscribe = name => callback => {
+      listeners[name].add(callback);
+      return { dispose: () => listeners[name].delete(callback) };
+    };
+    const editors = { currentEditor: editor, onCurrentEditorChanged: subscribe('editor') };
+    let activeRoot = root;
+    const workspace = {
+      tryGetRoots: () => [activeRoot],
+      onWorkspaceChanged: subscribe('roots'),
+      onWorkspaceLocationChanged: subscribe('location'),
+    };
+    const dialogs = { showSaveDialog: () => assert.fail('unexpected browser dialog') };
+    let complete;
+    const target = { ynxDesktopFiles: { open: () => new Promise(resolve => { complete = resolve; }) } };
+    installProjectSaveDefault({ dialogs, editors, workspace, target, URI });
+    const pending = dialogs.showSaveDialog({ inputValue: 'main.py' });
+    if (event === 'editor') editors.currentEditor = { editor: { document: {} } };
+    if (event === 'roots') activeRoot = { resource: new URI('file:///another-project') };
+    for (const notify of listeners[event]) notify();
+    editors.currentEditor = editor;
+    activeRoot = root;
+    for (const notify of listeners[event]) notify();
+    complete({ uris: ['file:///project/main.py'] });
+    assert.equal(await pending, undefined, 'switch away and back invalidates the old save destination: ' + event);
+    assert.ok(Object.values(listeners).every(set => set.size === 0));
+
+    const retry = dialogs.showSaveDialog({ inputValue: 'main.py' });
+    complete({ uris: ['file:///project/main.py'] });
+    assert.equal((await retry).toString(), 'file:///project/main.py');
+    assert.ok(Object.values(listeners).every(set => set.size === 0));
+  }
+});
