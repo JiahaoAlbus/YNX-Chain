@@ -34,6 +34,8 @@ function readR21CocoaReceipt(pin){
 function assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,receipt){
  const refuse=()=>{throw Error('R21 Cocoa SBOM source roles or linked roster differ');};
  const revision=cocoaRevision(native.sourceVariant);
+ const receiptRoles = revision === '579' ? receipt?.roles : receipt?.sourceRoles;
+ const receiptSchema = revision === '579' ? 'YNX_IDE_579_COCOA_INPUT_PREFLIGHT/v1' : `YNX_IDE_${revision}_COCOA_EXECUTION/v1`;
  if(plan?.schema!==`YNX_IDE_${revision}_COCOA_PRODUCT_PLAN/v1`||plan.variant!==native.sourceVariant||
     !isCommit(sourceCommit)||plan.sourceCommit!==sourceCommit||native.sourceCommit!==sourceCommit||execution?.sourceCommit!==sourceCommit||
     roles?.applicationSourceCommit!==sourceCommit||roles.assembledSourceCommit!==sourceCommit||roles.originalNativeReceiptsPreserved!==true||
@@ -41,11 +43,11 @@ function assertR21CocoaSBOM(native,sourceCommit,plan,roles,execution,receipt){
     native.objects!==13||plan.objectCount!==13||native.commandCount!==0||!equal(plan.commands,[])||
     execution.complete!==true||!equal(execution.ownedUndefined,[])||!isPin(plan.cocoaExecution)||
     !equal(execution.cocoaExecution,plan.cocoaExecution)||!equal(roles.compiledCocoaReceipt,plan.cocoaExecution)||
-    receipt?.schema!==`YNX_IDE_${revision}_COCOA_EXECUTION/v1`||receipt.complete!==true||receipt.error!==null||
+    receipt?.schema!==receiptSchema||receipt.complete!==true||receipt.error!==null||
     !isPin(receipt.output)||execution.binarySHA256!==receipt.output.sha256||
     native.linkedBinarySHA256BeforeAdhocSigning!==receipt.output.sha256||
-    !equal(plan.sourceRoles,receipt.sourceRoles)||!equal(execution.sourceRoles,receipt.sourceRoles))refuse();
- const r=receipt.sourceRoles;
+    !equal(plan.sourceRoles,receiptRoles)||!equal(execution.sourceRoles,receiptRoles))refuse();
+ const r=receiptRoles;
  if(!r||!isCommit(receipt.sourceCommit)||!isCommit(receipt.sourceTree)||
     r.compiledCocoaApplication!==receipt.sourceCommit||r.compiledCocoaApplicationTree!==receipt.sourceTree||
     roles.compiledCocoaApplication!==receipt.sourceCommit||roles.compiledCocoaApplicationTree!==receipt.sourceTree||

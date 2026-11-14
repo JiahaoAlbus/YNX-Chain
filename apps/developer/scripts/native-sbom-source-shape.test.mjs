@@ -90,3 +90,16 @@ test('R21 rejects substitutions in the linked roster, original receipt, and sepa
  for(const mutate of mutations){const f=r21();mutate(f);assert.throws(()=>assertR21(f),/R21 Cocoa SBOM/);}
  assert.throws(()=>assertNativeSBOMSourceShape({...r21().n,objects:36},current),/R21 Cocoa SBOM/);
 });
+
+test('579 SBOM accepts its actual pinned preflight-schema execution receipt and rejects changed roles',()=>{
+ const f=r21();
+ f.n.sourceVariant='R579_COCOA_SUCCESSOR_NORMAL_PRODUCT';
+ f.p.variant=f.n.sourceVariant;
+ f.p.schema='YNX_IDE_579_COCOA_PRODUCT_PLAN/v1';
+ f.actual.schema='YNX_IDE_579_COCOA_INPUT_PREFLIGHT/v1';
+ f.actual.roles=f.actual.sourceRoles;
+ delete f.actual.sourceRoles;
+ assert.doesNotThrow(()=>assertR21(f));
+ f.actual.roles={...f.actual.roles,SDKResource:'f'.repeat(40)};
+ assert.throws(()=>assertR21(f),/R21 Cocoa SBOM/);
+});
