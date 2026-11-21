@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, registerHooks } from 'node:module';
 import { existsSync, mkdirSync, openSync, closeSync, fstatSync, lstatSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 const require = createRequire(import.meta.url);
 const { bindNativeCreateFileService } = require('../../ynx-workbench/lib/native-create-file-service');
 const { explorerCreateTransaction } = require('../../ynx-workbench/lib/explorer-create-transaction');
@@ -241,4 +242,39 @@ test('an untrustworthy reply after exclusive commit is UNKNOWN, preserves disk b
   assert.deepEqual(f.events,[['commit',target],['failed',target]]);
   assert.equal(await readFile(target,'utf8'),'');
   assert.equal(existsSync(join(f.root,'wrong.py')),false);
+}));
+
+test('the actual native bridge preserves UNKNOWN after a committed creation loses its reply without a second write',async()=>fixture(async f=>{
+  const x=setup(f), target=join(f.root,'new.py'), changed='print("user changes after creation")\n';
+  const source=await readFile(new URL('../../../desktop/macos/main.m',import.meta.url),'utf8');
+  const injected=source.match(/NSString \*fileScript=\[NSString stringWithFormat:@"(.*)",YNXJSON/)[1].replace('%@','null');
+  let expire;
+  const transportErrors=[];
+  const window={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage(request){
+    Promise.resolve().then(async()=>{
+      const {requestId,...body}=request;
+      const reply=await x.dispatch(body);
+      if(body.action==='commit-create'){
+        // Native completed its exclusive write, but WebKit lost the receipt.
+        // A subsequent edit must survive timeout and token cleanup.
+        await writeFile(target,changed);
+        expire();
+      }else window.__ynxNativeFileReply({...reply,requestId});
+    }).catch(error=>transportErrors.push(error));
+  }}}}};
+  runInNewContext(injected,{
+    window,location:{pathname:'/'},crypto:{randomUUID},TextEncoder,addEventListener(){},
+    setTimeout(callback){expire=callback;return callback;},clearTimeout(){},
+  });
+  f.addWill(event=>f.events.push(['will',event.files[0].fsPath]));
+  f.addDid(()=>assert.fail('A missing receipt cannot report a confirmed did-create'));
+  await assert.rejects(x.run('create',window.ynxDesktopFiles),{
+    code:'NATIVE_CREATE_UNKNOWN',
+    message:'Creation result unknown. Check Explorer before trying again.',
+  });
+  assert.deepEqual(transportErrors,[]);
+  assert.deepEqual(x.requests.map(request=>request.action),['prepare-create','commit-create','cancel-create']);
+  assert.deepEqual(f.events,[['will',target],['commit',target],['failed',target]]);
+  assert.equal(await readFile(target,'utf8'),changed);
+  assert.deepEqual(await readdir(f.root),['new.py']);
 }));
