@@ -71,7 +71,11 @@ internal sealed class WindowsTaskRelay
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("op", out var operation) || operation.ValueKind != JsonValueKind.String) throw new IOException("Invalid original task request.");
         var op = operation.GetString();
         if (op == "list") return;
-        if (op is not ("prepare" or "abandon-prepared" or "failure" or "start" or "input" or "resize" or "cancel" or "inspect" or "ack") ||
+        // The retained owner currently launches its worker outside the
+        // AppContainer. Until that execution path has its own isolation proof,
+        // this inherited endpoint is recovery-only even if the backend is
+        // compromised. It must not become a full-trust task launch capability.
+        if (op is not ("input" or "resize" or "cancel" or "inspect" or "ack") ||
             !value.TryGetProperty("request", out var request) || request.ValueKind != JsonValueKind.String || !Guid.TryParseExact(request.GetString(), "D", out var id) || id.ToString("D") != request.GetString())
             throw new IOException("Invalid original task request.");
     }

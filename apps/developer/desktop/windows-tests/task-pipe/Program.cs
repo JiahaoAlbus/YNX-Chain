@@ -112,22 +112,25 @@ Console.WriteLine("Original task journal transitions, identity and incomplete re
     var boundRelay = new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability);
     Check(boundRelay.Matches(relayPipe.Name, relayPipe.Capability) && !boundRelay.Matches(relayPipe.Name, new string('0', 64)), "Relay accepted a different original capability.");
     var server = new WindowsTaskSupervisorServer(relayPipe, relayOwner).RunAsync(relayCancel.Token);
-    var relayRequest = Guid.NewGuid().ToString("D");
-    using var frames = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"list\"}\n" + JsonSerializer.Serialize(new { op = "prepare", request = relayRequest }) + "\n{\"op\":\"list\"}\n"));
+    var relayRequest = Guid.NewGuid().ToString("D"); relayOwner.Prepare(relayRequest);
+    using var frames = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"list\"}\n" + JsonSerializer.Serialize(new { op = "inspect", request = relayRequest, cursor = 0 }) + "\n{\"op\":\"list\"}\n"));
     using var replies = new MemoryStream(); await new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability).RunAsync(frames, replies, relayCancel.Token);
     var lines = Encoding.UTF8.GetString(replies.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
     Check(lines.Length == 3 && !Encoding.UTF8.GetString(replies.ToArray()).Contains(relayPipe.Capability), "Relay leaked its capability or lost a response.");
-    using var initial = JsonDocument.Parse(lines[0]); using var prepared = JsonDocument.Parse(lines[1]); using var recovered = JsonDocument.Parse(lines[2]);
-    Check(initial.RootElement.GetProperty("active").ValueKind == JsonValueKind.Null && prepared.RootElement.GetProperty("request").GetString() == relayRequest && recovered.RootElement.GetProperty("active").GetString() == relayRequest && relayJournal.Starts == 1 && relayJournal.Targets == 0, "Relay changed or repeated the original task.");
-    using var invalid = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"replace-owner\"}\n"));
-    try { await new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability).RunAsync(invalid, Stream.Null, relayCancel.Token); throw new Exception("Relay accepted an unknown operation."); } catch (IOException) { }
+    using var initial = JsonDocument.Parse(lines[0]); using var observed = JsonDocument.Parse(lines[1]); using var recovered = JsonDocument.Parse(lines[2]);
+    Check(initial.RootElement.GetProperty("active").GetString() == relayRequest && observed.RootElement.GetProperty("request").GetString() == relayRequest && recovered.RootElement.GetProperty("active").GetString() == relayRequest && relayJournal.Starts == 1 && relayJournal.Targets == 0, "Relay changed or repeated the original task.");
+    foreach (var blockedOperation in new[] { "prepare", "start", "abandon-prepared", "failure" })
+    {
+        using var invalid = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = blockedOperation, request = relayRequest }) + "\n"));
+        try { await new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability).RunAsync(invalid, Stream.Null, relayCancel.Token); throw new Exception("Relay admitted an unisolated operation."); } catch (IOException) { }
+    }
     relayCancel.Cancel(); try { await server; } catch (OperationCanceledException) { }
     Console.WriteLine("Task relay retained the original owner identity and never exposed its capability.");
 }
 {
     await using var lostPipe = WindowsTaskPipe.Create(); using var lostCancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var lostAccept = lostPipe.AcceptAsync(lostCancel.Token); var lostRequest = Guid.NewGuid().ToString("D");
-    using var input = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "prepare", request = lostRequest }) + "\n")); using var output = new MemoryStream();
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "cancel", request = lostRequest }) + "\n")); using var output = new MemoryStream();
     var running = new WindowsTaskRelay(lostPipe.Name, lostPipe.Capability).RunAsync(input, output, lostCancel.Token);
     await using (var session = await lostAccept)
     using (var reader = new StreamReader(session.Stream, Encoding.UTF8, false, 1024, true))
@@ -218,7 +221,8 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         await using var originalPipe = WindowsTaskPipe.Create(); using var relayDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var originalServer = new WindowsTaskSupervisorServer(originalPipe, originalOwner).RunAsync(relayDeadline.Token);
         var relayPath = Path.Combine(Path.GetDirectoryName(testWorker)!, "cpp-windows-task-relay-channel.cjs"); var originalId = Guid.NewGuid().ToString("D");
-        var relayScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createTaskRelayClient(Duplex.from({writable:process.stdout,readable:process.stdin}));const id=process.argv[2];(async()=>{const a=await c.call({op:'list'});if(a.active!==null)throw Error();await c.call({op:'prepare',request:id});const b=await c.call({op:'list'});if(b.active!==id)throw Error();await c.call({op:'abandon-prepared',request:id});process.exit(0)})().catch(()=>process.exit(1));";
+        originalOwner.Prepare(originalId);
+        var relayScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createTaskRelayClient(Duplex.from({writable:process.stdout,readable:process.stdin}));const id=process.argv[2];(async()=>{const a=await c.call({op:'list'});if(a.active!==id)throw Error();const b=await c.call({op:'inspect',request:id,cursor:0});if(b.request!==id)throw Error();process.exit(0)})().catch(()=>process.exit(1));";
         var relayOptions = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         relayOptions.ArgumentList.Add("-e"); relayOptions.ArgumentList.Add(relayScript); relayOptions.ArgumentList.Add(relayPath); relayOptions.ArgumentList.Add(originalId);
         using var relayChild = Process.Start(relayOptions) ?? throw new IOException("Task relay test child did not start.");
@@ -226,7 +230,7 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         {
             await new WindowsTaskRelay(originalPipe.Name, originalPipe.Capability).RunAsync(relayChild.StandardOutput.BaseStream, relayChild.StandardInput.BaseStream, relayDeadline.Token);
             await relayChild.WaitForExitAsync(relayDeadline.Token);
-            Check(relayChild.ExitCode == 0 && originalJournal.Starts == 1 && originalJournal.ActiveRequest() == null, "Node task relay changed or repeated the original task.");
+            Check(relayChild.ExitCode == 0 && originalJournal.Starts == 1 && originalJournal.ActiveRequest() == originalId, "Node task relay changed or repeated the original task.");
         }
         finally { if (!relayChild.HasExited) relayChild.Kill(); relayDeadline.Cancel(); try { await originalServer; } catch (OperationCanceledException) { } }
         Console.WriteLine("Native task relay and Node client preserved the same original operation.");
