@@ -664,3 +664,15 @@ test('Go missing module: nearest open manifest is saved without saving parent or
 test('Go missing module: cancellation while new manifest save waits does not dispatch',async()=>{
  const f=await requestFixture();try{let entered;const descriptor={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','go.mod')},isDirty:true,isClosed:false,version:1,save:()=>new Promise(resolve=>{entered=resolve;})};f.api.workspace.textDocuments.push(descriptor);const pending=f.workflow.test();while(!entered && !f.executions.length)await new Promise(r=>setImmediate(r));assert.equal(typeof entered,'function');f.workflow.cancel();assert.equal((await pending).cancelled,true);entered(false);assert.deepEqual(f.executions,[]);assert.equal(f.saved.mode,'package');assert.equal(f.workflow.status().running,false);}finally{await f.close();}
 });
+test('Go descriptor race: checksum replaced by symlink during save blocks dispatch',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{const {symlink}=await import('node:fs/promises');f.descriptor.save=async()=>{await rm(f.descriptor.uri.fsPath);await symlink(f.document.uri.fsPath,f.descriptor.uri.fsPath);f.descriptor.isDirty=false;return true;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
+test('Go descriptor race: later source save cannot replace a saved checksum',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{const {rename}=await import('node:fs/promises');f.api.workspace.textDocuments=[f.descriptor,f.document];f.document.save=async()=>{const next=f.descriptor.uri.fsPath+'.next';await writeFile(next,'changed');await rename(next,f.descriptor.uri.fsPath);return true;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
+test('Go descriptor race: normal atomic save may replace its own inode',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{const {rename}=await import('node:fs/promises');f.descriptor.save=async()=>{const next=f.descriptor.uri.fsPath+'.next';await writeFile(next,'saved');await rename(next,f.descriptor.uri.fsPath);f.descriptor.isDirty=false;return true;};await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
+});
+test('Go descriptor race: disk replacement during build blocks program dispatch',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{f.hooks.execute=async(task,execution,listeners)=>{await writeFile(f.descriptor.uri.fsPath,'changed on disk');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);}finally{await f.close();}
+});

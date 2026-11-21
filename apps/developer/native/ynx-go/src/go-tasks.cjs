@@ -116,6 +116,14 @@ function createGoTasks(api,context,environment,t=text=>text) {
   }
   return new Set();
  }
+ async function descriptorIdentity(file,allowMissing=false) {
+  if(await fs.realpath(path.dirname(file))!==path.dirname(file))throw Error(t('Save the Go sources before running.'));
+  try {
+   const stat=await fs.lstat(file,{bigint:true});
+   if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(file)!==file)throw Error(t('Save the Go sources before running.'));
+   return ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key])).join(':');
+  } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'));}
+ }
  async function tasks(binding,config,runId=randomUUID(),prepare=true) {
   const toolchain=await verifyToolchain(config.toolchain,environment),cwd=await targetDirectory(binding,config.target);
   const dirs=await cacheDirectories(binding,prepare);
@@ -139,7 +147,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(active || configuring)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
-  const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[]};
+  const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
   operation.onCleanup=()=>{if(active===operation)active=undefined;};active=operation;
   try {
    const binding=await project();
@@ -148,7 +156,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(active!==operation || operation.cancelled || api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
    };
-   operation.verify=async()=>{await binding.verify();operation.assertCurrent();};
+   operation.verify=async()=>{
+    await binding.verify();operation.assertCurrent();
+    for(const [file,identity] of operation.descriptorProofs)if(await descriptorIdentity(file,identity==='absent')!==identity)throw Error(t('Save the Go sources before running.'));
+    operation.assertCurrent();
+   };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    let config=readConfiguration(binding);
    if(config) {
@@ -181,12 +193,15 @@ function createGoTasks(api,context,environment,t=text=>text) {
      try {const stat=await fs.lstat(document.uri.fsPath);if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(document.uri.fsPath)!==document.uri.fsPath)throw Error(t('Save the Go sources before running.'));}
      catch(error){if(error.code!=='ENOENT')throw error;}
     }
-    let saved;
+    const savingPath=document.uri.fsPath;let saved;
     try {saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);}
     catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
     if(operation.cancelled)return {cancelled:true};await operation.verify();
-    if(!saved || document.isClosed || document.isDirty)throw Error(t('Save the Go sources before running.'));
-    operation.savedSources.push({document,path:document.uri.fsPath,version:document.version});
+    if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));
+    operation.savedSources.push({document,path:savingPath,version:document.version});
+    // Capture after save so the editor's legitimate atomic replacement is
+    // accepted, then reject any later disk or editor change before dispatch.
+    if(descriptors.has(savingPath))operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
    }
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
@@ -194,6 +209,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // Keep the user's persisted mode and the original task request. Saving a
    // new module does not silently authorize changing either during this run.
    if((savedDescriptors.size?'module':'package')!==configuredMode || [...descriptors].some(file=>!savedDescriptors.has(file)))throw Error(t('The Go project configuration is invalid. Configure Go for this project again.'));
+   for(const file of savedDescriptors)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file,true));
+   await operation.verify();
    operation.preparing=false;
    // Tests compile their own test binary, including library packages. Reuse
    // the original operation owner and task lifecycle; never launch a main
@@ -260,7 +277,7 @@ function executeGoTask(api,task,operation) {
     execution ||= event.execution;operation.execution=ownedExecution;
     if(operation.cancelled)terminateOwned();
    });
-   Promise.resolve().then(()=>{if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();return api.tasks.executeTask(task);}).then(value=>{
+   Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'));return;}
     execution ||= value;operation.execution=ownedExecution;if(operation.cancelled)terminateOwned();
