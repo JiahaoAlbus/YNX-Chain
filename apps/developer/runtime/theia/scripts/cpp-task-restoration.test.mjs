@@ -163,6 +163,7 @@ test('a new plugin session preserves a lost original start until its restored en
  f.vscode.window.showQuickPick=async items=>items[0];f.vscode.window.showErrorMessage=message=>{f.errors.push(message);if(/unknown/i.test(message))notify();};f.document.save=async()=>{saves++;return true;};
  const first=f.commands.get('ynx.cpp.runActive')();await unknown;assert.equal(saves,1);
  const next=f.register();await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.equal(next.active.size,0);assert.match(f.errors.at(-1),/unresolved/);
+ assert.match(f.errors.at(-1),/lost launch reply/);assert.ok(f.errors.at(-1).includes(dto.__ynxExecutionRequest));
  const other={...dto,__ynxExecutionRequest:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'};await ext.$onDidStartTask({id:103,task:other},103);ext.$onDidEndTask(103);
  const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');assert.throws(()=>createCppTaskIntent(f.env).assertClear(),/unresolved/);
  await ext.$initLoadedTasks([{id:104,task:dto}]);ext.$onDidEndTask(104);await first;createCppTaskIntent(f.env).assertClear();

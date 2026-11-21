@@ -61,7 +61,18 @@ function createCppTaskIntent(env) {
     try { fs.lstatSync(join(dir, 'active')); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
     try { recoverFinished(dir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     try { fs.lstatSync(join(dir, 'active')); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
-    throw retained('A previous C/C++ task has an unresolved start or completion. Check its original terminal.');
+    let detail = '';
+    try {
+      const intent = readPrivate(join(dir, 'active', 'intent.json'));
+      if (UUID.test(intent.request || '') && matches(intent, intent.request)) {
+        detail = ` Request: ${intent.request}.`;
+        for (const folder of ['backend-failures', 'failures']) {
+          let failure; try { failure = readPrivate(join(dir, folder, intent.request + '.json'), 2 * 1024 * 1024); } catch { continue; }
+          if (matches(failure, intent.request) && typeof failure.message === 'string') { detail += ` First failure: ${failure.message.slice(0, 2048)}`; break; }
+        }
+      }
+    } catch {} // A damaged record stays blocked even when it cannot be displayed.
+    throw retained('A previous C/C++ task has an unresolved start or completion. Check its original terminal.' + detail);
   }
   function readPrivate(path, limit = 16384) {
     const stat = fs.lstatSync(path);
