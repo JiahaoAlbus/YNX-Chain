@@ -220,12 +220,12 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   )).inSingletonScope();
   bind(OriginalBrowserStorage).to(LocalStorageService).inSingletonScope();
   rebind(LocalStorageService).toDynamicValue(context => new LocalWorkbenchStorage(
-    context.container.get(OriginalBrowserStorage), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-local-workbench-storage'), context.container.get(MessageService),
+    context.container.get(OriginalBrowserStorage), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-local-workbench-storage'), context.container.get(MessageService), window, context.container.get(LocalWorkspaceContextApi),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWindowClose(
     context.container.get(WindowService), window, context.container.get(ShellLayoutRestorer), context.container.get(LocalStorageService),
     () => debugStatePersistence.persistDebugState([context.container.get(DebugConfigurationManager), context.container.get(BreakpointManager), context.container.get(DebugWatchManager)]),
-    () => context.container.get(DebugSessionManager),
+    () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWorkbenchCommands(
     context.container.get(CommandRegistry), window, nls.locale,

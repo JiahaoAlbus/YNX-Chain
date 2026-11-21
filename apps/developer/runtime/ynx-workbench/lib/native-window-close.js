@@ -1,9 +1,16 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout }); }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context }); }
   onStart(application) {
-    if (!this.target.webkit?.messageHandlers?.ynxLocalWorkbench) return;
+    const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
+    if (bridge) return this.install(application, bridge);
+    if (!this.target.chrome?.webview || !this.context) return;
+    return Promise.resolve().then(() => this.context.getContext()).then(value => {
+      if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install(application);
+    });
+  }
+  install(application, bridge) {
     this.initialized = false;
     this.canStoreLayout = this.layout?.shouldStoreLayout !== false;
     // Closing an editor during startup must not replace its saved layout with
@@ -36,9 +43,11 @@ class NativeWindowClose {
       const pending = this.pendingClose;
       const accepted = await pending;
       if (this.pendingClose === pending) this.pendingClose = undefined;
-      this.target.webkit.messageHandlers.ynxLocalWorkbench.postMessage({ action: 'close-result', requestId, accepted: accepted === true });
+      if (bridge) bridge.postMessage({ action: 'close-result', requestId, accepted: accepted === true });
+      return accepted === true;
     };
-    this.target.__ynxLocalWorkbenchClose = this.close;
+    if (bridge) this.target.__ynxLocalWorkbenchClose = this.close;
+    else this.target.__ynxWindowsWorkbenchClose = this.close;
   }
   async stopDebugSessions() {
     const manager = this.getDebugManager?.();
@@ -76,6 +85,6 @@ class NativeWindowClose {
       if (this.layout) this.layout.shouldStoreLayout = this.canStoreLayout;
     }
   }
-  onStop() { if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; }
+  onStop() { this.stopped = true; if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
 }
 module.exports = { NativeWindowClose };

@@ -74,3 +74,22 @@ test('synchronous write failure is retained for the native close barrier',async(
  const result=await adapter.setData('layout',{}).then(()=>({ok:true}),error=>({error}));assert.equal(result.error,failure);
  const close=await adapter.flush().then(()=>({ok:true}),error=>({error}));assert.equal(close.error,failure);
 });
+test('Windows local context uses the bound project storage and flushes in-flight writes',async()=>{
+ const calls=[];let release;const writing=new Promise(resolve=>release=resolve);
+ const fallback={setData(){assert.fail('Windows local state must not fall back');},getData(){assert.fail('Windows local state must not fall back');}};
+ const api={async getData(){return {found:true,value:{tabs:['main.cpp']}};},setData(key,value){calls.push(['set',key,value]);return writing;},async flush(){calls.push(['flush']);}};
+ let contexts=0;const context={async getContext(){contexts++;return {mode:'local',platform:'win32'};}};
+ const adapter=new LocalWorkbenchStorage(fallback,api,{error(){}},{chrome:{webview:{}}},context);
+ const write=adapter.setData('layout',{tabs:['main.cpp']});let done=false;const closing=adapter.flush().then(()=>done=true);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(done,false);release();await Promise.all([write,closing]);
+ assert.deepEqual(await adapter.getData('layout'),{tabs:['main.cpp']});assert.equal(contexts,1);assert.deepEqual(calls.map(row=>row[0]),['set','flush']);
+});
+test('Windows context loss blocks local state and close instead of falling back',async()=>{
+ const failure=Error('original project unavailable');let fallbacks=0;
+ const adapter=new LocalWorkbenchStorage({setData(){fallbacks++;},getData(){fallbacks++;}}, {}, {error(){}}, {chrome:{webview:{}}}, {getContext:async()=>{throw failure;}});
+ await assert.rejects(adapter.setData('layout',{}),error=>error===failure);await assert.rejects(adapter.flush(),error=>error===failure);assert.equal(fallbacks,0);
+});
+test('hosted Windows WebView continues to use its browser storage',async()=>{
+ const calls=[];const adapter=new LocalWorkbenchStorage({async setData(key){calls.push(key);},async getData(){return 'hosted';}}, {}, {error(){}}, {chrome:{webview:{}}}, {getContext:async()=>({mode:'hosted'})});
+ await adapter.setData('layout',{});assert.equal(await adapter.getData('layout'),'hosted');await adapter.flush();assert.deepEqual(calls,['layout']);
+});

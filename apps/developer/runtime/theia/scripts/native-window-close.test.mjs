@@ -7,6 +7,23 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const module = {exports:{}};
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('Windows local close waits for flush and dirty-editor confirmation and returns the original decision',async()=>{
+ const events=[],target={chrome:{webview:{}}};let resolveFlush;
+ const storage={flush:()=>{events.push('flush');return new Promise(resolve=>resolveFlush=resolve);}};
+ const windows={isSafeToShutDown:async()=>{events.push('veto');return false;}};
+ const close=new NativeWindowClose(windows,target,undefined,storage,undefined,undefined,5000,{getContext:async()=>({mode:'local',platform:'win32'})});
+ await close.onStart({});assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');
+ let finished=false;const pending=target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa').then(value=>{finished=true;return value;});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(finished,false);resolveFlush();assert.equal(await pending,false);assert.deepEqual(events,['flush','veto']);
+ close.onStop();assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
+});
+test('Windows hosted page and a stopped context lookup cannot install a local close handler',async()=>{
+ const hosted={chrome:{webview:{}}};const first=new NativeWindowClose({},hosted,undefined,undefined,undefined,undefined,5000,{getContext:async()=>({mode:'hosted'})});
+ await first.onStart({});assert.equal(hosted.__ynxWindowsWorkbenchClose,undefined);
+ let reply;const target={chrome:{webview:{}}};const second=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{getContext:()=>new Promise(resolve=>reply=resolve)});
+ const pending=second.onStart({});await new Promise(resolve=>setImmediate(resolve));second.onStop();reply({mode:'local',platform:'win32'});await pending;
+ assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
+});
 test('native close waits for standard shutdown and rejects cancellation or failure',async()=>{
   const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
   let resolve,reason;const windows={isSafeToShutDown:value=>{reason=value;return new Promise(done=>resolve=done);}};
