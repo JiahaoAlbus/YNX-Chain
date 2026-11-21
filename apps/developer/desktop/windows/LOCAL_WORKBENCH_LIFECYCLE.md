@@ -1,5 +1,15 @@
 # Windows local workbench lifecycle source
 
+The project can prepare separate runtime and state directories for its exact
+AppContainer SID. Protected ACLs are checked on reopening; runtime is
+read/execute, while state has a low mandatory integrity label and scoped write
+access. The original profile and workspace are not granted to that SID. Runtime
+extraction now uses the sandbox runtime directory. Windows-only tests cover a
+foreign SID, ACL changes, and a child attempting runtime, state, and private
+profile access. These tests have not run on Windows: ancestor traversal,
+executable access, and integrity label behavior remain unproven. Preparation does
+not enable task admission or establish a working local entry.
+
 The normal WPF entry remains the inherited hosted workspace client. These new
 components are not wired into `MainWindow`, and no new Windows installer or
 local workbench activation is claimed.

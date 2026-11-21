@@ -241,6 +241,7 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         Console.WriteLine("Unverified original task target stayed unknown without a target record.");
     }
     await WindowsAppContainerNativeTests.BrokerHandlesAsync(testNode);
+    await WindowsAppContainerNativeTests.SandboxAccessAsync(testNode);
     await WindowsAppContainerNativeTests.IsolatedWorkerAsync(testNode);
     {
         var originalJournal = new FixtureJournal(); var originalOwner = new WindowsTaskSupervisor(originalJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));

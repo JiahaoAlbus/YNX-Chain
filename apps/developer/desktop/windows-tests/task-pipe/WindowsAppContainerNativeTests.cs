@@ -1,5 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Runtime.Versioning;
 using System.Text;
 using YNXDeveloper;
 
@@ -59,9 +62,50 @@ internal static class WindowsAppContainerNativeTests
         }
         finally { if (pin.IsAllocated) pin.Free(); container.Dispose(); if (createdProfile) DeleteAppContainerProfile(name); }
     }
+    internal static async Task SandboxAccessAsync(string node)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("Test user unavailable.");
+        WindowsLocalProject.CreatePrivateDirectory(WindowsTaskPathPolicy.LocalProjectsRoot, user, true);
+        var profile = Path.Combine(WindowsTaskPathPolicy.LocalProjectsRoot, "sandbox-access-test-" + Guid.NewGuid().ToString("N"));
+        WindowsLocalProject.CreatePrivateDirectory(profile, user, false);
+        var id = Guid.NewGuid(); var container = new WindowsAppContainer(id.ToString("D")); var createdProfile = container.CreatedProfile; GCHandle pin = default;
+        try
+        {
+            var resources = WindowsSandboxResources.Open(profile, id.ToString("D"), container);
+            File.WriteAllText(Path.Combine(resources.Runtime, "read.txt"), "runtime");
+            File.WriteAllText(Path.Combine(profile, "private.txt"), "private");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await using var pipes = await WindowsBrokerPipes.CreateAsync(deadline.Token);
+            var handles = pipes.InheritedHandles; container.BindBrokerHandles(handles);
+            var table = WindowsInheritedDescriptors.Build(handles.Select(handle => handle.DangerousGetHandle()).ToArray(), IntPtr.Size); pin = GCHandle.Alloc(table, GCHandleType.Pinned);
+            var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100,
+                Reserved2Size = checked((ushort)table.Length), Reserved2 = pin.AddrOfPinnedObject(), StdInput = handles[0].DangerousGetHandle(), StdOutput = handles[1].DangerousGetHandle(), StdError = handles[2].DangerousGetHandle() }, Attributes = container.Attributes };
+            var paths = Convert.ToBase64String(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new[] { resources.Runtime, resources.State, profile })));
+            var script = "const fs=require('node:fs'),p=require('node:path');const [r,s,h]=JSON.parse(Buffer.from(process.argv[1],'base64').toString());let ok=fs.readFileSync(p.join(r,'read.txt'),'utf8')==='runtime';fs.writeFileSync(p.join(s,'write.txt'),'state');ok&&=fs.readFileSync(p.join(s,'write.txt'),'utf8')==='state';for(const f of [()=>fs.writeFileSync(p.join(r,'denied.txt'),'x'),()=>fs.readFileSync(p.join(h,'private.txt'))]){try{f();ok=false}catch(e){if(!['EACCES','EPERM'].includes(e.code))throw e}}fs.writeSync(9,ok?'Y':'N');process.exit(ok?0:1)";
+            var command = new StringBuilder(string.Join(" ", new[] { node, "-e", script, paths }.Select(WindowsJobProcess.QuoteArgument)));
+            if (!CreateProcessW(node, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404, IntPtr.Zero, Environment.SystemDirectory, ref startup, out var process)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                container.VerifySuspendedProcess(process.Process); pipes.CloseChildCopies();
+                if (ResumeThread(process.Thread) != 1) throw new IOException("Sandbox test child suspension changed.");
+                var reply = new byte[1]; await pipes.ProjectHost.ReadExactlyAsync(reply, deadline.Token);
+                if (reply[0] != (byte)'Y' || WaitForSingleObject(process.Process, 10000) != 0 || !GetExitCodeProcess(process.Process, out var code) || code != 0) throw new IOException("AppContainer sandbox access test failed.");
+                Console.WriteLine("Windows AppContainer can read its runtime and write only its sandbox state.");
+            }
+            finally { TerminateProcess(process.Process, 1); CloseHandle(process.Thread); CloseHandle(process.Process); }
+        }
+        finally
+        {
+            if (pin.IsAllocated) pin.Free(); container.Dispose();
+            Directory.Delete(profile, true);
+            if (createdProfile) DeleteAppContainerProfile("YNX.Developer.Project." + id.ToString("N"));
+        }
+    }
     internal static void Run()
     {
         if (!OperatingSystem.IsWindows()) return;
+        SandboxResources();
         var id = Guid.NewGuid(); var name = "YNX.Developer.Project." + id.ToString("N");
         var container = new WindowsAppContainer(id.ToString("D")); var createdProfile = container.CreatedProfile;
         try
@@ -82,6 +126,34 @@ internal static class WindowsAppContainerNativeTests
             Console.WriteLine("Windows suspended process has the original project AppContainer token.");
         }
         finally { container.Dispose(); if (createdProfile) DeleteAppContainerProfile(name); }
+    }
+    [SupportedOSPlatform("windows")]
+    static void SandboxResources()
+    {
+        var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("Test user unavailable.");
+        WindowsLocalProject.CreatePrivateDirectory(WindowsTaskPathPolicy.LocalProjectsRoot, user, true);
+        var profile = Path.Combine(WindowsTaskPathPolicy.LocalProjectsRoot, "sandbox-test-" + Guid.NewGuid().ToString("N"));
+        WindowsLocalProject.CreatePrivateDirectory(profile, user, false);
+        var id = Guid.NewGuid().ToString("D"); var otherId = Guid.NewGuid().ToString("D");
+        using var container = new WindowsAppContainer(id); using var other = new WindowsAppContainer(otherId);
+        try
+        {
+            var resources = WindowsSandboxResources.Open(profile, id, container);
+            var reopened = WindowsSandboxResources.Open(profile, id, container);
+            if (resources != reopened) throw new IOException("Original sandbox paths changed.");
+            try { WindowsSandboxResources.Open(profile, otherId, other); throw new Exception("Another package accepted the original sandbox."); } catch (IOException) { }
+            var acl = new DirectoryInfo(resources.State).GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.Read, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            new DirectoryInfo(resources.State).SetAccessControl(acl);
+            try { WindowsSandboxResources.Open(profile, id, container); throw new Exception("Changed sandbox ACL was accepted."); } catch (IOException) { }
+            Console.WriteLine("Windows sandbox retains package-specific ACLs and rejects a changed binding.");
+        }
+        finally
+        {
+            Directory.Delete(profile, true);
+            if (container.CreatedProfile) DeleteAppContainerProfile("YNX.Developer.Project." + Guid.Parse(id).ToString("N"));
+            if (other.CreatedProfile) DeleteAppContainerProfile("YNX.Developer.Project." + Guid.Parse(otherId).ToString("N"));
+        }
     }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct StartupInfo { public uint cb; public string? Reserved, Desktop, Title; public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags; public ushort ShowWindow, Reserved2Size; public IntPtr Reserved2, StdInput, StdOutput, StdError; }
     [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }

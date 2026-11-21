@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace YNXDeveloper;
@@ -19,6 +20,8 @@ internal sealed class WindowsAppContainer : IDisposable
     internal IntPtr Attributes => initialized ? attributes : throw new ObjectDisposedException(nameof(WindowsAppContainer));
     internal string ProjectId { get; }
     internal bool CreatedProfile { get; }
+    internal SecurityIdentifier PackageSid => initialized && sid != IntPtr.Zero
+        ? new SecurityIdentifier(sid) : throw new ObjectDisposedException(nameof(WindowsAppContainer));
 
     internal WindowsAppContainer(string projectId)
     {

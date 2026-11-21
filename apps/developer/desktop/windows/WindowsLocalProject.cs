@@ -22,7 +22,10 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         => Fresh ? WindowsTaskOwnerConnection.StartFreshAsync(Profile, Workspace, ProjectId, cancellationToken)
                  : WindowsTaskOwnerConnection.AttachExistingAsync(Profile, Workspace, ProjectId, cancellationToken);
 
-    internal string PrepareRuntime(LocalWorkbenchPayload payload) => payload.Extract(Profile);
+    internal WindowsSandboxResources PrepareSandbox(WindowsAppContainer container)
+        => WindowsSandboxResources.Open(Profile, ProjectId, container);
+    internal string PrepareRuntime(LocalWorkbenchPayload payload, WindowsAppContainer container)
+        => payload.Extract(PrepareSandbox(container).Runtime);
 
     internal static WindowsLocalProject Open(string workspace)
     {
