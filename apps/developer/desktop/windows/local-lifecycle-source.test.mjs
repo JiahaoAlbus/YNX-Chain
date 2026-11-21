@@ -20,7 +20,7 @@ test('AppContainer is scoped to the original project and requests no ambient cap
  const source=await read('WindowsAppContainer.cs');
  assert.match(source,/Guid.TryParseExact\(projectId, "D"/);assert.match(source,/YNX.Developer.Project./);
  assert.match(source,/CapabilityCount = 0/);assert.match(source,/TokenIsAppContainer/);assert.match(source,/EqualSid\(sid, actual\)/);
- assert.match(source,/HandleListAttribute = 0x00020002/);assert.match(source,/handles.Length != 5/);
+ assert.match(source,/HandleListAttribute = 0x00020002/);assert.match(source,/BindHandles\(handles, 5\)/);assert.match(source,/BindHandles\(handles, 3\)/);
  assert.doesNotMatch(source,/DeleteAppContainerProfile|LoopbackExempt|AllApplicationPackages/i);
 });
 test('Windows local payload source refuses missing foreign or hosted inputs instead of faking local activation',async()=>{

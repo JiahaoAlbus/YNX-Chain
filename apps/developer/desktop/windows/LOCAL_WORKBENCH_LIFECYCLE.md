@@ -51,9 +51,11 @@ their child endpoints plus three NUL standard handles through an explicit handle
 list and Node/libuv startup descriptors 9 and 10. It binds the file broker and
 task relay to the original project before resuming the child. The inherited task
 channel is used by backend cancellation and extension-side original-terminal
-recovery. The inherited host relay refuses task admission and start: the
-independent owner still launches its worker without AppContainer confinement.
-New-task admission and its proxy are not yet connected to an isolated executor.
+recovery. The independent owner now requests a project AppContainer for its
+worker and verifies the reported target token before recording it. Its actual
+Windows/ConPTY behavior and project/runtime resource grants remain unverified.
+The inherited host relay continues to refuse new task admission and start until
+that execution path and its resource boundary are proven.
 MainWindow does not invoke the primitive. The Windows-only native
 descriptor test is in prebuild but has not been run on Windows.
 

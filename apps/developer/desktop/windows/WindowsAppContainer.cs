@@ -46,9 +46,13 @@ internal sealed class WindowsAppContainer : IDisposable
     }
 
     internal void BindBrokerHandles(SafeFileHandle[] handles)
+        => BindHandles(handles, 5);
+    internal void BindWorkerHandles(SafeFileHandle[] handles)
+        => BindHandles(handles, 3);
+    void BindHandles(SafeFileHandle[] handles, int expected)
     {
         if (!initialized || handleList != IntPtr.Zero) throw new InvalidOperationException("AppContainer handle list is unavailable.");
-        if (handles.Length != 5) throw new ArgumentException("Invalid broker handles.");
+        if (handles.Length != expected) throw new ArgumentException("Invalid broker handles.");
         var seen = new System.Collections.Generic.HashSet<IntPtr>();
         foreach (var handle in handles) if (handle.IsInvalid || handle.IsClosed || !seen.Add(handle.DangerousGetHandle())) throw new ArgumentException("Invalid broker handles.");
         handleList = Marshal.AllocHGlobal(handles.Length * IntPtr.Size);

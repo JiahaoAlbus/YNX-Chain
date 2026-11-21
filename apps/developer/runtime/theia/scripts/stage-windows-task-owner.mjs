@@ -6,7 +6,7 @@ import { composedTreeDigest } from '../../../services/codeoss-service/src/compos
 import { transformConptyReady } from './cpp-conpty-ready.mjs';
 
 const developer=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
-const sourceFiles=['desktop/windows-task-owner/WindowsTaskOwner.csproj','desktop/windows-task-owner/Program.cs','desktop/windows/WindowsTaskPipe.cs','desktop/windows/WindowsTaskPathPolicy.cs','desktop/windows/WindowsTaskJournal.cs','desktop/windows/WindowsTaskSupervisor.cs','desktop/windows/WindowsTaskSupervisorServer.cs'];
+const sourceFiles=['desktop/windows-task-owner/WindowsTaskOwner.csproj','desktop/windows-task-owner/Program.cs','desktop/windows/WindowsTaskPipe.cs','desktop/windows/WindowsTaskPathPolicy.cs','desktop/windows/WindowsTaskJournal.cs','desktop/windows/WindowsAppContainer.cs','desktop/windows/WindowsTaskWorker.cs','desktop/windows/WindowsIsolatedTaskWorker.cs','desktop/windows/WindowsTaskSupervisor.cs','desktop/windows/WindowsTaskSupervisorServer.cs'];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 async function regular(path){const stat=await lstat(path);if(!stat.isFile()||stat.isSymbolicLink()||!same(await realpath(path),path)||stat.size>128*1024*1024)throw Error('Original Windows owner input is not a canonical regular file.');return stat;}

@@ -215,7 +215,18 @@ var testWorker = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_WORKER");
 var testPty = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_PTY");
 if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !string.IsNullOrEmpty(testPty))
 {
+    {
+        var guardedJournal = new FixtureJournal(); var guardedId = Guid.NewGuid().ToString("D");
+        var guarded = WindowsTaskSupervisor.WithWorker(guardedJournal, Environment.CurrentDirectory, () => GuardedFixtureWorker.Start(testNode));
+        guarded.Prepare(guardedId);
+        var guardedFrame = JsonSerializer.Serialize(new { op = "start", request = guardedId, command = testNode, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await guarded.StartAsync(guardedId, guardedFrame); var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!guarded.Inspect(guardedId, 0).Unknown) { if (DateTime.UtcNow > until) throw new Exception("Worker isolation rejection did not become unknown."); await Task.Delay(20); }
+        Check(guardedJournal.Targets == 0 && guardedJournal.ActiveRequest() == guardedId && guardedJournal.FirstFailure == "target isolation mismatch", "Unverified target was accepted or its original record was lost.");
+        Console.WriteLine("Unverified original task target stayed unknown without a target record.");
+    }
     await WindowsAppContainerNativeTests.BrokerHandlesAsync(testNode);
+    await WindowsAppContainerNativeTests.IsolatedWorkerAsync(testNode);
     {
         var originalJournal = new FixtureJournal(); var originalOwner = new WindowsTaskSupervisor(originalJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));
         await using var originalPipe = WindowsTaskPipe.Create(); using var relayDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -379,4 +390,21 @@ sealed class FixtureJournal : IWindowsTaskJournal
     public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); }
     public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
     public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }
+}
+
+sealed class GuardedFixtureWorker : IWindowsTaskWorker
+{
+    readonly Process process; GuardedFixtureWorker(Process process) { this.process = process; }
+    public static IWindowsTaskWorker Start(string node)
+    {
+        var options = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));setTimeout(()=>process.exit(0),30)});");
+        return new GuardedFixtureWorker(Process.Start(options) ?? throw new IOException("Fixture worker failed."));
+    }
+    public StreamWriter StandardInput => process.StandardInput;
+    public StreamReader StandardOutput => process.StandardOutput;
+    public StreamReader StandardError => process.StandardError;
+    public Task WaitForExitAsync() => process.WaitForExitAsync();
+    public void VerifyTarget(int pid) => throw new IOException("target isolation mismatch");
+    public void Dispose() => process.Dispose();
 }

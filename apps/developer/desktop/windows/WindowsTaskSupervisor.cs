@@ -17,7 +17,7 @@ internal sealed class WindowsTaskSupervisor
     const int ReplayLimit = 1024 * 1024, FrameLimit = 256 * 1024;
     readonly IWindowsTaskJournal journal;
     readonly string workspace;
-    readonly Func<ProcessStartInfo> workerFactory;
+    readonly Func<IWindowsTaskWorker> workerFactory;
     readonly object gate = new();
     readonly SemaphoreSlim inputGate = new(1, 1);
     Operation? operation;
@@ -27,7 +27,7 @@ internal sealed class WindowsTaskSupervisor
     sealed class Operation
     {
         public required string Request;
-        public Process? Worker;
+        public IWindowsTaskWorker? Worker;
         public bool TargetRecorded, Ended, Unknown;
         public uint? ExitCode;
         public long First, Next;
@@ -35,6 +35,10 @@ internal sealed class WindowsTaskSupervisor
         public readonly Queue<Chunk> Output = new();
     }
     public WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<ProcessStartInfo> verifiedWorkerFactory)
+        : this(journal, workspace, () => FixtureTaskWorker.Start(verifiedWorkerFactory()), true) { }
+    internal static WindowsTaskSupervisor WithWorker(IWindowsTaskJournal journal, string workspace, Func<IWindowsTaskWorker> verifiedWorkerFactory)
+        => new WindowsTaskSupervisor(journal, workspace, verifiedWorkerFactory, true);
+    WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<IWindowsTaskWorker> verifiedWorkerFactory, bool _)
     {
         if (!Path.IsPathFullyQualified(workspace) || !string.Equals(Path.GetFullPath(workspace), workspace, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) throw new ArgumentException("Canonical original project workspace required.");
         if (OperatingSystem.IsWindows()) WindowsTaskPathPolicy.RequireCanonical(workspace, true);
@@ -87,9 +91,7 @@ internal sealed class WindowsTaskSupervisor
             try
             {
                 journal.Claim(request, Environment.ProcessId);
-                var options = workerFactory();
-                if (options.UseShellExecute || !options.RedirectStandardInput || !options.RedirectStandardOutput || !options.RedirectStandardError || !Path.IsPathFullyQualified(options.FileName)) throw new IOException("Original worker input is not verified.");
-                state.Worker = Process.Start(options) ?? throw new IOException("Original worker did not start.");
+                state.Worker = workerFactory();
                 _ = DrainErrorsAsync(state.Worker);
                 _ = ReadWorkerAsync(state);
             }
@@ -99,7 +101,7 @@ internal sealed class WindowsTaskSupervisor
         catch (Exception error) { lock (gate) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } } throw; }
     }
 
-    static async Task DrainErrorsAsync(Process worker)
+    static async Task DrainErrorsAsync(IWindowsTaskWorker worker)
     {
         var buffer = new char[4096];
         try { while (await worker.StandardError.ReadAsync(buffer).ConfigureAwait(false) != 0) { } } catch (IOException) { }
@@ -109,7 +111,7 @@ internal sealed class WindowsTaskSupervisor
         await inputGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            Process worker;
+            IWindowsTaskWorker worker;
             lock (gate) { if (operation != state || state.Worker == null || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; }
             await worker.StandardInput.WriteLineAsync(frame).ConfigureAwait(false); await worker.StandardInput.FlushAsync().ConfigureAwait(false);
         }
@@ -158,6 +160,7 @@ internal sealed class WindowsTaskSupervisor
             if (op == "started")
             {
                 if (state.TargetRecorded || !frame.GetProperty("pid").TryGetInt32(out var pid) || pid <= 1) throw new IOException("Original target identity is invalid.");
+                state.Worker!.VerifyTarget(pid);
                 journal.RecordTarget(state.Request, pid); state.TargetRecorded = true;
             }
             else if (op == "output")

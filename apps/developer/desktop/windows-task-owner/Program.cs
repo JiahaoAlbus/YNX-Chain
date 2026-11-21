@@ -21,7 +21,7 @@ try
     finally { CryptographicOperations.ZeroMemory(supplied); CryptographicOperations.ZeroMemory(expected); }
     using var inputs = OwnerInputs.Open(AppContext.BaseDirectory);
     await using var pipe = WindowsTaskPipe.Restore(name, capability);
-    var owner = new WindowsTaskSupervisor(journal, workspace, () => inputs.CreateWorker(profile));
+    var owner = WindowsTaskSupervisor.WithWorker(journal, workspace, () => WindowsIsolatedTaskWorker.Start(project, inputs.CreateWorker(profile)));
     await new WindowsTaskSupervisorServer(pipe, owner).RunAsync(CancellationToken.None);
     return 0;
 }

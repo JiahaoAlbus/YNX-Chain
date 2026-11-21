@@ -8,6 +8,26 @@ using YNXDeveloper;
 // cross-platform or source-text test.
 internal static class WindowsAppContainerNativeTests
 {
+    internal static async Task IsolatedWorkerAsync(string node)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var id = Guid.NewGuid(); var name = "YNX.Developer.Project." + id.ToString("N");
+        var identity = new WindowsAppContainer(id.ToString("D")); var createdProfile = identity.CreatedProfile; identity.Dispose();
+        try
+        {
+            var options = new System.Diagnostics.ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Environment.SystemDirectory };
+            options.Environment.Clear(); foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP" }) { var value = Environment.GetEnvironmentVariable(key); if (!string.IsNullOrEmpty(value)) options.Environment[key] = value; }
+            options.ArgumentList.Add("-e"); options.ArgumentList.Add("const cp=require('node:child_process');const t=cp.spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),10000)'],{stdio:'ignore'});t.on('spawn',()=>console.log(t.pid));process.stdin.once('data',()=>{t.kill();process.exit(0)});setTimeout(()=>{t.kill();process.exit(2)},15000).unref();");
+            using var worker = WindowsIsolatedTaskWorker.Start(id.ToString("D"), options);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var line = await worker.StandardOutput.ReadLineAsync(deadline.Token);
+            if (!int.TryParse(line, out var target) || target <= 1) throw new IOException("Isolated worker did not report its original target.");
+            worker.VerifyTarget(target);
+            await worker.StandardInput.WriteLineAsync("stop"); await worker.StandardInput.FlushAsync(); await worker.WaitForExitAsync().WaitAsync(deadline.Token);
+            Console.WriteLine("Windows isolated worker and its original child share the project AppContainer.");
+        }
+        finally { if (createdProfile) DeleteAppContainerProfile(name); }
+    }
     internal static async Task BrokerHandlesAsync(string node)
     {
         if (!OperatingSystem.IsWindows()) return;
