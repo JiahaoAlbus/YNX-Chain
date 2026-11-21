@@ -156,8 +156,32 @@ function createCppTaskIntent(env) {
     try { fs.writeFileSync(fd, JSON.stringify({ version: 1, projectId, workspace, request })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(active);
   }
-  function finish(request) {
+  function claimSupervisor(request) {
+    if (!UUID.test(request || '')) throw retained('Invalid C/C++ task request.');
+    const active = join(directory(), 'active'); privateDirectory(active);
+    if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ supervisor does not match the original request.');
+    const claim = join(active, 'supervisor');
+    try { fs.mkdirSync(claim, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw retained('The original C/C++ task already has a supervisor.'); throw error; }
+    syncDirectory(active);
+    const fd = fs.openSync(join(claim, 'owner.json'), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ request, pid: process.pid })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDirectory(claim);
+  }
+  function recordSupervisedTarget(request, pid) {
+    if (!UUID.test(request || '') || !Number.isSafeInteger(pid) || pid <= 1) throw retained('Invalid C/C++ supervised child identity.');
+    const active = join(directory(), 'active'), claim = join(active, 'supervisor'); privateDirectory(active); privateDirectory(claim);
+    if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ supervised child does not match the original request.');
+    const owner = readPrivate(join(claim, 'owner.json'));
+    if (owner.request !== request || owner.pid !== process.pid) throw retained('C/C++ supervisor ownership changed.');
+    const fd = fs.openSync(join(claim, 'target.json'), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    // The PID is an observation made by its live parent, never an authority to
+    // signal a historical process or infer completion after a restart.
+    try { fs.writeFileSync(fd, JSON.stringify({ request, supervisorPid: process.pid, pid })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDirectory(claim);
+  }
+  function finish(request, exit) {
     if (!UUID.test(request || '')) return false;
+    if (exit !== undefined && (!exit || typeof exit !== 'object' || !(exit.code === null || Number.isInteger(exit.code) && exit.code >= 0 && exit.code <= 255) || !(exit.signal === null || typeof exit.signal === 'string' && /^SIG[A-Z0-9]+$/.test(exit.signal)) || !(exit.startFailed === undefined || exit.startFailed === true))) throw retained('Invalid C/C++ task completion.');
     const dir = directory(), active = join(dir, 'active');
     try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     try { fs.lstatSync(join(active, '.recovery')); return false; } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -171,7 +195,10 @@ function createCppTaskIntent(env) {
       syncDirectory(lock);
       const value = readPrivate(join(active, 'intent.json'));
       if (!matches(value, request)) return false;
-      archive('history', request + '.json', { ...value, outcome: 'ended' });
+      let history;
+      try { history = readPrivate(join(dir, 'history', request + '.json')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; archive('history', request + '.json', { ...value, outcome: 'ended', ...(exit ? { exit } : {}) }); }
+      if (history && (!matches(history, request) || history.outcome !== 'ended')) throw retained('Archived C/C++ task completion differs.');
       const retiredRoot = join(dir, 'retired');
       try { fs.mkdirSync(retiredRoot, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
       privateDirectory(retiredRoot);
@@ -183,6 +210,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, finish, recordFailure, recordBackendFailure };
+  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };

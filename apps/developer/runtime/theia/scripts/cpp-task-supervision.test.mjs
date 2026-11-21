@@ -1,0 +1,197 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, cp, lstat } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+const require = createRequire(import.meta.url);
+const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
+const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
+const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
+async function fixture(t) {
+ const base=await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-')),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
+ await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});t.after(()=>rm(base,{recursive:true,force:true}));
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};
+ return {env,workspace,profile,journal:createCppTaskIntent(env)};
+}
+function wrap(f,command,args,extraEnv={}) {
+ const proto={getResolvedCommand(){return{command,args,options:{cwd:f.workspace,env:{...process.env,...extraEnv}}};},getCommand(_type,value){return [value.command,...value.args].join(' ');}};
+ install(proto,{env:f.env,node:process.execPath,script:supervisor});const request=randomUUID();f.journal.prepare(request);
+ const config={__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()};return {request,wrapped:proto.getResolvedCommand(config),display:proto.getCommand('process',proto.getResolvedCommand(config))};
+}
+function launch(wrapped,options={}) {
+ const child=spawn(wrapped.command,wrapped.args,{...wrapped.options,stdio:['pipe','pipe','pipe'],...options});let out='',err='';child.stdout?.on('data',b=>out+=b);child.stderr?.on('data',b=>err+=b);
+ const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal,out,err}));});return{child,done};
+}
+test('supervisor preserves command, task environment, input, output and exit result',async t=>{
+ const f=await fixture(t),preload=join(f.workspace,'preload.cjs'),count=join(f.workspace,'preload-count');await writeFile(preload,`require('node:fs').appendFileSync(${JSON.stringify(count)},'x');`);
+ const code=`process.stdout.write(process.env.CPP_TEST+'|');process.stdin.once('data',v=>{process.stdout.write(v);process.exitCode=7;});`,originalArgs=['-e',code];
+ const {request,wrapped,display}=wrap(f,process.execPath,originalArgs,{CPP_TEST:'bound',NODE_OPTIONS:'--require '+preload});
+ assert.equal(display,[process.execPath,...originalArgs].join(' '));assert.equal(wrapped.options.env.NODE_OPTIONS,undefined);
+ const run=launch(wrapped);run.child.stdin.end('input');const result=await run.done;assert.equal(result.code,7,result.err);assert.equal(result.out,'bound|input');assert.equal(await readFile(count,'utf8'),'x');f.journal.assertClear();
+ const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.equal(history.outcome,'ended');assert.deepEqual(history.exit,{code:7,signal:null});
+});
+test('supervised native compiler and executable perform a fresh build and run',{skip:process.platform==='win32'},async t=>{
+ const f=await fixture(t),source=join(f.workspace,'hello.cpp'),binary=join(f.workspace,'hello');await writeFile(source,'#include <stdio.h>\nint main(){puts("supervised native 42");return 0;}\n');
+ const compiler=process.platform==='darwin'?'/Library/Developer/CommandLineTools/usr/bin/clang++':'/usr/bin/c++';
+ const build=launch(wrap(f,compiler,[...(process.platform==='darwin'?['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk']:[]),source,'-o',binary],process.platform==='darwin'?{DEVELOPER_DIR:'/Library/Developer/CommandLineTools'}:{}).wrapped);build.child.stdin.end();const built=await build.done;assert.equal(built.code,0,built.err);f.journal.assertClear();
+ const run=launch(wrap(f,binary,[]).wrapped);run.child.stdin.end();const result=await run.done;assert.equal(result.code,0,result.err);assert.match(result.out,/supervised native 42/);f.journal.assertClear();
+});
+test('the actual Theia shell resolver preserves argument quoting and the visible command',{skip:process.platform==='win32'},async t=>{
+ require('reflect-metadata');const {ProcessTaskRunner}=require('@theia/task/lib/node/process/process-task-runner'),f=await fixture(t),request=randomUUID();f.journal.prepare(request);
+ install(ProcessTaskRunner.prototype,{env:f.env,node:process.execPath,script:supervisor});const runner=new ProcessTaskRunner();
+ const config={type:'shell',executionType:'shell',command:'printf',args:['%s','hello with space'],options:{cwd:f.workspace,shell:{executable:'/bin/bash'}},_scope:pathToFileURL(f.workspace).toString(),__ynxExecutionRequest:request,__ynxCppSupervision:1};
+ const resolved=runner.getResolvedCommand(config);assert.doesNotMatch(runner.getCommand('shell',resolved),/cpp-task-supervisor/);
+ const {shell,...spawnOptions}=resolved.options;const run=launch({...resolved,options:spawnOptions});run.child.stdin.end();const result=await run.done;assert.equal(result.code,0,result.err);assert.equal(result.out,'hello with space');f.journal.assertClear();
+});
+test('supervised task runs under the local sandbox with the host Node closure',{skip:process.platform!=='darwin'},async t=>{
+ const {localProjectContext,localWorkbenchEnvironment,localWorkbenchSandboxPolicy}=await import('../../../desktop/local-workbench.mjs');
+ const base=await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-sandbox-')),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
+ const context=await localProjectContext({supportRoot:join(base,'support'),projectDirectory:workspace}),worker=join(workspace,'cpp-task-supervisor.cjs'),intent=join(workspace,'cpp-task-intent.cjs');
+ await writeFile(worker,await readFile(supervisor));await writeFile(intent,await readFile(require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs')));
+ const runtimeRoot=process.execPath.startsWith('/opt/homebrew/')?'/opt/homebrew':process.execPath.startsWith('/usr/local/Cellar/')?'/usr/local':dirname(dirname(process.execPath));
+ const input={node:process.execPath,lockHelper:'/usr/bin/true',runtime:{root:runtimeRoot},context,plugins:workspace,port:43872},env=localWorkbenchEnvironment(input),policy=localWorkbenchSandboxPolicy(input),journal=createCppTaskIntent(env),request=randomUUID();journal.prepare(request);
+ const proto={getResolvedCommand(){return{command:'/usr/bin/true',args:[],options:{cwd:workspace,env}};},getCommand(){return '/usr/bin/true';}};install(proto,{env,node:process.execPath,script:worker});
+ const wrapped=proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(workspace).toString()});
+ const result=spawnSync('/usr/bin/sandbox-exec',['-p',policy,wrapped.command,...wrapped.args],{cwd:workspace,env:wrapped.options.env,encoding:'utf8',timeout:10000});assert.equal(result.status,0,result.stderr||String(result.error));journal.assertClear();
+});
+test('the original runtime seal copies the supervisor and its journal unchanged',async t=>{
+ const f=await fixture(t),source=join(f.workspace,'source'),runtime=join(f.workspace,'runtime');await mkdir(join(source,'lib'),{recursive:true});await mkdir(join(runtime,'lib/backend'),{recursive:true});
+ for(const name of ['python-terminal-creation.js','local-js-launch-observer.js','cpp-task-supervisor.cjs','cpp-task-intent.cjs'])await cp(new URL('../../ynx-workbench/lib/'+name,import.meta.url),join(source,'lib',name));
+ const script=await readFile(new URL('./sync-owned-workbench.mjs',import.meta.url),'utf8'),start=script.indexOf('  for (const helper of ['),end=script.indexOf('\n  const hashFile',start);
+ assert.ok(start>=0&&end>start);const block=script.slice(start,end),copy=new (Object.getPrototypeOf(async function(){}).constructor)('assert','lstat','cp','readFile','join','source','runtime',block);
+ await copy(assert,lstat,cp,readFile,join,source,runtime);
+ for(const name of ['cpp-task-supervisor.cjs','cpp-task-intent.cjs'])assert.deepEqual(await readFile(join(runtime,'lib/backend',name)),await readFile(join(source,'lib',name)));
+ assert.equal(typeof createRequire(join(runtime,'lib/backend/cpp-task-supervisor.cjs'))('./cpp-task-supervisor.cjs').supervise,'function');
+});
+test('unmarked tasks are unchanged and a missing supervisor fails before target dispatch',async t=>{
+ const f=await fixture(t),request=randomUUID(),missing=join(f.workspace,'missing-supervisor.cjs'),base={command:'/usr/bin/true',args:[],options:{cwd:f.workspace,env:process.env}};
+ const proto={getResolvedCommand(){return base;},getCommand(_type,value){return value.command;}};install(proto,{env:f.env,node:process.execPath,script:missing});
+ assert.equal(proto.getResolvedCommand({type:'process'}),base);assert.equal(proto.getCommand('process',base),'/usr/bin/true');f.journal.prepare(request);
+ assert.throws(()=>proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()}),{code:'ENOENT'});
+ assert.throws(()=>f.journal.assertClear(),/unresolved/);
+});
+test('a second supervisor cannot dispatch the same original request',async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,process.execPath,['-e',`process.stdout.write('started');process.stdin.once('data',()=>process.exit(0));`]);const first=launch(wrapped);
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('target did not start')),5000);first.child.stdout.once('data',()=>{clearTimeout(timer);resolve();});});
+  const second=launch(wrapped);second.child.stdin.end();const rejected=await second.done;assert.notEqual(rejected.code,0);assert.match(rejected.err,/already has a supervisor/);assert.equal(rejected.out,'');assert.throws(()=>f.journal.assertClear(),/unresolved/);
+  await assert.rejects(access(join(f.profile,'ynx-cpp-task-intent-v1','backend-failures',request+'.json')),{code:'ENOENT'});
+  first.child.stdin.end('finish');assert.equal((await first.done).code,0);f.journal.assertClear();
+ } finally {if(first.child.exitCode===null&&first.child.signalCode===null){first.child.kill('SIGTERM');await first.done;}}
+});
+test('simultaneous supervisors execute an original request only once',async t=>{
+ const f=await fixture(t),calls=join(f.workspace,'race-calls'),{wrapped}=wrap(f,process.execPath,['-e',`require('node:fs').appendFileSync(${JSON.stringify(calls)},'x')`]);
+ const first=launch(wrapped),second=launch(wrapped);first.child.stdin.end();second.child.stdin.end();const outcomes=await Promise.all([first.done,second.done]);
+ assert.equal(outcomes.filter(value=>value.code===0).length,1);assert.equal(outcomes.filter(value=>value.code!==0).length,1);assert.equal(await readFile(calls,'utf8'),'x');f.journal.assertClear();
+});
+test('definite exec failure records the original error and retires without a replay',async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,join(f.workspace,'missing-executable'),[]);const run=launch(wrapped);run.child.stdin.end();const result=await run.done;assert.notEqual(result.code,0);f.journal.assertClear();
+ const failure=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','backend-failures',request+'.json'),'utf8'));assert.match(failure.message,/ENOENT/);
+});
+test('a child identity write failure retains UNKNOWN even after the child exits',async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,'/usr/bin/true',[]),helper=require.resolve('../../ynx-workbench/lib/cpp-task-intent.cjs');
+ const injection=`const h=require(${JSON.stringify(helper)}),create=h.createCppTaskIntent;h.createCppTaskIntent=env=>({...create(env),recordSupervisedTarget(){throw Error('target identity fsync failed')}});require(${JSON.stringify(supervisor)}).supervise(process.argv.slice(1));`;
+ const child=spawn(process.execPath,['-e',injection,...wrapped.args.slice(1)],{cwd:f.workspace,env:wrapped.options.env,stdio:['ignore','pipe','pipe']});let errors='';child.stderr.on('data',value=>errors+=value);
+ const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});assert.notEqual(result.code,0);assert.match(errors,/target identity fsync failed/);assert.throws(()=>f.journal.assertClear(),/unresolved/);
+ assert.equal(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','backend-failures',request+'.json'),'utf8')).message,'target identity fsync failed');
+ await assert.rejects(access(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json')),{code:'ENOENT'});
+});
+test('cancellation is relayed to the owned child and preserves its signal result',async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,process.execPath,['-e',`process.stdout.write('ready');setTimeout(()=>{},30000);`]),run=launch(wrapped);
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('target did not start')),5000);run.child.stdout.once('data',()=>{clearTimeout(timer);resolve();});});
+  run.child.kill('SIGTERM');const result=await run.done;assert.equal(result.signal,'SIGTERM');f.journal.assertClear();
+  const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.deepEqual(history.exit,{code:null,signal:'SIGTERM'});
+ } finally {if(run.child.exitCode===null&&run.child.signalCode===null){run.child.kill('SIGTERM');await run.done;}}
+});
+test('terminal Ctrl-C reaches the original task once',{skip:process.platform==='win32'},async t=>{
+ const f=await fixture(t),signals=join(f.workspace,'signals'),{wrapped}=wrap(f,process.execPath,['-e',`const fs=require('node:fs');process.on('SIGINT',()=>{fs.appendFileSync(${JSON.stringify(signals)},'x');setTimeout(()=>process.exit(0),100)});process.stdout.write('ready');setInterval(()=>{},30000);`]);
+ const terminal=require('node-pty').spawn(wrapped.command,wrapped.args,{...wrapped.options,name:'xterm',cols:80,rows:24});let output='';
+ let closed=false;const ended=new Promise(resolve=>terminal.onExit(value=>{closed=true;resolve(value);}));
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('PTY target did not start')),5000);terminal.onData(data=>{output+=data;if(output.includes('ready')){clearTimeout(timer);resolve();}});});
+  terminal.write('\x03');const result=await ended;assert.equal(result.exitCode,0);assert.equal(await readFile(signals,'utf8'),'x');f.journal.assertClear();
+ } finally {if(!closed)try{terminal.kill();}catch{}}
+});
+test('the non-local task cancellation path stops a supervised PTY and waits for its actual end',{skip:process.platform==='win32'},async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,process.execPath,['-e',`process.stdout.write('ready');setTimeout(()=>{},30000);`]);
+ const terminal=require('node-pty').spawn(wrapped.command,wrapped.args,{...wrapped.options,name:'xterm',cols:80,rows:24});let output='',closed=false;
+ const ended=new Promise(resolve=>terminal.onExit(value=>{closed=true;resolve(value);}));
+ const prototype={kill(){throw Error('unexpected original cancellation');}};installCancellation(prototype,{platform:'linux',env:{YNX_WORKSPACE_MODE:'core'}});
+ const task=Object.create(prototype);task.options={config:{__ynxCppSupervision:1}};task.process={onClose:fn=>terminal.onExit(fn),kill:signal=>terminal.kill(signal)};
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('PTY target did not start')),5000);terminal.onData(data=>{output+=data;if(output.includes('ready')){clearTimeout(timer);resolve();}});});
+  const first=task.kill(),second=task.kill();assert.equal(first,second);await first;await ended;
+  const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.deepEqual(history.exit,{code:null,signal:'SIGTERM'});f.journal.assertClear();
+ } finally {if(!closed)try{terminal.kill('SIGKILL');}catch{}}
+});
+test('ordinary tasks and local macOS keep their original cancellation implementation',()=>{
+ let called=0;const proto={kill(){called++;return 'original';}};installCancellation(proto,{platform:'darwin',env:{YNX_WORKSPACE_MODE:'local'}});
+ const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1}};assert.equal(task.kill(),'original');task.options.config={};assert.equal(task.kill(),'original');assert.equal(called,2);
+});
+test('a killed supervisor never invents completion for its still-running child',async t=>{
+ const f=await fixture(t),release=join(f.workspace,'guardian-release'),{request,wrapped}=wrap(f,process.execPath,['-e',`const fs=require('node:fs');process.stdout.write('ready');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.exit(0)}},20);setTimeout(()=>process.exit(9),10000).unref();`]),run=launch(wrapped);
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('target did not start')),5000);run.child.stdout.once('data',()=>{clearTimeout(timer);resolve();});});
+  const exited=new Promise(resolve=>run.child.once('exit',resolve));run.child.kill('SIGKILL');await exited;assert.throws(()=>f.journal.assertClear(),/unresolved/);
+  await writeFile(release,'finish');const result=await run.done;assert.equal(result.signal,'SIGKILL');assert.throws(()=>f.journal.assertClear(),/unresolved/);
+  await assert.rejects(access(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json')),{code:'ENOENT'});
+ } finally {await writeFile(release,'finish');if(run.child.exitCode===null&&run.child.signalCode===null)run.child.kill('SIGKILL');await run.done;}
+});
+test('supervisor records the original child exit after its backend is killed and replaced',async t=>{
+ const f=await fixture(t),started=join(f.workspace,'started'),release=join(f.workspace,'release'),calls=join(f.workspace,'calls');
+ const code=`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(calls)},'x');fs.writeFileSync(${JSON.stringify(started)},String(process.pid));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.exit(0)}},20);setTimeout(()=>process.exit(9),10000).unref();`;
+ const {request,wrapped}=wrap(f,process.execPath,['-e',code]);
+ const hostCode=`const {spawn}=require('node:child_process');const child=spawn(process.argv[1],process.argv.slice(2),{env:process.env,stdio:'ignore',detached:true});child.unref();process.stdout.write(String(child.pid)+'\\n');setTimeout(()=>{},30000);`;
+ const backend=spawn(process.execPath,['-e',hostCode,wrapped.command,...wrapped.args],{cwd:f.workspace,env:wrapped.options.env,stdio:['ignore','pipe','pipe']}),backendEnded=new Promise(resolve=>backend.once('exit',resolve));let supervisorPid,targetPid;
+ const waitFor=async path=>{const deadline=Date.now()+7000;while(Date.now()<deadline){try{await access(path);return;}catch(error){if(error.code!=='ENOENT')throw error;}await new Promise(resolve=>setTimeout(resolve,20));}throw Error('Timed out waiting for original task state');};
+ try {
+  supervisorPid=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('backend did not start supervisor')),5000);backend.stdout.once('data',value=>{clearTimeout(timer);resolve(Number(value.toString().trim()));});backend.once('error',reject);});
+  await waitFor(started);targetPid=Number(await readFile(started,'utf8'));assert.ok(supervisorPid>1&&targetPid>1);
+  backend.kill('SIGKILL');await backendEnded;process.kill(supervisorPid,0);process.kill(targetPid,0);
+  const reopened=createCppTaskIntent(f.env);assert.throws(()=>reopened.assertClear(),/unresolved/);await writeFile(release,'go');
+  await waitFor(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'));
+  const deadline=Date.now()+5000;for(;;){try{reopened.assertClear();break;}catch(error){if(!/unresolved/.test(error.message)||Date.now()>deadline)throw error;await new Promise(resolve=>setTimeout(resolve,20));}}
+  assert.equal(await readFile(calls,'utf8'),'x');assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8')).exit,{code:0,signal:null});
+ } finally {
+  if(backend.exitCode===null&&backend.signalCode===null){backend.kill('SIGKILL');await backendEnded;}
+  if(targetPid) { await writeFile(release,'go'); await waitFor(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json')).catch(()=>{}); }
+ }
+});
+test('real Theia TaskServer and PTY preserve a supervised child across backend SIGKILL',{skip:process.platform==='win32',timeout:150000},async t=>{
+ const f=await fixture(t),request=randomUUID(),started=join(f.workspace,'pty-started'),release=join(f.workspace,'pty-release'),calls=join(f.workspace,'pty-calls');f.journal.prepare(request);
+ const target=`const fs=require('node:fs');process.on('SIGHUP',()=>{});fs.appendFileSync(${JSON.stringify(calls)},'x');fs.writeFileSync(${JSON.stringify(started)},JSON.stringify({pid:process.pid,stdin:process.stdin.isTTY,stdout:process.stdout.isTTY}));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.exit(0)}},20);setTimeout(()=>process.exit(9),120000).unref();`;
+ const serverModule=require.resolve('@theia/task/lib/node/task-server'),managerModule=require.resolve('@theia/task/lib/node/task-manager'),runnerModule=require.resolve('@theia/task/lib/node/process/process-task-runner'),taskModule=require.resolve('@theia/task/lib/node/process/process-task'),ptyModule=require.resolve('node-pty'),hook=require.resolve('../../ynx-workbench/lib/cpp-task-supervision.js'),endHook=require.resolve('../../ynx-workbench/lib/cpp-task-end-reconciliation.js');
+ const code=`require(${JSON.stringify(require.resolve('reflect-metadata'))});const {TaskServerImpl}=require(${JSON.stringify(serverModule)}),{TaskManager}=require(${JSON.stringify(managerModule)}),{ProcessTaskRunner}=require(${JSON.stringify(runnerModule)}),{ProcessTask}=require(${JSON.stringify(taskModule)}),pty=require(${JSON.stringify(ptyModule)}),{PassThrough}=require('node:stream');
+ require(${JSON.stringify(hook)}).install(ProcessTaskRunner.prototype,{env:process.env,node:process.execPath,script:${JSON.stringify(supervisor)}});require(${JSON.stringify(endHook)}).install(TaskServerImpl.prototype,{env:process.env});
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),runner=new ProcessTaskRunner(),server=new TaskServerImpl();runner.logger=logger;
+ runner.taskTerminalProcessFactory=opts=>{const terminal=pty.spawn(opts.command,opts.args,{...opts.options,name:'xterm',cols:80,rows:24});const stream=new PassThrough(),listeners=new Set();terminal.onData(value=>{stream.write(value);process.stderr.write(value)});terminal.onExit(value=>{for(const fn of [...listeners])fn({code:value.exitCode,signal:value.signal});stream.end()});return{id:77,pid:terminal.pid,outputStream:stream,onStart:fn=>queueMicrotask(fn),onError(){},onClose:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn)}}},kill:()=>terminal.kill()}};
+ runner.taskFactory=options=>new ProcessTask(manager,logger,options);server.logger=logger;server.taskManager=manager;server.runnerRegistry={getRunner:()=>runner};server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){}}];
+ server.run({type:'process',executionType:'process',label:'test',_scope:${JSON.stringify(pathToFileURL(f.workspace).toString())},__ynxExecutionRequest:${JSON.stringify(request)},__ynxCppSupervision:1,command:process.execPath,args:['-e',${JSON.stringify(target)}],options:{cwd:${JSON.stringify(f.workspace)}}},'test').then(()=>process.stdout.write('ADMITTED\\n'),error=>{process.stderr.write(error.stack);process.exitCode=1});setInterval(()=>{},30000);`;
+ const backendFile=join(f.workspace,'backend.cjs');await writeFile(backendFile,code);
+ const backend=spawn(process.execPath,[backendFile],{cwd:f.workspace,env:{...process.env,...f.env},stdio:['ignore','pipe','pipe']}),backendEnded=new Promise(resolve=>backend.once('exit',resolve));let errors='';backend.stderr.on('data',value=>errors+=value);
+ const intentModule=require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
+ const probeSource=`require(${JSON.stringify(require.resolve('reflect-metadata'))});new (require(${JSON.stringify(serverModule)}).TaskServerImpl)();try{require(${JSON.stringify(intentModule)}).createCppTaskIntent(process.env).assertClear();process.stdout.write('CLEAR')}catch(e){if(!/unresolved/.test(e.message))throw e;process.stdout.write('BLOCKED')}`;
+ const probe=()=>spawnSync(process.execPath,['-e',probeSource],{cwd:f.workspace,env:{...process.env,...f.env},encoding:'utf8',timeout:15000});
+ const waitFor=async path=>{const deadline=Date.now()+90000;while(Date.now()<deadline){try{await access(path);return;}catch(error){if(error.code!=='ENOENT')throw error;}await new Promise(resolve=>setTimeout(resolve,100));}throw Error('Timed out waiting for real PTY task: '+errors);};
+ const waitForJson=async path=>{const deadline=Date.now()+90000;for(;;){try{return JSON.parse(await readFile(path,'utf8'));}catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;if(Date.now()>deadline)throw Error('Timed out waiting for real PTY identity: '+errors,{cause:error});await new Promise(resolve=>setTimeout(resolve,100));}}};
+ let targetStarted=false;
+ try {
+  const targetState=await waitForJson(started);targetStarted=true;const owner=await waitForJson(join(f.profile,'ynx-cpp-task-intent-v1','active','supervisor','owner.json'));assert.equal(owner.request,request);
+  assert.equal(targetState.stdin,true);assert.equal(targetState.stdout,true);
+  const observed=await waitForJson(join(f.profile,'ynx-cpp-task-intent-v1','active','supervisor','target.json'));assert.deepEqual(observed,{request,supervisorPid:owner.pid,pid:targetState.pid});
+  backend.kill('SIGKILL');await backendEnded;process.kill(owner.pid,0);const blocked=probe();assert.equal(blocked.status,0,blocked.stderr);assert.equal(blocked.stdout,'BLOCKED');
+  await writeFile(release,'go');const history=join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json');await waitFor(history);
+  const deadline=Date.now()+20000;for(;;){try{createCppTaskIntent(f.env).assertClear();break;}catch(error){if(!/unresolved/.test(error.message)||Date.now()>deadline)throw error;await new Promise(resolve=>setTimeout(resolve,20));}}
+  assert.equal(await readFile(calls,'utf8'),'x');assert.deepEqual(JSON.parse(await readFile(history,'utf8')).exit,{code:0,signal:null});
+  assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','retired',request,'supervisor','target.json'),'utf8')),observed);const restored=probe();assert.equal(restored.status,0,restored.stderr);assert.equal(restored.stdout,'CLEAR');
+ } finally {
+  await writeFile(release,'go');
+  if(backend.exitCode===null&&backend.signalCode===null){backend.kill('SIGKILL');await backendEnded;}
+  if(targetStarted)await waitFor(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json')).catch(()=>{});
+ }
+});

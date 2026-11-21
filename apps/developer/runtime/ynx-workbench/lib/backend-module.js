@@ -16,6 +16,7 @@ require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
+require('./cpp-task-supervision').install(require('@theia/task/lib/node/process/process-task-runner').ProcessTaskRunner.prototype);
 
 // macOS sandbox-exec refuses the setgid system ps binary. Use a nonprivileged
 // native helper which accepts only descendants of this backend, verifies PID
@@ -53,6 +54,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     const { HostedPluginProcess } = require('@theia/plugin-ext/lib/hosted/node/hosted-plugin-process');
     bind(BackendApplicationContribution).toConstantValue(require('./local-plugin-shutdown').install(HostedPluginProcess.prototype));
   }
+  require('./cpp-task-supervision').installCancellation(require('@theia/task/lib/node/process/process-task').ProcessTask.prototype);
   require('./local-filesystem-watcher').bindLocalFilesystemWatcher(rebind);
   let localization, keyboardLocalization, walletLocalization;
   bind(BackendApplicationContribution).toDynamicValue(context => ({

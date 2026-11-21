@@ -86,7 +86,8 @@ async function sourceContext(vscode, env, intent) {
 // Subscribe before executeTask: short native tasks may finish before its RPC promise.
 async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure) {
   const request = randomUUID();
-  const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request }, task.scope, task.name, task.source, task.execution,
+  const supervised = !!(vscode.ProcessExecution && task.execution instanceof vscode.ProcessExecution || vscode.ShellExecution && task.execution instanceof vscode.ShellExecution);
+  const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request, ...(supervised ? { __ynxCppSupervision: 1 } : {}) }, task.scope, task.name, task.source, task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
   for (const key of ['isBackground', 'group', 'presentationOptions', 'runOptions', 'detail']) if (task[key] !== undefined) trackedTask[key] = task[key];
   let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart;
