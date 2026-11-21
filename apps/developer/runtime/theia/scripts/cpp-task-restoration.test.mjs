@@ -167,3 +167,33 @@ test('a new plugin session preserves a lost original start until its restored en
  const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');assert.throws(()=>createCppTaskIntent(f.env).assertClear(),/unresolved/);
  await ext.$initLoadedTasks([{id:104,task:dto}]);ext.$onDidEndTask(104);await first;createCppTaskIntent(f.env).assertClear();
 });
+test('real backend task reconciles a lost plugin acknowledgement before a new session can configure',async t=>{
+ require('reflect-metadata');const {TasksExtImpl}=require('@theia/plugin-ext/lib/plugin/tasks/tasks'),{Task,ProcessExecution,URI}=require('@theia/plugin-ext/lib/plugin/types-impl');
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
+ const {spawn}=await import('node:child_process'),{readFile}=await import('node:fs/promises');
+ const f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json',installedCompiler:async()=>({}),readGeneratedTasks:async()=>undefined}});f.folder.uri=URI.file(f.root);
+ require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js').install(TaskServerImpl.prototype,{env:f.env});
+ const source=await readFile(require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main'),'utf8');
+ const to=source.slice(source.indexOf('    toTaskConfiguration('),source.indexOf('    fromTaskConfiguration(')),from=source.slice(source.indexOf('    fromTaskConfiguration('),source.indexOf('    convertTaskPresentation(')),presentation=source.slice(source.indexOf('    convertTaskPresentation('),source.lastIndexOf('\n}'));
+ const main=Function('revealKindMap','panelKindMap','return ({'+to.trim()+','+from.trim()+','+presentation.trim()+'})')(new Map([[1,'always'],['always',1]]),new Map([[1,'shared'],['shared',1]]));
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl();server.logger=logger;server.taskManager=manager;
+ let child,finish;const ended=new Promise(resolve=>finish=resolve);
+ server.runnerRegistry={getRunner:()=>({run:async config=>{
+  child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set();
+  const processHandle={id:77,pid:child.pid,outputStream:child.stdout,onClose:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},kill:()=>child.kill()};
+  const task=new ProcessTask(manager,logger,{process:processHandle,config,command:'controlled child',context:'local',label:config.label});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;
+ }})};
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(dto){await server.run(main.toTaskConfiguration(dto),'local');throw Error('original acknowledgement lost');},$terminateTask(){assert.fail('unexpected termination');}})},{});
+ ext.fetchTasks=async()=>[new Task({type:'process'},f.folder,'Project task','Workspace',new ProcessExecution('/usr/bin/true'),[])];
+ f.vscode.tasks=ext;f.vscode.Task=Task;f.vscode.ProcessExecution=ProcessExecution;f.vscode.ProgressLocation={Notification:15};f.vscode.window.withProgress=(_o,action)=>action({},{isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});f.vscode.window.showQuickPick=async items=>items[0];
+ let notify,saves=0,shown=0;const unknown=new Promise(resolve=>notify=resolve);f.vscode.window.showErrorMessage=message=>{f.errors.push(message);if(/unknown/i.test(message))notify();};f.document.save=async()=>{saves++;return true;};
+ f.vscode.workspace.openTextDocument=async()=>({});f.vscode.window.showTextDocument=async()=>{shown++;};f.register();
+ void f.commands.get('ynx.cpp.runActive')();
+ try {
+  await unknown;assert.equal(saves,1);assert.ok(child&&child.exitCode===null);
+  f.register();await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(saves,1);assert.equal(shown,0);assert.match(f.errors.at(-1),/unresolved/);
+  child.kill('SIGTERM');await ended;
+  await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(saves,2);assert.equal(shown,1);
+ } finally { if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await ended;}server.dispose(); }
+});
