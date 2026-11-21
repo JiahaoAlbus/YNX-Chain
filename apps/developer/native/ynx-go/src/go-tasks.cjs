@@ -155,6 +155,14 @@ function createGoTasks(api,context,environment,t=text=>text) {
     binding.assertCurrent();
     if(active!==operation || operation.cancelled || api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
+    // The live document collection can grow without an editor switch. A new
+    // model has not crossed this request's save RPC, even if its dirty mirror
+    // still says clean. Let a fresh request save it instead of chasing edits.
+    if(operation.sourcesSaved)for(const document of api.workspace.textDocuments||[]) {
+     if(document.isClosed || document.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go') || operation.savedSources.some(saved=>saved.document===document))continue;
+     const relative=path.relative(binding.root,document.uri.fsPath);
+     if(relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))throw Error(t('Save the Go sources before running.'));
+    }
    };
    operation.verify=async()=>{
     await binding.verify();operation.assertCurrent();
@@ -203,6 +211,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // accepted, then reject any later disk or editor change before dispatch.
     if(descriptors.has(savingPath))operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
    }
+   operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
    await operation.verify();

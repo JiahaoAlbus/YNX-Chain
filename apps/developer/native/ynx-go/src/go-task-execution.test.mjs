@@ -697,3 +697,24 @@ test('Go task rejection: falsy cleanup failure cannot replace the first launch c
  const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate(){throw null;}}});throw false;}}};
  const result=await executeGoTask(api,task,operation).then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,false);assert.equal(operation.failure,false);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.equal(operation.cleanupFailure,null);assert.equal(operation.cleanupPending,true);for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,false);
 });
+for(const dirty of [true,false])test(`Go source set: newly opened source with dirty mirror ${dirty} blocks dispatch then retries`,async()=>{
+ const f=await requestFixture();try{
+  const file=join(f.document.uri.fsPath,'..','helper.go');await writeFile(file,'package main\nfunc value() int { return 1 }\n');let saves=0;
+  const sibling={uri:{scheme:'file',fsPath:file},isDirty:dirty,isClosed:false,version:1,save:async()=>{saves++;sibling.isDirty=false;return true;}};
+  f.document.save=async()=>{f.api.workspace.textDocuments.push(sibling);return true;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);assert.equal(saves,0);assert.equal(f.workflow.status().running,false);
+  f.document.save=async()=>true;await f.workflow.test();assert.deepEqual(f.executions,['test']);assert.equal(saves,1);
+ }finally{await f.close();}
+});
+test('Go source set: a newly opened source during build blocks program dispatch',async()=>{
+ const f=await requestFixture();try{
+  const file=join(f.document.uri.fsPath,'..','helper.go');await writeFile(file,'package main\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:file},isDirty:false,isClosed:false,version:1,save:async()=>true});setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);assert.equal(f.workflow.status().running,false);
+ }finally{await f.close();}
+});
+test('Go source set: outside-project and non-Go models do not block or get saved',async()=>{
+ const f=await requestFixture();try{
+  let unrelatedSaves=0;f.document.save=async()=>{for(const file of [join(f.document.uri.fsPath,'..','..','external.go'),join(f.document.uri.fsPath,'..','notes.txt')])f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:file},isDirty:true,isClosed:false,version:1,save:async()=>{unrelatedSaves++;return false;}});return true;};
+  await f.workflow.run();assert.deepEqual(f.executions,['build','run']);assert.equal(unrelatedSaves,0);
+ }finally{await f.close();}
+});
