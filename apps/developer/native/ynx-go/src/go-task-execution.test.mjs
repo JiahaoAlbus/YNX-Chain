@@ -718,3 +718,30 @@ test('Go source set: outside-project and non-Go models do not block or get saved
   await f.workflow.run();assert.deepEqual(f.executions,['build','run']);assert.equal(unrelatedSaves,0);
  }finally{await f.close();}
 });
+async function recoveredTaskFixture(options={}) {
+ const f=await requestFixture(),require=createRequire(import.meta.url),{TasksExtImpl}=require('../../../runtime/theia/node_modules/@theia/plugin-ext/lib/plugin/tasks/tasks');
+ let terminations=0;const ext=new TasksExtImpl({getProxy:()=>({$terminateTask(){terminations++;if(options.failure)throw options.failure;}})},{}),root=join(f.document.uri.fsPath,'..'),id='11111111-2222-4333-8444-555555555555';
+ const dto={type:'ynx-go',source:'YNX Go',stage:'run',target:'.',runId:id,scope:'file://'+root,label:'Run Go package',executionType:'process',command:join(root,'.ynx-go/build/program-'+id),args:[],options:{cwd:root},...options.task};
+ Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});
+ const restore=()=>ext.$initLoadedTasks([{id:99,task:dto}]);if(!options.delayed)await restore();
+ return Object.assign(f,{ext,restore,end:()=>ext.$onDidEndTask(99),terminations:()=>terminations});
+}
+test('Go recovery: visible owned task blocks duplicate work until its real end and cancels once',async()=>{
+ const f=await recoveredTaskFixture();try{
+  assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.test(),/already running/);await assert.rejects(f.workflow.configure(),/already running/);assert.deepEqual(f.executions,[]);
+  assert.equal(await f.workflow.cancel(),true);assert.equal(await f.workflow.cancel(),true);assert.equal(f.terminations(),1);await assert.rejects(f.workflow.run(),/already running/);assert.equal(f.workflow.status().running,true);
+  f.end();assert.equal(f.workflow.status().running,false);await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go recovery: foreign project task is neither stopped nor treated as current work',async()=>{
+ const f=await recoveredTaskFixture({task:{scope:'file:///outside/other-project'}});try{assert.equal(await f.workflow.cancel(),false);await f.workflow.test();assert.equal(f.terminations(),0);assert.deepEqual(f.executions,['test']);}finally{f.end();await f.close();}
+});
+test('Go recovery: ambiguous identity blocks new work without stopping an unproven task',async()=>{
+ for(const task of [{scope:2},{source:'Other extension'},{command:'/unproven/program'},{runId:'not-an-owned-id'}]){const f=await recoveredTaskFixture({task});try{await assert.rejects(f.workflow.test(),/Check its task terminal/);assert.throws(()=>f.workflow.cancel(),/Check its task terminal/);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);}finally{f.end();await f.close();}}
+});
+test('Go recovery: task restored during pending save is caught before dispatch',async()=>{
+ const f=await recoveredTaskFixture({delayed:true});try{f.document.save=async()=>{await f.restore();return true;};await assert.rejects(f.workflow.test(),/already running/);assert.deepEqual(f.executions,[]);assert.equal(f.terminations(),0);f.end();f.document.save=async()=>true;await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
+});
+test('Go recovery: rejected stop preserves its original cause and holds the visible task',async()=>{
+ const cause=Error('owned stop rejected'),f=await recoveredTaskFixture({failure:cause});try{await assert.rejects(Promise.resolve().then(()=>f.workflow.cancel()),error=>error===cause);await assert.rejects(Promise.resolve().then(()=>f.workflow.cancel()),error=>error===cause);assert.equal(f.terminations(),1);await assert.rejects(f.workflow.test(),/already running/);f.end();await f.workflow.test();}finally{await f.close();}
+});

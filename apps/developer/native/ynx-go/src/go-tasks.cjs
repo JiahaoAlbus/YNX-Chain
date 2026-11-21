@@ -4,6 +4,46 @@ const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolcha
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort;
+ const recoveredStops=new WeakMap();
+ // This handles only executions already published by the framework. The
+ // public task API has no initialization-ready signal; an empty snapshot is
+ // not evidence that asynchronous restoration has finished.
+ function recoveredTasks() {
+  const owned=[],root=environment.YNX_LOCAL_WORKSPACE,folder=api.workspace.workspaceFolders?.[0];let unknown=false;
+  for(const execution of api.tasks.taskExecutions||[]) {
+   const task=execution.task,definition=task?.definition;
+   if(definition?.type!=='ynx-go' && task?.source!=='YNX Go')continue;
+   const uri=task.scope?.uri;
+   if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root)continue;
+   if(!root || disposed || environment.YNX_WORKSPACE_MODE!=='local' || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !/^[a-f0-9-]{36}$/.test(environment.YNX_LOCAL_PROJECT_ID||'') || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || folder?.uri?.scheme!=='file' || folder.uri.fsPath!==root || uri?.scheme!=='file' || uri.fsPath!==root) {unknown=true;continue;}
+   if(active?.runId && definition?.runId===active.runId)continue;
+   const id=definition?.runId,stage=definition?.stage,target=definition?.target,process=task.execution;
+   const command=stage==='run'?path.join(root,'.ynx-go','build','program-'+id):environment.YNX_IDE_GO_ENTRY;
+   // Theia's DTO converter can expose a no-argument process as a shell
+   // commandLine. Accept only the exact owned executable, never parse a line.
+   const actualCommand=process?.command ?? (stage==='run'?process?.commandLine:undefined);
+   if(definition?.type!=='ynx-go' || task.source!=='YNX Go' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id||'') || !['build','run','test'].includes(stage) || !validTarget(target) || !command || actualCommand!==command || process.options?.cwd!==path.join(root,target) || typeof execution.terminate!=='function') {unknown=true;continue;}
+   owned.push(execution);
+  }
+  return {owned,unknown};
+ }
+ function assertNoRecoveredTasks() {
+  const {owned,unknown}=recoveredTasks();
+  if(unknown)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  if(owned.length)throw Error(t('A Go operation is already running. Cancel it before running again.'));
+ }
+ function cancelRecoveredTasks() {
+  const {owned,unknown}=recoveredTasks();
+  if(unknown)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  if(!owned.length)return false;
+  // Request termination only for exact visible handles, once. The framework
+  // still owns them until its end event removes them from taskExecutions.
+  return Promise.all(owned.map(execution=>{
+   let stop=recoveredStops.get(execution);
+   if(!stop){stop=Promise.resolve().then(()=>execution.terminate());recoveredStops.set(execution,stop);}
+   return stop;
+  })).then(()=>true);
+ }
  async function project() {
   const root=environment.YNX_LOCAL_WORKSPACE,id=environment.YNX_LOCAL_PROJECT_ID,folder=api.workspace.workspaceFolders?.[0],folderPath=folder?.uri?.fsPath;
   const assertCurrent=(message='The Go project changed. Configure or run it again.')=>{
@@ -31,6 +71,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   return value;
  }
  async function configure(request,binding) {
+  assertNoRecoveredTasks();
   if(active && active!==request || configuring)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
   configuring=true; const abort=new AbortController(); configurationAbort=abort;
   const pickerCancellation=new api.CancellationTokenSource(); const stopPicker=()=>pickerCancellation.cancel(); abort.signal.addEventListener('abort',stopPicker,{once:true});
@@ -40,7 +81,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   const editorChange=api.window?.onDidChangeActiveTextEditor?.(current=>{if(current?.document!==editor)abort.abort();});
   try {
    binding=binding||await project();
-   const verify=async()=>{await binding.verify();abort.signal.throwIfAborted();if(api.window?.activeTextEditor?.document!==editor || editor?.isClosed)throw Error(t('The Go project changed. Configure or run it again.'));if(request)await request.verify();};
+   const verify=async()=>{await binding.verify();assertNoRecoveredTasks();abort.signal.throwIfAborted();if(api.window?.activeTextEditor?.document!==editor || editor?.isClosed)throw Error(t('The Go project changed. Configure or run it again.'));if(request)await request.verify();};
    await verify();
    let toolchain;
    try {toolchain=await admittedToolchain(environment);}
@@ -153,6 +194,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const binding=await project();
    operation.assertCurrent=()=>{
     binding.assertCurrent();
+    assertNoRecoveredTasks();
     if(active!==operation || operation.cancelled || api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
@@ -185,6 +227,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const configuredMode=config.mode;
    const prepared=await tasks(binding,config);
+   operation.runId=prepared.build.definition.runId;
    if(operation.cancelled)return {cancelled:true};
    const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
    const descriptors=await moduleInputs(binding,prepared.cwd,[...documents]);
@@ -243,8 +286,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
    return operation.cancelled ? {cancelled:true} : exitCode===undefined ? {unknown:true} : {exitCode};
   } finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return false;active.execution?.terminate();return true;},dispose(){disposed=true;lifetime.cancel();},status:()=>({running:!!active,configuring})};
- if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>lifetime.cancel()));
+ const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRecoveredTasks();active.execution?.terminate();return true;},dispose(){disposed=true;lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||recovered.unknown||recovered.owned.length>0,configuring};}};
+ if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{if(active || configurationAbort)lifetime.cancel();}));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));
