@@ -43,14 +43,17 @@ test('actual restored Theia task blocks the project until its own task-end event
  ext.$onDidEndTask(92);await guard.verify();assert.equal(kills,0);
 });
 async function admissionFixture(t,options={}){
- const {mkdtemp,realpath,writeFile,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os'),vm=await import('node:vm'),{readFileSync}=await import('node:fs');
- const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-admission-')));t.after(()=>rm(root,{recursive:true,force:true}));const file=join(root,'main.cpp');await writeFile(file,'int main(){}');
+ const {mkdtemp,realpath,writeFile,rm,mkdir}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os'),vm=await import('node:vm'),{readFileSync}=await import('node:fs');
+ const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-admission-'))),root=join(base,'workspace');await mkdir(root,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));const file=join(root,'main.cpp');await writeFile(file,'int main(){}');
  const cppPath=new URL('../../../native/ynx-cpp/src/cpp-run.cjs',import.meta.url),cppRequire=createRequire(cppPath),module={exports:{}};
  vm.runInNewContext(readFileSync(cppPath,'utf8'),{module,require:name=>name==='./build-tasks.cjs'?(options.buildTasks||{}):name==='node:fs/promises'&&options.realpath?{...cppRequire(name),realpath:options.realpath}:cppRequire(name),process,setTimeout,clearTimeout,Promise,Error,Map,Set,console});
  const commands=new Map(),messages=[],errors=[],folder={uri:{scheme:'file',fsPath:root}},document={uri:{scheme:'file',fsPath:file},languageId:'cpp',version:1,isDirty:false,async save(){return false;}};
- const vscode={Uri:{file:path=>({scheme:'file',fsPath:path})},env:{language:'en'},debug:{},workspace:{workspaceFolders:[folder],isTrusted:true},window:{activeTextEditor:{document},showInformationMessage:message=>messages.push(message),showErrorMessage:message=>errors.push(message)},tasks:{taskExecutions:[]},commands:{async executeCommand(id){assert.equal(id,'ynx.workbench.awaitTaskRestoration');return 1;},registerCommand(id,callback){commands.set(id,callback);return{dispose(){}};}}};
- const state=module.exports.registerCppRun(vscode,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc'});
- return{vscode,root,folder,document,commands,messages,errors,state};
+ const profile=join(base,'profile');await mkdir(profile,{mode:0o700});const projectId='12345678-1234-1234-1234-123456789abc';
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId}),{mode:0o600});
+ const vscode={Uri:{file:path=>({scheme:'file',fsPath:path})},env:{language:'en'},debug:{},workspace:{workspaceFolders:[folder],isTrusted:true},window:{activeTextEditor:{document},showInformationMessage:message=>messages.push(message),showErrorMessage:message=>errors.push(message)},tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}})},commands:{async executeCommand(id){assert.equal(id,'ynx.workbench.awaitTaskRestoration');return 1;},registerCommand(id,callback){commands.set(id,callback);return{dispose(){}};}}};
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:projectId,YNX_LOCAL_PROFILE:profile,THEIA_CONFIG_DIR:profile};
+ const register=(settings=env)=>module.exports.registerCppRun(vscode,{subscriptions:[]},settings),state=register();
+ return{vscode,root,folder,document,commands,messages,errors,state,env,register};
 }
 test('normal registered C++ run and configure share ownership before source save',async t=>{
  const f=await admissionFixture(t);let release,entered,saves=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
@@ -98,6 +101,12 @@ test('normal C++ configuration opens its existing project task file after a stab
  f.document.save=async()=>true;f.vscode.workspace.openTextDocument=async uri=>{assert.equal(uri.fsPath,'/project/tasks.json');return expected;};f.vscode.window.showTextDocument=async value=>{shown=value;};
  await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(shown,expected);assert.deepEqual(f.errors,[]);assert.equal(f.state.active.size,0);
 });
+test('core workbench configures its C++ project through the same durable admission',async t=>{
+ const expected={},f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json'}});let shown;
+ f.register({YNX_CORE_WORKSPACE:f.root,YNX_CORE_SESSION_ID:'12345678-1234-1234-1234-123456789abc',THEIA_CONFIG_DIR:f.env.THEIA_CONFIG_DIR});
+ f.document.save=async()=>true;f.vscode.workspace.openTextDocument=async()=>expected;f.vscode.window.showTextDocument=async value=>{shown=value;};
+ await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(shown,expected);assert.deepEqual(f.errors,[]);
+});
 test('normal C++ command retains unknown original owner and blocks retries until its task ends',async t=>{
  require('reflect-metadata');const {TasksExtImpl}=require('@theia/plugin-ext/lib/plugin/tasks/tasks'),{Task,ProcessExecution,URI}=require('@theia/plugin-ext/lib/plugin/types-impl');
  const f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json',installedCompiler:async()=>({}),readGeneratedTasks:async()=>undefined}});
@@ -110,8 +119,11 @@ test('normal C++ command retains unknown original owner and blocks retries until
  const running=f.commands.get('ynx.cpp.runActive')();
  let timer;try{await Promise.race([unknownNotice,running.then(()=>{throw Error('operation ended before unknown state');}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('unknown state not reported')),5000);})]);}finally{clearTimeout(timer);}
  const original=f.state.active.get(f.root).unknown;assert.equal(original.error,failure);assert.equal(original.request,dto.__ynxExecutionRequest);assert.equal(saves,1);
+ const {readFile}=await import('node:fs/promises'),{join}=await import('node:path');
+ assert.equal(JSON.parse(await readFile(join(f.env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','failures',original.request+'.json'),'utf8')).message,failure.message);
  await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.ok(f.messages.some(message=>/already|running/i.test(message)));
  await ext.$onDidStartTask({id:99,task:dto},99);ext.$onDidEndTask(99);await running;assert.equal(f.state.active.size,0);assert.ok(f.errors.some(message=>/acknowledgement lost/.test(message)));
+ assert.equal(JSON.parse(await readFile(join(f.env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','history',original.request+'.json'),'utf8')).outcome,'ended');
 });
 test('changing editors while recovery is pending never saves or runs the newly focused file',async t=>{
  const f=await admissionFixture(t);let release,entered,saves=0;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
@@ -137,4 +149,19 @@ test('a source identity change during the final restoration barrier prevents con
  f.vscode.commands.executeCommand=async()=>{if(++calls===3){entered();await gate;}return 1;};
  const pending=f.commands.get('ynx.cpp.configureBuildTasks')();await waiting;f.document.uri.fsPath=f.root+'/other.cpp';release();await pending;
  assert.equal(opened,0);assert.equal(f.state.active.size,0);assert.equal(f.errors.length,1);
+});
+test('a new plugin session preserves a lost original start and reconciles only its restored end',async t=>{
+ require('reflect-metadata');const {TasksExtImpl}=require('@theia/plugin-ext/lib/plugin/tasks/tasks'),{Task,ProcessExecution,URI}=require('@theia/plugin-ext/lib/plugin/types-impl');
+ const f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json',installedCompiler:async()=>({}),readGeneratedTasks:async()=>undefined}});f.folder.uri=URI.file(f.root);
+ let dto,saves=0,notify;const unknown=new Promise(resolve=>notify=resolve),failure=Error('lost launch reply');
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){assert.fail('must not kill');}})},{});
+ ext.fetchTasks=async()=>[new Task({type:'process'},f.folder,'User build','Workspace',new ProcessExecution('/usr/bin/true'),[])];
+ f.vscode.tasks=ext;f.vscode.Task=Task;f.vscode.ProcessExecution=ProcessExecution;f.vscode.ProgressLocation={Notification:15};
+ f.vscode.window.withProgress=(_options,action)=>action({},{isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});
+ f.vscode.window.showQuickPick=async items=>items[0];f.vscode.window.showErrorMessage=message=>{f.errors.push(message);if(/unknown/i.test(message))notify();};f.document.save=async()=>{saves++;return true;};
+ const first=f.commands.get('ynx.cpp.runActive')();await unknown;assert.equal(saves,1);
+ const next=f.register();await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.equal(next.active.size,0);assert.match(f.errors.at(-1),/unresolved/);
+ const other={...dto,__ynxExecutionRequest:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'};await ext.$onDidStartTask({id:103,task:other},103);ext.$onDidEndTask(103);
+ const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');assert.throws(()=>createCppTaskIntent(f.env).assertClear(),/unresolved/);
+ await ext.$initLoadedTasks([{id:104,task:dto}]);ext.$onDidEndTask(104);await first;createCppTaskIntent(f.env).assertClear();
 });

@@ -10,8 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { createLocalIpcSession } from '../../../desktop/local-workbench-ipc.mjs';
 const require = createRequire(import.meta.url);
 const { registerCppRun, sourceContext, executeAndWait, createDebugBuildTarget } = require('./cpp-run.cjs');
-const ipcSessions = [];
-after(async () => { for (const ipc of ipcSessions) await ipc.cleanup({ confirmedExited: true }); });
+const ipcSessions = [], testProfiles = [];
+after(async () => { for (const ipc of ipcSessions) await ipc.cleanup({ confirmedExited: true }); for (const profile of testProfiles) await rm(profile,{recursive:true,force:true}); });
 const { createBuildTasks, createLaunchConfiguration, installedCompiler } = require('./build-tasks.cjs');
 function emitter() { const listeners = new Set(); return { event: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; }, fire: event => { for (const fn of listeners) fn(event); }, count: () => listeners.size }; }
 const runtimeRequire = createRequire(new URL('../../../runtime/theia/package.json', import.meta.url));
@@ -44,7 +44,9 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
   child.once('exit', code => { end.fire({ execution, exitCode: code }); ended.fire({ execution }); });
   return execution;
  } } };
- const env = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: '12345678-1234-1234-1234-123456789abc' };
+ const profile=await mkdtemp(join(tmpdir(),'ynx-cpp-profile-'));testProfiles.push(profile);
+ const env = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: '12345678-1234-1234-1234-123456789abc', YNX_LOCAL_PROFILE:profile, THEIA_CONFIG_DIR:profile };
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:env.YNX_LOCAL_PROJECT_ID}),{mode:0o600});
  const ipc = await createLocalIpcSession({ workspace: root, id: env.YNX_LOCAL_PROJECT_ID }); ipcSessions.push(ipc); env.TMPDIR = ipc.path;
  const context = { subscriptions: [] }; registerCppRun(vscode, context, env);
  return { root, path, document, folder, vscode, env, errors, output, commands, end, ended };

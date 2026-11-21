@@ -7,6 +7,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { isGeneratedActiveDebug, launchConfiguration, installedCompiler, createBuildTasks, createLaunchConfiguration, existingConfiguration, readGeneratedTasks } = require('./build-tasks.cjs');
 const { cppProjectRoot } = require('./project-root.cjs');
 const { createCppRestorationGuard } = require('./cpp-task-restoration.cjs');
+const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const TEXT = {
   project: ['Open one trusted local C/C++ project.', '请打开一个受信任的本地 C/C++ 项目。'],
   mismatch: ['The selected YNX active-file C/C++ configuration does not match this editor. Select a C/C++ source file, or use the appropriate language debugger.', '已选的 YNX 活动文件 C/C++ 配置不适用于当前编辑器。请选择 C/C++ 源文件，或使用对应语言的调试器。'],
@@ -83,7 +84,7 @@ async function sourceContext(vscode, env, intent) {
   return { root, path, version: document.version, folder, document, language, filePath, folderPath };
 }
 // Subscribe before executeTask: short native tasks may finish before its RPC promise.
-async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch) {
+async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure) {
   const request = randomUUID();
   const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request }, task.scope, task.name, task.source, task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
@@ -116,7 +117,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     onRequest?.(request);
     if (beforeDispatch) await beforeDispatch();
     if (token.isCancellationRequested) return undefined;
-    atDispatch?.();
+    atDispatch?.(request);
     dispatched = true;
     execution = await vscode.tasks.executeTask(trackedTask);
     if (!execution) throw Error('Task did not start. Check Output.');
@@ -145,6 +146,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     // request and operation owner, including a pre-start user cancellation;
     // neither an empty task list nor a timer proves that no process started.
     if (dispatched && !executionAdmitted) {
+      try { onFailure?.(error, request); } catch (failure) { try { void vscode.window?.showErrorMessage(failure.message); } catch {} }
       if (!observedStart || !endedEarly.has(observedStart)) {
         try { Promise.resolve(onUnknown?.(error, request)).catch(() => {}); } catch {}
         if (!observedStart) await observedStartReady;
@@ -193,6 +195,20 @@ async function createDebugBuildTarget(env, request) {
 }
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map();
+  const taskIntent = createCppTaskIntent(env), listenedTasks = new WeakSet();
+  function ensureTaskEndListener(root) {
+    const tasks = vscode.tasks;
+    if (!tasks || typeof tasks.onDidEndTask !== 'function') throw Error(t('restoreUnavailable'));
+    if (listenedTasks.has(tasks)) return;
+    context.subscriptions.push(tasks.onDidEndTask(event => {
+      const task = event.execution?.task, request = task?.definition?.__ynxExecutionRequest;
+      if (task?.scope?.uri?.scheme !== 'file' || task.scope.uri.fsPath !== root || typeof request !== 'string') return;
+      try { taskIntent.finish(request); } catch (error) { void vscode.window.showErrorMessage(error.message); }
+    }));
+    listenedTasks.add(tasks);
+  }
+  const initialRoot = cppProjectRoot(env);
+  if (initialRoot && typeof vscode.tasks?.onDidEndTask === 'function') ensureTaskEndListener(initialRoot);
   if (vscode.debug.registerDebugConfigurationProvider) context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('lldb-dap', {
     async resolveDebugConfiguration(folder, configuration) {
       const language = ['c', 'cpp'].find(value => configuration.name === launchConfiguration(value).name);
@@ -330,7 +346,7 @@ function registerCppRun(vscode, context, env) {
     }
     const concreteBuild = new vscode.Task(build.definition, scope.folder, build.name, build.source,
       new vscode.ProcessExecution(substitute(build.execution.process), args, { ...build.execution.options, cwd: substitute(build.execution.options?.cwd || folder) }), build.problemMatchers);
-    const built = await executeAndWait(vscode, concreteBuild, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent());
+    const built = await executeAndWait(vscode, concreteBuild, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error));
     if (token.isCancellationRequested) return undefined;
     if (built !== 0) throw Error(t('failed'));
     if (scope.document.version !== version || scope.document.isDirty) throw Error(t('save'));
@@ -343,6 +359,7 @@ function registerCppRun(vscode, context, env) {
     const root = cppProjectRoot(env);
     if (!root) throw Error(t('project'));
     if (active.has(root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === root)) { vscode.window.showInformationMessage(t('busy')); return; }
+    ensureTaskEndListener(root); taskIntent.assertClear();
     // Own the project before any asynchronous save. A second Run must not
     // modify sources while the first request is preparing or compiling.
     const owner = { kind: debug ? 'debug' : 'run', folder: root, requestId: randomUUID(), requests: new Set() };
@@ -353,6 +370,7 @@ function registerCppRun(vscode, context, env) {
     let sessionAccepted = false;
     try {
       await restoration.verify();
+      taskIntent.assertClear();
       const scope = await sourceContext(vscode, env, intent);
       intent.dispose();
       if (scope.root !== root) throw Error(t('project'));
@@ -369,8 +387,8 @@ function registerCppRun(vscode, context, env) {
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
-            code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent());
-          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent()); }
+            code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error));
+          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error)); }
           if (token.isCancellationRequested) vscode.window.showInformationMessage(t('stopped'));
           else if (code === undefined) throw Error(t('taskEnded'));
           else { const text = choice.generated ? t('complete').replace('{0}', String(code)) : t('customExit').replace('{0}', task.name).replace('{1}', String(code));
@@ -460,9 +478,11 @@ function registerCppRun(vscode, context, env) {
   command('ynx.cpp.configureBuildTasks', async () => {
     const root = cppProjectRoot(env); if (!root) throw Error(t('project'));
     if (active.has(root)) { vscode.window.showInformationMessage(t('busy')); return; }
+    ensureTaskEndListener(root); taskIntent.assertClear();
     const owner = { kind: 'configure', folder: root, requests: new Set() }, intent = captureSourceIntent(vscode); active.set(root, owner);
     try {
       const restoration = createCppRestorationGuard(vscode, root, owner.requests, { messages: { unavailable: t('restoreUnavailable'), ambiguous: t('restoreAmbiguous'), previous: t('restorePrevious'), changed: t('restoreChanged') } }); await restoration.verify();
+      taskIntent.assertClear();
       const scope = await sourceContext(vscode, env, intent); intent.dispose(); if (scope.root !== root) throw Error(t('project')); scope.restoration = restoration;
       await validateScope(scope);
       const config = await setup(scope);

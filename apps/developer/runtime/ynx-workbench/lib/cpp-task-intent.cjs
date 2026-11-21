@@ -1,0 +1,122 @@
+'use strict';
+const fs = require('node:fs');
+const { join, isAbsolute, resolve, relative, dirname, basename } = require('node:path');
+const { createHash } = require('node:crypto');
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const retained = message => Error(message + ' The original C/C++ task record was retained.');
+const outside = path => path === '..' || path.startsWith('../') || isAbsolute(path);
+
+// A record is committed before task dispatch. Neither an empty task snapshot
+// nor a new host session can establish that this request never reached Theia.
+// A partial write or interrupted cleanup intentionally stays blocked.
+function createCppTaskIntent(env) {
+  const local = env.YNX_WORKSPACE_MODE === 'local';
+  const workspace = local ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
+  const profile = local ? env.YNX_LOCAL_PROFILE : env.THEIA_CONFIG_DIR;
+  const session = env.YNX_CORE_SESSION_ID;
+  const projectId = local ? env.YNX_LOCAL_PROJECT_ID : createHash('sha256').update(JSON.stringify([workspace, profile])).digest('hex');
+  let identities;
+  function privateDirectory(path) {
+    const stat = fs.lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || fs.realpathSync(path) !== path) throw retained('Unsafe project task storage.');
+  }
+  function syncDirectory(path) { const fd = fs.openSync(path, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+  function directory() {
+    const bindingMatches = local
+      ? env.YNX_WORKSPACE_MODE === 'local' && !env.YNX_CORE_WORKSPACE && !env.YNX_CORE_SESSION_ID && env.YNX_LOCAL_WORKSPACE === workspace && env.YNX_LOCAL_PROFILE === profile && env.YNX_LOCAL_PROJECT_ID === projectId && UUID.test(projectId || '')
+      : env.YNX_WORKSPACE_MODE !== 'local' && !env.YNX_LOCAL_WORKSPACE && !env.YNX_LOCAL_PROFILE && !env.YNX_LOCAL_PROJECT_ID && env.YNX_CORE_WORKSPACE === workspace && env.YNX_CORE_SESSION_ID === session && UUID.test(session || '') && dirname(workspace || '') === dirname(profile || '') && basename(workspace || '') === 'workspace' && basename(profile || '') === 'profile';
+    if (!bindingMatches || env.THEIA_CONFIG_DIR !== profile || !isAbsolute(workspace || '') || !isAbsolute(profile || '') || resolve(workspace) !== workspace || resolve(profile) !== profile || fs.realpathSync(workspace) !== workspace || fs.realpathSync(profile) !== profile || !outside(relative(workspace, profile)) || !outside(relative(profile, workspace))) throw retained('C/C++ task project binding is unavailable.');
+    privateDirectory(profile);
+    const workspaceStat = fs.lstatSync(workspace);
+    if (!workspaceStat.isDirectory() || workspaceStat.isSymbolicLink() || workspaceStat.uid !== process.getuid()) throw retained('Unsafe project workspace.');
+    let stat;
+    if (local) {
+      const bindingPath = join(profile, 'ynx-local-project.json'); stat = fs.lstatSync(bindingPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || ![1, 2].includes(stat.nlink) || stat.size > 16384 || fs.realpathSync(bindingPath) !== bindingPath) throw retained('Unsafe project binding.');
+      if (stat.nlink === 2) {
+        let peers = 0;
+        for (const name of fs.readdirSync(profile)) {
+          if (!/^\.binding-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name)) continue;
+          const path = join(profile, name), peer = fs.lstatSync(path);
+          if (peer.dev !== stat.dev || peer.ino !== stat.ino) continue;
+          if (!peer.isFile() || peer.isSymbolicLink() || peer.uid !== stat.uid || (peer.mode & 0o777) !== (stat.mode & 0o777) || peer.nlink !== 2 || fs.realpathSync(path) !== path) throw retained('Unsafe project binding peer.');
+          peers++;
+        }
+        if (peers !== 1) throw retained('Project binding has an unknown hardlink.');
+      }
+      const fd = fs.openSync(bindingPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      let binding; try { const live = fs.fstatSync(fd); if (live.dev !== stat.dev || live.ino !== stat.ino) throw retained('Project binding changed.'); binding = JSON.parse(fs.readFileSync(fd, 'utf8')); } finally { fs.closeSync(fd); }
+      if (binding.schemaVersion !== 1 || binding.workspace !== workspace || binding.profile !== profile || binding.projectId !== projectId) throw retained('C/C++ task project binding changed.');
+    }
+    const dir = join(profile, 'ynx-cpp-task-intent-v1');
+    try { fs.mkdirSync(dir, { mode: 0o700 }); syncDirectory(profile); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    privateDirectory(dir);
+    const now = [workspaceStat, fs.lstatSync(profile), fs.lstatSync(dir), ...(stat ? [stat] : [])].map(value => `${value.dev}:${value.ino}`);
+    if (identities && identities.some((value, index) => value !== now[index])) throw retained('C/C++ task storage identity changed.');
+    identities ||= now;
+    return dir;
+  }
+  function assertClear() {
+    const dir = directory();
+    try { fs.lstatSync(join(dir, 'active')); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    throw retained('A previous C/C++ task has an unresolved start or completion. Check its original terminal.');
+  }
+  function archive(directoryPath, name, value) {
+    const dir = directory();
+    const target = join(dir, directoryPath);
+    try { fs.mkdirSync(target, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    privateDirectory(target);
+    const path = join(target, name), bytes = JSON.stringify(value);
+    let fd;
+    try { fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const stat = fs.lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > 2 * 1024 * 1024) throw retained('Unsafe archived C/C++ task record.');
+      const existing = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      try { const live = fs.fstatSync(existing); if (live.dev !== stat.dev || live.ino !== stat.ino || fs.readFileSync(existing, 'utf8') !== bytes) throw retained('Archived C/C++ task record differs.'); } finally { fs.closeSync(existing); }
+      return;
+    }
+    try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDirectory(target);
+  }
+  function recordFailure(request, error) {
+    if (!UUID.test(request || '')) throw retained('Invalid C/C++ task request.');
+    const name = typeof error?.name === 'string' ? error.name : 'Error';
+    const message = typeof error?.message === 'string' ? error.message : String(error);
+    if (Buffer.byteLength(name) + Buffer.byteLength(message) > 1024 * 1024) throw retained('C/C++ task failure exceeds the journal capacity.');
+    archive('failures', request + '.json', { version: 1, projectId, workspace, request, name, message });
+  }
+  function prepare(request) {
+    if (!UUID.test(request)) throw retained('Invalid C/C++ task request.');
+    const dir = directory(), active = join(dir, 'active');
+    try { fs.mkdirSync(active, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw retained('A previous C/C++ task is unresolved.'); throw error; }
+    syncDirectory(dir);
+    const path = join(active, 'intent.json'), fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ version: 1, projectId, workspace, request })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDirectory(active);
+  }
+  function finish(request) {
+    if (!UUID.test(request || '')) return false;
+    const dir = directory(), active = join(dir, 'active');
+    try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    const lock = join(active, '.finish');
+    try { fs.mkdirSync(lock, { mode: 0o700 }); } catch (error) { if (error.code === 'ENOENT' || error.code === 'EEXIST') return false; throw error; }
+    let removeActive = false;
+    try {
+      const path = join(active, 'intent.json'), stat = fs.lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > 16384) throw retained('Unsafe C/C++ task record.');
+      const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      let value; try { const live = fs.fstatSync(fd); if (live.dev !== stat.dev || live.ino !== stat.ino) throw retained('C/C++ task record changed.'); value = JSON.parse(fs.readFileSync(fd, 'utf8')); } finally { fs.closeSync(fd); }
+      if (value.version !== 1 || value.projectId !== projectId || value.workspace !== workspace || value.request !== request) return false;
+      archive('history', request + '.json', { ...value, outcome: 'ended' });
+      fs.unlinkSync(path); syncDirectory(active); removeActive = true;
+    } finally {
+      fs.rmdirSync(lock);
+      if (removeActive) { fs.rmdirSync(active); syncDirectory(dir); }
+    }
+    return true;
+  }
+  return { assertClear, prepare, finish, recordFailure };
+}
+module.exports = { createCppTaskIntent };
