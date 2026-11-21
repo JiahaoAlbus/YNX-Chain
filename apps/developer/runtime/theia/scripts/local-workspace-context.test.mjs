@@ -45,6 +45,26 @@ test('canonical bound URI with spaces, Unicode and hash never warns on normal wo
   f.change([bound]); await settle();
   assert.deepEqual(f.warnings, []); assert.deepEqual(f.posted, []); assert.deepEqual(f.opened, []);
 });
+test('backend-bound Windows drive and UNC workspaces recover their exact file URI', async t => {
+  for (const [workspace, workspaceUri] of [
+    ['C:\\Users\\Example\\项目 #one', 'file:///C:/Users/Example/%E9%A1%B9%E7%9B%AE%20%23one'],
+    ['\\\\server\\share\\项目', 'file://server/share/%E9%A1%B9%E7%9B%AE'],
+  ]) {
+    const root = new URI(workspaceUri);
+    const f = fixture(t, { getContext: async () => ({ mode: 'local', workspace, workspaceUri }) });
+    f.change([root]); await f.contribution.onStart(); await settle();
+    assert.equal(f.contribution.boundRoot.toString(), root.toString()); assert.deepEqual(f.warnings, []);
+    f.choices.push('Return to Open Project'); f.change([wrong]); await settle();
+    assert.equal(f.opened[0].uri.toString(), root.toString());
+  }
+});
+test('invalid backend workspace URIs do not establish a local binding', async t => {
+  for (const workspaceUri of ['https://example.com/path', 'file:///safe?query=1', 'file:///safe#fragment', 12]) {
+    const f = fixture(t, { getContext: async () => ({ mode: 'local', workspace: 'C:\\safe', workspaceUri }) });
+    await f.contribution.onStart(); assert.equal(f.listeners, 0);
+    assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'), false);
+  }
+});
 test('wrong URL workspace roots warn and Return to Open Project uses the actual bound file URI', async t => {
   const f = fixture(t); await f.contribution.onStart(); f.choices.push('Return to Open Project');
   f.change([wrong]); await settle();

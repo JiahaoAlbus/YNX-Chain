@@ -98,7 +98,9 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     upsert: entry => drafts.upsert(entry), remove: uri => drafts.remove(uri) });
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-draft-recovery', () => draftApi));
   const contextApi = processManager => Object.freeze({ getCppTerminalDevice: require('./cpp-terminal-device').createCppTerminalDevice(processManager, require('@theia/process/lib/node').TerminalProcess), getContext: () => process.env.YNX_WORKSPACE_MODE === 'local'
-    ? { mode: 'local', workspace: process.env.YNX_LOCAL_WORKSPACE, pythonDefault: process.env.YNX_IDE_PYTHON_ENTRY } : { mode: 'hosted' } });
+    ? { mode: 'local', workspace: process.env.YNX_LOCAL_WORKSPACE,
+      workspaceUri: require('node:url').pathToFileURL(process.env.YNX_LOCAL_WORKSPACE).href,
+      pythonDefault: process.env.YNX_IDE_PYTHON_ENTRY } : { mode: 'hosted' } });
   bind(ConnectionHandler).toDynamicValue(context => {
     const api = contextApi(context.container.get(require('@theia/process/lib/node').ProcessManager));
     return new RpcConnectionHandler('/services/ynx-local-workbench-context', () => api);

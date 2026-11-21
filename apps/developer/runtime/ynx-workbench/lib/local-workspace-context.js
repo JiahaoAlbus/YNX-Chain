@@ -16,8 +16,19 @@ class LocalWorkspaceContext {
     let context;
     try { context = await this.context.getContext(); } catch { return; }
     if (this.stopped) return;
-    if (context?.mode !== 'local' || typeof context.workspace !== 'string' || !context.workspace.startsWith('/')) return;
-    this.boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
+    if (context?.mode !== 'local' || typeof context.workspace !== 'string') return;
+    // The backend, which knows its actual OS, converts the bound filesystem
+    // path. A Windows drive or UNC path is not a POSIX absolute path and must
+    // not be interpreted by the browser's platform-dependent path library.
+    if (context.workspaceUri !== undefined) {
+      if (typeof context.workspaceUri !== 'string') return;
+      let parsed; try { parsed = new URI(context.workspaceUri); } catch { return; }
+      if (parsed.scheme !== 'file' || parsed.query || parsed.fragment || !parsed.path.isAbsolute) return;
+      this.boundRoot = parsed;
+    } else {
+      if (!context.workspace.startsWith('/')) return;
+      this.boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
+    }
     let checkSequence = 0;
     const check = async () => {
       const sequence = ++checkSequence;
