@@ -80,6 +80,34 @@ Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, works
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("claim", request, 124);
 try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate owner claim was accepted."); } catch (IOException) { }
 Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
+{
+    var relayJournal = new FixtureJournal(); var relayOwner = new WindowsTaskSupervisor(relayJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));
+    await using var relayPipe = WindowsTaskPipe.Create(); using var relayCancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var server = new WindowsTaskSupervisorServer(relayPipe, relayOwner).RunAsync(relayCancel.Token);
+    var relayRequest = Guid.NewGuid().ToString("D");
+    using var frames = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"list\"}\n" + JsonSerializer.Serialize(new { op = "prepare", request = relayRequest }) + "\n{\"op\":\"list\"}\n"));
+    using var replies = new MemoryStream(); await new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability).RunAsync(frames, replies, relayCancel.Token);
+    var lines = Encoding.UTF8.GetString(replies.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    Check(lines.Length == 3 && !Encoding.UTF8.GetString(replies.ToArray()).Contains(relayPipe.Capability), "Relay leaked its capability or lost a response.");
+    using var initial = JsonDocument.Parse(lines[0]); using var prepared = JsonDocument.Parse(lines[1]); using var recovered = JsonDocument.Parse(lines[2]);
+    Check(initial.RootElement.GetProperty("active").ValueKind == JsonValueKind.Null && prepared.RootElement.GetProperty("request").GetString() == relayRequest && recovered.RootElement.GetProperty("active").GetString() == relayRequest && relayJournal.Starts == 1 && relayJournal.Targets == 0, "Relay changed or repeated the original task.");
+    using var invalid = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"replace-owner\"}\n"));
+    try { await new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability).RunAsync(invalid, Stream.Null, relayCancel.Token); throw new Exception("Relay accepted an unknown operation."); } catch (IOException) { }
+    relayCancel.Cancel(); try { await server; } catch (OperationCanceledException) { }
+    Console.WriteLine("Task relay retained the original owner identity and never exposed its capability.");
+}
+{
+    await using var lostPipe = WindowsTaskPipe.Create(); using var lostCancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var lostAccept = lostPipe.AcceptAsync(lostCancel.Token); var lostRequest = Guid.NewGuid().ToString("D");
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "prepare", request = lostRequest }) + "\n")); using var output = new MemoryStream();
+    var running = new WindowsTaskRelay(lostPipe.Name, lostPipe.Capability).RunAsync(input, output, lostCancel.Token);
+    await using (var session = await lostAccept)
+    using (var reader = new StreamReader(session.Stream, Encoding.UTF8, false, 1024, true))
+    { using var original = JsonDocument.Parse(await reader.ReadLineAsync(lostCancel.Token) ?? "{}"); Check(original.RootElement.GetProperty("request").GetString() == lostRequest, "Relay changed the original request."); }
+    await running; using var response = JsonDocument.Parse(output.ToArray());
+    Check(response.RootElement.GetProperty("op").GetString() == "error" && response.RootElement.GetProperty("message").GetString()!.Contains("unknown"), "Lost original acknowledgement was not retained as unknown.");
+    Console.WriteLine("Task relay preserved an uncertain original acknowledgement without retry.");
+}
 if (OperatingSystem.IsWindows())
 {
     var testWorkspace = Path.Combine(Path.GetTempPath(), "ynx-project-test-" + Guid.NewGuid().ToString("N"));
