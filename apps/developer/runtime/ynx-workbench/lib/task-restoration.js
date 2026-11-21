@@ -1,0 +1,103 @@
+// Restore task handles before native commands inspect the plugin API snapshot.
+// Keep this adapter in the owned source/bundle pipeline, never in node_modules.
+const COMMAND = 'ynx.workbench.awaitTaskRestoration';
+function createTaskRestoration() {
+  const records = new Map(), installed = new WeakSet(), proxySessions = new WeakMap();
+  let generation = 0;
+  function installOn(prototype, rpcPrototype) {
+    if (installed.has(prototype)) return;
+    if (!installed.has(rpcPrototype)) {
+      const getProxy = rpcPrototype.getProxy;
+      rpcPrototype.getProxy = function (identifier) {
+        const proxy = getProxy.call(this, identifier);
+        proxySessions.set(proxy, { rpc: this, id: identifier.id });
+        return proxy;
+      };
+      installed.add(rpcPrototype);
+    }
+    installed.add(prototype);
+    const query = prototype.$taskExecutions, dispose = prototype.dispose;
+    prototype.$taskExecutions = function (...args) {
+      if (records.has(this)) return query.apply(this, args);
+      const host = this, proxy = host.proxy, session = proxySessions.get(proxy);
+      let retire;
+      const retired = new Promise((_, reject) => { retire = reject; });
+      void retired.catch(() => {});
+      const record = { proxy, retired, events: [], live: true, hydrated: false, failed: false };
+      records.set(host, record); generation++;
+      const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
+      const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
+      record.retire = () => {
+        record.live = false;
+        fail(Error('Task restoration session changed. Reload the window before retrying.'));
+        retire(record.error);
+      };
+      // The framework classifies watcher calls as notifications by name. Use
+      // the same session's request transport when draining the initial queue,
+      // so even asynchronous custom-start handlers acknowledge actual completion.
+      const lifecycle = new Set(['$onDidStartTask', '$onDidEndTask', '$onDidStartTaskProcess', '$onDidEndTaskProcess']);
+      host.proxy = new Proxy(proxy, { get(target, key) {
+        if (!lifecycle.has(key)) return Reflect.get(target, key, target);
+        return (...values) => {
+          if (!record.live) return Promise.resolve();
+          if (record.hydrated) return target[key](...values);
+          record.events.push({ key, values });
+          return Promise.resolve();
+        };
+      } });
+      const restore = async () => {
+        const snapshot = await query.apply(host, args); current();
+        if (!session || session.rpc.isDisposed) throw Error('Task restoration RPC session is unavailable.');
+        if (!Array.isArray(snapshot)) throw Error('Task restoration did not return a running-task snapshot.');
+        const known = new Set(snapshot.map(value => value.id)), ended = new Set();
+        await proxy.$initLoadedTasks(snapshot); current();
+        while (record.events.length) {
+          const { key, values } = record.events.shift();
+          const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
+          const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
+          if (key === '$onDidEndTask') ended.add(id);
+          // A delayed process/start notification cannot revive an ID whose
+          // terminal task-end was already observed in this restoration.
+          if (execution && ended.has(id)) continue;
+          // A task that ended before this host saw either its snapshot or start
+          // has no local handle. Its end must not resurrect it or throw in Ext.
+          if (!execution && !known.has(id)) continue;
+          await session.rpc.rpc.sendRequest(key, [session.id, ...values]); current();
+          if (execution) known.add(id);
+          if (key === '$onDidEndTask') known.delete(id);
+        }
+        record.hydrated = true;
+      };
+      record.ready = Promise.race([Promise.resolve().then(restore), retired]).catch(error => { fail(error); throw record.error; });
+      // The upstream constructor ignores this promise's rejection. Preserve the
+      // first failure in the command contract without an unhandled rejection or
+      // a second (and possibly stale) upstream initialization snapshot.
+      return record.ready.then(() => [], () => []);
+    };
+    prototype.dispose = function (...args) {
+      const record = records.get(this);
+      if (record) { records.delete(this); generation++; record.retire(); }
+      return dispose.apply(this, args);
+    };
+  }
+  async function wait(expected) {
+    const version = generation, current = [...records.values()];
+    const changed = () => generation !== version || !current.length || expected !== undefined && expected !== version;
+    if (changed()) throw Error('Task restoration session changed. Reload the window before retrying.');
+    for (const record of current) if (record.failed) throw record.error;
+    await Promise.all(current.map(record => record.ready));
+    // Also order watcher notifications sent after the initial restoration with
+    // this command's response, including tasks ending just before a retry.
+    await Promise.all(current.map(record => Promise.race([record.proxy.$initLoadedTasks([]), record.retired]).catch(error => {
+      if (!record.failed) { record.failed = true; record.error = error; }
+      throw record.error;
+    })));
+    if (changed() || current.some(record => !record.live)) throw Error('Task restoration session changed. Reload the window before retrying.');
+    for (const record of current) if (record.failed) throw record.error;
+    return version;
+  }
+  return { installOn, wait, registerCommands(registry) { registry.registerCommand({ id: COMMAND }, { execute: expected => wait(expected) }); } };
+}
+const restoration = createTaskRestoration();
+function install() { restoration.installOn(require('@theia/plugin-ext/lib/main/browser/tasks-main').TasksMainImpl.prototype, require('@theia/plugin-ext/lib/common/rpc-protocol').RPCProtocolImpl.prototype); }
+module.exports = { COMMAND, createTaskRestoration, install, registerCommands: restoration.registerCommands };

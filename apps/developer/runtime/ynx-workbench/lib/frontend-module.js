@@ -4,6 +4,8 @@ require('./native-startup-frame').install();
 require('./native-terminal-frame').install();
 require('./terminal-ui-trace').install();
 require('./task-terminal-attachment').install();
+const taskRestoration = require('./task-restoration');
+taskRestoration.install();
 require('./tree-cycle-guard').install();
 require('./debug-variable-fetch-adapter').install();
 const debugStatePersistence = require('./debug-state-persistence');
@@ -320,6 +322,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   )).inSingletonScope();
   bind(CommandContribution).toDynamicValue(context => ({
     registerCommands(registry) {
+      taskRestoration.registerCommands(registry);
       registry.registerCommand({ id: 'ynx.workbench.selectGoToolchain' }, {
         execute: (...args) => selectNativeGoToolchain(window, ...args),
       });

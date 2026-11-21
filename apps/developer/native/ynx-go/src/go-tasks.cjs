@@ -3,11 +3,20 @@ const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=requ
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 function createGoTasks(api,context,environment,t=text=>text) {
- let active,disposed=false,configuring=false,configurationAbort;
+ let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
  const recoveredStops=new WeakMap();
- // This handles only executions already published by the framework. The
- // public task API has no initialization-ready signal; an empty snapshot is
- // not evidence that asynchronous restoration has finished.
+ async function verifyRestoration(owner,signal) {
+  if(typeof api.commands?.executeCommand!=='function')throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  // The owned workbench command resolves only after the current task snapshot
+  // and queued lifecycle events have reached this plugin session. A synchronous
+  // empty taskExecutions array alone cannot establish that restoration finished.
+  const generation=await waitForSignal(()=>api.commands.executeCommand('ynx.workbench.awaitTaskRestoration',owner.taskRestorationGeneration),signal);
+  if(!Number.isSafeInteger(generation) || generation<=0)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  if(owner.taskRestorationGeneration!==undefined && owner.taskRestorationGeneration!==generation)throw Error(t('The Go project changed. Configure or run it again.'));
+  owner.taskRestorationGeneration=generation;
+ }
+ // Restoration readiness and exact visible execution ownership are independent
+ // checks. The former must never turn an unproven handle into a cancellable one.
  function recoveredTasks() {
   const owned=[],root=environment.YNX_LOCAL_WORKSPACE,folder=api.workspace.workspaceFolders?.[0];let unknown=false;
   for(const execution of api.tasks.taskExecutions||[]) {
@@ -44,6 +53,18 @@ function createGoTasks(api,context,environment,t=text=>text) {
    return stop;
   })).then(()=>true);
  }
+ function cancelRestored() {
+  if(recoveryCancellation)return recoveryCancellation.promise;
+  const owner={cancelController:new AbortController()};recoveryCancellation=owner;
+  owner.promise=(async()=>{
+   const binding=await project();await verifyRestoration(owner,owner.cancelController.signal);
+   await binding.verify();owner.cancelController.signal.throwIfAborted();
+   // Recheck the current session after the filesystem/project check as well.
+   await verifyRestoration(owner,owner.cancelController.signal);binding.assertCurrent();
+   return cancelRecoveredTasks();
+  })().finally(()=>{if(recoveryCancellation===owner)recoveryCancellation=undefined;});
+  return owner.promise;
+ }
  async function project() {
   const root=environment.YNX_LOCAL_WORKSPACE,id=environment.YNX_LOCAL_PROJECT_ID,folder=api.workspace.workspaceFolders?.[0],folderPath=folder?.uri?.fsPath;
   const assertCurrent=(message='The Go project changed. Configure or run it again.')=>{
@@ -72,8 +93,9 @@ function createGoTasks(api,context,environment,t=text=>text) {
  }
  async function configure(request,binding) {
   assertNoRecoveredTasks();
-  if(active && active!==request || configuring)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
+  if(active && active!==request || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
   configuring=true; const abort=new AbortController(); configurationAbort=abort;
+  const restorationOwner=request||{};
   const pickerCancellation=new api.CancellationTokenSource(); const stopPicker=()=>pickerCancellation.cancel(); abort.signal.addEventListener('abort',stopPicker,{once:true});
   // Standalone Configure has no Run owner. Capture its source before the
   // first await, and retire the picker even if the user switches away and back.
@@ -81,7 +103,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   const editorChange=api.window?.onDidChangeActiveTextEditor?.(current=>{if(current?.document!==editor)abort.abort();});
   try {
    binding=binding||await project();
-   const verify=async()=>{await binding.verify();assertNoRecoveredTasks();abort.signal.throwIfAborted();if(api.window?.activeTextEditor?.document!==editor || editor?.isClosed)throw Error(t('The Go project changed. Configure or run it again.'));if(request)await request.verify();};
+   const verify=async()=>{await binding.verify();await verifyRestoration(restorationOwner,abort.signal);binding.assertCurrent();assertNoRecoveredTasks();abort.signal.throwIfAborted();if(api.window?.activeTextEditor?.document!==editor || editor?.isClosed)throw Error(t('The Go project changed. Configure or run it again.'));if(request)await request.verify();};
    await verify();
    let toolchain;
    try {toolchain=await admittedToolchain(environment);}
@@ -117,7 +139,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    try { Promise.resolve(api.window.showInformationMessage(t('Go project configured. Run Go Project builds and runs this package with local dependencies only. Cgo, language services and debugging are not configured by this command.'))).catch(()=>undefined); }
    catch { /* A disposed notification cannot undo the saved configuration. */ }
    return config;
-  } catch(error) {if(!abort.signal.aborted)throw error;}
+  } catch(error) {if(!abort.signal.aborted || error!==abort.signal.reason)throw error;}
   finally {editorChange?.dispose();abort.signal.removeEventListener('abort',stopPicker);pickerCancellation.dispose();if(configurationAbort===abort)configurationAbort=undefined;configuring=false;}
  }
  async function targetDirectory(binding,target) {
@@ -185,7 +207,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
  }
 
  async function execute(kind) {
-  if(active || configuring)throw Error(t('A Go operation is already running. Cancel it before running again.'));
+  if(active || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
   const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
@@ -207,7 +229,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     }
    };
    operation.verify=async()=>{
-    await binding.verify();operation.assertCurrent();
+    await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent();
     for(const [file,identity] of operation.descriptorProofs)if(await descriptorIdentity(file,identity==='absent')!==identity)throw Error(t('Save the Go sources before running.'));
     operation.assertCurrent();
    };
@@ -284,10 +306,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
    await operation.verify();
    const exitCode=await executeGoTask(api,prepared.run,operation);await binding.verify();
    return operation.cancelled ? {cancelled:true} : exitCode===undefined ? {unknown:true} : {exitCode};
-  } finally {if(active===operation && !operation.cleanupPending)active=undefined;}
+  } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
+  finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRecoveredTasks();active.execution?.terminate();return true;},dispose(){disposed=true;lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||recovered.unknown||recovered.owned.length>0,configuring};}};
- if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{if(active || configurationAbort)lifetime.cancel();}));
+ const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{recoveryCancellation?.cancelController.abort();if(active || configurationAbort)lifetime.cancel();}));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));

@@ -10,7 +10,7 @@ test('first-use Go uses native admission without granting or launching in the ol
   let selections=0,launches=0,writes=0;
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
-   commands:{executeCommand:async id=>{assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>({effective:'after-reopen',version:'go version go1.25.7 darwin/arm64'})}});}},
+   commands:{executeCommand:async id=>{if(id==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>({effective:'after-reopen',version:'go version go1.25.7 darwin/arm64'})}});}},
    tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
   const workflow=createGoTasks(api,{subscriptions:[]},environment);
@@ -18,7 +18,7 @@ test('first-use Go uses native admission without granting or launching in the ol
   api.workspace.isTrusted=false;await assert.rejects(workflow.run(),/trusted/);assert.equal(selections,1);
   api.workspace.isTrusted=true;environment.YNX_IDE_GO_ROOT='/partial-unverified';await assert.rejects(workflow.run(),/verified Go toolchain/);assert.equal(selections,1);
   delete environment.YNX_IDE_GO_ROOT;
-  let reply;api.commands.executeCommand=()=>new Promise(resolve=>reply=resolve);
+  let reply;api.commands.executeCommand=id=>id==='ynx.workbench.awaitTaskRestoration'?Promise.resolve(1):new Promise(resolve=>reply=resolve);
   const pending=workflow.run();while(!reply)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(workflow.cancel(),true);await pending;reply({effective:'after-reopen',version:'late'});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(launches,0);assert.equal(writes,0);assert.deepEqual(workflow.status(),{running:false,configuring:false});workflow.dispose();
@@ -30,7 +30,7 @@ test('native Go picker cancellation crosses command RPC as a normal result, perm
   const {createGoTasks}=createRequire(import.meta.url)('./go-tasks.cjs');let selections=0,launches=0,writes=0;
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
-   commands:{executeCommand:async()=>JSON.parse(JSON.stringify(await selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>{selections++;throw Object.assign(Error('Go toolchain selection cancelled.'),{cancelled:true});}}})))},
+   commands:{executeCommand:async id=>id==='ynx.workbench.awaitTaskRestoration'?1:JSON.parse(JSON.stringify(await selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>{selections++;throw Object.assign(Error('Go toolchain selection cancelled.'),{cancelled:true});}}})))},
    tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const workflow=createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   try {await workflow.run();await workflow.run();assert.equal(selections,2);assert.equal(launches,0);assert.equal(writes,0);assert.deepEqual(workflow.status(),{running:false,configuring:false});}
@@ -68,14 +68,15 @@ async function requestFixture() {
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async open(...args){const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
- const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set();
+ const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow;
  const executions=[],submitted=[];
  class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
  class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
- const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;await hooks.update?.();}})},
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],onDidChangeWorkspaceFolders:fn=>{workspaceListeners.add(fn);return{dispose:()=>workspaceListeners.delete(fn)};},getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;await hooks.update?.();}})},
   window:{activeTextEditor:{document},onDidChangeActiveTextEditor:fn=>{editorListeners.add(fn);return{dispose:()=>editorListeners.delete(fn)};},showQuickPick:async items=>{picks++;return hooks.pick?hooks.pick(items):items[0];},showInformationMessage:()=>{notices++;hooks.notice?.();return new Promise(()=>{});}},
   CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},Task,ProcessExecution,TaskGroup:{Build:'build',Test:'test'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
+  commands:{executeCommand:async(id,expected)=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return hooks.restoration?hooks.restoration(expected):1;}},
   tasks:{registerTaskProvider:()=>({dispose(){}}),onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
    executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){}};
    if(hooks.signalStart)for(const fn of startListeners)fn({execution});
@@ -85,7 +86,7 @@ async function requestFixture() {
   }} };
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
- return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
+ return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
 
 test('Go Project Test first configuration continues once with its notice open and uses the offline task terminal',{timeout:2000},async()=>{
@@ -283,6 +284,7 @@ test('first Go run proceeds while its informational notification stays open or r
     workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;}})},
     window:{activeTextEditor:{document:{uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true}},showQuickPick:async items=>items[0],showInformationMessage:()=>{notices++;return notification();}},
     CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},
+    commands:{executeCommand:async id=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return 1;}},
     tasks:{registerTaskProvider:()=>({dispose(){}}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{launches++;const execution={task,terminate(){}};setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;}},
     Task,ProcessExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}
    };
@@ -379,7 +381,8 @@ async function currentGoButtonFixture() {
  const f=await requestFixture(),require=createRequire(import.meta.url),handlers=new Map(),calls=[],warnings=[],errors=[];
  const api=f.api;
  api.window.showWarningMessage=async message=>warnings.push(message);api.window.showErrorMessage=async message=>errors.push(message);
- api.commands={registerCommand:(id,execute)=>{handlers.set(id,{execute});return{dispose(){}};},executeCommand:async(id,...args)=>{calls.push(id);const handler=handlers.get(id);if(!handler)throw Error('Unexpected fallback: '+id);return handler.execute(...args);},isEnabled:id=>handlers.has(id)};
+ const restore=api.commands.executeCommand;
+ api.commands={registerCommand:(id,execute)=>{handlers.set(id,{execute});return{dispose(){}};},executeCommand:async(id,...args)=>{if(id==='ynx.workbench.awaitTaskRestoration')return restore(id,...args);calls.push(id);const handler=handlers.get(id);if(!handler)throw Error('Unexpected fallback: '+id);return handler.execute(...args);},isEnabled:id=>handlers.has(id)};
  const module={exports:{}};
  vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>f.workflow}:require(name)});
  module.exports.activate({subscriptions:[]});
@@ -503,7 +506,7 @@ test('persisted Go choice without current runtime admission uses native selectio
   const old={mode:'package',target:'.',toolchain:{root:'/old/runtime/go'}};
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:old}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
-   commands:{executeCommand:async id=>{assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return{effective:'after-reopen'};}},
+   commands:{executeCommand:async id=>{if(id==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return{effective:'after-reopen'};}},
    tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const workflow=createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   await workflow.run();assert.equal(selections,1);assert.equal(launches,0);assert.equal(writes,0);assert.equal(workflow.status().running,false);workflow.dispose();
@@ -737,11 +740,104 @@ test('Go recovery: foreign project task is neither stopped nor treated as curren
  const f=await recoveredTaskFixture({task:{scope:'file:///outside/other-project'}});try{assert.equal(await f.workflow.cancel(),false);await f.workflow.test();assert.equal(f.terminations(),0);assert.deepEqual(f.executions,['test']);}finally{f.end();await f.close();}
 });
 test('Go recovery: ambiguous identity blocks new work without stopping an unproven task',async()=>{
- for(const task of [{scope:2},{source:'Other extension'},{command:'/unproven/program'},{runId:'not-an-owned-id'}]){const f=await recoveredTaskFixture({task});try{await assert.rejects(f.workflow.test(),/Check its task terminal/);assert.throws(()=>f.workflow.cancel(),/Check its task terminal/);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);}finally{f.end();await f.close();}}
+ for(const task of [{scope:2},{source:'Other extension'},{command:'/unproven/program'},{runId:'not-an-owned-id'}]){const f=await recoveredTaskFixture({task});try{await assert.rejects(f.workflow.test(),/Check its task terminal/);await assert.rejects(f.workflow.cancel(),/Check its task terminal/);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);}finally{f.end();await f.close();}}
 });
 test('Go recovery: task restored during pending save is caught before dispatch',async()=>{
  const f=await recoveredTaskFixture({delayed:true});try{f.document.save=async()=>{await f.restore();return true;};await assert.rejects(f.workflow.test(),/already running/);assert.deepEqual(f.executions,[]);assert.equal(f.terminations(),0);f.end();f.document.save=async()=>true;await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
 });
 test('Go recovery: rejected stop preserves its original cause and holds the visible task',async()=>{
  const cause=Error('owned stop rejected'),f=await recoveredTaskFixture({failure:cause});try{await assert.rejects(Promise.resolve().then(()=>f.workflow.cancel()),error=>error===cause);await assert.rejects(Promise.resolve().then(()=>f.workflow.cancel()),error=>error===cause);assert.equal(f.terminations(),1);await assert.rejects(f.workflow.test(),/already running/);f.end();await f.workflow.test();}finally{await f.close();}
+});
+
+function restorationGate(f) {
+ let resolve,entered;const calls=[],promise=new Promise(ok=>resolve=ok),started=new Promise(ok=>entered=ok);
+ f.hooks.restoration=expected=>{calls.push(expected);entered();return promise;};
+ return {resolve,calls,async wait(pending){await Promise.race([started,pending.then(()=>{throw Error('Go command completed without waiting for restoration');},error=>{throw error;})]);}};
+}
+for(const method of ['run','test','configure'])test('Go restoration barrier: '+method+' waits for an acknowledged empty snapshot before any work',async()=>{
+ const f=await requestFixture(),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow[method]();await gate.wait(pending);assert.equal(f.saved,undefined);assert.deepEqual(f.executions,[]);assert.equal(f.counts().picks,0);
+  await assert.rejects(f.workflow.run(),/already running/);gate.resolve(17);await pending;
+  assert.equal(gate.calls[0],undefined);assert.ok(gate.calls.slice(1).length>0);assert.ok(gate.calls.slice(1).every(expected=>expected===17));
+  assert.deepEqual(f.executions,method==='run'?['build','run']:method==='test'?['test']:[]);
+ }finally{gate.resolve(17);await pending?.catch(()=>{});await f.close();}
+});
+test('Go restoration barrier: late owned snapshot blocks a waiting test and first Cancel reaches its exact task',async()=>{
+ const f=await recoveredTaskFixture({delayed:true}),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow.test();await gate.wait(pending);await f.restore();gate.resolve(11);await assert.rejects(pending,/already running/);assert.deepEqual(f.executions,[]);assert.equal(f.saved,undefined);
+  assert.equal(await f.workflow.cancel(),true);assert.equal(f.terminations(),1);assert.equal(f.workflow.status().running,true);
+  f.end();await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{gate.resolve(11);await pending?.catch(()=>{});if(f.ext.taskExecutions.length)f.end();await f.close();}
+});
+for(const cause of [undefined,null,false,0,Error('restoration query rejected')])test('Go restoration barrier: preserves original failure '+String(cause),async()=>{
+ const f=await requestFixture();try{
+  f.hooks.restoration=()=>Promise.reject(cause);const result=await f.workflow.test().then(()=>({ok:true}),error=>({error}));
+  assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(f.saved,undefined);assert.deepEqual(f.executions,[]);assert.equal(f.workflow.status().running,false);
+  delete f.hooks.restoration;await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go restoration barrier: standalone Configure preserves the original query failure',async()=>{
+ for(const cause of [undefined,false,Error('configure restoration failed')]){
+  const f=await requestFixture();try{
+   f.hooks.restoration=()=>Promise.reject(cause);
+   const result=await f.workflow.configure().then(()=>({ok:true}),error=>({error}));
+   assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(f.saved,undefined);assert.deepEqual(f.executions,[]);
+  }finally{await f.close();}
+ }
+});
+test('Go restoration barrier: missing command and malformed acknowledgement never fall back to an empty task list',async()=>{
+ for(const value of ['missing',undefined,null,false,0,-1,1.5,Number.MAX_SAFE_INTEGER+1,'1',{}]){
+  const f=await requestFixture();try{
+   if(value==='missing')delete f.api.commands;else f.hooks.restoration=()=>value;
+   await assert.rejects(f.workflow.test());assert.equal(f.saved,undefined);assert.deepEqual(f.executions,[]);
+  }finally{await f.close();}
+ }
+});
+test('Go restoration barrier: generation replacement during save or build cannot dispatch the old request',async()=>{
+ for(const stage of ['save','build']){
+  const f=await requestFixture();let generation=21;try{
+   f.hooks.restoration=()=>generation;
+   if(stage==='save')f.document.save=async()=>{generation=22;return true;};
+   else f.hooks.execute=async(task,execution,listeners)=>{generation=22;setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+   await assert.rejects(f.workflow.run(),/changed/);assert.deepEqual(f.executions,stage==='build'?['build']:[]);assert.equal(f.workflow.status().running,false);
+   delete f.hooks.execute;f.document.save=async()=>true;await f.workflow.test();assert.equal(f.executions.at(-1),'test');
+  }finally{await f.close();}
+ }
+});
+for(const action of ['cancel','editor','workspace','dispose'])test('Go restoration barrier: '+action+' retires waiting Run without consuming a late acknowledgement',async()=>{
+ const f=await requestFixture(),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow.run();await gate.wait(pending);
+  if(action==='cancel')assert.equal(f.workflow.cancel(),true);else if(action==='editor'){f.switchEditor(undefined);f.switchEditor(f.document);}else if(action==='workspace')f.workspaceChanged();else f.workflow.dispose();
+  assert.equal((await pending).cancelled,true);assert.equal(f.workflow.status().running,false);gate.resolve(31);await new Promise(ok=>setImmediate(ok));
+  assert.equal(f.saved,undefined);assert.deepEqual(f.executions,[]);
+  if(action==='dispose')f.open();delete f.hooks.restoration;await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{gate.resolve(31);await pending?.catch(()=>{});await f.close();}
+});
+test('Go restoration barrier: Configure cancels its pending acknowledgement and cannot save after late success',async()=>{
+ const f=await requestFixture(),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow.configure();await gate.wait(pending);assert.equal(f.workflow.cancel(),true);await pending;gate.resolve(7);await new Promise(ok=>setImmediate(ok));
+  assert.equal(f.saved,undefined);assert.equal(f.counts().picks,0);assert.equal(f.workflow.status().configuring,false);
+  delete f.hooks.restoration;await f.workflow.configure();assert.ok(f.saved);
+ }finally{gate.resolve(7);await pending?.catch(()=>{});await f.close();}
+});
+test('Go restoration barrier: cancellation after reopen waits once, blocks new work and stops only restored task',async()=>{
+ const f=await recoveredTaskFixture({delayed:true}),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow.cancel();await gate.wait(Promise.resolve(pending));assert.equal(f.workflow.cancel(),pending);
+  await assert.rejects(f.workflow.test(),/already running/);await assert.rejects(f.workflow.configure(),/already running/);
+  await f.restore();gate.resolve(9);assert.equal(await pending,true);assert.equal(f.terminations(),1);assert.deepEqual(f.executions,[]);f.end();
+ }finally{gate.resolve(9);await Promise.resolve(pending).catch(()=>{});if(f.ext.taskExecutions.length)f.end();await f.close();}
+});
+for(const action of ['dispose','workspace'])test('Go restoration barrier: '+action+' retires a pending restored-task cancellation without stopping a late handle',async()=>{
+ const f=await recoveredTaskFixture({delayed:true}),gate=restorationGate(f);let pending;
+ try{
+  pending=f.workflow.cancel();await gate.wait(pending);const rejected=assert.rejects(pending,error=>error?.name==='AbortError');
+  if(action==='dispose')f.workflow.dispose();else f.workspaceChanged();await rejected;assert.equal(f.workflow.status().running,false);
+  await f.restore();gate.resolve(13);await new Promise(ok=>setImmediate(ok));assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();
+  if(action==='dispose')f.open();delete f.hooks.restoration;await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{gate.resolve(13);await pending?.catch(()=>{});if(f.ext.taskExecutions.length)f.end();await f.close();}
 });

@@ -1,0 +1,323 @@
+import nodeTest from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+require('reflect-metadata');
+const { createTaskRestoration, COMMAND } = require('../../ynx-workbench/lib/task-restoration');
+const { TasksExtImpl } = require('@theia/plugin-ext/lib/plugin/tasks/tasks');
+const { RPCProtocolImpl } = require('@theia/plugin-ext/lib/common/rpc-protocol');
+const apiRpc = require('@theia/plugin-ext/lib/common/plugin-api-rpc');
+const { BasicChannel } = require('@theia/core/lib/common/message-rpc/channel');
+const { Uint8ArrayReadBuffer, Uint8ArrayWriteBuffer } = require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
+const { TaskWatcher } = require('@theia/task/lib/common/task-watcher');
+const mainSource = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main'), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const test = (name, body) => nodeTest(name, { timeout: 4000 }, body);
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  void promise.catch(() => {});
+  return { promise, resolve, reject };
+}
+function observe(promise) {
+  let settled = false;
+  const result = promise.finally(() => { settled = true; });
+  void result.catch(() => {});
+  return { promise: result, get settled() { return settled; } };
+}
+function config(label = 'old Go task', extra = {}) {
+  return { type: 'ynx-go', stage: 'run', runId: '11111111-2222-4333-8444-555555555555', target: '.',
+    label, _source: 'YNX Go', _scope: 'file:///project', executionType: 'process',
+    command: '/project/.ynx-go/build/program-11111111-2222-4333-8444-555555555555', args: [],
+    options: { cwd: '/project' }, ...extra };
+}
+function loadMain() {
+  const exports = {}, tokens = {
+    TaskProviderRegistry: Symbol('providers'), TaskResolverRegistry: Symbol('resolvers'),
+    TaskService: Symbol('service'), TaskDefinitionRegistry: Symbol('definitions'),
+  };
+  const dependencies = {
+    '../../common/plugin-api-rpc': apiRpc,
+    '@theia/core/lib/common': require('@theia/core/lib/common'),
+    '@theia/task/lib/browser/task-contribution': tokens,
+    '@theia/task/lib/common/task-protocol': require('@theia/task/lib/common/task-protocol'),
+    '@theia/task/lib/common/task-watcher': { TaskWatcher },
+    '@theia/task/lib/browser/task-service': tokens,
+    '@theia/task/lib/browser': tokens,
+  };
+  vm.runInNewContext(mainSource, { exports, require(id) {
+    assert.ok(Object.hasOwn(dependencies, id), 'Only browser dependency injection is stubbed: ' + id);
+    return dependencies[id];
+  } }, { filename: 'actual-framework-tasks-main.js' });
+  return { Main: exports.TasksMainImpl, tokens };
+}
+function fixture(options = {}, restoration = createTaskRestoration()) {
+  const { Main, tokens } = loadMain();
+  class SessionRpc extends RPCProtocolImpl { getProxy(id) { return super.getProxy(id); } }
+  restoration.installOn(Main.prototype, SessionRpc.prototype);
+  let left, right;
+  const channel = receiver => new BasicChannel(() => {
+    const writer = new Uint8ArrayWriteBuffer();
+    writer.onCommit(bytes => receiver().onMessageEmitter.fire(() => new Uint8ArrayReadBuffer(bytes)));
+    return writer;
+  });
+  left = channel(() => right); right = channel(() => left);
+  const mainRpc = new SessionRpc(left), extRpc = new RPCProtocolImpl(right);
+  const trace = [], snapshots = [];
+  class Ext extends TasksExtImpl {
+    async $initLoadedTasks(executions) {
+      snapshots.push(executions.map(value => value.id));
+      if (options.init) await options.init(executions, snapshots.length);
+      return super.$initLoadedTasks(executions);
+    }
+  }
+  const ext = new Ext(extRpc, { attachPtyToTerminal() { trace.push('pty attached'); } });
+  extRpc.set(apiRpc.MAIN_RPC_CONTEXT.TASKS_EXT, ext);
+  ext.onDidStartTask(({ execution }) => trace.push('start:' + execution.task.name));
+  ext.onDidEndTask(({ execution }) => trace.push('end:' + execution.task.name));
+  ext.onDidStartTaskProcess(({ processId }) => trace.push('process:' + processId));
+  ext.onDidEndTaskProcess(({ exitCode }) => trace.push('exit:' + exitCode));
+  const watcher = new TaskWatcher(), client = watcher.getTaskClient();
+  let queries = 0;
+  const values = new Map([
+    [tokens.TaskProviderRegistry, {}], [tokens.TaskResolverRegistry, {}],
+    [tokens.TaskDefinitionRegistry, {}], [TaskWatcher, watcher],
+    [tokens.TaskService, { getRunningTasks() { queries++; return options.query ? options.query() : Promise.resolve(options.snapshot ?? []); } }],
+  ]);
+  const main = new Main(mainRpc, { get(token) { assert.ok(values.has(token)); return values.get(token); } });
+  mainRpc.set(apiRpc.PLUGIN_RPC_CONTEXT.TASKS_MAIN, main);
+  let closed = false;
+  return { restoration, main, ext, mainRpc, extRpc, trace, snapshots, client,
+    get queries() { return queries; },
+    close() {
+      if (closed) return; closed = true;
+      mainRpc.dispose(); extRpc.dispose();
+      left.onCloseEmitter.fire({ reason: 'test session closed' });
+      right.onCloseEmitter.fire({ reason: 'test session closed' });
+      left.close(); right.close();
+    },
+  };
+}
+
+test('delayed empty snapshot blocks readiness until actual Ext acknowledgement and initializes once', async t => {
+  const query = deferred(), ack = deferred();
+  const f = fixture({ query: () => query.promise, init: (_values, count) => count === 1 ? ack.promise : undefined });
+  t.after(f.close);
+  const ready = observe(f.restoration.wait());
+  await tick(); assert.equal(f.queries, 1); assert.equal(ready.settled, false);
+  query.resolve([]); await tick(); await tick();
+  assert.equal(f.snapshots.length, 1); assert.equal(ready.settled, false);
+  ack.resolve(); const generation = await ready.promise;
+  assert.ok(Number.isSafeInteger(generation) && generation > 0);
+  assert.deepEqual(f.snapshots, [[], []]);
+  assert.equal(await f.restoration.wait(generation), generation);
+  assert.equal(f.queries, 1); assert.deepEqual(f.ext.taskExecutions, []);
+});
+
+test('restored owned task is visible before ready and original constructor cannot initialize it twice', async t => {
+  const f = fixture({ snapshot: [{ taskId: 11, config: config() }] }); t.after(f.close);
+  await f.restoration.wait(); await tick();
+  assert.deepEqual([...f.ext.executions.keys()], [11]);
+  assert.equal(f.ext.taskExecutions[0].task.definition.type, 'ynx-go');
+  assert.equal(f.ext.taskExecutions[0].task.scope.uri.fsPath, '/project');
+  assert.deepEqual(f.snapshots, [[11], []]); assert.deepEqual(f.trace, []);
+});
+
+test('end arriving before stale snapshot return removes the old handle without resurrecting it', async t => {
+  const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  const ready = f.restoration.wait();
+  f.client.onTaskExit({ taskId: 11 });
+  f.client.onTaskExit({ taskId: 999 });
+  query.resolve([{ taskId: 11, config: config() }]);
+  await ready;
+  assert.deepEqual([...f.ext.executions.keys()], []);
+  assert.deepEqual(f.trace, ['end:old Go task']);
+});
+
+test('start, process start, process exit and end during snapshot retain real task event order', async t => {
+  const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  const ready = f.restoration.wait(), task = config('new Go task');
+  f.client.onTaskCreated({ taskId: 22, config: task, terminalId: 2 });
+  f.client.onDidStartTaskProcess({ taskId: 22, config: task, processId: 456 });
+  f.client.onDidEndTaskProcess({ taskId: 22, code: 0 });
+  f.client.onTaskExit({ taskId: 22 });
+  query.resolve([]); await ready;
+  assert.deepEqual(f.trace, ['start:new Go task', 'process:456', 'exit:0', 'end:new Go task']);
+  assert.equal(f.ext.taskExecutions.length, 0);
+});
+
+test('late process-start after task end during restoration cannot resurrect that execution', async t => {
+  const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  const ready = f.restoration.wait(), task = config('ended before process event');
+  f.client.onTaskExit({ taskId: 23 });
+  f.client.onDidStartTaskProcess({ taskId: 23, config: task, processId: 457 });
+  query.resolve([{ taskId: 23, config: task }]); await ready;
+  assert.equal(f.ext.taskExecutions.length, 0, 'terminal task end must remain authoritative over late process-start');
+  assert.deepEqual(f.trace, ['end:ended before process event']);
+});
+
+test('late task-start after an observed task end cannot resurrect the stale task ID', async t => {
+  const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  const ready = f.restoration.wait(), task = config('late old start');
+  f.client.onTaskExit({ taskId: 24 });
+  f.client.onTaskCreated({ taskId: 24, config: task, terminalId: 24 });
+  query.resolve([]); await ready;
+  assert.equal(f.ext.taskExecutions.length, 0); assert.deepEqual(f.trace, []);
+});
+
+test('event arriving while snapshot ACK is pending is drained before readiness', async t => {
+  const ack = deferred(), f = fixture({ init: (_values, count) => count === 1 ? ack.promise : undefined }); t.after(f.close);
+  const ready = observe(f.restoration.wait()); await tick(); await tick();
+  f.client.onTaskCreated({ taskId: 33, config: config('during ACK'), terminalId: 3 });
+  assert.equal(ready.settled, false); ack.resolve(); await ready.promise;
+  assert.deepEqual([...f.ext.executions.keys()], [33]); assert.deepEqual(f.trace, ['start:during ACK']);
+});
+
+test('real custom execution start must complete before its event request acknowledges readiness', async t => {
+  const query = deferred(), pty = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  f.ext.customExecutionFunctions.set('slow-custom', () => pty.promise);
+  const ready = observe(f.restoration.wait());
+  f.client.onTaskCreated({ taskId: 44, terminalId: 4, config: config('custom', { executionType: 'customExecution', executionId: 'slow-custom' }) });
+  query.resolve([]); await tick(); await tick();
+  assert.equal(ready.settled, false); assert.equal(f.ext.taskExecutions.length, 0);
+  f.client.onDidEndTaskProcess({ taskId: 44, code: 0 });
+  f.client.onTaskExit({ taskId: 44 });
+  pty.resolve({}); await ready.promise;
+  assert.deepEqual(f.trace, ['pty attached', 'start:custom', 'exit:0', 'end:custom']);
+  assert.equal(f.ext.taskExecutions.length, 0);
+});
+
+for (const failure of [new Error('original snapshot query failed'), undefined, null, false, 0, '']) {
+  test('query failure preserves original first cause including ' + String(failure), async t => {
+    const f = fixture({ query: () => Promise.reject(failure) }); t.after(f.close);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let caught = false;
+      await f.restoration.wait().catch(error => { caught = true; assert.equal(error, failure); });
+      assert.equal(caught, true);
+    }
+    assert.equal(f.queries, 1); assert.deepEqual(f.snapshots, []);
+  });
+}
+
+test('actual DTO conversion failure rejects readiness without admitting an empty success', async t => {
+  const f = fixture({ snapshot: [{ taskId: 55, config: null }] }); t.after(f.close);
+  await assert.rejects(f.restoration.wait(), /null|destructure/);
+  assert.deepEqual(f.snapshots, []);
+});
+
+test('snapshot initialization failure is retained and does not continue to event replay', async t => {
+  const f = fixture({ init: () => { throw Error('original Ext init failed'); } }); t.after(f.close);
+  f.client.onTaskCreated({ taskId: 66, config: config('never replayed') });
+  await assert.rejects(f.restoration.wait(), /original Ext init failed/);
+  await assert.rejects(f.restoration.wait(), /original Ext init failed/);
+  assert.deepEqual(f.trace, []);
+});
+
+for (const failure of [undefined, null, false, 0, '']) {
+  test('initialization request failure preserves falsy first cause ' + String(failure), async t => {
+    const f = fixture(); t.after(f.close);
+    const send = f.mainRpc.rpc.sendRequest.bind(f.mainRpc.rpc);
+    f.mainRpc.rpc.sendRequest = (method, args) => method === '$initLoadedTasks' ? Promise.reject(failure) : send(method, args);
+    let caught = false;
+    await f.restoration.wait().catch(error => { caught = true; assert.equal(error, failure); });
+    assert.equal(caught, true); assert.deepEqual(f.snapshots, []);
+  });
+}
+
+for (const failure of [new Error('original replay request failed'), undefined, null, false, 0, '']) {
+  test('replay request failure preserves first cause including ' + String(failure), async t => {
+    const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+    const send = f.mainRpc.rpc.sendRequest.bind(f.mainRpc.rpc);
+    f.mainRpc.rpc.sendRequest = (method, args) => method === '$onDidStartTask' ? Promise.reject(failure) : send(method, args);
+    f.client.onTaskCreated({ taskId: 77, config: config('failed replay') });
+    const ready = f.restoration.wait(); query.resolve([]);
+    let caught = false;
+    await ready.catch(error => { caught = true; assert.equal(error, failure); });
+    assert.equal(caught, true); assert.equal(f.ext.taskExecutions.length, 0);
+  });
+}
+
+test('RPC dispose invalidates pending query through the actual rpc.set disposal chain', async t => {
+  const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
+  const ready = f.restoration.wait(); f.mainRpc.dispose();
+  await assert.rejects(ready, /session changed/);
+  query.resolve([{ taskId: 88, config: config() }]); await tick(); await tick();
+  assert.deepEqual(f.snapshots, []); assert.equal(f.ext.taskExecutions.length, 0);
+});
+
+test('dispose during initial ACK rejects pending command and late ACK cannot restore ready state', async t => {
+  const ack = deferred(), f = fixture({ init: (_values, count) => count === 1 ? ack.promise : undefined }); t.after(f.close);
+  const ready = f.restoration.wait(); await tick(); await tick(); f.mainRpc.dispose();
+  await assert.rejects(ready, /session changed/); ack.resolve(); await tick();
+  await assert.rejects(f.restoration.wait(), /session changed/);
+});
+
+test('dispose during command FIFO ACK rejects the command even when initial snapshot was ready', async t => {
+  const ack = deferred(), f = fixture({ init: (_values, count) => count === 3 ? ack.promise : undefined }); t.after(f.close);
+  const generation = await f.restoration.wait(), ready = f.restoration.wait(generation);
+  await tick(); await tick(); assert.equal(f.snapshots.length, 3); f.mainRpc.dispose();
+  await assert.rejects(ready, /session changed/); ack.resolve();
+});
+
+test('dispose during real custom-start replay rejects pending readiness without waiting for the old handler', async t => {
+  const pty = deferred(), f = fixture(); t.after(f.close);
+  f.ext.customExecutionFunctions.set('pending-old-custom', () => pty.promise);
+  f.client.onTaskCreated({ taskId: 89, terminalId: 89, config: config('retired custom', { executionType: 'customExecution', executionId: 'pending-old-custom' }) });
+  const ready = f.restoration.wait(); await tick(); await tick(); f.mainRpc.dispose();
+  await assert.rejects(ready, /session changed/);
+  pty.resolve({}); await tick();
+  await assert.rejects(f.restoration.wait(), /session changed/);
+});
+
+test('failed later command acknowledgement preserves its first error across further attempts', async t => {
+  const f = fixture(); t.after(f.close); const generation = await f.restoration.wait();
+  const first = Error('original command ACK failed'), later = Error('later failure');
+  f.mainRpc.rpc.sendRequest = () => Promise.reject(first);
+  await assert.rejects(f.restoration.wait(generation), error => error === first);
+  f.mainRpc.rpc.sendRequest = () => Promise.reject(later);
+  await assert.rejects(f.restoration.wait(generation), error => error === first);
+});
+
+test('adding and replacing RPC sessions invalidates captured generation and pending wait', async t => {
+  const restoration = createTaskRestoration(), first = fixture({}, restoration); t.after(first.close);
+  const generation = await restoration.wait(), delayed = deferred(), second = fixture({ query: () => delayed.promise }, restoration); t.after(second.close);
+  await assert.rejects(restoration.wait(generation), /session changed/);
+  const pending = restoration.wait(); second.mainRpc.dispose();
+  await assert.rejects(pending, /session changed/); delayed.resolve([]);
+  const replacement = fixture({}, restoration); t.after(replacement.close);
+  const next = await restoration.wait(); assert.ok(next > generation);
+  await assert.rejects(restoration.wait(generation), /session changed/);
+});
+
+test('empty registry fails and internal command preserves expected generation contract', async t => {
+  const restoration = createTaskRestoration(); await assert.rejects(restoration.wait(), /session changed/);
+  let definition, handler;
+  restoration.registerCommands({ registerCommand(command, value) { definition = command; handler = value; } });
+  assert.equal(definition.id, COMMAND); await assert.rejects(handler.execute(), /session changed/);
+  const f = fixture({}, restoration); t.after(f.close);
+  const generation = await handler.execute(); assert.equal(await handler.execute(generation), generation);
+});
+
+test('ordinary ready-session notifications keep original events and retry waits for end processing', async t => {
+  const f = fixture(); t.after(f.close); const generation = await f.restoration.wait();
+  const task = config('ordinary');
+  f.client.onTaskCreated({ taskId: 99, config: task, terminalId: 9 });
+  f.client.onDidStartTaskProcess({ taskId: 99, config: task, processId: 789 });
+  f.client.onDidEndTaskProcess({ taskId: 99, code: 1 });
+  f.client.onTaskExit({ taskId: 99 });
+  assert.equal(await f.restoration.wait(generation), generation);
+  assert.deepEqual(f.trace, ['start:ordinary', 'process:789', 'exit:1', 'end:ordinary']);
+  assert.equal(f.ext.taskExecutions.length, 0);
+});
+
+test('normal owned frontend installs and registers restoration and original prebuild includes this regression', () => {
+  const frontend = readFileSync(new URL('../../ynx-workbench/lib/frontend-module.js', import.meta.url), 'utf8');
+  assert.match(frontend, /const taskRestoration\s*=\s*require\('\.\/task-restoration'\)/);
+  assert.match(frontend, /taskRestoration\.install\(\)/);
+  assert.match(frontend, /taskRestoration\.registerCommands\(registry\)/);
+  const runtime = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(runtime.scripts.prebuild.split(/\s+/).includes('scripts/task-restoration.test.mjs'));
+});
