@@ -15,15 +15,18 @@ internal sealed class WindowsProjectFileBroker
 {
     const int FrameLimit = 24 * 1024 * 1024;
     readonly Func<string, WindowsProjectFiles.Snapshot> read;
+    readonly Func<string, WindowsProjectFiles.FileStat> stat;
+    readonly Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list;
     readonly Func<string, string, byte[], string> save;
     readonly Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending;
     readonly Action<string, string> reconcile;
     readonly Func<string, string, string> restore;
     [SupportedOSPlatform("windows")]
-    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { }
-    internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, string, byte[], string> save,
+    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { }
+    internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
+        Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore)
-    { this.read = read; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; }
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
@@ -40,6 +43,8 @@ internal sealed class WindowsProjectFileBroker
                 object? result = op switch
                 {
                     "read" when Keys(frame, "id", "op", "path") => Read(frame.GetProperty("path").GetString()!),
+                    "stat" when Keys(frame, "id", "op", "path") => stat(frame.GetProperty("path").GetString()!),
+                    "list" when Keys(frame, "id", "op", "path") => list(frame.GetProperty("path").GetString()!),
                     "save" when Keys(frame, "content", "expected", "id", "op", "path") => Save(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("content").GetString()!),
                     "pending" when Keys(frame, "id", "op") => pending(),
                     "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),

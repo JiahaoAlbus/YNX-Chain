@@ -16,6 +16,7 @@ Check(WindowsProjectFiles.ClassifyPending("one", "one", "two") == "original" && 
     var content = Encoding.UTF8.GetBytes("old"); var saveCount = 0;
     string HashBytes(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
     var broker = new WindowsProjectFileBroker(path => { Check(path == "file.txt", "Broker changed project path."); return new WindowsProjectFiles.Snapshot(content, HashBytes(content)); },
+        _ => new WindowsProjectFiles.FileStat(false, content.Length, 0, 0), _ => Array.Empty<WindowsProjectFiles.DirectoryEntry>(),
         (path, expected, bytes) => { Check(path == "file.txt" && expected == HashBytes(content), "Broker changed save identity."); content = bytes; saveCount++; return HashBytes(content); },
         () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException("Unavailable"));
     var readId = Guid.NewGuid().ToString("D"); var saveId = Guid.NewGuid().ToString("D");
@@ -141,6 +142,7 @@ if (OperatingSystem.IsWindows())
         var endpoint = WindowsTaskPipe.GenerateEndpoint(); originalJournal.PublishChannel(endpoint.Name, endpoint.Capability);
         var fixtureFile = Path.Combine(testWorkspace, "fixture.txt"); File.WriteAllText(fixtureFile, "before");
         var projectFiles = new WindowsProjectFiles(localProject); var snapshot = projectFiles.ReadExisting("fixture.txt");
+        Check(projectFiles.Stat("").Directory && projectFiles.Stat("fixture.txt").Size == 6 && projectFiles.List("").Any(entry => entry.Name == "fixture.txt" && !entry.Stat.Directory), "Project directory listing or file metadata changed.");
         var savedHash = projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("after"));
         Check(File.ReadAllText(fixtureFile) == "after" && projectFiles.ReadExisting("fixture.txt").Sha256 == savedHash, "Original project file did not save.");
         try { projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("stale")); throw new Exception("A stale project edit overwrote newer content."); } catch (IOException) { }
@@ -206,10 +208,11 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         var brokerContent = Encoding.UTF8.GetBytes("cross-old"); var brokerSaves = 0;
         string BrokerHash(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
         var actualBroker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(brokerContent, BrokerHash(brokerContent)),
+            _ => new WindowsProjectFiles.FileStat(false, brokerContent.Length, 0, 0), _ => Array.Empty<WindowsProjectFiles.DirectoryEntry>(),
             (_, expected, bytes) => { Check(expected == BrokerHash(brokerContent), "Node client lost the original file digest."); brokerContent = bytes; brokerSaves++; return BrokerHash(bytes); },
             () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException("Unavailable"));
         var channelPath = Path.Combine(Path.GetDirectoryName(testWorker)!, "windows-project-file-channel.cjs");
-        var brokerScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createProjectFileClient(Duplex.from({writable:process.stdout,readable:process.stdin}));(async()=>{const x=await c.read('file.txt');await c.save('file.txt',x.sha256,Buffer.from('cross-new'));process.exit(0)})().catch(()=>process.exit(1));";
+        var brokerScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createProjectFileClient(Duplex.from({writable:process.stdout,readable:process.stdin}));(async()=>{const s=await c.stat('file.txt');if(s.directory||s.size!==9)throw Error('stat');if((await c.list('')).length!==0)throw Error('list');const x=await c.read('file.txt');await c.save('file.txt',x.sha256,Buffer.from('cross-new'));process.exit(0)})().catch(()=>process.exit(1));";
         var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         options.ArgumentList.Add("-e"); options.ArgumentList.Add(brokerScript); options.ArgumentList.Add(channelPath);
         using var child = Process.Start(options) ?? throw new IOException("Project channel test child did not start.");

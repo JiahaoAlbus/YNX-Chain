@@ -33,6 +33,13 @@ class YnxProcessUtils extends ProcessUtils {
 }
 decorate(injectable(), YnxProcessUtils);
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
+  if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {
+    const channel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();
+    const { FileSystemProvider } = require('@theia/filesystem/lib/common/files');
+    const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');
+    require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE);
+    bind(BackendApplicationContribution).toConstantValue({ onStop: () => channel.close() });
+  }
   if (process.env.YNX_WORKSPACE_MODE === 'local') {
     // This dedicated inherited endpoint belongs to this launch only. Ordinary
     // child stdio does not inherit it; no credential is placed in environment.

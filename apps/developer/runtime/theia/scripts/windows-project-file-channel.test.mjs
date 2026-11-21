@@ -15,10 +15,13 @@ function fixture(onRequest) {
 test('bounded project channel carries the original read and save once', async () => {
  let content = Buffer.from('old'), saves = 0;
  const { channel } = fixture((frame, output) => {
+  if (frame.op === 'stat') return output.write(JSON.stringify({ id: frame.id, ok: true, result: { Directory:true, Size:0, Ctime:1, Mtime:2 } }) + '\n');
+  if (frame.op === 'list') return output.write(JSON.stringify({ id: frame.id, ok: true, result: [{Name:'main.cpp',Stat:{Directory:false,Size:3,Ctime:1,Mtime:2}}] }) + '\n');
   if (frame.op === 'read') return output.write(JSON.stringify({ id: frame.id, ok: true, result: { content: content.toString('base64'), sha256: hash(content) } }) + '\n');
   assert.equal(frame.op, 'save'); assert.equal(frame.expected, hash(content)); content = Buffer.from(frame.content, 'base64'); saves++;
   output.write(JSON.stringify({ id: frame.id, ok: true, result: { sha256: hash(content) } }) + '\n');
  });
+ assert.equal((await channel.stat('')).directory,true); assert.equal((await channel.list(''))[0].name,'main.cpp');
  const original = await channel.read('src/main.cpp'); assert.equal(original.content.toString(), 'old');
  assert.equal((await channel.save('src/main.cpp', original.sha256, Buffer.from('new'))).sha256, hash(Buffer.from('new')));
  assert.equal(saves, 1); channel.close();

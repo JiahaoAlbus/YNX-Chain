@@ -23,6 +23,8 @@ internal sealed class WindowsProjectFiles
     const int MaximumBytes = 16 * 1024 * 1024;
     readonly WindowsLocalProject project;
     internal sealed record Snapshot(byte[] Content, string Sha256);
+    internal sealed record FileStat(bool Directory, long Size, long Ctime, long Mtime);
+    internal sealed record DirectoryEntry(string Name, FileStat Stat);
     internal sealed record PendingSave(string Id, string Path, string OriginalSha256, string ReplacementSha256, string CurrentSha256, string State);
     sealed record SaveRecord(int Version, string ProjectId, string Path, string OriginalSha256, string ReplacementSha256, string Backup);
     [SupportedOSPlatform("windows")]
@@ -36,6 +38,48 @@ internal sealed class WindowsProjectFiles
     internal Snapshot ReadExisting(string relative)
     {
         using var file = Open(relative, false); return SnapshotOf(file.Stream);
+    }
+    [SupportedOSPlatform("windows")]
+    internal FileStat Stat(string relative)
+    {
+        if (relative == "") { using var root = LockAncestors(project.Workspace); using var handle = OpenHandle(project.Workspace, true, false); return StatOf(handle, true); }
+        var parts = Parts(relative); using var parent = OpenDirectory(string.Join('/', parts.Take(parts.Length - 1)));
+        var path = Path.Combine(parent.Path, parts[^1]); var directory = (File.GetAttributes(path) & FileAttributes.Directory) != 0;
+        using var target = OpenHandle(path, directory, false); return StatOf(target, directory);
+    }
+    [SupportedOSPlatform("windows")]
+    internal IReadOnlyList<DirectoryEntry> List(string relative)
+    {
+        using var directory = OpenDirectory(relative); var result = new List<DirectoryEntry>();
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory.Path))
+        {
+            if (result.Count >= 10000) throw new IOException("Project directory exceeds its entry limit.");
+            var name = Path.GetFileName(path); _ = Parts(name);
+            var isDirectory = (File.GetAttributes(path) & FileAttributes.Directory) != 0;
+            using var child = OpenHandle(path, isDirectory, false);
+            result.Add(new DirectoryEntry(name, StatOf(child, isDirectory)));
+        }
+        return result.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+    static FileStat StatOf(SafeFileHandle handle, bool directory)
+    {
+        if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        static long UnixTime(uint low, uint high) => new DateTimeOffset(DateTime.FromFileTimeUtc(unchecked((long)(((ulong)high << 32) | low)))).ToUnixTimeMilliseconds();
+        var size = directory ? 0 : checked((long)(((ulong)info.SizeHigh << 32) | info.SizeLow));
+        return new FileStat(directory, size, UnixTime(info.CreationLow, info.CreationHigh), UnixTime(info.WriteLow, info.WriteHigh));
+    }
+    [SupportedOSPlatform("windows")]
+    OpenDirectoryLease OpenDirectory(string relative)
+    {
+        var parts = relative == "" ? Array.Empty<string>() : Parts(relative); var handles = new List<SafeFileHandle>();
+        try
+        {
+            var ancestors = new Stack<string>(); for (var dir = project.Workspace; !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)) ancestors.Push(dir);
+            var current = ""; while (ancestors.Count != 0) { current = ancestors.Pop(); handles.Add(OpenHandle(current, true, false)); }
+            foreach (var part in parts) { current = Path.Combine(current, part); handles.Add(OpenHandle(current, true, false)); }
+            return new OpenDirectoryLease(current, handles);
+        }
+        catch { foreach (var handle in handles) handle.Dispose(); throw; }
     }
     [SupportedOSPlatform("windows")]
     internal string SaveExisting(string relative, string expectedSha256, byte[] content)
@@ -225,6 +269,12 @@ internal sealed class WindowsProjectFiles
     {
         readonly List<SafeFileHandle> handles;
         public DirectoryLease(List<SafeFileHandle> handles) { this.handles = handles; }
+        public void Dispose() { foreach (var handle in handles) handle.Dispose(); }
+    }
+    sealed class OpenDirectoryLease : IDisposable
+    {
+        readonly List<SafeFileHandle> handles; public string Path { get; }
+        public OpenDirectoryLease(string path, List<SafeFileHandle> handles) { Path = path; this.handles = handles; }
         public void Dispose() { foreach (var handle in handles) handle.Dispose(); }
     }
     [StructLayout(LayoutKind.Sequential)] struct FileInformation { public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }

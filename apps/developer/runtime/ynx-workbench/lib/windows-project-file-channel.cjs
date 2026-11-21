@@ -38,6 +38,12 @@ function createProjectFileClient(stream) {
     });
   }
   return {
+    async stat(path) { return checkedStat(await request('stat', { path })); },
+    async list(path) {
+      const rows = await request('list', { path });
+      if (!Array.isArray(rows) || rows.length > 10000) throw fail('Invalid project directory response.');
+      return rows.map(row => { if (!row || typeof row.Name !== 'string' || !row.Name || row.Name.includes('/') || row.Name.includes('\\')) throw fail('Invalid project directory entry.'); return { name: row.Name, stat: checkedStat(row.Stat) }; });
+    },
     async read(path) {
       const value = await request('read', { path });
       if (!value || typeof value.content !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256 || '') || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.content)) throw fail('Invalid project read response.');
@@ -50,4 +56,12 @@ function createProjectFileClient(stream) {
     close,
   };
 }
-module.exports = { createProjectFileClient };
+function checkedStat(value) {
+  if (!value || typeof value.Directory !== 'boolean' || !Number.isSafeInteger(value.Size) || value.Size < 0 || !Number.isSafeInteger(value.Ctime) || !Number.isSafeInteger(value.Mtime)) throw Error('Invalid project metadata.');
+  return { directory: value.Directory, size: value.Size, ctime: value.Ctime, mtime: value.Mtime };
+}
+function inheritedProjectFileClient(env = process.env) {
+  if (env.YNX_WINDOWS_PROJECT_PIPE !== '9' || !require('node:fs').fstatSync(9).isSocket()) throw Error('The original project file channel is unavailable.');
+  return createProjectFileClient(new (require('node:net').Socket)({ fd: 9, readable: true, writable: true }));
+}
+module.exports = { createProjectFileClient, inheritedProjectFileClient };
