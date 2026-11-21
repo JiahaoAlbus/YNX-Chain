@@ -461,3 +461,12 @@ test('C++ rejected task reply retains falsy first cause after observed task ends
  const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
  const pending=executeAndWait(vscode,task,token).then(()=>({ok:true}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));ended.fire({execution});const result=await pending;assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,undefined);
 });
+test('C++ cancellation before a late start terminates only the observed task once and waits for its end',async()=>{
+ const started=emitter(),end=emitter(),ended=emitter(),cancel=emitter();let reply,execution,terminations=0,settled=false;
+ const token={isCancellationRequested:false,onCancellationRequested:cancel.event};
+ const vscode={Task,tasks:{onDidStartTask:started.event,onDidEndTaskProcess:end.event,onDidEndTask:ended.event,executeTask(task){execution={task,terminate(){terminations++;}};return new Promise((_resolve,reject)=>reply=reject);}}};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]),failure=Error('late original failure');
+ const pending=executeAndWait(vscode,task,token).then(()=>({ok:true}),error=>({error})).then(value=>(settled=true,value));
+ token.isCancellationRequested=true;cancel.fire();assert.equal(terminations,0);started.fire({execution});assert.equal(terminations,1);cancel.fire();assert.equal(terminations,1);
+ reply(failure);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);ended.fire({execution});const result=await pending;assert.equal(result.error,failure);
+});

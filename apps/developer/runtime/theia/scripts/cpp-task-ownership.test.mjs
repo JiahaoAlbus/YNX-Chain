@@ -21,3 +21,12 @@ test('real TasksExt retains an observed C++ task through lost launch reply until
  token.isCancellationRequested=true;cancelled.fire();assert.equal(terminations,1);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  ext.$onDidEndTask(terminalId);const outcome=await pending;assert.equal(outcome.error,failure);assert.equal(ext.taskExecutions.length,0);
 });
+test('real TasksExt honors cancellation before the matching task-start event',async()=>{
+ let publish,rejectLaunch,terminations=0;const failure=Error('late launch reply');
+ const ext=new TasksExtImpl({getProxy:()=>({$executeTask(dto){return new Promise((_resolve,reject)=>{rejectLaunch=reject;publish=()=>ext.$onDidStartTask({id:72,task:dto},72);});},$terminateTask(){terminations++;}})},{});
+ const cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeAndWait({Task,tasks:ext},task,token).then(()=>({ok:true}),error=>({error}));
+ token.isCancellationRequested=true;cancelled.fire();await publish();assert.equal(terminations,1);cancelled.fire();assert.equal(terminations,1);
+ rejectLaunch(failure);await new Promise(resolve=>setImmediate(resolve));ext.$onDidEndTask(72);const outcome=await pending;assert.equal(outcome.error,failure);
+});
