@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -138,4 +138,19 @@ test('a live finisher keeps its lock until it exits, then the durable end is rec
   assert.throws(()=>journal.assertClear(),/unresolved/);
  } finally { child.kill('SIGKILL');await ended; }
  createCppTaskIntent(env).assertClear();
+});
+test('the local sandbox policy permits journal persistence with the host Node closure',{skip:process.platform!=='darwin'},async t=>{
+ const {localProjectContext,localWorkbenchEnvironment,localWorkbenchSandboxPolicy}=await import('../../../desktop/local-workbench.mjs');
+ const base=await mkdtemp(join(tmpdir(),'ynx-cpp-sandbox-')),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
+ const context=await localProjectContext({supportRoot:join(base,'support'),projectDirectory:workspace});
+ const fixtureModule=join(workspace,'cpp-task-intent.cjs');await writeFile(fixtureModule,await readFile(modulePath));
+ // The test host's Homebrew Node links sibling Homebrew libraries. The real
+ // packaged runtime is self-contained under its own admitted runtime root.
+ const testRuntime=process.execPath.startsWith('/opt/homebrew/')?'/opt/homebrew':dirname(dirname(process.execPath));
+ const input={node:process.execPath,lockHelper:'/usr/bin/true',runtime:{root:testRuntime},context,plugins:workspace,port:43871};
+ const env=localWorkbenchEnvironment(input),policy=localWorkbenchSandboxPolicy(input),request=randomUUID();
+ const source=`const j=require(${JSON.stringify(fixtureModule)}).createCppTaskIntent(process.env);j.assertClear();j.prepare(process.argv[1]);j.finish(process.argv[1]);j.assertClear();`;
+ const run=spawnSync('/usr/bin/sandbox-exec',['-p',policy,process.execPath,'-e',source,request],{cwd:workspace,env,encoding:'utf8',timeout:10000});
+ assert.equal(run.status,0,run.stderr||String(run.error));
+ const receipt=JSON.parse(await readFile(join(context.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.equal(receipt.outcome,'ended');
 });
