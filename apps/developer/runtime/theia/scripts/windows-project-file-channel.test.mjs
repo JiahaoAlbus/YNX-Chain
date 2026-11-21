@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Duplex, PassThrough } from 'node:stream';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { createProjectFileClient } = require('../../ynx-workbench/lib/windows-project-file-channel.cjs');
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+function fixture(onRequest) {
+ const toHost = new PassThrough(), toClient = new PassThrough();
+ const stream = Duplex.from({ writable: toHost, readable: toClient }); let buffer = '';
+ toHost.setEncoding('utf8'); toHost.on('data', chunk => { buffer += chunk; for (let at; (at = buffer.indexOf('\n')) >= 0;) { const frame = JSON.parse(buffer.slice(0, at)); buffer = buffer.slice(at + 1); onRequest(frame, toClient); } });
+ return { channel: createProjectFileClient(stream), toHost, toClient };
+}
+test('bounded project channel carries the original read and save once', async () => {
+ let content = Buffer.from('old'), saves = 0;
+ const { channel } = fixture((frame, output) => {
+  if (frame.op === 'read') return output.write(JSON.stringify({ id: frame.id, ok: true, result: { content: content.toString('base64'), sha256: hash(content) } }) + '\n');
+  assert.equal(frame.op, 'save'); assert.equal(frame.expected, hash(content)); content = Buffer.from(frame.content, 'base64'); saves++;
+  output.write(JSON.stringify({ id: frame.id, ok: true, result: { sha256: hash(content) } }) + '\n');
+ });
+ const original = await channel.read('src/main.cpp'); assert.equal(original.content.toString(), 'old');
+ assert.equal((await channel.save('src/main.cpp', original.sha256, Buffer.from('new'))).sha256, hash(Buffer.from('new')));
+ assert.equal(saves, 1); channel.close();
+});
+test('a lost save reply remains unknown and is never resent', async () => {
+ let saves = 0; const { channel, toClient } = fixture(frame => { assert.equal(frame.op, 'save'); saves++; toClient.end(); });
+ await assert.rejects(channel.save('src/main.cpp', 'a'.repeat(64), Buffer.from('new')), error => error.sent === true && /lost/.test(error.message));
+ assert.equal(saves, 1); await assert.rejects(channel.pending(), /unavailable/); channel.close();
+});

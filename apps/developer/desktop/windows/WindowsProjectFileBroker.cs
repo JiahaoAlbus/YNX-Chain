@@ -1,0 +1,84 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace YNXDeveloper;
+
+// Bound to one project by the trusted host. The stream itself must already be
+// restricted to the selected AppContainer; this class does not create or
+// authenticate an endpoint and cannot be exposed as a network listener.
+internal sealed class WindowsProjectFileBroker
+{
+    const int FrameLimit = 24 * 1024 * 1024;
+    readonly Func<string, WindowsProjectFiles.Snapshot> read;
+    readonly Func<string, string, byte[], string> save;
+    readonly Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending;
+    readonly Action<string, string> reconcile;
+    readonly Func<string, string, string> restore;
+    [SupportedOSPlatform("windows")]
+    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { }
+    internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, string, byte[], string> save,
+        Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore)
+    { this.read = read; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; }
+
+    internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+    {
+        var reader = new FrameReader(input);
+        for (;;)
+        {
+            var bytes = await reader.ReadAsync(cancellationToken).ConfigureAwait(false); if (bytes == null) return;
+            using var document = JsonDocument.Parse(bytes); var frame = document.RootElement;
+            if (frame.ValueKind != JsonValueKind.Object || !frame.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.String || !Guid.TryParseExact(idValue.GetString(), "D", out var id) || id.ToString("D") != idValue.GetString() ||
+                !frame.TryGetProperty("op", out var opValue) || opValue.ValueKind != JsonValueKind.String) throw new IOException("Invalid project broker frame.");
+            var op = opValue.GetString(); object response;
+            try
+            {
+                object? result = op switch
+                {
+                    "read" when Keys(frame, "id", "op", "path") => Read(frame.GetProperty("path").GetString()!),
+                    "save" when Keys(frame, "content", "expected", "id", "op", "path") => Save(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("content").GetString()!),
+                    "pending" when Keys(frame, "id", "op") => pending(),
+                    "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
+                    "restore" when Keys(frame, "expected", "id", "op", "record") => restore(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
+                    _ => throw new ArgumentException("Unknown project operation.")
+                };
+                response = new { id, ok = true, result };
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or FormatException or InvalidOperationException or System.ComponentModel.Win32Exception or JsonException)
+            {
+                // A failed mutating call might have reached the original file.
+                // A caller must inspect it and the retained save record, never
+                // automatically resend the operation.
+                response = new { id, ok = false, code = op is "save" or "restore" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
+            }
+            var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
+            if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
+            await output.WriteAsync(encoded, cancellationToken).ConfigureAwait(false); await output.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false); await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+    object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
+    object Save(string path, string expected, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); return new { sha256 = save(path, expected, bytes) }; }
+    object Reconcile(string record, string expected) { reconcile(record, expected); return new { reconciled = true }; }
+    static bool Keys(JsonElement value, params string[] expected) => value.EnumerateObject().Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(expected);
+    sealed class FrameReader
+    {
+        readonly Stream input; readonly byte[] buffer = new byte[8192]; int offset, count;
+        internal FrameReader(Stream input) { this.input = input; }
+        internal async Task<byte[]?> ReadAsync(CancellationToken cancellationToken)
+        {
+            using var line = new MemoryStream();
+            for (;;)
+            {
+                if (offset == count) { count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false); offset = 0; if (count == 0) { if (line.Length == 0) return null; throw new IOException("Project broker frame was truncated."); } }
+                var newline = Array.IndexOf(buffer, (byte)'\n', offset, count - offset); var end = newline < 0 ? count : newline;
+                var length = end - offset; if (line.Length + length > FrameLimit) throw new IOException("Project broker frame exceeds its limit.");
+                line.Write(buffer, offset, length); offset = newline < 0 ? count : newline + 1;
+                if (newline >= 0) return line.ToArray();
+            }
+        }
+    }
+}

@@ -12,6 +12,21 @@ foreach (var unsafeProjectPath in new[] { "../outside", "/absolute", "dir/../out
 { try { WindowsProjectFiles.Parts(unsafeProjectPath); throw new Exception("Unsafe project file path was accepted."); } catch (ArgumentException) { } }
 Check(WindowsProjectFiles.Parts("src/main.cpp").Length == 2, "Valid project file path was rejected.");
 Check(WindowsProjectFiles.ClassifyPending("one", "one", "two") == "original" && WindowsProjectFiles.ClassifyPending("two", "one", "two") == "replacement" && WindowsProjectFiles.ClassifyPending("other", "one", "two") == "unknown", "Interrupted-save reconciliation invented an outcome.");
+{
+    var content = Encoding.UTF8.GetBytes("old"); var saveCount = 0;
+    string HashBytes(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+    var broker = new WindowsProjectFileBroker(path => { Check(path == "file.txt", "Broker changed project path."); return new WindowsProjectFiles.Snapshot(content, HashBytes(content)); },
+        (path, expected, bytes) => { Check(path == "file.txt" && expected == HashBytes(content), "Broker changed save identity."); content = bytes; saveCount++; return HashBytes(content); },
+        () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException("Unavailable"));
+    var readId = Guid.NewGuid().ToString("D"); var saveId = Guid.NewGuid().ToString("D");
+    var first = JsonSerializer.Serialize(new { id = readId, op = "read", path = "file.txt" });
+    var saveFrame = JsonSerializer.Serialize(new { id = saveId, op = "save", path = "file.txt", expected = HashBytes(content), content = Convert.ToBase64String(Encoding.UTF8.GetBytes("new")) });
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(first + "\n" + saveFrame + "\n")); using var output = new MemoryStream();
+    await broker.RunAsync(input, output, CancellationToken.None); var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    using var firstReply = JsonDocument.Parse(lines[0]); using var secondReply = JsonDocument.Parse(lines[1]);
+    Check(lines.Length == 2 && firstReply.RootElement.GetProperty("id").GetString() == readId && secondReply.RootElement.GetProperty("id").GetString() == saveId && secondReply.RootElement.GetProperty("ok").GetBoolean() && Encoding.UTF8.GetString(content) == "new" && saveCount == 1, "Project broker changed or repeated a save.");
+    Console.WriteLine("Project broker carried one original read and save across its bounded stream.");
+}
 static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
 {
     var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -187,6 +202,26 @@ var testWorker = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_WORKER");
 var testPty = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_PTY");
 if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !string.IsNullOrEmpty(testPty))
 {
+    {
+        var brokerContent = Encoding.UTF8.GetBytes("cross-old"); var brokerSaves = 0;
+        string BrokerHash(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+        var actualBroker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(brokerContent, BrokerHash(brokerContent)),
+            (_, expected, bytes) => { Check(expected == BrokerHash(brokerContent), "Node client lost the original file digest."); brokerContent = bytes; brokerSaves++; return BrokerHash(bytes); },
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException("Unavailable"));
+        var channelPath = Path.Combine(Path.GetDirectoryName(testWorker)!, "windows-project-file-channel.cjs");
+        var brokerScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createProjectFileClient(Duplex.from({writable:process.stdout,readable:process.stdin}));(async()=>{const x=await c.read('file.txt');await c.save('file.txt',x.sha256,Buffer.from('cross-new'));process.exit(0)})().catch(()=>process.exit(1));";
+        var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add(brokerScript); options.ArgumentList.Add(channelPath);
+        using var child = Process.Start(options) ?? throw new IOException("Project channel test child did not start.");
+        using var brokerDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            await actualBroker.RunAsync(child.StandardOutput.BaseStream, child.StandardInput.BaseStream, brokerDeadline.Token); await child.WaitForExitAsync(brokerDeadline.Token);
+            Check(child.ExitCode == 0 && brokerSaves == 1 && Encoding.UTF8.GetString(brokerContent) == "cross-new", "Node and native project channel contracts disagree.");
+        }
+        finally { if (!child.HasExited) child.Kill(); }
+        Console.WriteLine("Native project broker and Node client exchanged the same original save.");
+    }
     var testEnvironment = new Dictionary<string, string> { ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? "" };
     foreach (var variableName in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "ComSpec" }) { var value = Environment.GetEnvironmentVariable(variableName); if (!string.IsNullOrEmpty(value)) testEnvironment[variableName] = value; }
     var uncertainJournal = new FixtureJournal(); var uncertainRequest = Guid.NewGuid().ToString("D");
