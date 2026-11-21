@@ -62,7 +62,7 @@ test('normal Resource server, frontend command, fd8 and parent close are wired i
  const base=new URL('../',import.meta.url),read=path=>readFile(new URL(path,base),'utf8');
  const [launcher,entry,backend,frontend,packager]=await Promise.all(['desktop/local-workbench.mjs','desktop/code-server.mjs','runtime/ynx-workbench/lib/backend-module.js','runtime/ynx-workbench/lib/frontend-module.js','scripts/package-local-macos.sh'].map(read));
  assert.match(launcher,/createProjectServicesHost\(context/);assert.match(launcher,/projectServicesChannel\.serve\(child\.stdio\[8\]/);assert.match(launcher,/await projectPipe.close\(\);\s*walletAdmission\?\.close/);
- assert.match(entry,/await workbench.finishProjectServicesCleanup\(\);\s*retireWallet\(\)/);assert.match(backend,/\/services\/ynx-project-services/);assert.match(backend,/delete env.YNX_PROJECT_SERVICES_PIPE/);assert.match(frontend,/ynx.project.current/);assert.match(frontend,/rpc.read\(id, 'project'/);assert.match(packager,/cp desktop\/project-services-host.mjs/);
+ assert.match(entry,/const stop = \(\) =>/);assert.match(backend,/\/services\/ynx-project-services/);assert.match(backend,/delete env.YNX_PROJECT_SERVICES_PIPE/);assert.match(frontend,/ynx.project.current/);assert.match(frontend,/rpc.read\(id, 'project'/);assert.match(packager,/cp desktop\/project-services-host.mjs/);
 });
 
 test('composed fd8 contract actions use their independent guard without borrowing a held session',async t=>{
@@ -259,4 +259,24 @@ test('native custody cause lookalikes, accessors and inherited values remain unc
   error=value;await assert.rejects(h.host.read('contract',{action:'references',body:{}}),actual=>actual===error);
  }
  assert.equal(touches,0);assert.equal(events.length,1);assert.equal(events[0].relayGuardCauseCode,'UNCLASSIFIED');assert.ok(!JSON.stringify(events).includes('PRIVATE'));
+});
+
+for (const rejects of [false,true]) test('actual normal stop drains project before Wallet, including rejected project cleanup '+rejects,async()=>{
+ const source=await readFile(new URL('./code-server.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('  let stopping, parentControl, goChannel, originalServiceChannel;');
+ const end=source.indexOf('  const requestStop =',start);
+ assert.ok(start>=0&&end>start,'actual stop lifecycle must remain discoverable');
+ const events=[],gate=deferred(),entered=deferred(),status={exitCode:0};
+ const workbench={retireProjectServices(){events.push('project-retire');},async stop(){events.push('child-stop');},async finishProjectServicesCleanup(){events.push('project-drain-enter');entered.resolve();await gate.promise;events.push('project-drain-end');if(rejects)throw Error('PUBLIC_PROJECT_DRAIN');}};
+ const stop=Function('workbench','retireTools','finishToolsCleanup','retireWallet','finishWalletCleanup','process','console',source.slice(start,end)+';return stop;')(workbench,()=>events.push('tools-retire'),async()=>{events.push('tools-drain');return true;},()=>events.push('wallet-retire'),async()=>{events.push('wallet-drain');return true;},status,{error:message=>events.push(message)});
+ const pending=stop();await entered.promise;
+ assert.equal(stop(),pending,'repeat stop must share original drain');
+ assert.deepEqual(events,['project-retire','tools-retire','child-stop','project-drain-enter']);
+ gate.resolve();await pending;
+ assert.ok(events.indexOf('wallet-retire')>events.indexOf('project-drain-end'));
+ assert.ok(events.indexOf('wallet-drain')>events.indexOf('wallet-retire'));
+ assert.ok(events.indexOf('tools-drain')>events.indexOf('wallet-drain'));
+ assert.equal(events.filter(x=>x==='wallet-retire').length,1);
+ assert.equal(status.exitCode,rejects?1:0);
+ assert.equal(events.includes('YNX_PROJECT_SERVICES_CLEANUP_INCOMPLETE'),rejects);
 });
