@@ -38,6 +38,15 @@ await using (var client = await Connect(name, capability)) await using (var sess
 var waiting = pipe.AcceptAsync(deadline.Token); await pipe.DisposeAsync();
 try { await waiting; throw new Exception("Disposed channel accepted a client."); } catch (OperationCanceledException) { }
 Console.WriteLine("Task pipe authentication, reconnect, framing and cancellation passed.");
+await using (var malformed = WindowsTaskPipe.Create())
+{
+    var discovery = WindowsTaskOwnerConnection.DiscoverAsync(malformed.Name, malformed.Capability, deadline.Token);
+    await using var session = await malformed.AcceptAsync(deadline.Token);
+    var requestBytes = new byte[14]; await session.Stream.ReadExactlyAsync(requestBytes, deadline.Token);
+    Check(Encoding.ASCII.GetString(requestBytes) == "{\"op\":\"list\"}\n", "Discovery sent a task-changing operation.");
+    await session.Stream.WriteAsync(Encoding.ASCII.GetBytes("{\"op\":\"admitted\"}\n"), deadline.Token);
+    try { await discovery; throw new Exception("Malformed discovery was accepted."); } catch (IOException) { }
+}
 await using (var bounded = WindowsTaskPipe.Create(TimeSpan.FromMilliseconds(50)))
 {
     var waitingForOwner = bounded.AcceptAsync(deadline.Token);
@@ -133,6 +142,8 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
     await using var reconnectPipe = WindowsTaskPipe.Create(); using var serverCancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     var server = new WindowsTaskSupervisorServer(reconnectPipe, reconnectOwner).RunAsync(serverCancel.Token);
     var reconnectRequest = Guid.NewGuid().ToString("D");
+    var emptyDiscovery = await WindowsTaskOwnerConnection.DiscoverAsync(reconnectPipe.Name, reconnectPipe.Capability, serverCancel.Token);
+    Check(emptyDiscovery.GetProperty("active").ValueKind == JsonValueKind.Null, "Discovery invented an active task.");
     var reconnectFrame = JsonSerializer.Serialize(new { op = "start", request = reconnectRequest, command = testNode, cwd = Environment.CurrentDirectory, args = new[] { "-e", script }, env = testEnvironment, cols = 80, rows = 24 });
     async Task<JsonDocument> Exchange(Stream stream, StreamReader reader, string value)
     {
@@ -151,6 +162,8 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         using var accepted = await Exchange(firstClient, firstReader, reconnectFrame); Check(accepted.RootElement.GetProperty("op").GetString() == "admitted", "Original task was not admitted.");
         await WaitSnapshot(firstClient, firstReader, value => value.GetProperty("output").EnumerateArray().Any(chunk => Encoding.UTF8.GetString(Convert.FromBase64String(chunk.GetProperty("data").GetString()!)).Contains("READY")));
     }
+    var recoveredDiscovery = await WindowsTaskOwnerConnection.DiscoverAsync(reconnectPipe.Name, reconnectPipe.Capability, serverCancel.Token);
+    Check(recoveredDiscovery.GetProperty("active").GetString() == reconnectRequest && reconnectJournal.Starts == 1, "Discovery did not retain the original task identity.");
     await using (var secondClient = await Connect(reconnectPipe.Name, reconnectPipe.Capability))
     using (var secondReader = new StreamReader(secondClient, Encoding.UTF8, false, 1024, true))
     {
