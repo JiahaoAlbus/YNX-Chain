@@ -174,6 +174,9 @@ if [[ -n "${YNX_DEVELOPER_SOLIDITY_INPUT:-}" ]]; then
   # Real pinned compiler, saved settings, cancellation and nonblocking notices
   # must work with this candidate's copied extension before it can ship.
   YNX_SOLIDITY_LANGUAGE_EXTENSION_INPUT="$app/Contents/Resources/code/apps/developer/native/ynx-tools" node --test services/codeoss-service/test/solidity-build.test.mjs
+  # Verify the original HTTP cancellation and artifact-sealing routes against
+  # the same reviewed compiler input rather than an ambient solc version.
+  YNX_IDE_SOLC_INPUT="$YNX_DEVELOPER_SOLIDITY_INPUT" node --test services/codeoss-service/test/tools-service.test.mjs services/codeoss-service/test/solidity-compiler.test.mjs services/codeoss-service/test/build-collection.test.mjs services/codeoss-service/test/build-collection-local.test.mjs
 fi
 if [[ "${YNX_DEVELOPER_SOLIDITY_FORMAT_INPUT:-}" == retained ]]; then
   node scripts/bundle-solidity-format-runtime.mjs "$app/Contents/Resources/code/apps/developer/native/ynx-tools"
