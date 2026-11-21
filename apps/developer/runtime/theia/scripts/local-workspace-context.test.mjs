@@ -129,3 +129,10 @@ test('a prompt choice cannot act while a newer workspace lookup is still pending
  f.change([bound]);choose('Return to Open Project');await settle();assert.equal(f.opened.length,0);
  finish([{resource:bound}]);await settle();assert.equal(f.opened.length,0);
 });
+test('an empty workspace is reported and can return to the bound project',async t=>{
+ const f=fixture(t);await f.contribution.onStart();f.choices.push('Return to Open Project');f.change([]);await settle();
+ assert.equal(f.warnings.length,1);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('multiple workspace roots are reported even if all roots match the bound folder',async t=>{
+ const f=fixture(t);await f.contribution.onStart();f.change([bound,bound]);await settle();assert.equal(f.warnings.length,1);
+});

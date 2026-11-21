@@ -53,7 +53,7 @@ const entries = [
   ['nativeInitialOpenFailed', 'The selected file could not be opened. Your project was preserved.', '无法打开所选文件，现有项目已保留。'],
   ['openFolder', 'Open Folder…', '打开文件夹…'],
   ['returnToProject', 'Return to Open Project', '返回已打开的项目'],
-  ['workspaceMismatch', 'This window is connected to a different project folder. Use Open Folder to open another project; changing the URL does not change the writable project.', '此窗口连接到了不同的项目文件夹。请使用“打开文件夹”打开其他项目；更改网址不会改变可写入的项目。'],
+  ['workspaceMismatch', 'The displayed workspace does not match this window’s connected project. Use Open Folder to open another project, or return to the open project.', '当前显示的工作区与此窗口连接的项目不一致。请使用“打开文件夹”打开其他项目，或返回已打开的项目。'],
   ['unavailableRuntime', 'Unavailable in this runtime', '此运行环境中不可用'],
   ['currentlyUnavailable', 'Currently unavailable', '当前不可用'],
   ['nativeViewUnavailable', 'Native view contribution is unavailable', '原生视图组件不可用'],

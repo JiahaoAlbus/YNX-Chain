@@ -23,15 +23,15 @@ class LocalWorkspaceContext {
       const sequence = ++checkSequence;
       const roots = await this.workspace.roots;
       if (this.stopped || sequence !== checkSequence) return;
-      const signature = roots.map(root => root.resource.toString()).join('|');
-      const mismatched = roots.some(root => root.resource.toString() !== this.boundRoot.toString());
+      const signature = JSON.stringify(roots.map(root => root.resource.toString()));
+      const mismatched = roots.length !== 1 || roots[0].resource.toString() !== this.boundRoot.toString();
       if (!mismatched) { this.lastWarning = undefined; this.warningOwner = undefined; return; }
       if (this.lastWarning === signature) { if (this.warningOwner) this.warningOwner.sequence = sequence; return; }
       this.lastWarning = signature;
       const owner = { sequence }; this.warningOwner = owner;
       const native = !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
       const openLabel = this.translate('openFolder', 'Open Folder…'), returnLabel = this.translate('returnToProject', 'Return to Open Project');
-      const choice = await this.messages.warn(this.translate('workspaceMismatch', 'This window is connected to a different project folder. Use Open Folder to open another project; changing the URL does not change the writable project.'),
+      const choice = await this.messages.warn(this.translate('workspaceMismatch', 'The displayed workspace does not match this window’s connected project. Use Open Folder to open another project, or return to the open project.'),
         ...(native ? [openLabel] : []), returnLabel);
       if (this.stopped || this.warningOwner !== owner || owner.sequence !== checkSequence) return;
       if (choice === openLabel) await this.commands.executeCommand('ynx.workbench.openFolder');
