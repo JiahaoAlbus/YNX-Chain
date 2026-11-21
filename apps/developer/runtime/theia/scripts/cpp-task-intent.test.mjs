@@ -40,6 +40,12 @@ test('changed project binding is refused without altering its original intent',a
  await writeFile(join(env.YNX_LOCAL_PROFILE,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:env.YNX_LOCAL_WORKSPACE,profile:env.YNX_LOCAL_PROFILE,projectId:randomUUID()}));
  assert.throws(()=>journal.finish(request),/binding changed/);assert.throws(()=>journal.assertClear(),/binding changed/);
 });
+test('a late original launch error is preserved without touching a newer active task',async t=>{
+ const env=await fixture(t),journal=createCppTaskIntent(env),old=randomUUID(),next=randomUUID();journal.prepare(old);journal.finish(old);journal.prepare(next);
+ journal.recordFailure(old,Error('late original cause'));
+ assert.equal(JSON.parse(await readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','failures',old+'.json'),'utf8')).message,'late original cause');
+ assert.throws(()=>journal.assertClear(),/unresolved/);assert.equal(journal.finish(next),true);
+});
 test('the core workbench retains its project record across a changed session id',async t=>{
  const local=await fixture(t),request=randomUUID(),core={YNX_CORE_WORKSPACE:local.YNX_LOCAL_WORKSPACE,THEIA_CONFIG_DIR:local.THEIA_CONFIG_DIR,YNX_CORE_SESSION_ID:randomUUID()};
  createCppTaskIntent(core).prepare(request);
@@ -103,6 +109,7 @@ test('an uncertain backend launch error cannot be cleared by another matching ta
  const prototype={async run(){throw Error('launch response unknown');},fireTaskExitedEvent(){}};install(prototype,{env});
  const server={logger:{error(){}},taskManager:{getTasks:()=>[]}},config={_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request};
  await assert.rejects(prototype.run.call(server,config),/launch response unknown/);
+ assert.equal(JSON.parse(await readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','backend-failures',request+'.json'),'utf8')).message,'launch response unknown');
  prototype.fireTaskExitedEvent.call(server,{taskId:9,config},{});assert.throws(()=>journal.assertClear(),/unresolved/);
 });
 test('a host killed during intent creation leaves a blocking record',async t=>{

@@ -115,13 +115,20 @@ function createCppTaskIntent(env) {
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(target);
   }
-  function recordFailure(request, error) {
+  function recordError(folder, request, error) {
     if (!UUID.test(request || '')) throw retained('Invalid C/C++ task request.');
+    const dir = directory(); let intent;
+    try { intent = readPrivate(join(dir, 'active', 'intent.json')); }
+    catch (failure) { if (failure.code !== 'ENOENT') throw failure; intent = readPrivate(join(dir, 'retired', request, 'intent.json')); }
+    if (!matches(intent, request)) intent = readPrivate(join(dir, 'retired', request, 'intent.json'));
+    if (!matches(intent, request)) throw retained('C/C++ task failure does not match the original request.');
     const name = typeof error?.name === 'string' ? error.name : 'Error';
     const message = typeof error?.message === 'string' ? error.message : String(error);
     if (Buffer.byteLength(name) + Buffer.byteLength(message) > 1024 * 1024) throw retained('C/C++ task failure exceeds the journal capacity.');
-    archive('failures', request + '.json', { version: 1, projectId, workspace, request, name, message });
+    archive(folder, request + '.json', { version: 1, projectId, workspace, request, name, message });
   }
+  const recordFailure = (request, error) => recordError('failures', request, error);
+  const recordBackendFailure = (request, error) => recordError('backend-failures', request, error);
   function prepare(request) {
     if (!UUID.test(request)) throw retained('Invalid C/C++ task request.');
     const dir = directory(), active = join(dir, 'active');
@@ -129,7 +136,7 @@ function createCppTaskIntent(env) {
     syncDirectory(dir);
     // Never let an old completion or first cause become evidence for a new
     // request, even if an identifier is accidentally reused by a caller.
-    for (const path of [join(dir, 'history', request + '.json'), join(dir, 'failures', request + '.json'), join(dir, 'retired', request)]) {
+    for (const path of [join(dir, 'history', request + '.json'), join(dir, 'failures', request + '.json'), join(dir, 'backend-failures', request + '.json'), join(dir, 'retired', request)]) {
       try { fs.lstatSync(path); }
       catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       fs.rmdirSync(active); syncDirectory(dir); throw retained('C/C++ task request identity was already used.');
@@ -165,6 +172,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, finish, recordFailure };
+  return { assertClear, prepare, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };

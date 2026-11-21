@@ -27,7 +27,12 @@ function install(prototype, options = {}) {
     if (typeof request !== 'string') return originalRun.call(this, config, ...args);
     const entry = state(this, request); entry.pending++;
     try { const result = await originalRun.call(this, config, ...args); if (Number.isSafeInteger(result?.taskId)) entry.launched.add(result.taskId); else entry.failed = true; return result; }
-    catch (error) { entry.failed = true; throw error; }
+    catch (error) {
+      entry.failed = true;
+      try { if (typeof config?._scope === 'string' && fileURLToPath(config._scope) === root) journal.recordBackendFailure(request, error); }
+      catch (failure) { this.logger?.error?.('C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); }
+      throw error;
+    }
     finally { entry.pending--; try { finalize(this, request, entry); } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); } }
   };
   prototype.fireTaskExitedEvent = function (event, task) {
