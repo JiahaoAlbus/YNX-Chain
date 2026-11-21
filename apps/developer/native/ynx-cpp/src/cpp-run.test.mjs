@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, mkdir, rm, rename, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
@@ -18,8 +19,8 @@ runtimeRequire('reflect-metadata');
 const { Task, ProcessExecution } = runtimeRequire('@theia/plugin-ext/lib/plugin/types-impl');
 const converter = runtimeRequire('@theia/plugin-ext/lib/plugin/type-converters');
 const { TasksExtImpl } = runtimeRequire('@theia/plugin-ext/lib/plugin/tasks/tasks');
-async function fixture() {
- const root = await mkdtemp('/private/tmp/ynx-cpp-first-use-'), path = join(root, 'main.cpp');
+async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
+ const root = await mkdtemp(prefix), path = join(root, 'main.cpp');
  const document = { uri: { scheme: 'file', fsPath: path }, languageId: 'cpp', version: 1, isDirty: false, save: async () => true };
  const folder = { uri: { scheme: 'file', fsPath: root }, name: 'test' }, errors = [], output = [], commands = new Map(), end = emitter(), ended = emitter();
  const token = { isCancellationRequested: false, onCancellationRequested: emitter().event };
@@ -27,11 +28,12 @@ async function fixture() {
  window: { activeTextEditor: { document }, showQuickPick: async items => { vscode.window.activeTextEditor = { document: { languageId: 'markdown' } }; return items[0]; },
  showInformationMessage: text => output.push(text), showErrorMessage: text => errors.push(text), withProgress: (_options, action) => action({}, token) },
  commands: { executeCommand: async (id, request, workspace) => {
+  if (id === 'ynx.workbench.awaitTaskRestoration') return 1;
   assert.match(request,/^[a-f0-9-]{36}$/);
   if (id === 'ynx.cpp.prepareDebugTerminal') { assert.equal(workspace,root); return {device:'/dev/ttys001'}; }
   assert.equal(id,'ynx.cpp.releaseDebugTerminal');
  }, registerCommand: (id, handler) => { commands.set(id, handler); return { dispose() {} }; } },
- tasks: { onDidEndTaskProcess: end.event, onDidEndTask: ended.event, fetchTasks: async () => {
+ tasks: { taskExecutions: [], onDidEndTaskProcess: end.event, onDidEndTask: ended.event, fetchTasks: async () => {
   const config = JSON.parse(await readFile(join(root, '.vscode/tasks.json'), 'utf8'));
   return config.tasks.map(item => new Task({ type: 'process' }, folder, item.label, 'Workspace', new ProcessExecution(item.command, item.args || [], item.options || {}), item.problemMatcher || []));
  }, executeTask: async task => {
@@ -57,15 +59,15 @@ test('default debug output is exclusive to request and rejects foreign, reused o
  await rename(directory, directory + '-retained'); await symlink(directory + '-retained', directory);
  await assert.rejects(output.validate(), /directory changed/);
 });
-test('normal first-use command chooses actual compiler, captures source despite editor welcome focus, and repeats a fresh build', async () => {
- const f = await fixture(); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX first 42";}\n');
+test('normal first-use command chooses actual compiler, captures source despite editor welcome focus, and repeats a fresh build', async t => {
+ const f = await fixture(join(tmpdir(),'ynx-cpp-first-use-')); t.after(()=>rm(f.root,{recursive:true,force:true})); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX first 42";}\n');
  await f.commands.get('ynx.cpp.runActive')(); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX first 42'));
  const config = JSON.parse(await readFile(join(f.root, '.vscode/tasks.json'))); assert.ok(config.tasks[0].args.includes('-g')); assert.ok(config.tasks[0].args.includes('-O0')); assert.ok(config.tasks[0].args.includes('-isysroot'));
  f.vscode.window.activeTextEditor = { document: f.document }; f.document.version++; await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX repeat 43";}\n');
  await f.commands.get('ynx.cpp.runActive')(); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX repeat 43'));
 });
-test('a failed rebuild never runs the previous actual native executable', async () => {
- const f = await fixture(); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "NEVER REPLAY";}\n');
+test('a failed rebuild never runs the previous actual native executable', async t => {
+ const f = await fixture(join(tmpdir(),'ynx-cpp-rebuild-')); t.after(()=>rm(f.root,{recursive:true,force:true})); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "NEVER REPLAY";}\n');
  await f.commands.get('ynx.cpp.runActive')(); const binary = await readFile(join(f.root, 'main')); f.output.length = 0;
  f.vscode.window.activeTextEditor = { document: f.document }; await writeFile(f.path, 'int main(){INVALID_CPP;}');
  await f.commands.get('ynx.cpp.runActive')(); assert.match(f.errors[0], /Build failed/); assert.ok(!f.output.includes('NEVER REPLAY')); assert.deepEqual(await readFile(join(f.root, 'main')), binary);
@@ -154,8 +156,8 @@ test('extra fields in otherwise matching user tasks force explicit selection and
  await f.commands.get('ynx.cpp.runActive')();assert.equal(asked,true);assert.deepEqual(f.errors,[]);
  assert.equal(JSON.parse(await readFile(path)).tasks[0].detail,'my build');
 });
-test('first-use debug uses same persisted process build without task discovery and launches captured executable',async()=>{
- const f=await fixture();await writeFile(f.path,'int main(){return 0;}');
+test('first-use debug uses same persisted process build without task discovery and launches captured executable',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-debug-first-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){return 0;}');
  let selected;f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
  f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
  f.vscode.tasks.fetchTasks=async()=>{throw Error('task cache must not gate first debug');};
@@ -469,4 +471,30 @@ test('C++ cancellation before a late start terminates only the observed task onc
  const pending=executeAndWait(vscode,task,token).then(()=>({ok:true}),error=>({error})).then(value=>(settled=true,value));
  token.isCancellationRequested=true;cancel.fire();assert.equal(terminations,0);started.fire({execution});assert.equal(terminations,1);cancel.fire();assert.equal(terminations,1);
  reply(failure);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);ended.fire({execution});const result=await pending;assert.equal(result.error,failure);
+});
+test('C++ duplicate run is refused before a second save can modify the active build source',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-owner-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ let entered,release,saves=0;const waiting=new Promise(resolve=>release=resolve),saving=new Promise(resolve=>entered=resolve);
+ f.document.save=async()=>{saves++;if(saves===1){entered();return waiting;}return false;};
+ const first=f.commands.get('ynx.cpp.runActive')();await saving;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.ok(f.output.some(text=>/already|running/i.test(text)));
+ await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(saves,1);
+ release(false);await first;
+});
+test('C++ configuration owns the project before saving and refuses concurrent run',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-config-owner-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ let entered,release,saves=0;const waiting=new Promise(resolve=>release=resolve),saving=new Promise(resolve=>entered=resolve);
+ f.document.save=async()=>{saves++;if(saves===1){entered();return waiting;}return false;};
+ const first=f.commands.get('ynx.cpp.configureBuildTasks')();await saving;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.ok(f.output.some(text=>/already|running/i.test(text)));
+ release(false);await first;
+});
+test('C++ normal run waits for restored-task acknowledgement and blocks on the same original task before saving',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-restored-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let saves=0;
+ f.document.save=async()=>{saves++;return true;};f.vscode.tasks.taskExecutions=[{task:{definition:{__ynxExecutionRequest:randomUUID()},scope:f.folder}}];
+ await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/previous C\/C\+\+ task/);
+});
+test('C++ run holds project ownership while restoration acknowledgement is pending',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-ready-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let release,entered,saves=0;
+ const waiting=new Promise(resolve=>release=resolve),enteredPromise=new Promise(resolve=>entered=resolve);
+ f.vscode.commands.executeCommand=async id=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');entered();await waiting;return 1;};f.document.save=async()=>{saves++;return false;};
+ const first=f.commands.get('ynx.cpp.runActive')();await enteredPromise;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.ok(f.output.some(text=>/already|running/i.test(text)));release();await first;assert.equal(saves,1);
 });

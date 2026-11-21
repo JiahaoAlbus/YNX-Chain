@@ -30,3 +30,35 @@ test('real TasksExt honors cancellation before the matching task-start event',as
  token.isCancellationRequested=true;cancelled.fire();await publish();assert.equal(terminations,1);cancelled.fire();assert.equal(terminations,1);
  rejectLaunch(failure);await new Promise(resolve=>setImmediate(resolve));ext.$onDidEndTask(72);const outcome=await pending;assert.equal(outcome.error,failure);
 });
+test('lost reply before start event retains original task owner, reports unknown and accepts only its later end',async()=>{
+ let dto,unknown=0,unknownDetails,terminations=0;const failure=Error('lost acknowledgement');
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){terminations++;}})},{});
+ const cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);let settled=false;
+ const pending=executeAndWait({Task,tasks:ext},task,token,(error,request)=>{unknown++;unknownDetails={error,request};}).then(()=>({ok:true}),error=>({error})).then(value=>(settled=true,value));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(unknown,1);assert.equal(unknownDetails.error,failure);assert.equal(unknownDetails.request,dto.__ynxExecutionRequest);assert.equal(settled,false);
+ await ext.$onDidStartTask({id:75,task:{...dto,__ynxExecutionRequest:'unrelated'}},75);ext.$onDidEndTask(75);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ token.isCancellationRequested=true;cancelled.fire();assert.equal(terminations,0);
+ await ext.$onDidStartTask({id:73,task:dto},73);assert.equal(terminations,1);assert.equal(settled,false);
+ ext.$onDidEndTask(73);const outcome=await pending;assert.equal(outcome.error,failure);
+});
+test('a failed pre-dispatch project check never sends a task or reports an unknown launch',async()=>{
+ let dispatched=0,unknown=0,registered;const failure=Error('project changed before dispatch');
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatched++;}})},{}),cancelled=emitter();
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const outcome=await executeAndWait({Task,tasks:ext},task,{isCancellationRequested:false,onCancellationRequested:cancelled.event},()=>unknown++,id=>{registered=id;},async()=>{throw failure;}).then(()=>({ok:true}),error=>({error}));
+ assert.equal(outcome.error,failure);assert.ok(registered);assert.equal(dispatched,0);assert.equal(unknown,0);
+});
+test('lost start notification can reconcile on the exact original task-end event',async()=>{
+ let dto;const failure=Error('original response lost'),ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;}})},{});
+ const cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ let notices=0,settled=false;const pending=executeAndWait({Task,tasks:ext},task,token,()=>notices++).then(()=>({ok:true}),error=>({error})).then(x=>(settled=true,x));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(notices,1);assert.equal(settled,false);
+ ext.$onDidStartTaskProcess(123,{id:74,task:dto});ext.$onDidEndTask(74);const outcome=await pending;assert.equal(outcome.error,failure);
+});
+test('a final synchronous task-state change aborts before the original launcher is called',async()=>{
+ let dispatched=0,unknown=0;const failure=Error('task state changed');
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatched++;}})},{}),cancelled=emitter(),task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const outcome=await executeAndWait({Task,tasks:ext},task,{isCancellationRequested:false,onCancellationRequested:cancelled.event},()=>unknown++,()=>{},async()=>{},()=>{throw failure;}).then(()=>({ok:true}),error=>({error}));
+ assert.equal(outcome.error,failure);assert.equal(dispatched,0);assert.equal(unknown,0);
+});

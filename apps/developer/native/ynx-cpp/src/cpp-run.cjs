@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { isGeneratedActiveDebug, launchConfiguration, installedCompiler, createBuildTasks, createLaunchConfiguration, existingConfiguration, readGeneratedTasks } = require('./build-tasks.cjs');
 const { cppProjectRoot } = require('./project-root.cjs');
+const { createCppRestorationGuard } = require('./cpp-task-restoration.cjs');
 const TEXT = {
   project: ['Open one trusted local C/C++ project.', '请打开一个受信任的本地 C/C++ 项目。'],
   mismatch: ['The selected YNX active-file C/C++ configuration does not match this editor. Select a C/C++ source file, or use the appropriate language debugger.', '已选的 YNX 活动文件 C/C++ 配置不适用于当前编辑器。请选择 C/C++ 源文件，或使用对应语言的调试器。'],
@@ -18,6 +19,11 @@ const TEXT = {
   tasks: ['Select the existing project task', '选择已有项目任务'],
   missing: ['The existing task configuration has no usable task. Open it to configure a build target.', '已有任务配置没有可用任务。请打开配置并设置构建目标。'],
   taskEnded: ['The task ended without an exit code. Check Terminal and Output.', '任务已结束但没有退出码，请查看终端和输出。'],
+  taskUnknown: ['The C/C++ task start result is unknown. Check its terminal; this operation remains blocked until the original task ends.', 'C/C++ 任务的启动结果未知。请检查其终端；原任务结束前此操作保持阻止。'],
+  restoreUnavailable: ['C/C++ task restoration is unavailable. Check the original task terminal before retrying.', 'C/C++ 任务恢复不可用。请先检查原任务终端，再重试。'],
+  restoreAmbiguous: ['C/C++ task ownership is ambiguous. Check the original task terminal before retrying.', 'C/C++ 任务归属不明确。请先检查原任务终端，再重试。'],
+  restorePrevious: ['A previous C/C++ task is still running or its project is unknown. Check its original task terminal before retrying.', '先前的 C/C++ 任务仍在运行，或其项目无法确定。请先检查原任务终端，再重试。'],
+  restoreChanged: ['C/C++ task state changed. Check the original task terminal before retrying.', 'C/C++ 任务状态已改变。请先检查原任务终端，再重试。'],
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
   launch: ['Select the existing project debug configuration', '选择已有项目调试配置'],
@@ -38,44 +44,83 @@ function translator(vscode) { return key => {
   const [en, zh] = TEXT[key], translated = vscode.l10n?.t?.(en);
   return translated && translated !== en ? translated : /^zh\b/i.test(vscode.env.language || '') ? zh : en;
 }; }
-async function sourceContext(vscode, env) {
+function captureSourceIntent(vscode) {
+  const document = vscode.window.activeTextEditor?.document, folder = vscode.workspace.workspaceFolders?.[0];
+  const intent = { document, folder, filePath: document?.uri?.fsPath, language: document?.languageId, version: document?.version, folderPath: folder?.uri?.fsPath, retired: false };
+  const listeners = [];
+  if (vscode.window.onDidChangeActiveTextEditor) listeners.push(vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document !== document) intent.retired = true; }));
+  if (vscode.workspace.onDidChangeWorkspaceFolders) listeners.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    if (vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0] !== folder) intent.retired = true;
+  }));
+  intent.dispose = () => { for (const listener of listeners.splice(0)) listener.dispose(); };
+  return intent;
+}
+async function sourceContext(vscode, env, intent) {
   const root = cppProjectRoot(env), folders = vscode.workspace.workspaceFolders, document = vscode.window.activeTextEditor?.document;
   const t = translator(vscode);
-  if (!root || !vscode.workspace.isTrusted || folders?.length !== 1 || folders[0].uri.scheme !== 'file' || await realpath(folders[0].uri.fsPath) !== root) throw Error(t('project'));
-  if (!document || !['c', 'cpp'].includes(document.languageId) || document.uri.scheme !== 'file' || document.isUntitled) throw Error(t('source'));
-  const path = await realpath(document.uri.fsPath), within = relative(root, path);
+  const folder = folders?.[0], folderPath = folder?.uri?.fsPath, filePath = document?.uri?.fsPath, language = document?.languageId;
+  const checkCurrent = (checkIntentVersion = true) => {
+    if (intent && (intent.retired || document !== intent.document || folder !== intent.folder || folderPath !== intent.folderPath || filePath !== intent.filePath || language !== intent.language)) throw Error(t('source'));
+    if (!root || cppProjectRoot(env) !== root || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0] !== folder || folder?.uri?.scheme !== 'file' || typeof folderPath !== 'string' || folder.uri.fsPath !== folderPath) throw Error(t('project'));
+    if (!document || document.isClosed || vscode.window.activeTextEditor?.document !== document || !['c', 'cpp'].includes(language) || document.languageId !== language || document.uri?.scheme !== 'file' || typeof filePath !== 'string' || document.uri.fsPath !== filePath || document.isUntitled) throw Error(t('source'));
+    if (intent && checkIntentVersion && document.version !== intent.version) throw Error(t('save'));
+  };
+  checkCurrent();
+  if (await realpath(folderPath) !== root) throw Error(t('project'));
+  checkCurrent();
+  const path = await realpath(filePath), within = relative(root, path);
+  checkCurrent();
   if (!within || within === '..' || within.startsWith('../') || isAbsolute(within)) throw Error(t('source'));
   // The extension's dirty bit is an asynchronous mirror of the editor. Always
   // cross its save RPC before selecting/building a target, even when that mirror
   // still looks clean after formatting. No delay or implicit source replacement.
+  const versionBeforeSave = document.version;
   if (!await document.save()) throw Error(t('save'));
-  if (document.isClosed || document.isDirty) throw Error(t('save'));
-  return { root, path, version: document.version, folder: folders[0], document, language: document.languageId };
+  checkCurrent(false);
+  // A clean flag may lag an edit made while save is in flight. Retrying lets
+  // the new version cross its own save barrier before the compiler sees it.
+  if (document.isClosed || document.isDirty || document.version !== versionBeforeSave) throw Error(t('save'));
+  return { root, path, version: document.version, folder, document, language, filePath, folderPath };
 }
 // Subscribe before executeTask: short native tasks may finish before its RPC promise.
-async function executeAndWait(vscode, task, token) {
+async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch) {
   const request = randomUUID();
   const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request }, task.scope, task.name, task.source, task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
   for (const key of ['isBackground', 'group', 'presentationOptions', 'runOptions', 'detail']) if (task[key] !== undefined) trackedTask[key] = task[key];
-  let execution, observedStart, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd;
+  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart;
   const observedEnd = new Promise(resolve => { resolveObservedEnd = resolve; });
+  const observedStartReady = new Promise(resolve => { resolveObservedStart = resolve; });
   const early = new Map(), endedEarly = new Set(), result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
   const end = vscode.tasks.onDidEndTaskProcess(event => { if (!execution) early.set(event.execution, event.exitCode); else if (event.execution === execution && !settled) { settled = true; resolveResult(event.exitCode); } });
   // A task can terminate before its process starts (launch error/cancel).
-  const terminal = vscode.tasks.onDidEndTask(event => { if (event.execution === observedStart) resolveObservedEnd(); if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(undefined); } });
+  const terminal = vscode.tasks.onDidEndTask(event => {
+    // A matching end can arrive even if the start notification was lost.
+    // Its original request marker is enough to retire this owner, without
+    // treating an empty task snapshot as completion.
+    if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) { observedStart = event.execution; resolveObservedStart(); }
+    if (event.execution === observedStart) resolveObservedEnd();
+    if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(undefined); }
+  });
   const terminateOnce = target => { if (!target || terminationRequested || settled || endedEarly.has(target)) return; terminationRequested = true; target.terminate(); };
   const started = vscode.tasks.onDidStartTask?.(event => {
     if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) {
       observedStart = event.execution;
+      resolveObservedStart();
       if (token.isCancellationRequested) terminateOnce(observedStart);
     }
   });
   const cancel = token.onCancellationRequested(() => terminateOnce(execution || observedStart));
   try {
     if (token.isCancellationRequested) return undefined;
+    onRequest?.(request);
+    if (beforeDispatch) await beforeDispatch();
+    if (token.isCancellationRequested) return undefined;
+    atDispatch?.();
+    dispatched = true;
     execution = await vscode.tasks.executeTask(trackedTask);
     if (!execution) throw Error('Task did not start. Check Output.');
+    executionAdmitted = true;
     let completed = early.has(execution) || endedEarly.has(execution) ? execution : undefined;
     if (!completed) {
       // Theia deletes an ended execution before the executeTask RPC resolves,
@@ -96,9 +141,16 @@ async function executeAndWait(vscode, task, token) {
     else if (token.isCancellationRequested) terminateOnce(execution);
     return await result;
   } catch (error) {
-    // A failed RPC reply is not evidence that an observed task stopped. Keep
-    // the caller's operation owner until the exact task-end event arrives.
-    if (observedStart && !endedEarly.has(observedStart)) await observedEnd;
+    // A failed launch reply may precede even the start event. Keep the exact
+    // request and operation owner, including a pre-start user cancellation;
+    // neither an empty task list nor a timer proves that no process started.
+    if (dispatched && !executionAdmitted) {
+      if (!observedStart || !endedEarly.has(observedStart)) {
+        try { Promise.resolve(onUnknown?.(error, request)).catch(() => {}); } catch {}
+        if (!observedStart) await observedStartReady;
+        if (!endedEarly.has(observedStart)) await observedEnd;
+      }
+    } else if (observedStart && !endedEarly.has(observedStart)) await observedEnd;
     rejectResult(error); await result.catch(() => {}); throw error;
   }
   finally { end.dispose(); terminal.dispose(); cancel.dispose(); started?.dispose(); }
@@ -221,6 +273,11 @@ function registerCppRun(vscode, context, env) {
     if (!vscode.workspace.isTrusted || folders?.length !== 1 || folders[0].uri.scheme !== 'file' || await realpath(folders[0].uri.fsPath) !== scope.root || cppProjectRoot(env) !== scope.root)
       throw Error(t('project'));
     if (scope.document.isClosed || scope.document.isDirty || scope.document.version !== scope.version || await realpath(scope.document.uri.fsPath) !== scope.path) throw Error(t('save'));
+    if (scope.restoration) {
+      await scope.restoration.verify();
+      if (!vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0] !== scope.folder || scope.folder.uri?.scheme !== 'file' || scope.folder.uri.fsPath !== scope.folderPath || cppProjectRoot(env) !== scope.root) throw Error(t('project'));
+      if (scope.document.isClosed || scope.document.isDirty || scope.document.version !== scope.version || scope.document.languageId !== scope.language || scope.document.uri?.scheme !== 'file' || scope.document.uri.fsPath !== scope.filePath) throw Error(t('save'));
+    }
   }
   async function setup(scope) {
     // Build configuration does not depend on Clangd being installed or started.
@@ -257,7 +314,7 @@ function registerCppRun(vscode, context, env) {
     const item = await vscode.window.showQuickPick(tasks.map(task => ({ label: task.name, description: task.source, detail: t('existing'), task })), { title: t('tasks') });
     return item && { task: item.task, generated: false };
   }
-  async function buildCaptured(scope, token, config, digest, debugOutput) {
+  async function buildCaptured(scope, token, config, digest, debugOutput, onUnknown, owner) {
     await validateScope(scope);
     const build = (await generatedPair(scope, config, digest))?.build;
     if (!build || !(build.execution instanceof vscode.ProcessExecution)) throw Error(t('missing'));
@@ -273,7 +330,7 @@ function registerCppRun(vscode, context, env) {
     }
     const concreteBuild = new vscode.Task(build.definition, scope.folder, build.name, build.source,
       new vscode.ProcessExecution(substitute(build.execution.process), args, { ...build.execution.options, cwd: substitute(build.execution.options?.cwd || folder) }), build.problemMatchers);
-    const built = await executeAndWait(vscode, concreteBuild, token);
+    const built = await executeAndWait(vscode, concreteBuild, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent());
     if (token.isCancellationRequested) return undefined;
     if (built !== 0) throw Error(t('failed'));
     if (scope.document.version !== version || scope.document.isDirty) throw Error(t('save'));
@@ -283,12 +340,23 @@ function registerCppRun(vscode, context, env) {
     return { binary, folder };
   }
   async function operation(debug) {
-    const scope = await sourceContext(vscode, env);
-    if (active.has(scope.root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === scope.folder.uri.fsPath)) { vscode.window.showInformationMessage(t('busy')); return; }
-    const owner = { kind: debug ? 'debug' : 'run', folder: scope.folder.uri.fsPath, requestId: randomUUID() };
-    active.set(scope.root, owner);
+    const root = cppProjectRoot(env);
+    if (!root) throw Error(t('project'));
+    if (active.has(root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === root)) { vscode.window.showInformationMessage(t('busy')); return; }
+    // Own the project before any asynchronous save. A second Run must not
+    // modify sources while the first request is preparing or compiling.
+    const owner = { kind: debug ? 'debug' : 'run', folder: root, requestId: randomUUID(), requests: new Set() };
+    const intent = captureSourceIntent(vscode);
+    active.set(root, owner);
+    const restoration = createCppRestorationGuard(vscode, root, owner.requests, { messages: { unavailable: t('restoreUnavailable'), ambiguous: t('restoreAmbiguous'), previous: t('restorePrevious'), changed: t('restoreChanged') } });
+    const onUnknown = (error, request) => { owner.unknown = { request, error }; return vscode.window.showErrorMessage(t('taskUnknown')); };
     let sessionAccepted = false;
     try {
+      await restoration.verify();
+      const scope = await sourceContext(vscode, env, intent);
+      intent.dispose();
+      if (scope.root !== root) throw Error(t('project'));
+      scope.restoration = restoration;
       const config = await setup(scope); if (!config) return;
       if (!debug) {
         const choice = await chooseTask(scope, config); if (!choice) return; const { task } = choice;
@@ -296,13 +364,13 @@ function registerCppRun(vscode, context, env) {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
           if (choice.generated) {
-            const target = await buildCaptured(scope, token, config, choice.digest);
+            const target = await buildCaptured(scope, token, config, choice.digest, undefined, onUnknown, owner);
             if (!target) { vscode.window.showInformationMessage(t('stopped')); return; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
-            code = await executeAndWait(vscode, run, token);
-          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token); }
+            code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent());
+          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), () => scope.restoration.assertCurrent()); }
           if (token.isCancellationRequested) vscode.window.showInformationMessage(t('stopped'));
           else if (code === undefined) throw Error(t('taskEnded'));
           else { const text = choice.generated ? t('complete').replace('{0}', String(code)) : t('customExit').replace('{0}', task.name).replace('{1}', String(code));
@@ -341,7 +409,7 @@ function registerCppRun(vscode, context, env) {
           // Session cleanup removes these only after all descendants exit.
           const debugOutput = terminalDefault ? await createDebugBuildTarget(env, owner.requestId) : undefined;
           owner.debugOutput = debugOutput;
-          const target = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'C/C++', cancellable: true }, (_progress, token) => buildCaptured(scope, token, config, pair.digest, debugOutput));
+          const target = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'C/C++', cancellable: true }, (_progress, token) => buildCaptured(scope, token, config, pair.digest, debugOutput, onUnknown, owner));
           if (!target) { vscode.window.showInformationMessage(t('stopped')); return; }
           selected = { ...selected, program: target.binary, cwd: target.folder };
           delete selected.preLaunchTask; // Captured source was already built successfully.
@@ -366,6 +434,8 @@ function registerCppRun(vscode, context, env) {
         if (!terminalDefault && launch.configuration?.console === 'internalConsole') void vscode.window.showInformationMessage(t('debugConsole'));
         const timeout = new Promise(resolve => { owner.onLaunchTimeout = resolve; });
         await owner.debugOutput?.validate(true);
+        await validateScope(scope);
+        scope.restoration.assertCurrent();
         owner.debugStartRequested = true;
         const started = await Promise.race([vscode.debug.startDebugging(scope.folder, { ...selected, __ynxCppRunId: owner.requestId }), timeout]);
         sessionAccepted = Boolean(started) || owner.launchTimedOut;
@@ -377,16 +447,33 @@ function registerCppRun(vscode, context, env) {
             (!owner.sessionId || owner.sessionId === session.id) && active.get(scope.root) === owner) owner.sessionId = session.id;
       }
     } finally {
+      intent.dispose();
       if (!sessionAccepted) {
         if (owner.terminalPrepared) await vscode.commands.executeCommand('ynx.cpp.releaseDebugTerminal', owner.requestId, !owner.debugStartRequested);
-        if (active.get(scope.root) === owner) active.delete(scope.root);
+        if (active.get(root) === owner) active.delete(root);
       }
     }
   }
-  function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, () => callback().catch(error => vscode.window.showErrorMessage(error.message)))); }
+  function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, () => callback().catch(error => vscode.window.showErrorMessage(typeof error?.message === 'string' && error.message ? error.message : t('taskEnded'))))); }
   command('ynx.cpp.runActive', () => operation(false));
   command('ynx.cpp.debugActive', () => operation(true));
-  command('ynx.cpp.configureBuildTasks', async () => { const scope = await sourceContext(vscode, env), config = await setup(scope); if (config) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(config.path))); });
+  command('ynx.cpp.configureBuildTasks', async () => {
+    const root = cppProjectRoot(env); if (!root) throw Error(t('project'));
+    if (active.has(root)) { vscode.window.showInformationMessage(t('busy')); return; }
+    const owner = { kind: 'configure', folder: root, requests: new Set() }, intent = captureSourceIntent(vscode); active.set(root, owner);
+    try {
+      const restoration = createCppRestorationGuard(vscode, root, owner.requests, { messages: { unavailable: t('restoreUnavailable'), ambiguous: t('restoreAmbiguous'), previous: t('restorePrevious'), changed: t('restoreChanged') } }); await restoration.verify();
+      const scope = await sourceContext(vscode, env, intent); intent.dispose(); if (scope.root !== root) throw Error(t('project')); scope.restoration = restoration;
+      await validateScope(scope);
+      const config = await setup(scope);
+      if (config) {
+        await validateScope(scope);
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(config.path));
+        await validateScope(scope);
+        await vscode.window.showTextDocument(document);
+      }
+    } finally { intent.dispose(); if (active.get(root) === owner) active.delete(root); }
+  });
   return { active };
 }
 module.exports = { registerCppRun, sourceContext, executeAndWait, terminalLaunchConfiguration, createDebugBuildTarget, CPP_TRANSLATIONS };
