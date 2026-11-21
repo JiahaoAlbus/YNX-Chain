@@ -311,3 +311,54 @@ test('Explorer shortcut, Refresh command and root reopen use the actual navigato
  await f.folder();
  assert.deepEqual(f.events,['directory',['picker',{kind:'create-folder',name:'Untitled',directoryUri:reopenedSource.toString()}]]);
 });
+
+test('real workspace close without a change event cancels a pending native creation before commit',async()=>{
+ const css=registerHooks({load(url,context,next){
+  return url.endsWith('.css')?{format:'module',source:'export default {};',shortCircuit:true}:next(url,context);
+ }});
+ let WorkspaceService;
+ try{
+  await import('./python-terminal-test-fixture.mjs');
+  window.location={href:'http://127.0.0.1:43119'};globalThis.UIEvent=class {};
+  ({WorkspaceService}=require('@theia/workspace/lib/browser/workspace-service'));
+ }finally{css.deregister();}
+ for(const action of ['run','folder']){
+  const f=fixture(),root=f.roots[0],lifecycle=[];
+  const workspace=Object.create(WorkspaceService.prototype);
+  Object.assign(workspace,{
+   _roots:f.roots,_workspace:root,
+   windowService:{isSafeToShutDown:async()=>true,setSafeToShutDown:()=>lifecycle.push('safe')},
+   server:{setMostRecentlyUsedWorkspace:async value=>lifecycle.push(['recent',value])},
+   isRemoteSession:()=>false,reloadWindow:fragment=>lifecycle.push(['reload',fragment]),
+  });
+  Object.defineProperty(workspace,'onWorkspaceChanged',{value:()=>({dispose(){}})});
+  Object.defineProperty(workspace,'onWorkspaceLocationChanged',{value:()=>({dispose(){}})});
+  f.instance.workspaceService=workspace;
+  const token='d8ae0488-3d13-421f-bbef-21e49b78c502';
+  let release;
+  Object.assign(f.bridge,{
+   createProtocol:1,
+   prepareCreate:()=>new Promise(resolve=>{release=resolve;}),
+   commitCreate:()=>assert.fail('A closed workspace cannot commit a prepared native request'),
+   cancelCreate:async received=>{assert.equal(received,token);lifecycle.push('cancel');},
+  });
+  f.instance.fileService={
+   resolve:f.instance.fileService.resolve,
+   createExplorerResource:()=>assert.fail('A closed workspace cannot emit create participants or mutate files'),
+  };
+  const pending=f[action]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(typeof release,'function');
+  await workspace.close();
+  assert.deepEqual(workspace.tryGetRoots(),[]);
+  release({prepared:true,token,ttlMs:15000,uris:['file:///project/new.py'],rootUri:'file:///project'});
+  assert.equal(await pending,undefined);
+  assert.deepEqual(lifecycle,['safe',['recent',''],['reload',''],'cancel']);
+  assert.deepEqual(f.events,['directory']);
+  // In a newly opened workspace, a normal cancellation can be handled again.
+  workspace._roots=[root];workspace._workspace=root;
+  f.bridge.prepareCreate=async()=>({cancelled:true});
+  assert.equal(await f[action](),undefined);
+  assert.deepEqual(f.events,['directory','directory']);
+ }
+});
