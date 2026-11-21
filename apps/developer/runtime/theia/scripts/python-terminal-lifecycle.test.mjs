@@ -215,3 +215,14 @@ test('late Python creation cleanup UNKNOWN is retained and is not retried or rep
   assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(f.calls.filter(x=>x.id===COMMANDS.abandon).length,1);assert.equal(f.calls.some(x=>x.id==='createTerminal'||x.id===COMMANDS.finish),false);
  }finally{f.dispose();}
 });
+test('Python coalesced thread refresh propagates synchronous failure to every waiter and permits retry',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),failure=Error('original thread refresh failure');let calls=0;
+ session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{calls++;if(calls===1)throw failure;return Promise.resolve('retried');};
+ f.lifecycle.installThreadLifecycle(session);
+ try {
+  const first=session.scheduleUpdateThreads(),second=session.scheduleUpdateThreads();
+  const results=await Promise.allSettled([first,second]);
+  assert.deepEqual(results.map(value=>value.status),['rejected','rejected']);assert.equal(results[0].reason,failure);assert.equal(results[1].reason,failure);
+  assert.equal(await session.scheduleUpdateThreads(),'retried');assert.equal(calls,2);
+ } finally {f.lifecycle.onStop();}
+});

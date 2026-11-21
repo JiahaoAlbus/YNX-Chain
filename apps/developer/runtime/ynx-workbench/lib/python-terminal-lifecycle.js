@@ -58,7 +58,15 @@ class PythonTerminalLifecycle {
       if (record.ended) return Promise.resolve();
       clearTimeout(record.timer);
       const pending = new Promise(resolve => record.waiting.push(resolve));
-      record.timer = setTimeout(() => { const result = session.updateThreads(undefined); for (const resolve of record.waiting.splice(0)) resolve(result); }, 100);
+      record.timer = setTimeout(() => {
+        const waiting = record.waiting.splice(0);
+        // Converting the invocation to a promise also propagates synchronous
+        // failures to every coalesced caller instead of throwing from the timer.
+        let result;
+        try { result = session.updateThreads(undefined); }
+        catch (error) { result = Promise.reject(error); }
+        for (const resolve of waiting) resolve(result);
+      }, 100);
       return pending;
     };
     const cancel = () => { record.ended = true; record.cancel(); };
