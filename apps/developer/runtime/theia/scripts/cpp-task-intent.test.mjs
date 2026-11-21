@@ -121,6 +121,7 @@ test('an uncertain backend launch error cannot be cleared by another matching ta
  const server={logger:{error(){}},taskManager:{getTasks:()=>[]}},config={_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request};
  await assert.rejects(prototype.run.call(server,config),/launch response unknown/);
  assert.equal(JSON.parse(await readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','backend-failures',request+'.json'),'utf8')).message,'launch response unknown');
+ assert.throws(()=>createCppTaskIntent(env).assertClear(),/First failure: launch response unknown/);
  prototype.fireTaskExitedEvent.call(server,{taskId:9,config},{});assert.throws(()=>journal.assertClear(),/unresolved/);
 });
 test('a host killed during intent creation leaves a blocking record',async t=>{
