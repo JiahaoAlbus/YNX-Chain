@@ -88,13 +88,14 @@ async function sourceContext(vscode, env, intent) {
   return { root, path, version: document.version, folder, document, language, filePath, folderPath };
 }
 // Subscribe before executeTask: short native tasks may finish before its RPC promise.
-async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure) {
+async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure, customWitness) {
   const request = randomUUID();
   const supervised = !!(vscode.ProcessExecution && task.execution instanceof vscode.ProcessExecution || vscode.ShellExecution && task.execution instanceof vscode.ShellExecution);
-  const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request, ...(supervised ? { __ynxCppSupervision: 1 } : {}) }, task.scope, task.name, task.source, task.execution,
+  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart, customCompleted = false, customResult;
+  const witnessed = customWitness?.(task.execution, request, code => { customCompleted = true; customResult = code; if (executionAdmitted && !settled) { settled = true; resolveResult(code); } });
+  const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request, ...(supervised ? { __ynxCppSupervision: 1 } : {}), ...(witnessed ? { __ynxCppCustomWitness: 1 } : {}) }, task.scope, task.name, task.source, witnessed || task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
   for (const key of ['isBackground', 'group', 'presentationOptions', 'runOptions', 'detail']) if (task[key] !== undefined) trackedTask[key] = task[key];
-  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart;
   const observedEnd = new Promise(resolve => { resolveObservedEnd = resolve; });
   const observedStartReady = new Promise(resolve => { resolveObservedStart = resolve; });
   const early = new Map(), endedEarly = new Set(), result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
@@ -106,7 +107,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     // treating an empty task snapshot as completion.
     if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) { observedStart = event.execution; resolveObservedStart(); }
     if (event.execution === observedStart) resolveObservedEnd();
-    if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(undefined); }
+    if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(customCompleted ? customResult : undefined); }
   });
   const terminateOnce = target => { if (!target || terminationRequested || settled || endedEarly.has(target)) return; terminationRequested = true; target.terminate(); };
   const started = vscode.tasks.onDidStartTask?.(event => {
@@ -143,7 +144,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
       if (candidates.length > 1) throw Error('Task completion is ambiguous. Check Terminal and Output.');
       completed = candidates[0];
     }
-    if (completed) { settled = true; resolveResult(early.get(completed)); }
+    if (completed || customCompleted) { settled = true; resolveResult(completed && early.has(completed) ? early.get(completed) : customResult); }
     else if (token.isCancellationRequested) terminateOnce(execution);
     return await result;
   } catch (error) {
@@ -201,6 +202,7 @@ async function createDebugBuildTarget(env, request) {
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map();
   const taskIntent = createCppTaskIntent(env), recovered = new Map();
+  const customWitness = (execution, request, onClose) => require('./cpp-custom-task-witness.cjs').witnessCustomExecution(vscode, execution, request, taskIntent, error => { void vscode.window.showErrorMessage(error.message); }, onClose);
   async function restoreOriginalTerminals(quiet = false) {
     if (env.YNX_WORKSPACE_MODE !== 'local' || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0].uri?.fsPath !== cppProjectRoot(env) || !vscode.EventEmitter || typeof vscode.window.createTerminal !== 'function' || !env.YNX_LOCAL_PROFILE || !existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
     const controls = taskIntent.listTerminals(); let opened = 0;
@@ -390,7 +392,7 @@ function registerCppRun(vscode, context, env) {
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
             code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error));
-          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error)); }
+          } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => { scope.restoration.assertCurrent(); taskIntent.prepare(request); }, (error, request) => taskIntent.recordFailure(request, error), customWitness); }
           if (token.isCancellationRequested) vscode.window.showInformationMessage(t('stopped'));
           else if (code === undefined) throw Error(t('taskEnded'));
           else { const text = choice.generated ? t('complete').replace('{0}', String(code)) : t('customExit').replace('{0}', task.name).replace('{1}', String(code));

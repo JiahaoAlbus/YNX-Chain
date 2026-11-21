@@ -25,7 +25,7 @@ function install(prototype, options = {}) {
   if (typeof originalRun === 'function') prototype.run = async function (config, ...args) {
     const request = config?.__ynxExecutionRequest;
     if (typeof request !== 'string') return originalRun.call(this, config, ...args);
-    if (config.__ynxCppSupervision === 1) {
+    if (config.__ynxCppSupervision === 1 || config.__ynxCppCustomWitness === 1) {
       try { return await originalRun.call(this, config, ...args); }
       catch (error) { try { if (typeof config._scope === 'string' && fileURLToPath(config._scope) === root) journal.recordBackendFailure(request, error); } catch (failure) { this.logger?.error?.('C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); } throw error; }
     }
@@ -42,7 +42,7 @@ function install(prototype, options = {}) {
   prototype.fireTaskExitedEvent = function (event, task) {
     try {
       const config = event?.config, request = config?.__ynxExecutionRequest;
-      if (config?.__ynxCppSupervision !== 1 && typeof request === 'string' && typeof config?._scope === 'string' && fileURLToPath(config._scope) === root && Number.isSafeInteger(event.taskId)) { const entry = state(this, request); entry.ended.add(event.taskId); finalize(this, request, entry); }
+      if (config?.__ynxCppSupervision !== 1 && config?.__ynxCppCustomWitness !== 1 && typeof request === 'string' && typeof config?._scope === 'string' && fileURLToPath(config._scope) === root && Number.isSafeInteger(event.taskId)) { const entry = state(this, request); entry.ended.add(event.taskId); finalize(this, request, entry); }
     } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); }
     return original.call(this, event, task);
   };

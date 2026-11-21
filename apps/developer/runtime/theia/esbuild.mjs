@@ -7,7 +7,8 @@ import { nodeOptions } from './gen-esbuild.node.mjs';
 
 import esbuild from 'esbuild';
 import { pythonTerminalCreationPlugin } from './scripts/python-terminal-creation-build.mjs';
-nodeOptions.plugins.unshift(pythonTerminalCreationPlugin());
+import { cppCustomTaskFetchPlugin } from './scripts/cpp-custom-task-fetch-build.mjs';
+nodeOptions.plugins.unshift(pythonTerminalCreationPlugin(), cppCustomTaskFetchPlugin());
 
 const browserContext = await esbuild.context(browserOptions);
 const nodeContext = await esbuild.context(nodeOptions);
