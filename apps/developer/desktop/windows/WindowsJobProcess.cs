@@ -44,7 +44,8 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
     }
 
     public static WindowsJobProcess Start(string executable, IReadOnlyList<string> arguments,
-        string workingDirectory, string profileDirectory, IReadOnlyDictionary<string, string> environment, WindowsAppContainer container, string projectId)
+        string workingDirectory, string profileDirectory, IReadOnlyDictionary<string, string> environment, WindowsAppContainer container, string projectId,
+        WindowsBrokerPipes pipes, WindowsProjectFileBroker files, WindowsTaskRelay tasks)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows local workbench requires Windows.");
         // This primitive verifies executable location, not runtime provenance.
@@ -58,11 +59,18 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         LocalWorkbenchPayload.RequireCanonical(profileDirectory, true);
         _ = WindowsTaskPathPolicy.ProfileRoot(profileDirectory);
         if (container.ProjectId != projectId) throw new IOException("Local workbench AppContainer belongs to another project.");
-        _ = WindowsTaskJournal.OpenExisting(profileDirectory, workingDirectory, projectId);
+        var originalChannel = WindowsTaskJournal.OpenExisting(profileDirectory, workingDirectory, projectId).ReadChannel();
+        if (files.ProjectId != projectId || !tasks.Matches(originalChannel.Name, originalChannel.Capability)) throw new IOException("Project broker does not belong to the original workspace.");
+        if (!environment.TryGetValue("YNX_WINDOWS_PROJECT_PIPE", out var projectPipe) || projectPipe != "9" || !environment.TryGetValue("YNX_WINDOWS_TASK_PIPE", out var taskPipe) || taskPipe != "10") throw new IOException("Original project broker descriptors are unavailable.");
+        if (!environment.TryGetValue("YNX_WORKSPACE_MODE", out var mode) || mode != "local" || !environment.TryGetValue("YNX_LOCAL_PROJECT_ID", out var binding) || binding != projectId ||
+            !environment.TryGetValue("YNX_LOCAL_WORKSPACE", out var workspace) || !string.Equals(workspace, workingDirectory, StringComparison.OrdinalIgnoreCase) ||
+            !environment.TryGetValue("YNX_LOCAL_PROFILE", out var profile) || !string.Equals(profile, profileDirectory, StringComparison.OrdinalIgnoreCase) ||
+            environment.Keys.Any(key => key.Equals("YNX_CPP_OWNER_CAPABILITY", StringComparison.OrdinalIgnoreCase) || key.Equals("YNX_CPP_OWNER_PIPE", StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Local workbench environment does not match its original project.");
         var lockPath = Path.Combine(profileDirectory, "local-workbench.lock");
         if (File.Exists(lockPath)) LocalWorkbenchPayload.RequireCanonical(lockPath, false);
         FileStream? lease = null; KernelHandle? job = null, child = null, thread = null;
-        IntPtr block = IntPtr.Zero; bool created = false, transferred = false;
+        IntPtr block = IntPtr.Zero; GCHandle descriptorPin = default; bool created = false, transferred = false;
         try
         {
             // Reuses the existing OS-user profile boundary; never a PID lease or
@@ -72,8 +80,9 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
             if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             var limits = new ExtendedLimitInformation { BasicLimitInformation = new BasicLimitInformation { LimitFlags = KillOnJobClose } };
             if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<ExtendedLimitInformation>())) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var entries = environment.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => {
-                if (pair.Key.Length == 0 || pair.Key.Contains('=') || pair.Key.Contains('\0') || pair.Value.Contains('\0')) throw new ArgumentException("Invalid local runtime environment.");
+                if (pair.Key.Length == 0 || pair.Key.Contains('=') || pair.Key.Contains('\0') || pair.Value.Contains('\0') || !names.Add(pair.Key)) throw new ArgumentException("Invalid local runtime environment.");
                 return pair.Key + "=" + pair.Value;
             });
             var text = string.Join("\0", entries) + "\0\0";
@@ -81,13 +90,19 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
             block = Marshal.StringToHGlobalUni(text);
             var command = new StringBuilder(string.Join(" ", new[] { executable }.Concat(arguments).Select(QuoteArgument)));
             if (command.Length >= 32767) throw new ArgumentException("Local runtime command exceeds its limit.");
-            var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, Attributes = container.Attributes };
-            if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
+            var handles = pipes.InheritedHandles; container.BindBrokerHandles(handles);
+            var descriptors = WindowsInheritedDescriptors.Build(handles.Select(handle => handle.DangerousGetHandle()).ToArray(), IntPtr.Size);
+            descriptorPin = GCHandle.Alloc(descriptors, GCHandleType.Pinned);
+            var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>(), dwFlags = 0x100,
+                cbReserved2 = checked((ushort)descriptors.Length), lpReserved2 = descriptorPin.AddrOfPinnedObject(),
+                hStdInput = handles[0].DangerousGetHandle(), hStdOutput = handles[1].DangerousGetHandle(), hStdError = handles[2].DangerousGetHandle() }, Attributes = container.Attributes };
+            if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, true,
                 CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfo, block, workingDirectory, ref startup, out var info))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             created = true; child = new KernelHandle(info.hProcess); thread = new KernelHandle(info.hThread);
             container.VerifySuspendedProcess(child.DangerousGetHandle());
             if (!AssignProcessToJobObject(job, child)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            pipes.CloseChildCopies(); pipes.Start(files, tasks);
             if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
             var result = new WindowsJobProcess(job, child, lease, info.dwProcessId);
             transferred = true; return result;
@@ -95,6 +110,8 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         finally
         {
             if (block != IntPtr.Zero) Marshal.FreeHGlobal(block);
+            if (descriptorPin.IsAllocated) descriptorPin.Free();
+            pipes.CloseChildCopies();
             thread?.Dispose();
             if (!transferred)
             {

@@ -118,6 +118,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       delete env.YNX_PUBLIC_CHAIN_PIPE;
       delete env.YNX_LOCAL_AI_PIPE;
       delete env.YNX_PROJECT_SERVICES_PIPE;
+      delete env.YNX_WINDOWS_PROJECT_PIPE;
+      delete env.YNX_WINDOWS_TASK_PIPE;
       if (Number(process.versions.node.split('.')[0]) >= 21)
         env.NODE_OPTIONS = `${env.NODE_OPTIONS || ''} --no-experimental-global-navigator`.trim();
     },

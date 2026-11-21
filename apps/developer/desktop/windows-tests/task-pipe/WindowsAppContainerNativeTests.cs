@@ -8,6 +8,37 @@ using YNXDeveloper;
 // cross-platform or source-text test.
 internal static class WindowsAppContainerNativeTests
 {
+    internal static async Task BrokerHandlesAsync(string node)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var id = Guid.NewGuid(); var name = "YNX.Developer.Project." + id.ToString("N");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var pipes = await WindowsBrokerPipes.CreateAsync(deadline.Token);
+        var container = new WindowsAppContainer(id.ToString("D")); var createdProfile = container.CreatedProfile; GCHandle pin = default;
+        try
+        {
+            var handles = pipes.InheritedHandles; container.BindBrokerHandles(handles);
+            var table = WindowsInheritedDescriptors.Build(handles.Select(handle => handle.DangerousGetHandle()).ToArray(), IntPtr.Size); pin = GCHandle.Alloc(table, GCHandleType.Pinned);
+            var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100,
+                Reserved2Size = checked((ushort)table.Length), Reserved2 = pin.AddrOfPinnedObject(), StdInput = handles[0].DangerousGetHandle(), StdOutput = handles[1].DangerousGetHandle(), StdError = handles[2].DangerousGetHandle() }, Attributes = container.Attributes };
+            var script = "const n=require('node:net'),fs=require('node:fs');for(const fd of [9,10]){const s=fs.fstatSync(fd);if(!s.isFIFO()&&!s.isSocket())process.exit(4)}const a=new n.Socket({fd:9,readable:true,writable:true}),b=new n.Socket({fd:10,readable:true,writable:true});let k=0;for(const [s,c] of [[a,'P'],[b,'T']]){s.on('data',x=>{if(x.toString()!==c.toLowerCase())process.exit(5);if(++k===2)process.exit(0)});s.write(c)}";
+            var command = new StringBuilder(string.Join(" ", new[] { node, "-e", script }.Select(WindowsJobProcess.QuoteArgument)));
+            if (!CreateProcessW(node, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404, IntPtr.Zero, Environment.SystemDirectory, ref startup, out var process)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                container.VerifySuspendedProcess(process.Process); pipes.CloseChildCopies();
+                if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var first = new byte[1]; var second = new byte[1];
+                await pipes.ProjectHost.ReadExactlyAsync(first, deadline.Token); await pipes.TaskHost.ReadExactlyAsync(second, deadline.Token);
+                if (first[0] != (byte)'P' || second[0] != (byte)'T') throw new IOException("Inherited broker descriptors were crossed.");
+                await pipes.ProjectHost.WriteAsync(new byte[] { (byte)'p' }, deadline.Token); await pipes.TaskHost.WriteAsync(new byte[] { (byte)'t' }, deadline.Token);
+                if (WaitForSingleObject(process.Process, 10000) != 0 || !GetExitCodeProcess(process.Process, out var code) || code != 0) throw new IOException("AppContainer broker child failed.");
+                Console.WriteLine("Windows AppContainer inherited the scoped project and task channels.");
+            }
+            finally { TerminateProcess(process.Process, 1); CloseHandle(process.Thread); CloseHandle(process.Process); }
+        }
+        finally { if (pin.IsAllocated) pin.Free(); container.Dispose(); if (createdProfile) DeleteAppContainerProfile(name); }
+    }
     internal static void Run()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -38,6 +69,8 @@ internal static class WindowsAppContainerNativeTests
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool CreateProcessW(string executable, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment, string workingDirectory, ref StartupInfoEx startup, out ProcessInformation process);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool CloseHandle(IntPtr handle);
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int DeleteAppContainerProfile(string name);
 }

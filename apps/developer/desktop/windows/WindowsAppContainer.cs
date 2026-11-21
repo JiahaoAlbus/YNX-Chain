@@ -14,8 +14,8 @@ internal sealed class WindowsAppContainer : IDisposable
 {
     const int AlreadyExists = unchecked((int)0x800700b7);
     const int TokenQuery = 0x0008, TokenIsAppContainer = 29, TokenAppContainerSid = 31;
-    const int SecurityCapabilitiesAttribute = 0x00020009;
-    IntPtr sid, attributes, capabilities; bool initialized;
+    const int SecurityCapabilitiesAttribute = 0x00020009, HandleListAttribute = 0x00020002;
+    IntPtr sid, attributes, capabilities, handleList; bool initialized;
     internal IntPtr Attributes => initialized ? attributes : throw new ObjectDisposedException(nameof(WindowsAppContainer));
     internal string ProjectId { get; }
     internal bool CreatedProfile { get; }
@@ -33,16 +33,27 @@ internal sealed class WindowsAppContainer : IDisposable
             if (result == AlreadyExists) result = DeriveAppContainerSidFromAppContainerName(name, out sid);
             if (result < 0 || sid == IntPtr.Zero) Marshal.ThrowExceptionForHR(result < 0 ? result : unchecked((int)0x80004005));
             UIntPtr size = UIntPtr.Zero;
-            _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            _ = InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
             if (size == UIntPtr.Zero || size.ToUInt64() > 1024 * 1024) throw new IOException("AppContainer startup attributes are unavailable.");
             attributes = Marshal.AllocHGlobal(checked((int)size.ToUInt64()));
-            if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
             initialized = true;
             capabilities = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityCapabilities>());
             Marshal.StructureToPtr(new SecurityCapabilities { AppContainerSid = sid, Capabilities = IntPtr.Zero, CapabilityCount = 0, Reserved = 0 }, capabilities, false);
             if (!UpdateProcThreadAttribute(attributes, 0, (IntPtr)SecurityCapabilitiesAttribute, capabilities, (UIntPtr)Marshal.SizeOf<SecurityCapabilities>(), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         catch { Dispose(); throw; }
+    }
+
+    internal void BindBrokerHandles(SafeFileHandle[] handles)
+    {
+        if (!initialized || handleList != IntPtr.Zero) throw new InvalidOperationException("AppContainer handle list is unavailable.");
+        if (handles.Length != 5) throw new ArgumentException("Invalid broker handles.");
+        var seen = new System.Collections.Generic.HashSet<IntPtr>();
+        foreach (var handle in handles) if (handle.IsInvalid || handle.IsClosed || !seen.Add(handle.DangerousGetHandle())) throw new ArgumentException("Invalid broker handles.");
+        handleList = Marshal.AllocHGlobal(handles.Length * IntPtr.Size);
+        for (var i = 0; i < handles.Length; i++) Marshal.WriteIntPtr(handleList, i * IntPtr.Size, handles[i].DangerousGetHandle());
+        if (!UpdateProcThreadAttribute(attributes, 0, (IntPtr)HandleListAttribute, handleList, (UIntPtr)(handles.Length * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
     internal void VerifySuspendedProcess(IntPtr process)
@@ -74,6 +85,7 @@ internal sealed class WindowsAppContainer : IDisposable
         if (initialized) { DeleteProcThreadAttributeList(attributes); initialized = false; }
         if (attributes != IntPtr.Zero) { Marshal.FreeHGlobal(attributes); attributes = IntPtr.Zero; }
         if (capabilities != IntPtr.Zero) { Marshal.FreeHGlobal(capabilities); capabilities = IntPtr.Zero; }
+        if (handleList != IntPtr.Zero) { Marshal.FreeHGlobal(handleList); handleList = IntPtr.Zero; }
         if (sid != IntPtr.Zero) { FreeSid(sid); sid = IntPtr.Zero; }
     }
     [StructLayout(LayoutKind.Sequential)] struct SecurityCapabilities { public IntPtr AppContainerSid, Capabilities; public uint CapabilityCount, Reserved; }

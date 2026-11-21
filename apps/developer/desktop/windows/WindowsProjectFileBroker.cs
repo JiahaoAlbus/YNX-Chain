@@ -21,8 +21,9 @@ internal sealed class WindowsProjectFileBroker
     readonly Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending;
     readonly Action<string, string> reconcile;
     readonly Func<string, string, string> restore;
+    internal string? ProjectId { get; }
     [SupportedOSPlatform("windows")]
-    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { }
+    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { ProjectId = files.ProjectId; }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore)

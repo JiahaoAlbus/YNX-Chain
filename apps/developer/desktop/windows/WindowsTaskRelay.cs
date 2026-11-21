@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -20,6 +21,13 @@ internal sealed class WindowsTaskRelay
     {
         if (!WindowsTaskPipe.ValidEndpoint(name, capability)) throw new ArgumentException("Invalid original task channel.");
         this.name = name; this.capability = capability;
+    }
+    internal bool Matches(string originalName, string originalCapability)
+    {
+        if (name != originalName || !WindowsTaskPipe.ValidEndpoint(originalName, originalCapability)) return false;
+        var first = Convert.FromHexString(capability); var second = Convert.FromHexString(originalCapability);
+        try { return CryptographicOperations.FixedTimeEquals(first, second); }
+        finally { CryptographicOperations.ZeroMemory(first); CryptographicOperations.ZeroMemory(second); }
     }
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {

@@ -61,7 +61,9 @@ function checkedStat(value) {
   return { directory: value.Directory, size: value.Size, ctime: value.Ctime, mtime: value.Mtime };
 }
 function inheritedProjectFileClient(env = process.env) {
-  if (env.YNX_WINDOWS_PROJECT_PIPE !== '9' || !require('node:fs').fstatSync(9).isSocket()) throw Error('The original project file channel is unavailable.');
+  if (env.YNX_WINDOWS_PROJECT_PIPE !== '9') throw Error('The original project file channel is unavailable.');
+  const stat = require('node:fs').fstatSync(9);
+  if (!stat.isSocket() && !stat.isFIFO()) throw Error('The original project file channel is unavailable.');
   return createProjectFileClient(new (require('node:net').Socket)({ fd: 9, readable: true, writable: true }));
 }
 module.exports = { createProjectFileClient, inheritedProjectFileClient };

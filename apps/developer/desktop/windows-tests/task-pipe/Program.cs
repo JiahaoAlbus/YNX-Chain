@@ -8,6 +8,12 @@ using YNXDeveloper;
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
+{
+    var descriptors = WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, (IntPtr)91, (IntPtr)101 }, 8);
+    Check(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(descriptors) == 11 && descriptors[4] == 0x41 && descriptors[13] == 0x09 && descriptors[14] == 0x09 && descriptors[7] == 0 &&
+        System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 9 * 8, 8)) == 91 && System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 10 * 8, 8)) == 101, "Inherited descriptor layout or scope changed.");
+    try { WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, IntPtr.Zero, (IntPtr)101 }, 8); throw new Exception("Invalid inherited handle was accepted."); } catch (ArgumentException) { }
+}
 foreach (var unsafeProjectPath in new[] { "../outside", "/absolute", "dir/../outside", "file:stream", "dir\\outside", "CON.txt", "COM¹.txt", "trailing. " })
 { try { WindowsProjectFiles.Parts(unsafeProjectPath); throw new Exception("Unsafe project file path was accepted."); } catch (ArgumentException) { } }
 Check(WindowsProjectFiles.Parts("src/main.cpp").Length == 2, "Valid project file path was rejected.");
@@ -103,6 +109,8 @@ Console.WriteLine("Original task journal transitions, identity and incomplete re
 {
     var relayJournal = new FixtureJournal(); var relayOwner = new WindowsTaskSupervisor(relayJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));
     await using var relayPipe = WindowsTaskPipe.Create(); using var relayCancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var boundRelay = new WindowsTaskRelay(relayPipe.Name, relayPipe.Capability);
+    Check(boundRelay.Matches(relayPipe.Name, relayPipe.Capability) && !boundRelay.Matches(relayPipe.Name, new string('0', 64)), "Relay accepted a different original capability.");
     var server = new WindowsTaskSupervisorServer(relayPipe, relayOwner).RunAsync(relayCancel.Token);
     var relayRequest = Guid.NewGuid().ToString("D");
     using var frames = new MemoryStream(Encoding.UTF8.GetBytes("{\"op\":\"list\"}\n" + JsonSerializer.Serialize(new { op = "prepare", request = relayRequest }) + "\n{\"op\":\"list\"}\n"));
@@ -204,6 +212,25 @@ var testWorker = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_WORKER");
 var testPty = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_PTY");
 if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !string.IsNullOrEmpty(testPty))
 {
+    await WindowsAppContainerNativeTests.BrokerHandlesAsync(testNode);
+    {
+        var originalJournal = new FixtureJournal(); var originalOwner = new WindowsTaskSupervisor(originalJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));
+        await using var originalPipe = WindowsTaskPipe.Create(); using var relayDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var originalServer = new WindowsTaskSupervisorServer(originalPipe, originalOwner).RunAsync(relayDeadline.Token);
+        var relayPath = Path.Combine(Path.GetDirectoryName(testWorker)!, "cpp-windows-task-relay-channel.cjs"); var originalId = Guid.NewGuid().ToString("D");
+        var relayScript = "const {Duplex}=require('node:stream');const c=require(process.argv[1]).createTaskRelayClient(Duplex.from({writable:process.stdout,readable:process.stdin}));const id=process.argv[2];(async()=>{const a=await c.call({op:'list'});if(a.active!==null)throw Error();await c.call({op:'prepare',request:id});const b=await c.call({op:'list'});if(b.active!==id)throw Error();await c.call({op:'abandon-prepared',request:id});process.exit(0)})().catch(()=>process.exit(1));";
+        var relayOptions = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        relayOptions.ArgumentList.Add("-e"); relayOptions.ArgumentList.Add(relayScript); relayOptions.ArgumentList.Add(relayPath); relayOptions.ArgumentList.Add(originalId);
+        using var relayChild = Process.Start(relayOptions) ?? throw new IOException("Task relay test child did not start.");
+        try
+        {
+            await new WindowsTaskRelay(originalPipe.Name, originalPipe.Capability).RunAsync(relayChild.StandardOutput.BaseStream, relayChild.StandardInput.BaseStream, relayDeadline.Token);
+            await relayChild.WaitForExitAsync(relayDeadline.Token);
+            Check(relayChild.ExitCode == 0 && originalJournal.Starts == 1 && originalJournal.ActiveRequest() == null, "Node task relay changed or repeated the original task.");
+        }
+        finally { if (!relayChild.HasExited) relayChild.Kill(); relayDeadline.Cancel(); try { await originalServer; } catch (OperationCanceledException) { } }
+        Console.WriteLine("Native task relay and Node client preserved the same original operation.");
+    }
     {
         var brokerContent = Encoding.UTF8.GetBytes("cross-old"); var brokerSaves = 0;
         string BrokerHash(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();

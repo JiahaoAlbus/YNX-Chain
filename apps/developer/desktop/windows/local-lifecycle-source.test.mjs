@@ -8,6 +8,7 @@ test('Windows lifecycle source assigns our suspended child before resume and clo
  assert.ok(start>0&&assign>start&&resume>assign);
  const verify=source.indexOf('container.VerifySuspendedProcess(');assert.ok(verify>start&&verify<assign);
  assert.match(source,/ExtendedStartupInfo/);assert.match(source,/Attributes = container.Attributes/);
+ assert.match(source,/container.BindBrokerHandles\(handles\)/);assert.match(source,/WindowsInheritedDescriptors.Build/);assert.match(source,/pipes.CloseChildCopies\(\); pipes.Start\(files, tasks\)/);
  assert.match(source,/CreateSuspended \| CreateNoWindow \| CreateUnicodeEnvironment/);
  assert.match(source,/CreateJobObjectW\(IntPtr.Zero, null\)/);assert.match(source,/KillOnJobClose = 0x00002000/);
  assert.match(source,/FileShare.None/);assert.match(source,/thread\?\.Dispose\(\)/);assert.match(source,/if \(!transferred\)/);
@@ -19,6 +20,7 @@ test('AppContainer is scoped to the original project and requests no ambient cap
  const source=await read('WindowsAppContainer.cs');
  assert.match(source,/Guid.TryParseExact\(projectId, "D"/);assert.match(source,/YNX.Developer.Project./);
  assert.match(source,/CapabilityCount = 0/);assert.match(source,/TokenIsAppContainer/);assert.match(source,/EqualSid\(sid, actual\)/);
+ assert.match(source,/HandleListAttribute = 0x00020002/);assert.match(source,/handles.Length != 5/);
  assert.doesNotMatch(source,/DeleteAppContainerProfile|LoopbackExempt|AllApplicationPackages/i);
 });
 test('Windows local payload source refuses missing foreign or hosted inputs instead of faking local activation',async()=>{

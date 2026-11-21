@@ -36,9 +36,9 @@ test('an unauthenticated liveness peer cannot close the original backend connect
 });
 test('Windows process tasks use the original owner proxy without leaking its capability to command arguments',async t=>{
  const f=await fixture(t),proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs'),request=randomUUID(),ownerPipe='ynx-cpp-'+'a'.repeat(48),capability='b'.repeat(64);
- const env={...f.env,YNX_CPP_OWNER_PIPE:ownerPipe,YNX_CPP_OWNER_CAPABILITY:capability},base={command:'/usr/bin/true',args:['value'],options:{cwd:f.workspace,env:{node_options:'--trace-warnings',ynx_cpp_owner_capability:'untrusted',KEEP:'ok'}}};
+ const env={...f.env,YNX_CPP_OWNER_PIPE:ownerPipe,YNX_CPP_OWNER_CAPABILITY:capability},base={command:'/usr/bin/true',args:['value'],options:{cwd:f.workspace,env:{node_options:'--trace-warnings',ynx_cpp_owner_capability:'untrusted',YNX_WINDOWS_TASK_PIPE:'10',ynx_windows_project_pipe:'9',KEEP:'ok'}}};
  const proto={getResolvedCommand(){return base;},getCommand(_type,value){return[value.command,...value.args].join(' ');}};install(proto,{env,node:process.execPath,windowsProxy:proxy,platform:'win32'});
- const wrapped=proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()});assert.equal(wrapped.args[0],proxy);assert.equal(wrapped.args[2],request);assert.equal(wrapped.args[3],base.command);assert.equal(wrapped.options.env.YNX_CPP_OWNER_CAPABILITY,capability);assert.equal(wrapped.options.env.ynx_cpp_owner_capability,undefined);assert.equal(wrapped.options.env.node_options,undefined);assert.equal(JSON.parse(wrapped.options.env[wrapped.args[1]]).node.node_options,'--trace-warnings');assert.equal(wrapped.args.join(' ').includes(capability),false);assert.equal(proto.getCommand('process',wrapped),'/usr/bin/true value');
+ const wrapped=proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()});assert.equal(wrapped.args[0],proxy);assert.equal(wrapped.args[2],request);assert.equal(wrapped.args[3],base.command);assert.equal(wrapped.options.env.YNX_CPP_OWNER_CAPABILITY,capability);assert.equal(wrapped.options.env.ynx_cpp_owner_capability,undefined);assert.equal(wrapped.options.env.YNX_WINDOWS_TASK_PIPE,undefined);assert.equal(wrapped.options.env.ynx_windows_project_pipe,undefined);assert.equal(wrapped.options.env.node_options,undefined);assert.equal(JSON.parse(wrapped.options.env[wrapped.args[1]]).node.node_options,'--trace-warnings');assert.equal(wrapped.args.join(' ').includes(capability),false);assert.equal(proto.getCommand('process',wrapped),'/usr/bin/true value');
 });
 test('Windows cancellation targets the original owner once and waits for its exit',async()=>{
  const request=randomUUID();let listener,kills=0,calls=0,closed=false;const proto={kill(){kills++;},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
@@ -200,10 +200,15 @@ test('supervisor records the original child exit after its backend is killed and
 });
 test('real Theia TaskServer and PTY preserve a supervised child across backend SIGKILL',{skip:process.platform==='win32',timeout:150000},async t=>{
  const f=await fixture(t),request=randomUUID(),started=join(f.workspace,'pty-started'),release=join(f.workspace,'pty-release'),calls=join(f.workspace,'pty-calls');f.journal.prepare(request);
+ let ipc,success=false;
+ if(process.platform==='darwin'){
+  const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+  ipc=await mkdtemp(join(root,'b2c3d4e5-'));f.env.TMPDIR=ipc;t.after(()=>success?rm(ipc,{recursive:true,force:true}):undefined);
+ }else f.env.TMPDIR='';
  const target=`const fs=require('node:fs');process.on('SIGHUP',()=>{});fs.appendFileSync(${JSON.stringify(calls)},'x');fs.writeFileSync(${JSON.stringify(started)},JSON.stringify({pid:process.pid,stdin:process.stdin.isTTY,stdout:process.stdout.isTTY}));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.exit(0)}},20);setTimeout(()=>process.exit(9),120000).unref();`;
  const serverModule=require.resolve('@theia/task/lib/node/task-server'),managerModule=require.resolve('@theia/task/lib/node/task-manager'),runnerModule=require.resolve('@theia/task/lib/node/process/process-task-runner'),taskModule=require.resolve('@theia/task/lib/node/process/process-task'),ptyModule=require.resolve('node-pty'),hook=require.resolve('../../ynx-workbench/lib/cpp-task-supervision.js'),endHook=require.resolve('../../ynx-workbench/lib/cpp-task-end-reconciliation.js');
  const code=`require(${JSON.stringify(require.resolve('reflect-metadata'))});const {TaskServerImpl}=require(${JSON.stringify(serverModule)}),{TaskManager}=require(${JSON.stringify(managerModule)}),{ProcessTaskRunner}=require(${JSON.stringify(runnerModule)}),{ProcessTask}=require(${JSON.stringify(taskModule)}),pty=require(${JSON.stringify(ptyModule)}),{PassThrough}=require('node:stream');
- require(${JSON.stringify(hook)}).install(ProcessTaskRunner.prototype,{env:process.env,node:process.execPath,script:${JSON.stringify(supervisor)}});require(${JSON.stringify(endHook)}).install(TaskServerImpl.prototype,{env:process.env});
+ require(${JSON.stringify(hook)}).install(ProcessTaskRunner.prototype,{env:process.env,node:process.execPath,script:${JSON.stringify(supervisor)},ptyEntry:${JSON.stringify(ptyModule)}});require(${JSON.stringify(endHook)}).install(TaskServerImpl.prototype,{env:process.env});
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),runner=new ProcessTaskRunner(),server=new TaskServerImpl();runner.logger=logger;
  runner.taskTerminalProcessFactory=opts=>{const terminal=pty.spawn(opts.command,opts.args,{...opts.options,name:'xterm',cols:80,rows:24});const stream=new PassThrough(),listeners=new Set();terminal.onData(value=>{stream.write(value);process.stderr.write(value)});terminal.onExit(value=>{for(const fn of [...listeners])fn({code:value.exitCode,signal:value.signal});stream.end()});return{id:77,pid:terminal.pid,outputStream:stream,onStart:fn=>queueMicrotask(fn),onError(){},onClose:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn)}}},kill:()=>terminal.kill()}};
  runner.taskFactory=options=>new ProcessTask(manager,logger,options);server.logger=logger;server.taskManager=manager;server.runnerRegistry={getRunner:()=>runner};server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){}}];
@@ -224,11 +229,12 @@ test('real Theia TaskServer and PTY preserve a supervised child across backend S
   await writeFile(release,'go');const history=join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json');await waitFor(history);
   const deadline=Date.now()+20000;for(;;){try{createCppTaskIntent(f.env).assertClear();break;}catch(error){if(!/unresolved/.test(error.message)||Date.now()>deadline)throw error;await new Promise(resolve=>setTimeout(resolve,20));}}
   assert.equal(await readFile(calls,'utf8'),'x');assert.deepEqual(JSON.parse(await readFile(history,'utf8')).exit,{code:0,signal:null});
-  assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','retired',request,'supervisor','target.json'),'utf8')),observed);const restored=probe();assert.equal(restored.status,0,restored.stderr);assert.equal(restored.stdout,'CLEAR');
+  assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','retired',request,'supervisor','target.json'),'utf8')),observed);const restored=probe();assert.equal(restored.status,0,restored.stderr);assert.equal(restored.stdout,'CLEAR');success=true;
  } finally {
   await writeFile(release,'go');
   if(backend.exitCode===null&&backend.signalCode===null){backend.kill('SIGKILL');await backendEnded;}
   if(targetStarted)await waitFor(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json')).catch(()=>{});
+  if(!success)f.retain();
  }
 });
 test('a restarted client reconnects to the original real PTY after Theia backend SIGKILL',{skip:process.platform!=='darwin',timeout:150000},async t=>{

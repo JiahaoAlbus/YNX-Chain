@@ -42,9 +42,18 @@ local path/private-directory checks and Cocoa-only storage/close detection to th
 Windows host. `WindowsJobProcess.Start` now requires a project-specific
 `WindowsAppContainer` without ambient capabilities, confirms the suspended
 process token and project binding, and only then assigns the Job and resumes.
-The Job itself remains a lifecycle boundary. Resource brokering and real Windows
-AppContainer behavior are not yet implemented or verified; no Wallet, Chain, AI
+The Job itself remains a lifecycle boundary. Resource brokering is incomplete and
+real Windows AppContainer behavior is not yet verified; no Wallet, Chain, AI
 or canonical identity authority is supplied.
+
+The launch primitive can now create two host-owned duplex pipes and pass only
+their child endpoints plus three NUL standard handles through an explicit handle
+list and Node/libuv startup descriptors 9 and 10. It binds the file broker and
+task relay to the original project before resuming the child. The inherited task
+channel is used by backend cancellation; extension-side task admission and its
+proxy still require their original direct owner channel and are not yet wired to
+this relay. MainWindow does not invoke the primitive. The Windows-only native
+descriptor test is in prebuild but has not been run on Windows.
 
 Known retained inputs include Theia node-pty 1.2.0-beta.12 Windows x64/arm64 ConPTY
 prebuilds. They have not been loaded by an actual Windows Node 26 process. The

@@ -45,6 +45,7 @@ function install(prototype, options = {}) {
     if (reconnectable && !lease) throw Error('C/C++ backend liveness is unavailable.');
     const targetEnv = { ...(resolved.options?.env || process.env) }, nodeEnvironment = {};
     for (const key of Object.keys(targetEnv)) if (platform === 'win32' ? /^NODE_/i.test(key) : key.startsWith('NODE_')) { nodeEnvironment[key] = targetEnv[key]; delete targetEnv[key]; }
+    for (const key of Object.keys(targetEnv)) if (/^YNX_WINDOWS_(?:PROJECT|TASK)_PIPE$/i.test(key)) delete targetEnv[key];
     if (platform === 'win32') {
       createWindowsTaskChannel(env); // Validate the trusted owner binding before dispatch.
       for (const key of Object.keys(targetEnv)) if (/^YNX_CPP_OWNER_(?:PIPE|CAPABILITY)$/i.test(key)) delete targetEnv[key];
@@ -81,7 +82,7 @@ function installCancellation(prototype, options = {}) {
         const request = this.options?.config?.__ynxExecutionRequest;
         if (!UUID.test(request || '')) return finish(Error('Original task cancellation identity is unavailable.'));
         try {
-          const channel = options.channel || createWindowsTaskChannel(env);
+          const channel = options.channel || (env.YNX_WINDOWS_TASK_PIPE === '10' ? require('./cpp-windows-task-relay-channel.cjs').inheritedTaskRelay(env) : createWindowsTaskChannel(env));
           const send = async () => { for (let attempt = 0;; attempt++) { try { return await channel.call({ op: 'cancel', request }); } catch (error) { if (error.sent !== false || attempt >= 9) throw error; await new Promise(resolve => setTimeout(resolve, 75)); } } };
           send().then(reply => { if (reply.op !== 'control-accepted' || reply.request !== request) finish(Error('Original task cancellation is unknown.')); }, finish);
         } catch (error) { finish(error); }
