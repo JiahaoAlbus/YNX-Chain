@@ -61,6 +61,17 @@ test('a live child after its launching host exits leaves the original request bl
  // A process signal is not an authoritative task-end receipt.
  assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/);
 });
+test('a killed synthetic backend cannot turn its still-live original child into a retry',async t=>{
+ const env=await fixture(t),request=randomUUID();
+ const source=`const {spawn}=require('node:child_process');require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1])).prepare(process.argv[2]);const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{detached:true,stdio:'ignore'});child.unref();process.stdout.write(String(child.pid)+'\\n');setTimeout(()=>{},30000);`;
+ const backend=spawn(process.execPath,['-e',source,JSON.stringify(env),request],{stdio:['ignore','pipe','pipe']}),exited=new Promise(resolve=>backend.once('exit',resolve));let taskPid;
+ try {
+  taskPid=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('backend did not create its controlled task')),5000);backend.stdout.once('data',bytes=>{clearTimeout(timer);resolve(Number(bytes.toString().trim()));});backend.once('error',error=>{clearTimeout(timer);reject(error);});});
+  assert.ok(Number.isSafeInteger(taskPid)&&taskPid>1);backend.kill('SIGKILL');await exited;process.kill(taskPid,0);
+  assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/);
+ } finally { if(backend.exitCode===null&&backend.signalCode===null){backend.kill('SIGKILL');await exited;}if(taskPid)try{process.kill(taskPid,'SIGTERM');}catch(error){if(error.code!=='ESRCH')throw error;} }
+ assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/);
+});
 test('the backend and extension ship exactly the same intent contract',async()=>{
  const backend=new URL('../../ynx-workbench/lib/cpp-task-intent.cjs',import.meta.url);assert.deepEqual(await readFile(modulePath),await readFile(backend));
 });
