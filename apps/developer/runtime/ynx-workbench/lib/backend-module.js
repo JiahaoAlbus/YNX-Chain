@@ -33,8 +33,9 @@ class YnxProcessUtils extends ProcessUtils {
 }
 decorate(injectable(), YnxProcessUtils);
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
+  let windowsProjectChannel;
   if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {
-    const channel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();
+    const channel = windowsProjectChannel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();
     const { FileSystemProvider } = require('@theia/filesystem/lib/common/files');
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');
     require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE);
@@ -106,7 +107,11 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     return new RpcConnectionHandler('/services/ynx-local-workbench-context', () => api);
   });
   if (process.env.YNX_WORKSPACE_MODE === 'local') {
-    const storage = new LocalWorkbenchStorageStore();
+    const storage = windowsProjectChannel ? {
+      getData: key => windowsProjectChannel.uiGet(key),
+      setData: (key, value, remove) => windowsProjectChannel.uiSet(key, value, remove),
+      flush: () => windowsProjectChannel.uiFlush(),
+    } : new LocalWorkbenchStorageStore();
     const api = Object.freeze({ getData: key => storage.getData(key), setData: (key, value, remove) => storage.setData(key, value, remove), flush: () => storage.flush() });
     bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-workbench-storage', () => api));
     const fileJournal = createWorkspaceFileJournalApi();

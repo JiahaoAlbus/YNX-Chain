@@ -31,3 +31,22 @@ test('a lost save reply remains unknown and is never resent', async () => {
  await assert.rejects(channel.save('src/main.cpp', 'a'.repeat(64), Buffer.from('new')), error => error.sent === true && /lost/.test(error.message));
  assert.equal(saves, 1); await assert.rejects(channel.pending(), /unavailable/); channel.close();
 });
+test('project channel restores and flushes presentation state through the original broker', async () => {
+ const state = new Map(); const operations = [];
+ const { channel } = fixture((frame, output) => {
+  operations.push(frame.op); let result;
+  if (frame.op === 'ui-get') result = { Found: state.has(frame.key), Value: state.get(frame.key) ?? null };
+  else if (frame.op === 'ui-set') { if (frame.remove) state.delete(frame.key); else state.set(frame.key, frame.value); result = { saved: true }; }
+  else { assert.equal(frame.op, 'ui-flush'); result = { flushed: true }; }
+  output.write(JSON.stringify({ id: frame.id, ok: true, result }) + '\n');
+ });
+ assert.deepEqual(await channel.uiGet('layout'), { found: false });
+ await channel.uiSet('layout', { tabs: ['main.cpp'] }, false); await channel.uiFlush();
+ assert.deepEqual(await channel.uiGet('layout'), { found: true, value: { tabs: ['main.cpp'] } });
+ assert.deepEqual(operations, ['ui-get', 'ui-set', 'ui-flush', 'ui-get']); channel.close();
+});
+test('a lost UI write acknowledgement is not repeated', async () => {
+ let writes = 0; const { channel, toClient } = fixture(frame => { assert.equal(frame.op, 'ui-set'); writes++; toClient.end(); });
+ await assert.rejects(channel.uiSet('layout', { tabs: [] }, false), error => error.sent === true && /lost/.test(error.message));
+ assert.equal(writes, 1); await assert.rejects(channel.uiFlush(), /unavailable/); channel.close();
+});

@@ -21,13 +21,21 @@ internal sealed class WindowsProjectFileBroker
     readonly Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending;
     readonly Action<string, string> reconcile;
     readonly Func<string, string, string> restore;
+    readonly Func<string, WindowsWorkbenchUiJournal.Result>? uiGet;
+    readonly Action<string, JsonElement, bool>? uiSet;
+    readonly Action? uiFlush;
     internal string? ProjectId { get; }
     [SupportedOSPlatform("windows")]
-    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending) { ProjectId = files.ProjectId; }
+    internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending)
+    {
+        ProjectId = files.ProjectId;
+        var ui = new WindowsWorkbenchUiStore(files.Project); uiGet = ui.Get; uiSet = ui.Set; uiFlush = ui.Flush;
+    }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
-        Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore)
-    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; }
+        Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore,
+        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null)
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
@@ -50,6 +58,9 @@ internal sealed class WindowsProjectFileBroker
                     "pending" when Keys(frame, "id", "op") => pending(),
                     "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
                     "restore" when Keys(frame, "expected", "id", "op", "record") => restore(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
+                    "ui-get" when Keys(frame, "id", "key", "op") && uiGet != null => uiGet(frame.GetProperty("key").GetString()!),
+                    "ui-set" when Keys(frame, "id", "key", "op", "remove", "value") && uiSet != null => SetUi(frame),
+                    "ui-flush" when Keys(frame, "id", "op") && uiFlush != null => FlushUi(),
                     _ => throw new ArgumentException("Unknown project operation.")
                 };
                 response = new { id, ok = true, result };
@@ -59,7 +70,7 @@ internal sealed class WindowsProjectFileBroker
                 // A failed mutating call might have reached the original file.
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
-                response = new { id, ok = false, code = op is "save" or "restore" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
+                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
             if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
@@ -69,6 +80,8 @@ internal sealed class WindowsProjectFileBroker
     object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
     object Save(string path, string expected, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); return new { sha256 = save(path, expected, bytes) }; }
     object Reconcile(string record, string expected) { reconcile(record, expected); return new { reconciled = true }; }
+    object SetUi(JsonElement frame) { uiSet!(frame.GetProperty("key").GetString()!, frame.GetProperty("value"), frame.GetProperty("remove").GetBoolean()); return new { saved = true }; }
+    object FlushUi() { uiFlush!(); return new { flushed = true }; }
     static bool Keys(JsonElement value, params string[] expected) => value.EnumerateObject().Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(expected);
     sealed class FrameReader
     {

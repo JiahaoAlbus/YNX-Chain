@@ -9,6 +9,25 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {
+    var id = Guid.NewGuid().ToString("D"); var uri = "file:///C:/Users/Example/Project";
+    var journal = new WindowsWorkbenchUiJournal(id, uri); using var file = new MemoryStream();
+    using var value = JsonDocument.Parse("{\"tabs\":[\"main.cpp\"]}");
+    journal.Set(file, true, "layout", value.RootElement, false);
+    var recovered = journal.Get(file, false, "layout");
+    Check(recovered.Found && recovered.Value!.Value.GetProperty("tabs")[0].GetString() == "main.cpp", "Original UI state did not recover.");
+    journal.Set(file, false, uri + ":breakpoints", value.RootElement, false);
+    journal.Set(file, false, "file:///c%3A/Users/Example/Project:keyboard", value.RootElement, false);
+    journal.Set(file, false, "layout", JsonSerializer.SerializeToElement<object?>(null), true);
+    Check(!journal.Get(file, false, "layout").Found && journal.Get(file, false, uri + ":breakpoints").Found, "Original UI removal changed another key.");
+    try { journal.Set(file, false, "authentication-session", value.RootElement, false); throw new Exception("Identity data entered presentation state."); } catch (IOException) { }
+    var retained = file.ToArray(); using var torn = new MemoryStream(retained[..^1]);
+    try { journal.Get(torn, false, "layout"); throw new Exception("Interrupted UI record was accepted."); } catch (IOException) { }
+    Check(torn.ToArray().SequenceEqual(retained[..^1]), "Interrupted UI record was changed.");
+    using var foreign = new MemoryStream(retained); var other = new WindowsWorkbenchUiJournal(Guid.NewGuid().ToString("D"), uri);
+    try { other.Get(foreign, false, "layout"); throw new Exception("Foreign UI state was accepted."); } catch (IOException) { }
+    Console.WriteLine("Original project UI journal recovers state and retains interrupted or foreign records.");
+}
+{
     var projectId = Guid.NewGuid().ToString("D"); var firstRequest = Guid.NewGuid().ToString("D"); var secondRequest = Guid.NewGuid().ToString("D");
     var firstIdentity = WindowsTaskSandboxIdentity.For(projectId, firstRequest);
     Check(firstIdentity == WindowsTaskSandboxIdentity.For(projectId, firstRequest) && firstIdentity != WindowsTaskSandboxIdentity.For(projectId, secondRequest) && firstIdentity != projectId, "Original task sandbox identity is not stable and separate.");
@@ -39,6 +58,21 @@ Check(WindowsProjectFiles.ClassifyPending("one", "one", "two") == "original" && 
     using var firstReply = JsonDocument.Parse(lines[0]); using var secondReply = JsonDocument.Parse(lines[1]);
     Check(lines.Length == 2 && firstReply.RootElement.GetProperty("id").GetString() == readId && secondReply.RootElement.GetProperty("id").GetString() == saveId && secondReply.RootElement.GetProperty("ok").GetBoolean() && Encoding.UTF8.GetString(content) == "new" && saveCount == 1, "Project broker changed or repeated a save.");
     Console.WriteLine("Project broker carried one original read and save across its bounded stream.");
+}
+{
+    using var uiFile = new MemoryStream(); var firstWrite = true;
+    var ui = new WindowsWorkbenchUiJournal(Guid.NewGuid().ToString("D"), "file:///C:/Project");
+    var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(),
+        (_, _, _) => throw new IOException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(),
+        key => ui.Get(uiFile, firstWrite, key), (key, value, remove) => { ui.Set(uiFile, firstWrite, key, value, remove); firstWrite = false; }, () => ui.Flush(uiFile, firstWrite));
+    var ids = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString("D")).ToArray();
+    var frames = new[] { JsonSerializer.Serialize(new { id = ids[0], op = "ui-set", key = "layout", value = new { tab = "main.cpp" }, remove = false }),
+        JsonSerializer.Serialize(new { id = ids[1], op = "ui-get", key = "layout" }), JsonSerializer.Serialize(new { id = ids[2], op = "ui-flush" }) };
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", frames) + "\n")); using var output = new MemoryStream();
+    await broker.RunAsync(input, output, CancellationToken.None); var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    using var fetched = JsonDocument.Parse(replies[1]);
+    Check(replies.Length == 3 && fetched.RootElement.GetProperty("id").GetString() == ids[1] && fetched.RootElement.GetProperty("result").GetProperty("Value").GetProperty("tab").GetString() == "main.cpp", "Project UI broker changed the original state.");
+    Console.WriteLine("Project broker carried original UI state and flush through its bounded stream.");
 }
 static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
 {
@@ -166,6 +200,16 @@ if (OperatingSystem.IsWindows())
         catch (IOException) { }
         var originalJournal = WindowsTaskJournal.CreateNew(localProject.Profile, localProject.Workspace, localProject.ProjectId);
         var endpoint = WindowsTaskPipe.GenerateEndpoint(); originalJournal.PublishChannel(endpoint.Name, endpoint.Capability);
+        var ui = new WindowsWorkbenchUiStore(localProject); var oldUi = Path.Combine(localProject.Profile, "ynx-workbench-ui-v1.json");
+        File.WriteAllText(oldUi, "old-state");
+        try { ui.Set("layout", JsonSerializer.SerializeToElement(new { tab = "main.cpp" }), false); throw new Exception("Legacy UI state was silently replaced."); } catch (IOException) { }
+        Check(File.ReadAllText(oldUi) == "old-state" && !File.Exists(Path.Combine(localProject.Profile, "ynx-windows-workbench-ui-v1.jsonl")), "Legacy UI state changed.");
+        File.Delete(oldUi); ui.Set("layout", JsonSerializer.SerializeToElement(new { tab = "main.cpp" }), false);
+        var uiReopened = new WindowsWorkbenchUiStore(localProject); Check(uiReopened.Get("layout").Value!.Value.GetProperty("tab").GetString() == "main.cpp", "Windows UI state did not reopen.");
+        var uiPath = Path.Combine(localProject.Profile, "ynx-windows-workbench-ui-v1.jsonl"); File.AppendAllText(uiPath, "partial"); var interruptedUi = File.ReadAllBytes(uiPath);
+        try { uiReopened.Set("layout", JsonSerializer.SerializeToElement(new { tab = "other.cpp" }), false); throw new Exception("Interrupted Windows UI state was replaced."); } catch (IOException) { }
+        Check(File.ReadAllBytes(uiPath).SequenceEqual(interruptedUi), "Interrupted Windows UI record changed.");
+        Console.WriteLine("Windows UI state retains the original project and interrupted records.");
         var fixtureFile = Path.Combine(testWorkspace, "fixture.txt"); File.WriteAllText(fixtureFile, "before");
         var projectFiles = new WindowsProjectFiles(localProject); var snapshot = projectFiles.ReadExisting("fixture.txt");
         Check(projectFiles.Stat("").Directory && projectFiles.Stat("fixture.txt").Size == 6 && projectFiles.List("").Any(entry => entry.Name == "fixture.txt" && !entry.Stat.Directory), "Project directory listing or file metadata changed.");

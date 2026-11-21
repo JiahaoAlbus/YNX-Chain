@@ -53,6 +53,19 @@ function createProjectFileClient(stream) {
     pending() { return request('pending'); },
     reconcile(record, expected) { return request('reconcile', { record, expected }); },
     restore(record, expected) { return request('restore', { record, expected }); },
+    async uiGet(key) {
+      const row = await request('ui-get', { key });
+      if (!row || typeof row.Found !== 'boolean' || !Object.hasOwn(row, 'Value')) throw fail('Invalid original UI response.');
+      return row.Found ? { found: true, value: row.Value } : { found: false };
+    },
+    async uiSet(key, value, remove) {
+      const row = await request('ui-set', { key, value, remove });
+      if (!row || row.saved !== true) throw fail('Original UI save is unresolved.');
+    },
+    async uiFlush() {
+      const row = await request('ui-flush');
+      if (!row || row.flushed !== true) throw fail('Original UI flush is unresolved.');
+    },
     close,
   };
 }

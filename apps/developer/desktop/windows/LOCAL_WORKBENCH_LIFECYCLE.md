@@ -10,6 +10,15 @@ profile access. These tests have not run on Windows: ancestor traversal,
 executable access, and integrity label behavior remain unproven. Preparation does
 not enable task admission or establish a working local entry.
 
+For the Windows local backend, presentation state requests now use the inherited
+project broker. The trusted host maintains a project-bound append-only UI
+journal, rejects incomplete or foreign records, and retains an existing legacy
+UI archive instead of silently replacing it. This is not a migration of that
+archive. The current frontend local-storage activation still relies on the macOS
+native bridge; Windows activation and the main-window connection remain open.
+The journal codec and broker have portable regression tests; the Windows ACL and
+restart test exists but has not run on Windows.
+
 The normal WPF entry remains the inherited hosted workspace client. These new
 components are not wired into `MainWindow`, and no new Windows installer or
 local workbench activation is claimed.

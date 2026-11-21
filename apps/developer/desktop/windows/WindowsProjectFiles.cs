@@ -22,6 +22,7 @@ internal sealed class WindowsProjectFiles
     const uint ShareRead = 1, ShareWrite = 2, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
     const int MaximumBytes = 16 * 1024 * 1024;
     readonly WindowsLocalProject project;
+    internal WindowsLocalProject Project => project;
     [SupportedOSPlatform("windows")]
     internal string ProjectId => project.ProjectId;
     internal sealed record Snapshot(byte[] Content, string Sha256);
@@ -242,7 +243,7 @@ internal sealed class WindowsProjectFiles
         }
         catch { foreach (var handle in handles) handle.Dispose(); throw; }
     }
-    static DirectoryLease LockAncestors(string path)
+    internal static IDisposable LockAncestors(string path)
     {
         var pending = new Stack<string>(); var handles = new List<SafeFileHandle>();
         try
