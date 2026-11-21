@@ -45,3 +45,15 @@ test('prelayout storage failure rejects immediately even when its toast never re
  await assert.rejects(promptly(rejectsNotification.getData('layout')),/damaged/);
  await new Promise(resolve=>setImmediate(resolve));assert.equal(await readFile(path,'utf8'),damaged);
 }));
+test('local storage retains falsy first failure across later writes and close flush',async()=>{
+ for(const cause of [undefined,null,false,0,'']) {
+  let calls=0;const notifications=[];
+  const adapter=new LocalWorkbenchStorage({}, {setData(){calls++;return Promise.reject(calls===1?cause:Error('later failure'));},async flush(){assert.fail('failed state must not flush successfully');}}, {error(message){notifications.push(message);}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+  for(let attempt=0;attempt<2;attempt++){
+   const result=await adapter.setData('layout',{}).then(()=>({ok:true}),error=>({error}));
+   assert.equal(Object.hasOwn(result,'error'),true);if(attempt===0)assert.equal(result.error,cause);else assert.match(result.error.message,/later failure/);
+  }
+  const result=await adapter.flush().then(()=>({ok:true}),error=>({error}));
+  assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(notifications.length,1);
+ }
+});

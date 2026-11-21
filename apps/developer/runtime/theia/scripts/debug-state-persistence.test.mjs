@@ -106,3 +106,14 @@ test('real DefaultWindowService restores dirty-editor veto after approved close 
     assert.equal(prompts, 2); assert.equal(messages[1].accepted, false); assert.equal(persistCalls, 1);
   }
 });
+test('native close refuses a falsy local storage failure after its original write settled', async () => {
+ for (const cause of [undefined, null, false, 0, '']) {
+  const messages = [], ui = target(messages); let flushCalls = 0, shutdownCalls = 0;
+  const storage = new LocalWorkbenchStorage({}, {setData: () => Promise.reject(cause), async flush() { flushCalls++; }}, {error() {}}, ui);
+  const result = await storage.setData('layout', {}).then(() => ({ok:true}), error => ({error}));
+  assert.equal(Object.hasOwn(result, 'error'), true); assert.equal(result.error, cause);
+  const close = new NativeWindowClose({isSafeToShutDown: async () => {shutdownCalls++; return true;}}, ui, undefined, storage); close.onStart({});
+  await ui.__ynxLocalWorkbenchClose(requestId);
+  assert.equal(messages.at(-1).accepted, false); assert.equal(shutdownCalls, 0); assert.equal(flushCalls, 0);
+ }
+});
