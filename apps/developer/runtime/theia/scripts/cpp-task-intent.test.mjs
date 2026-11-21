@@ -79,3 +79,37 @@ test('an unreadable original record never suppresses the backend task-end notifi
  prototype.fireTaskExitedEvent.call({logger:{error(){logged++;}}},{config:{_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request}},{});
  assert.equal(forwarded,1);assert.equal(logged,1);assert.throws(()=>journal.assertClear(),/unresolved/);
 });
+test('a host killed during intent creation leaves a blocking record',async t=>{
+ const env=await fixture(t),request=randomUUID();
+ const source=`const fs=require('node:fs'),j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));fs.writeFileSync=()=>process.kill(process.pid,'SIGKILL');j.prepare(process.argv[2]);`;
+ const host=spawnSync(process.execPath,['-e',source,JSON.stringify(env),request]);assert.equal(host.signal,'SIGKILL');
+ assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/);
+});
+test('a host killed after durable completion is reconciled without losing the original record',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ const source=`const fs=require('node:fs'),j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));fs.renameSync=()=>process.kill(process.pid,'SIGKILL');j.finish(process.argv[2]);`;
+ const host=spawnSync(process.execPath,['-e',source,JSON.stringify(env),request]);assert.equal(host.signal,'SIGKILL');
+ createCppTaskIntent(env).assertClear();
+ const archived=JSON.parse(await readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.equal(archived.outcome,'ended');
+ assert.equal(JSON.parse(await readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','retired',request,'intent.json'),'utf8')).request,request);
+});
+test('concurrent cold recoverers cannot retire or overwrite a later request',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ const crash=`const fs=require('node:fs'),j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));fs.renameSync=()=>process.kill(process.pid,'SIGKILL');j.finish(process.argv[2]);`;
+ assert.equal(spawnSync(process.execPath,['-e',crash,JSON.stringify(env),request]).signal,'SIGKILL');
+ const recover=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.assertClear()}catch(e){if(!/unresolved/.test(e.message))throw e}`;
+ const children=Array.from({length:4},()=>new Promise((resolve,reject)=>{const child=spawn(process.execPath,['-e',recover,JSON.stringify(env)],{stdio:['ignore','ignore','pipe']});let errors='';child.stderr.on('data',chunk=>errors+=chunk);child.on('error',reject);child.on('exit',code=>code===0?resolve():reject(Error(errors||String(code))));}));
+ await Promise.all(children);journal.assertClear();const next=randomUUID();journal.prepare(next);
+ assert.equal(journal.finish(request),false);assert.throws(()=>journal.assertClear(),/unresolved/);assert.equal(journal.finish(next),true);
+});
+test('a live finisher keeps its lock until it exits, then the durable end is recovered',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ const source=`const fs=require('node:fs'),j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));fs.renameSync=()=>{process.stdout.write('READY\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);process.exit(2)};j.finish(process.argv[2]);`;
+ const child=spawn(process.execPath,['-e',source,JSON.stringify(env),request],{stdio:['ignore','pipe','pipe']});
+ const ended=new Promise(resolve=>child.once('exit',resolve));
+ try {
+  await new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('finisher did not reach archive')),5000);child.stdout.once('data',()=>{clearTimeout(timer);resolve();});child.once('error',error=>{clearTimeout(timer);reject(error);});});
+  assert.throws(()=>journal.assertClear(),/unresolved/);
+ } finally { child.kill('SIGKILL');await ended; }
+ createCppTaskIntent(env).assertClear();
+});

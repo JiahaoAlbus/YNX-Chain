@@ -59,7 +59,42 @@ function createCppTaskIntent(env) {
   function assertClear() {
     const dir = directory();
     try { fs.lstatSync(join(dir, 'active')); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    try { recoverFinished(dir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { fs.lstatSync(join(dir, 'active')); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
     throw retained('A previous C/C++ task has an unresolved start or completion. Check its original terminal.');
+  }
+  function readPrivate(path, limit = 16384) {
+    const stat = fs.lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > limit) throw retained('Unsafe C/C++ task record.');
+    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { const live = fs.fstatSync(fd); if (live.dev !== stat.dev || live.ino !== stat.ino) throw retained('C/C++ task record changed.'); return JSON.parse(fs.readFileSync(fd, 'utf8')); } finally { fs.closeSync(fd); }
+  }
+  function matches(value, request) { return value?.version === 1 && value.projectId === projectId && value.workspace === workspace && value.request === request; }
+  function recoverFinished(dir) {
+    const active = join(dir, 'active'); privateDirectory(active);
+    let intent, history;
+    try {
+      intent = readPrivate(join(active, 'intent.json'));
+      if (!UUID.test(intent.request || '') || !matches(intent, intent.request)) return;
+      history = readPrivate(join(dir, 'history', intent.request + '.json'));
+      if (!matches(history, intent.request) || history.outcome !== 'ended') return;
+    } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return; throw error; }
+    const recovery = join(active, '.recovery'), lock = join(active, '.finish');
+    try { fs.mkdirSync(recovery, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST' || error.code === 'ENOENT') return; throw error; }
+    let resume = false;
+    try {
+      try { privateDirectory(lock); } catch (error) { if (error.code === 'ENOENT') { resume = true; return; } throw error; }
+      let owner;
+      try { owner = readPrivate(join(lock, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return; throw error; }
+      if (owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1) return;
+      try { process.kill(owner.pid, 0); return; } catch (error) { if (error.code !== 'ESRCH') return; }
+      // Serialize stale-lock removal: another recovery must not remove a new
+      // finisher's lock after observing the old process exit.
+      fs.unlinkSync(join(lock, 'owner.json')); fs.rmdirSync(lock); syncDirectory(active); resume = true;
+    } finally {
+      fs.rmdirSync(recovery);
+      if (resume) finish(intent.request);
+    }
   }
   function archive(directoryPath, name, value) {
     const dir = directory();
@@ -100,20 +135,26 @@ function createCppTaskIntent(env) {
     if (!UUID.test(request || '')) return false;
     const dir = directory(), active = join(dir, 'active');
     try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    try { fs.lstatSync(join(active, '.recovery')); return false; } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const lock = join(active, '.finish');
     try { fs.mkdirSync(lock, { mode: 0o700 }); } catch (error) { if (error.code === 'ENOENT' || error.code === 'EEXIST') return false; throw error; }
-    let removeActive = false;
+    let retired = false, ownerCreated = false;
     try {
-      const path = join(active, 'intent.json'), stat = fs.lstatSync(path);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > 16384) throw retained('Unsafe C/C++ task record.');
-      const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      let value; try { const live = fs.fstatSync(fd); if (live.dev !== stat.dev || live.ino !== stat.ino) throw retained('C/C++ task record changed.'); value = JSON.parse(fs.readFileSync(fd, 'utf8')); } finally { fs.closeSync(fd); }
-      if (value.version !== 1 || value.projectId !== projectId || value.workspace !== workspace || value.request !== request) return false;
+      const ownerFd = fs.openSync(join(lock, 'owner.json'), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+      ownerCreated = true;
+      try { fs.writeFileSync(ownerFd, JSON.stringify({ pid: process.pid, request })); fs.fsyncSync(ownerFd); } finally { fs.closeSync(ownerFd); }
+      syncDirectory(lock);
+      const value = readPrivate(join(active, 'intent.json'));
+      if (!matches(value, request)) return false;
       archive('history', request + '.json', { ...value, outcome: 'ended' });
-      fs.unlinkSync(path); syncDirectory(active); removeActive = true;
+      const retiredRoot = join(dir, 'retired');
+      try { fs.mkdirSync(retiredRoot, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      privateDirectory(retiredRoot);
+      const destination = join(retiredRoot, request);
+      try { fs.lstatSync(destination); throw retained('C/C++ task retirement already exists.'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      fs.renameSync(active, destination); retired = true; syncDirectory(dir); syncDirectory(retiredRoot);
     } finally {
-      fs.rmdirSync(lock);
-      if (removeActive) { fs.rmdirSync(active); syncDirectory(dir); }
+      if (!retired) { if (ownerCreated) fs.unlinkSync(join(lock, 'owner.json')); fs.rmdirSync(lock); }
     }
     return true;
   }
