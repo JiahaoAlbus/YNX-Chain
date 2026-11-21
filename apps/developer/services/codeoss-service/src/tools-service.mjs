@@ -78,6 +78,10 @@ export function createNativeToolsService({ coreService, modelRouter, aiStore, ch
         const snapshot = Object.hasOwn(body, 'snapshot');
         exact(body, analysis ? ['csrf', 'snapshot'] : ['csrf', 'name', snapshot ? 'snapshot' : 'source']);
         const controller = new AbortController();
+        // The HTTP caller owns this compile; stop its worker on disconnect.
+        const disconnect = () => { if (!response.writableEnded) controller.abort(); };
+        response.once('close', disconnect);
+        if (response.destroyed) controller.abort();
         const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(2147483647, admission.expiresAt - now())));
         let buildBinding, buildHandle, collectedJob;
         try {
@@ -117,7 +121,7 @@ export function createNativeToolsService({ coreService, modelRouter, aiStore, ch
           if (buildHandle) await buildCollection.complete(buildHandle, { exit: 1, cancelled: controller.signal.aborted,
             logs: [{ code: error.code || 'compiler_failed', message: error.message }] });
           throw error;
-        } finally { clearTimeout(timer); }
+        } finally { clearTimeout(timer); response.removeListener('close', disconnect); }
         return true;
       }
       const removeConversation = /^\/runtime\/native-tools\/ai\/conversations\/([a-f0-9-]{36})\/delete$/.exec(url.pathname);

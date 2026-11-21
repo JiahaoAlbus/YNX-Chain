@@ -452,3 +452,29 @@ test('partial interrupted operation keeps UNKNOWN and original review; late call
   const wrong = await h.send('ai/conversations/' + id + '/recover', { csrf: changed.value.csrf });
   assert.equal(wrong.status, 409); assert.equal(wrong.value.code, 'tools_ai_recovery_binding_changed'); assert.equal(h.calls.length, 1);
 });
+
+test('disconnecting the actual compile HTTP request terminates its real worker and releases its owner quota', async t => {
+  const { createSolidityCompiler } = await import('../src/solidity-compiler.mjs');
+  const compiler = createSolidityCompiler({ maxConcurrent: 1 });
+  let started, outcome;
+  const running = new Promise(resolve => started = resolve);
+  const h = await harness(t, { compilerWork: input => {
+    const pending = compiler.compile(input);
+    outcome = pending.then(value => ({ value }), error => ({ error }));
+    started(input.signal);
+    return pending;
+  } });
+  const c = await h.send('context');
+  const body = { csrf: c.value.csrf, name: 'PinCheck', source: 'pragma solidity 0.8.24; contract PinCheck {}' };
+  const req = httpRequest({ hostname: '127.0.0.1', port: h.server.address().port, path: '/runtime/native-tools/chain/compile?sessionId=' + sessionId, method: 'POST', headers: { host: 'developer.ynxweb4.com', cookie: 'wallet=A', origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' } });
+  req.on('error', () => {}); t.after(() => req.destroy()); req.end(JSON.stringify(body));
+  const signal = await running;
+  assert.equal(compiler.status().active, 1);
+  req.destroy();
+  const result = await outcome;
+  assert.equal(signal.aborted, true, 'disconnected request must cancel the owned compiler');
+  assert.equal(result.error?.code, 'compiler_retired');
+  assert.equal(result.value, undefined);
+  assert.equal(compiler.status().active, 0);
+  assert.equal((await h.send('chain/compile', body)).status, 403);
+});
