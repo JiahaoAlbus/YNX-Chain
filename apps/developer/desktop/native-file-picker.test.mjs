@@ -180,6 +180,67 @@ NSMutableDictionary *bad=[body mutableCopy];bad[@"path"]=file;assert(!YNXNativeP
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('native read-only directory rejects Python, Go and folder creation, preserves content and allows a new request after permissions recover', async t => {
+  if (process.platform !== 'darwin') return t.skip('Cocoa boundary runs on macOS');
+  if (process.getuid() === 0) return t.skip('Permission denial requires an unprivileged UID');
+  const { mkdtemp, writeFile, mkdir, chmod, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const directory = await mkdtemp(join(tmpdir(), 'ynx-native-create-readonly-'));
+  const parent = join(directory, 'readonly');
+  try {
+    await mkdir(parent);
+    await writeFile(join(parent, 'existing.py'), 'print("preserved user bytes")\n');
+    await writeFile(join(directory, 'test.m'), `#import "ynx-native-file-picker.h"
+#include <assert.h>
+int main(int argc,const char **argv){@autoreleasepool{
+NSString *root=YNXNativePickedPath([NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]]);
+NSString *parent=[root stringByAppendingPathComponent:@"readonly"];
+NSString *existing=[parent stringByAppendingPathComponent:@"existing.py"];
+NSData *original=[NSData dataWithContentsOfFile:existing];
+struct stat rootIdentity,old;
+assert(original&&lstat(root.fileSystemRepresentation,&rootIdentity)==0);
+assert(lstat(existing.fileSystemRepresentation,&old)==0);
+NSArray *names=@[@"new.py",@"new.go",@"new folder"];
+for(NSUInteger index=0;index<names.count;index++){
+ NSString *name=names[index],*target=[parent stringByAppendingPathComponent:name];
+ BOOL folder=index==2;
+ YNXNativeCreateLease *lease=YNXNativePrepareCreate(@{@"workspace":root},name,parent,&rootIdentity,folder,1,@"document");
+ assert(lease);
+ assert(chmod(parent.fileSystemRepresentation,0500)==0);
+ NSDictionary *metadata=nil;
+ int error=YNXNativeCommitCreate(root,parent,name,folder,&lease->rootIdentity,&lease->parentIdentity,&metadata);
+ assert(error==EACCES||error==EPERM);
+ assert(!metadata);
+ struct stat unchanged,absent;
+ assert(lstat(target.fileSystemRepresentation,&absent)<0&&errno==ENOENT);
+ assert(lstat(existing.fileSystemRepresentation,&unchanged)==0&&unchanged.st_dev==old.st_dev&&unchanged.st_ino==old.st_ino);
+ assert([[NSData dataWithContentsOfFile:existing] isEqual:original]);
+ assert(chmod(parent.fileSystemRepresentation,0700)==0);
+ YNXNativeCreateLease *retry=YNXNativePrepareCreate(@{@"workspace":root},name,parent,&rootIdentity,folder,2,@"document");
+ assert(retry&&![retry.token isEqual:lease.token]);
+ assert(YNXNativeCommitCreate(root,parent,name,folder,&retry->rootIdentity,&retry->parentIdentity,&metadata)==0);
+ assert([metadata[@"type"] intValue]==(folder?2:1));
+ assert(lstat(target.fileSystemRepresentation,&unchanged)==0);
+ assert(folder?S_ISDIR(unchanged.st_mode):S_ISREG(unchanged.st_mode));
+}
+assert([[NSData dataWithContentsOfFile:existing] isEqual:original]);
+}return 0;}`);
+    const includeDirectory = fileURLToPath(new URL('./macos/', import.meta.url));
+    const compiled = spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang', [
+      '-fobjc-arc', '-isysroot', '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',
+      '-I', includeDirectory, join(directory, 'test.m'), '-framework', 'Foundation', '-o', join(directory, 'test'),
+    ], { encoding: 'utf8' });
+    assert.equal(compiled.status, 0, compiled.stderr);
+    const ran = spawnSync(join(directory, 'test'), [directory], { encoding: 'utf8' });
+    assert.equal(ran.status, 0, ran.stderr);
+  } finally {
+    await chmod(parent, 0o700).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('injected picker bridge settles cancellation and ignores late replies before retry', async () => {
   const { readFile } = await import('node:fs/promises');
   const { runInNewContext } = await import('node:vm');
