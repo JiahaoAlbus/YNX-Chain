@@ -54,8 +54,17 @@ channel is used by backend cancellation and extension-side original-terminal
 recovery. The independent owner now requests a project AppContainer for its
 worker and verifies the reported target token before recording it. Its actual
 Windows/ConPTY behavior and project/runtime resource grants remain unverified.
-The inherited host relay continues to refuse new task admission and start until
-that execution path and its resource boundary are proven.
+Each worker identity is derived from the original project and task request.
+The retained ConPTY native source can be transformed to create its target
+suspended and verify both tokens and Job state before resuming; the isolated
+binary candidate must be built on Windows and has not yet been staged or tested.
+`build-windows-conpty-isolated.mjs` creates a fresh candidate from pinned source
+and supplied hashed inputs; it records compiler provenance as unattested and
+Windows execution as unverified. It does not replace the currently staged
+`conpty.node` and its output is not a release or authorization proof.
+Both the owner and inherited host relay refuse new task admission until that
+execution path and its resource boundary are proven; original recovery remains
+available.
 MainWindow does not invoke the primitive. The Windows-only native
 descriptor test is in prebuild but has not been run on Windows.
 

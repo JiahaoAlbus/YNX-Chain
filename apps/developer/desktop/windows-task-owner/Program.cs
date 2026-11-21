@@ -21,7 +21,9 @@ try
     finally { CryptographicOperations.ZeroMemory(supplied); CryptographicOperations.ZeroMemory(expected); }
     using var inputs = OwnerInputs.Open(AppContext.BaseDirectory);
     await using var pipe = WindowsTaskPipe.Restore(name, capability);
-    var owner = WindowsTaskSupervisor.WithWorker(journal, workspace, () => WindowsIsolatedTaskWorker.Start(project, inputs.CreateWorker(profile)));
+    // Recovery remains available, but this owner must not admit a new task
+    // while its staged ConPTY binary lacks pre-execution isolation evidence.
+    var owner = WindowsTaskSupervisor.WithWorker(journal, workspace, request => WindowsIsolatedTaskWorker.Start(project, request, inputs.CreateWorker(profile)), allowNewTasks: false);
     await new WindowsTaskSupervisorServer(pipe, owner).RunAsync(CancellationToken.None);
     return 0;
 }

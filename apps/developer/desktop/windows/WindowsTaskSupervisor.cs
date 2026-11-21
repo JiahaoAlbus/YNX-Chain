@@ -17,7 +17,8 @@ internal sealed class WindowsTaskSupervisor
     const int ReplayLimit = 1024 * 1024, FrameLimit = 256 * 1024;
     readonly IWindowsTaskJournal journal;
     readonly string workspace;
-    readonly Func<IWindowsTaskWorker> workerFactory;
+    readonly Func<string, IWindowsTaskWorker> workerFactory;
+    readonly bool allowNewTasks;
     readonly object gate = new();
     readonly SemaphoreSlim inputGate = new(1, 1);
     Operation? operation;
@@ -35,19 +36,20 @@ internal sealed class WindowsTaskSupervisor
         public readonly Queue<Chunk> Output = new();
     }
     public WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<ProcessStartInfo> verifiedWorkerFactory)
-        : this(journal, workspace, () => FixtureTaskWorker.Start(verifiedWorkerFactory()), true) { }
-    internal static WindowsTaskSupervisor WithWorker(IWindowsTaskJournal journal, string workspace, Func<IWindowsTaskWorker> verifiedWorkerFactory)
-        => new WindowsTaskSupervisor(journal, workspace, verifiedWorkerFactory, true);
-    WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<IWindowsTaskWorker> verifiedWorkerFactory, bool _)
+        : this(journal, workspace, _ => FixtureTaskWorker.Start(verifiedWorkerFactory()), true) { }
+    internal static WindowsTaskSupervisor WithWorker(IWindowsTaskJournal journal, string workspace, Func<string, IWindowsTaskWorker> verifiedWorkerFactory, bool allowNewTasks)
+        => new WindowsTaskSupervisor(journal, workspace, verifiedWorkerFactory, allowNewTasks);
+    WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<string, IWindowsTaskWorker> verifiedWorkerFactory, bool allowNewTasks)
     {
         if (!Path.IsPathFullyQualified(workspace) || !string.Equals(Path.GetFullPath(workspace), workspace, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) throw new ArgumentException("Canonical original project workspace required.");
         if (OperatingSystem.IsWindows()) WindowsTaskPathPolicy.RequireCanonical(workspace, true);
-        this.journal = journal; this.workspace = workspace; workerFactory = verifiedWorkerFactory;
+        this.journal = journal; this.workspace = workspace; workerFactory = verifiedWorkerFactory; this.allowNewTasks = allowNewTasks;
     }
 
     public void Prepare(string request)
     {
         if (!Guid.TryParseExact(request, "D", out var id) || id.ToString("D") != request) throw new ArgumentException("Invalid original task request.");
+        if (!allowNewTasks) throw new IOException("New task admission requires a verified isolated ConPTY producer.");
         lock (gate)
         {
             if (operation != null || preparedRequest != null || journal.ActiveRequest() != null || journal.Unreviewed().Count != 0) throw new IOException("An original task is still active or unreviewed.");
@@ -91,7 +93,7 @@ internal sealed class WindowsTaskSupervisor
             try
             {
                 journal.Claim(request, Environment.ProcessId);
-                state.Worker = workerFactory();
+                state.Worker = workerFactory(request);
                 _ = DrainErrorsAsync(state.Worker);
                 _ = ReadWorkerAsync(state);
             }

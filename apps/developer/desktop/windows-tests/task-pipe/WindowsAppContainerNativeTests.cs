@@ -11,20 +11,20 @@ internal static class WindowsAppContainerNativeTests
     internal static async Task IsolatedWorkerAsync(string node)
     {
         if (!OperatingSystem.IsWindows()) return;
-        var id = Guid.NewGuid(); var name = "YNX.Developer.Project." + id.ToString("N");
-        var identity = new WindowsAppContainer(id.ToString("D")); var createdProfile = identity.CreatedProfile; identity.Dispose();
+        var id = Guid.NewGuid(); var request = Guid.NewGuid(); var sandboxId = WindowsTaskSandboxIdentity.For(id.ToString("D"), request.ToString("D")); var name = "YNX.Developer.Project." + Guid.Parse(sandboxId).ToString("N");
+        var identity = new WindowsAppContainer(sandboxId); var createdProfile = identity.CreatedProfile; identity.Dispose();
         try
         {
             var options = new System.Diagnostics.ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Environment.SystemDirectory };
             options.Environment.Clear(); foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP" }) { var value = Environment.GetEnvironmentVariable(key); if (!string.IsNullOrEmpty(value)) options.Environment[key] = value; }
             options.ArgumentList.Add("-e"); options.ArgumentList.Add("const cp=require('node:child_process');const t=cp.spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),10000)'],{stdio:'ignore'});t.on('spawn',()=>console.log(t.pid));process.stdin.once('data',()=>{t.kill();process.exit(0)});setTimeout(()=>{t.kill();process.exit(2)},15000).unref();");
-            using var worker = WindowsIsolatedTaskWorker.Start(id.ToString("D"), options);
+            using var worker = WindowsIsolatedTaskWorker.Start(id.ToString("D"), request.ToString("D"), options);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var line = await worker.StandardOutput.ReadLineAsync(deadline.Token);
             if (!int.TryParse(line, out var target) || target <= 1) throw new IOException("Isolated worker did not report its original target.");
             worker.VerifyTarget(target);
             await worker.StandardInput.WriteLineAsync("stop"); await worker.StandardInput.FlushAsync(); await worker.WaitForExitAsync().WaitAsync(deadline.Token);
-            Console.WriteLine("Windows isolated worker and its original child share the project AppContainer.");
+            Console.WriteLine("Windows isolated worker and its original child share the task AppContainer.");
         }
         finally { if (createdProfile) DeleteAppContainerProfile(name); }
     }
@@ -47,7 +47,7 @@ internal static class WindowsAppContainerNativeTests
             try
             {
                 container.VerifySuspendedProcess(process.Process); pipes.CloseChildCopies();
-                if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var previousSuspendCount = ResumeThread(process.Thread); if (previousSuspendCount == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error()); if (previousSuspendCount != 1) throw new IOException("Test child suspension changed.");
                 var first = new byte[1]; var second = new byte[1];
                 await pipes.ProjectHost.ReadExactlyAsync(first, deadline.Token); await pipes.TaskHost.ReadExactlyAsync(second, deadline.Token);
                 if (first[0] != (byte)'P' || second[0] != (byte)'T') throw new IOException("Inherited broker descriptors were crossed.");

@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 const read=name=>readFile(new URL(name,import.meta.url),'utf8');
 test('Windows lifecycle source assigns our suspended child before resume and closes owned handles',async()=>{
  const source=await read('WindowsJobProcess.cs');
- const start=source.indexOf('if (!CreateProcessW('),assign=source.indexOf('if (!AssignProcessToJobObject('),resume=source.indexOf('if (ResumeThread(');
+ const start=source.indexOf('if (!CreateProcessW('),assign=source.indexOf('if (!AssignProcessToJobObject('),resume=source.indexOf('var previousSuspendCount = ResumeThread(');
  assert.ok(start>0&&assign>start&&resume>assign);
  const verify=source.indexOf('container.VerifySuspendedProcess(');assert.ok(verify>start&&verify<assign);
  assert.match(source,/ExtendedStartupInfo/);assert.match(source,/Attributes = container.Attributes/);

@@ -103,7 +103,9 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
             container.VerifySuspendedProcess(child.DangerousGetHandle());
             if (!AssignProcessToJobObject(job, child)) throw new Win32Exception(Marshal.GetLastWin32Error());
             pipes.CloseChildCopies(); pipes.Start(files, tasks);
-            if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var previousSuspendCount = ResumeThread(thread);
+            if (previousSuspendCount == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (previousSuspendCount != 1) throw new IOException("Local workbench suspension changed.");
             var result = new WindowsJobProcess(job, child, lease, info.dwProcessId);
             transferred = true; return result;
         }

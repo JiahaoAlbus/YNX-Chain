@@ -30,7 +30,7 @@ internal sealed class WindowsIsolatedTaskWorker : IWindowsTaskWorker
         StandardInput = new StreamWriter(input, new UTF8Encoding(false), 4096, false); StandardOutput = new StreamReader(output, Encoding.UTF8, false, 4096, true); StandardError = new StreamReader(error, Encoding.UTF8, false, 4096, true);
         exited = Task.Run(() => { if (WaitForSingleObject(process, 0xffffffff) != 0) throw new Win32Exception(Marshal.GetLastWin32Error()); });
     }
-    internal static IWindowsTaskWorker Start(string projectId, ProcessStartInfo options)
+    internal static IWindowsTaskWorker Start(string projectId, string requestId, ProcessStartInfo options)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (options.UseShellExecute || !options.RedirectStandardInput || !options.RedirectStandardOutput || !options.RedirectStandardError || !Path.IsPathFullyQualified(options.FileName) || !Path.IsPathFullyQualified(options.WorkingDirectory)) throw new IOException("Original isolated worker input is invalid.");
@@ -40,7 +40,7 @@ internal sealed class WindowsIsolatedTaskWorker : IWindowsTaskWorker
         WindowsAppContainer? container = null; AnonymousPipeServerStream? input = null, output = null, error = null; SafeFileHandle? process = null, thread = null; IntPtr block = IntPtr.Zero; bool transferred = false;
         try
         {
-            container = new WindowsAppContainer(projectId);
+            container = new WindowsAppContainer(WindowsTaskSandboxIdentity.For(projectId, requestId));
             input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
             output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
@@ -63,7 +63,9 @@ internal sealed class WindowsIsolatedTaskWorker : IWindowsTaskWorker
             if (!IsProcessInJob(process.DangerousGetHandle(), IntPtr.Zero, out var childJob)) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (childJob) throw new IOException("Original isolated worker was unexpectedly placed in a Job.");
             input.DisposeLocalCopyOfClientHandle(); output.DisposeLocalCopyOfClientHandle(); error.DisposeLocalCopyOfClientHandle();
-            if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var previousSuspendCount = ResumeThread(thread);
+            if (previousSuspendCount == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (previousSuspendCount != 1) throw new IOException("Original isolated worker suspension changed.");
             var worker = new WindowsIsolatedTaskWorker(container, process, input, output, error); transferred = true; return worker;
         }
         finally

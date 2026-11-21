@@ -1,9 +1,23 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace YNXDeveloper;
+
+internal static class WindowsTaskSandboxIdentity
+{
+    internal static string For(string projectId, string requestId)
+    {
+        if (!Guid.TryParseExact(projectId, "D", out var project) || project.ToString("D") != projectId || !Guid.TryParseExact(requestId, "D", out var request) || request.ToString("D") != requestId) throw new ArgumentException("Original task identity is invalid.");
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes("ynx-cpp-task-sandbox-v1\n" + projectId + "\n" + requestId));
+        var result = new Guid(digest.AsSpan(0, 16)).ToString("D");
+        if (result == projectId || result == Guid.Empty.ToString("D")) throw new IOException("Original task isolation identity is invalid.");
+        return result;
+    }
+}
 
 internal interface IWindowsTaskWorker : IDisposable
 {

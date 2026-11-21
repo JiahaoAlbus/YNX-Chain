@@ -9,6 +9,12 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {
+    var projectId = Guid.NewGuid().ToString("D"); var firstRequest = Guid.NewGuid().ToString("D"); var secondRequest = Guid.NewGuid().ToString("D");
+    var firstIdentity = WindowsTaskSandboxIdentity.For(projectId, firstRequest);
+    Check(firstIdentity == WindowsTaskSandboxIdentity.For(projectId, firstRequest) && firstIdentity != WindowsTaskSandboxIdentity.For(projectId, secondRequest) && firstIdentity != projectId, "Original task sandbox identity is not stable and separate.");
+    try { WindowsTaskSandboxIdentity.For(projectId, "invalid"); throw new Exception("Invalid task identity was accepted."); } catch (ArgumentException) { }
+}
+{
     var descriptors = WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, (IntPtr)91, (IntPtr)101 }, 8);
     Check(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(descriptors) == 11 && descriptors[4] == 0x41 && descriptors[13] == 0x09 && descriptors[14] == 0x09 && descriptors[7] == 0 &&
         System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 9 * 8, 8)) == 91 && System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 10 * 8, 8)) == 101, "Inherited descriptor layout or scope changed.");
@@ -106,6 +112,15 @@ Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, works
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("claim", request, 124);
 try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate owner claim was accepted."); } catch (IOException) { }
 Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
+{
+    var closedJournal = new FixtureJournal(); var deniedId = Guid.NewGuid().ToString("D");
+    var closedOwner = WindowsTaskSupervisor.WithWorker(closedJournal, Environment.CurrentDirectory, _ => throw new Exception("Unverified worker must not start."), allowNewTasks: false);
+    try { closedOwner.Prepare(deniedId); throw new Exception("Unverified isolated task was admitted."); } catch (IOException) { }
+    Check(closedJournal.ActiveRequest() == null && closedJournal.Starts == 0, "Denied admission changed the original task journal.");
+    var existing = Guid.NewGuid().ToString("D"); closedJournal.Prepare(existing);
+    Check(closedOwner.Discover().Active == existing && closedOwner.Inspect(existing, 0).Unknown, "Closed admission hid the original uncertain task.");
+    Console.WriteLine("Unverified task admission remained closed while original recovery stayed available.");
+}
 {
     var relayJournal = new FixtureJournal(); var relayOwner = new WindowsTaskSupervisor(relayJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected task execution."));
     await using var relayPipe = WindowsTaskPipe.Create(); using var relayCancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -217,7 +232,7 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
 {
     {
         var guardedJournal = new FixtureJournal(); var guardedId = Guid.NewGuid().ToString("D");
-        var guarded = WindowsTaskSupervisor.WithWorker(guardedJournal, Environment.CurrentDirectory, () => GuardedFixtureWorker.Start(testNode));
+        var guarded = WindowsTaskSupervisor.WithWorker(guardedJournal, Environment.CurrentDirectory, _ => GuardedFixtureWorker.Start(testNode), allowNewTasks: true);
         guarded.Prepare(guardedId);
         var guardedFrame = JsonSerializer.Serialize(new { op = "start", request = guardedId, command = testNode, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
         await guarded.StartAsync(guardedId, guardedFrame); var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
