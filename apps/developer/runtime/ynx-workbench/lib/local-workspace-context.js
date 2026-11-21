@@ -18,19 +18,22 @@ class LocalWorkspaceContext {
     if (this.stopped) return;
     if (context?.mode !== 'local' || typeof context.workspace !== 'string' || !context.workspace.startsWith('/')) return;
     this.boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
+    let checkSequence = 0;
     const check = async () => {
+      const sequence = ++checkSequence;
       const roots = await this.workspace.roots;
-      if (this.stopped) return;
+      if (this.stopped || sequence !== checkSequence) return;
       const signature = roots.map(root => root.resource.toString()).join('|');
       const mismatched = roots.some(root => root.resource.toString() !== this.boundRoot.toString());
-      if (!mismatched) { this.lastWarning = undefined; return; }
-      if (this.lastWarning === signature) return;
+      if (!mismatched) { this.lastWarning = undefined; this.warningOwner = undefined; return; }
+      if (this.lastWarning === signature) { if (this.warningOwner) this.warningOwner.sequence = sequence; return; }
       this.lastWarning = signature;
+      const owner = { sequence }; this.warningOwner = owner;
       const native = !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
       const openLabel = this.translate('openFolder', 'Open Folder…'), returnLabel = this.translate('returnToProject', 'Return to Open Project');
       const choice = await this.messages.warn(this.translate('workspaceMismatch', 'This window is connected to a different project folder. Use Open Folder to open another project; changing the URL does not change the writable project.'),
         ...(native ? [openLabel] : []), returnLabel);
-      if (this.stopped || this.lastWarning !== signature) return;
+      if (this.stopped || this.warningOwner !== owner || owner.sequence !== checkSequence) return;
       if (choice === openLabel) await this.commands.executeCommand('ynx.workbench.openFolder');
       else if (choice === returnLabel) await this.commands.executeCommand('ynx.workbench.returnToProject');
     };
@@ -40,6 +43,6 @@ class LocalWorkspaceContext {
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});
   }
-  onStop() { this.stopped = true; this.listener?.dispose(); }
+  onStop() { this.stopped = true; this.warningOwner = undefined; this.listener?.dispose(); }
 }
 module.exports = { LocalWorkspaceContext };

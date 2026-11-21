@@ -35,7 +35,7 @@ function fixture(t, { native = true, getContext = async () => ({ mode: 'local', 
   const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target);
   contribution.registerCommands(commands);
   t.after(() => { contribution.onStop(); changed.dispose(); });
-  return { contribution, commands, messages, posted, warnings, opened, choices, get listeners() { return listeners; },
+  return { contribution, commands, messages, posted, warnings, opened, choices, workspace, get listeners() { return listeners; },
     change(values) { roots = values.map(resource => ({ resource })); changed.fire(roots); },
   };
 }
@@ -107,4 +107,25 @@ test('initial mismatch prompt cannot block startup and its later recovery choice
   assert.equal(started,true);assert.equal(f.listeners,1);assert.equal(f.warnings.length,1);assert.equal(f.opened.length,0);
   choose('Return to Open Project');await settle();assert.equal(f.opened.length,1);
   assert.equal(f.opened[0].uri.toString(),bound.toString());await startup;
+});
+test('old mismatch prompt cannot reopen a project after the same mismatch recurs',async t=>{
+ const f=fixture(t);await f.contribution.onStart();const responses=[];
+ f.messages.warn=async(...args)=>{f.warnings.push(args);return new Promise(resolve=>responses.push(resolve));};
+ f.change([wrong]);await settle();assert.equal(responses.length,1);
+ f.change([bound]);await settle();f.change([wrong]);await settle();assert.equal(responses.length,2);
+ responses[0]('Return to Open Project');await settle();assert.equal(f.opened.length,0);
+ responses[1]('Return to Open Project');await settle();assert.equal(f.opened.length,1);
+});
+test('a slow old workspace root lookup cannot raise a mismatch after the project returned',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let finish,reads=0;
+ Object.defineProperty(f.workspace,'roots',{get(){return ++reads===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve([{resource:bound}]);}});
+ f.change([wrong]);f.change([bound]);await settle();finish([{resource:wrong}]);await settle();
+ assert.deepEqual(f.warnings,[]);assert.deepEqual(f.opened,[]);
+});
+test('a prompt choice cannot act while a newer workspace lookup is still pending',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let choose,finish;
+ f.messages.warn=async()=>new Promise(resolve=>{choose=resolve;});f.change([wrong]);await settle();
+ Object.defineProperty(f.workspace,'roots',{get(){return new Promise(resolve=>{finish=resolve;});}});
+ f.change([bound]);choose('Return to Open Project');await settle();assert.equal(f.opened.length,0);
+ finish([{resource:bound}]);await settle();assert.equal(f.opened.length,0);
 });
