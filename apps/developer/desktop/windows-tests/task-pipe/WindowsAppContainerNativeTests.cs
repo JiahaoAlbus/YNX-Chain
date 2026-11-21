@@ -44,17 +44,17 @@ internal static class WindowsAppContainerNativeTests
             var table = WindowsInheritedDescriptors.Build(handles.Select(handle => handle.DangerousGetHandle()).ToArray(), IntPtr.Size); pin = GCHandle.Alloc(table, GCHandleType.Pinned);
             var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100,
                 Reserved2Size = checked((ushort)table.Length), Reserved2 = pin.AddrOfPinnedObject(), StdInput = handles[0].DangerousGetHandle(), StdOutput = handles[1].DangerousGetHandle(), StdError = handles[2].DangerousGetHandle() }, Attributes = container.Attributes };
-            var script = "const n=require('node:net'),fs=require('node:fs');for(const fd of [9,10]){const s=fs.fstatSync(fd);if(!s.isFIFO()&&!s.isSocket())process.exit(4)}const a=new n.Socket({fd:9,readable:true,writable:true}),b=new n.Socket({fd:10,readable:true,writable:true});let k=0;for(const [s,c] of [[a,'P'],[b,'T']]){s.on('data',x=>{if(x.toString()!==c.toLowerCase())process.exit(5);if(++k===2)process.exit(0)});s.write(c)}";
+            var script = "const n=require('node:net'),fs=require('node:fs');for(const fd of [9,10,11]){const s=fs.fstatSync(fd);if(!s.isFIFO()&&!s.isSocket())process.exit(4)}let k=0;for(const [fd,c] of [[9,'P'],[10,'T'],[11,'U']]){const s=new n.Socket({fd,readable:true,writable:true});s.on('data',x=>{if(x.toString()!==c.toLowerCase())process.exit(5);if(++k===3)process.exit(0)});s.write(c)}";
             var command = new StringBuilder(string.Join(" ", new[] { node, "-e", script }.Select(WindowsJobProcess.QuoteArgument)));
             if (!CreateProcessW(node, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404, IntPtr.Zero, Environment.SystemDirectory, ref startup, out var process)) throw new Win32Exception(Marshal.GetLastWin32Error());
             try
             {
                 container.VerifySuspendedProcess(process.Process); pipes.CloseChildCopies();
                 var previousSuspendCount = ResumeThread(process.Thread); if (previousSuspendCount == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error()); if (previousSuspendCount != 1) throw new IOException("Test child suspension changed.");
-                var first = new byte[1]; var second = new byte[1];
-                await pipes.ProjectHost.ReadExactlyAsync(first, deadline.Token); await pipes.TaskHost.ReadExactlyAsync(second, deadline.Token);
-                if (first[0] != (byte)'P' || second[0] != (byte)'T') throw new IOException("Inherited broker descriptors were crossed.");
-                await pipes.ProjectHost.WriteAsync(new byte[] { (byte)'p' }, deadline.Token); await pipes.TaskHost.WriteAsync(new byte[] { (byte)'t' }, deadline.Token);
+                var first = new byte[1]; var second = new byte[1]; var third = new byte[1];
+                await pipes.ProjectHost.ReadExactlyAsync(first, deadline.Token); await pipes.TaskHost.ReadExactlyAsync(second, deadline.Token); await pipes.UiHost.ReadExactlyAsync(third, deadline.Token);
+                if (first[0] != (byte)'P' || second[0] != (byte)'T' || third[0] != (byte)'U') throw new IOException("Inherited broker descriptors were crossed.");
+                await pipes.ProjectHost.WriteAsync(new byte[] { (byte)'p' }, deadline.Token); await pipes.TaskHost.WriteAsync(new byte[] { (byte)'t' }, deadline.Token); await pipes.UiHost.WriteAsync(new byte[] { (byte)'u' }, deadline.Token);
                 if (WaitForSingleObject(process.Process, 10000) != 0 || !GetExitCodeProcess(process.Process, out var code) || code != 0) throw new IOException("AppContainer broker child failed.");
                 Console.WriteLine("Windows AppContainer inherited the scoped project and task channels.");
             }

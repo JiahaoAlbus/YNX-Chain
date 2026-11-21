@@ -16,31 +16,36 @@ namespace YNXDeveloper;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsBrokerPipes : IAsyncDisposable
 {
-    readonly Pair project, task; readonly SafeFileHandle[] standard; readonly CancellationTokenSource shutdown = new();
+    readonly Pair project, task, ui; readonly SafeFileHandle[] standard; readonly CancellationTokenSource shutdown = new();
     Task? projectRun, taskRun;
-    WindowsBrokerPipes(Pair project, Pair task, SafeFileHandle[] standard) { this.project = project; this.task = task; this.standard = standard; }
+    WindowsHttpMux? uiTransport;
+    WindowsBrokerPipes(Pair project, Pair task, Pair ui, SafeFileHandle[] standard) { this.project = project; this.task = task; this.ui = ui; this.standard = standard; }
     internal SafeFileHandle ProjectChild => project.Child;
     internal SafeFileHandle TaskChild => task.Child;
     internal Stream ProjectHost => project.Host;
     internal Stream TaskHost => task.Host;
-    internal SafeFileHandle[] InheritedHandles => new[] { standard[0], standard[1], standard[2], ProjectChild, TaskChild };
+    internal Stream UiHost => ui.Host;
+    internal SafeFileHandle[] InheritedHandles => new[] { standard[0], standard[1], standard[2], ProjectChild, TaskChild, ui.Child };
+    internal bool UiAttached => uiTransport != null;
+    internal WindowsHttpMux CreateUiTransport() => uiTransport == null ? uiTransport = new WindowsHttpMux(ui.Host) : throw new InvalidOperationException("Local HTTP transport already exists.");
     internal static async Task<WindowsBrokerPipes> CreateAsync(CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var project = await Pair.CreateAsync(cancellationToken).ConfigureAwait(false);
-        Pair? task = null; var standard = new SafeFileHandle[3];
+        Pair? task = null, ui = null; var standard = new SafeFileHandle[3];
         try
         {
             task = await Pair.CreateAsync(cancellationToken).ConfigureAwait(false);
+            ui = await Pair.CreateAsync(cancellationToken).ConfigureAwait(false);
             for (var i = 0; i < standard.Length; i++)
             {
                 var security = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Inherit = true };
                 standard[i] = CreateFileW("NUL", i == 0 ? 0x80000000u : 0x40000080u, 3, ref security, 3, 0, IntPtr.Zero);
                 if (standard[i].IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             }
-            return new WindowsBrokerPipes(project, task, standard);
+            return new WindowsBrokerPipes(project, task, ui, standard);
         }
-        catch { foreach (var handle in standard) handle?.Dispose(); if (task != null) await task.DisposeAsync(); await project.DisposeAsync(); throw; }
+        catch { foreach (var handle in standard) handle?.Dispose(); if (ui != null) await ui.DisposeAsync(); if (task != null) await task.DisposeAsync(); await project.DisposeAsync(); throw; }
     }
     internal void Start(WindowsProjectFileBroker files, WindowsTaskRelay tasks)
     {
@@ -49,10 +54,10 @@ internal sealed class WindowsBrokerPipes : IAsyncDisposable
         taskRun = tasks.RunAsync(task.Host, task.Host, shutdown.Token);
     }
     // Call only after CreateProcess has copied the explicitly listed handles.
-    internal void CloseChildCopies() { project.Child.Dispose(); task.Child.Dispose(); foreach (var handle in standard) handle.Dispose(); }
+    internal void CloseChildCopies() { project.Child.Dispose(); task.Child.Dispose(); ui.Child.Dispose(); foreach (var handle in standard) handle.Dispose(); }
     public async ValueTask DisposeAsync()
     {
-        shutdown.Cancel(); CloseChildCopies(); await project.DisposeAsync(); await task.DisposeAsync();
+        shutdown.Cancel(); CloseChildCopies(); if (uiTransport != null) await uiTransport.DisposeAsync(); await project.DisposeAsync(); await task.DisposeAsync(); await ui.DisposeAsync();
         foreach (var running in new[] { projectRun, taskRun }) if (running != null) try { await running.ConfigureAwait(false); } catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException) { }
         shutdown.Dispose();
     }

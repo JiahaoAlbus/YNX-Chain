@@ -228,7 +228,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWorkbenchCommands(
-    context.container.get(CommandRegistry), window, nls.locale,
+    context.container.get(CommandRegistry), window, nls.locale, context.container.get(LocalWorkspaceContextApi),
   )).inSingletonScope();
   bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
     const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-cpp-task-recovery');
@@ -378,6 +378,10 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => new DraftRecoveryContribution(
     context.container.get(EditorManager), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-draft-recovery'),
     context.container.get(MessageService), context.container.get(FrontendApplicationStateService),
+  )).inSingletonScope();
+  bind(FrontendApplicationContribution).toDynamicValue(context => new (require('./windows-local-readiness').WindowsLocalReadiness)(
+    context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-draft-recovery'),
+    context.container.get(FrontendApplicationStateService), window,
   )).inSingletonScope();
   rebind(VSXExtension).to(YnxVSXExtension);
   rebind(ViewContainer.Factory).toFactory(context => options => {

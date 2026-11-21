@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     long generation;
     bool ready, closing, closed;
     Mutex? profileLock;
+    WindowsLocalWorkbenchSession? localSession;
+    bool localPresented, localPreparing;
     string profilePath = "", geometryPath = "";
     public MainWindow() : this(null) { }
     internal MainWindow(AcceptanceOptions? options)
@@ -74,7 +76,7 @@ public partial class MainWindow : Window
                     catch { Status.Text = "YNX Wallet could not open. Use the pairing QR on the Wallet sign-in page."; }
                     return;
                 }
-                if (!HostPolicy.BrowserDocument(args.Uri)) { args.Cancel = true; Status.Text = "This address cannot open in the hosted workspace. Saved projects are retained."; return; }
+                if (localSession != null ? !LocalDocument(args.Uri) : !HostPolicy.BrowserDocument(args.Uri)) { args.Cancel = true; Status.Text = "This address cannot open in the current workspace. Saved projects are retained."; return; }
                 generation++; ready = false;
                 Status.Text = "Opening " + new Uri(args.Uri).Host + "…";
             };
@@ -84,7 +86,7 @@ public partial class MainWindow : Window
                     try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
                     catch { Status.Text = "YNX Wallet could not open. Use the pairing QR on the Wallet sign-in page."; }
                 }
-                else if (args.IsUserInitiated && HostPolicy.BrowserDocument(args.Uri)) Browser.CoreWebView2.Navigate(args.Uri);
+                else if (args.IsUserInitiated && (localSession != null ? LocalDocument(args.Uri) : HostPolicy.BrowserDocument(args.Uri))) Browser.CoreWebView2.Navigate(args.Uri);
                 else Status.Text = "Use a reviewed workspace link to open this page.";
             };
             Browser.CoreWebView2.NavigationCompleted += NavigationCompleted;
@@ -121,7 +123,21 @@ public partial class MainWindow : Window
         var expected = generation;
         try
         {
+            if (localSession == null && !localPreparing) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; }
             if (!e.IsSuccess) throw new IOException("Workspace navigation failed: " + e.WebErrorStatus);
+            if (localSession != null)
+            {
+                if (!LocalDocument(Browser.CoreWebView2.Source)) throw new IOException("Local workbench origin changed.");
+                for (var attempt = 0; attempt < 180; attempt++)
+                {
+                    AssertDocument(expected);
+                    var state = await Evaluate("(async()=>{if(!window.__ynxWindowsWorkbenchClose||!window.__ynxWindowsWorkbenchCommand||!window.__ynxWindowsWorkbenchReady)return 'starting';try{return await window.__ynxWindowsWorkbenchReady()?'ready':'starting'}catch{return 'draft-unavailable'}})()", expected);
+                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "draft-unavailable") throw new IOException("Original draft recovery is unavailable; the local editor was not opened.");
+                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "ready") { ready = true; localPresented = true; Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested(); return; }
+                    await Task.Delay(500);
+                }
+                throw new TimeoutException("The local workbench did not confirm its original project context.");
+            }
             if (!HostPolicy.TrustedDocument(Browser.CoreWebView2.Source)) {
                 ready = false;
                 Status.Text = "Hosted workspace · " + new Uri(Browser.CoreWebView2.Source).Host;
@@ -154,18 +170,27 @@ public partial class MainWindow : Window
         {
             if (expected != generation || closed) return;
             ready = false; Status.Text = error.Message;
+            if (localSession != null && !localPresented)
+            {
+                var failed = localSession; localSession = null; await failed.DisposeAsync();
+                Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
+                MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project could not open", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             if (acceptance != null) await FinishAcceptance(error);
         }
     }
     void AssertDocument(long expected)
     {
-        if (closed || Browser.CoreWebView2 == null || expected != generation || !HostPolicy.TrustedDocument(Browser.CoreWebView2.Source)) throw new InvalidOperationException("Workspace document changed; command stopped.");
+        if (closed || Browser.CoreWebView2 == null || expected != generation || (localSession != null ? !LocalDocument(Browser.CoreWebView2.Source) : !HostPolicy.TrustedDocument(Browser.CoreWebView2.Source))) throw new InvalidOperationException("Workspace document changed; command stopped.");
     }
+    bool LocalDocument(string? address) => localSession != null && Uri.TryCreate(address, UriKind.Absolute, out var uri) && localSession.Owns(uri);
     internal async Task<JsonElement> Evaluate(string expression, long? expectedGeneration = null)
     {
         var expected = expectedGeneration ?? generation; AssertDocument(expected);
         // Evaluates in the main frame only. No arbitrary expression is accepted from web content or native menu payloads.
-        var guarded = "(async()=>{if(window.top!==window.self||location.origin!=='https://developer.ynxweb4.com'||!['/','/guest-workspace','/wallet-auth/callback'].includes(location.pathname))throw Error('Untrusted document');return await (" + expression + ")})()";
+        var localOrigin = localSession?.Origin.GetLeftPart(UriPartial.Authority);
+        var guard = localOrigin == null ? "location.origin!=='https://developer.ynxweb4.com'||!['/','/guest-workspace','/wallet-auth/callback'].includes(location.pathname)" : "location.origin!==" + JsonSerializer.Serialize(localOrigin);
+        var guarded = "(async()=>{if(window.top!==window.self||" + guard + ")throw Error('Untrusted document');return await (" + expression + ")})()";
         var result = await Browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate", JsonSerializer.Serialize(new { expression = guarded, awaitPromise = true, returnByValue = true }));
         AssertDocument(expected);
         if (result.Length > HostPolicy.MaxProjectBytes * 8) throw new InvalidDataException("Workspace response too large.");
@@ -186,6 +211,12 @@ public partial class MainWindow : Window
     internal async Task<JsonElement> FileCommand(string command, string? path = null, string? content = null)
     {
         var expected = generation; AssertDocument(expected);
+        if (localSession != null)
+        {
+            if (command != "save") throw new InvalidOperationException("Use the local workbench to manage this project.");
+            await LocalCommand("core.save"); Status.Text = "Saved in the local project.";
+            return JsonSerializer.SerializeToElement(new { schema = HostPolicy.WorkspaceSchema, status = "handled" });
+        }
         if (command == "save") { var saved = await Host(new { command }); RequireHandled(saved); Status.Text = "Saved to this workspace profile."; return saved; }
         if (command == "new-file")
         {
@@ -236,6 +267,7 @@ public partial class MainWindow : Window
     internal async Task EditCommand(string command)
     {
         if (!HostPolicy.EditCommand(command)) throw new InvalidOperationException("Unknown edit command.");
+        if (localSession != null) { await LocalCommand(command == "selectAll" ? "core.selectAll" : "core." + command); return; }
         var expected = generation; AssertDocument(expected);
         var route = await Evaluate("(()=>{const target=document.activeElement;const route=window.__ynxDesktopEdit?window.__ynxDesktopEdit(" + JsonSerializer.Serialize(command) + "): 'blocked';window.__ynxWindowsEditFocus=route==='native'?target:null;return route})()", expected);
         if (route.GetString() == "handled") return;
@@ -252,10 +284,50 @@ public partial class MainWindow : Window
     }
     async void NewFile(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("new-file"));
     async void OpenProject(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("import-project"));
+    async void OpenLocalFolder(object s, RoutedEventArgs e)
+    {
+        if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
+        try
+        {
+            var picker = new OpenFolderDialog { Title = "Open local project folder" };
+            if (picker.ShowDialog(this) != true) return;
+            if (localSession != null) { await ConfirmLocalClose(); Browser.IsEnabled = false; Browser.Visibility = Visibility.Hidden; await localSession.DisposeAsync(); localSession = null; ready = false; }
+            else if (ready) RequireHandled(await FileCommand("save"));
+            localPreparing = true; Browser.IsEnabled = false;
+            Status.Text = "Preparing the selected local project…";
+            var session = await Task.Run(() => WindowsLocalWorkbenchSession.StartAsync(picker.FolderName, CancellationToken.None));
+            localSession = session; localPreparing = false; localPresented = false; Browser.Visibility = Visibility.Hidden;
+            var cookie = Browser.CoreWebView2.CookieManager.CreateCookie(session.CookieName, session.CookieValue, session.CookieDomain, "/");
+            cookie.IsHttpOnly = true; cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict; Browser.CoreWebView2.CookieManager.AddOrUpdateCookie(cookie);
+            ready = false; Browser.CoreWebView2.Navigate(session.Origin.AbsoluteUri);
+        }
+        catch (Exception error) {
+            localPreparing = false;
+            if (localSession != null && !localPresented) { var failed = localSession; localSession = null; await failed.DisposeAsync(); Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
+            else if (localSession != null) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; }
+            else if (Browser.Visibility != Visibility.Visible) Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
+            else Browser.IsEnabled = true;
+            Status.Text = "Local project did not start: " + error.Message; MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { menuLock.Release(); }
+    }
+    async Task LocalCommand(string command)
+    {
+        var result = await Evaluate("window.__ynxWindowsWorkbenchCommand(" + JsonSerializer.Serialize(command) + "," + JsonSerializer.Serialize(Guid.NewGuid().ToString("D")) + ")");
+        if (!result.TryGetProperty("accepted", out var accepted) || accepted.ValueKind != JsonValueKind.True) throw new IOException("The local workbench did not confirm the command.");
+    }
+    async Task ConfirmLocalClose()
+    {
+        if (localSession == null) return;
+        if (!ready) throw new IOException("The local workbench cannot confirm that unsaved changes are safe to close.");
+        var result = await Evaluate("window.__ynxWindowsWorkbenchClose(" + JsonSerializer.Serialize(Guid.NewGuid().ToString("D")) + ")");
+        if (result.ValueKind != JsonValueKind.True) throw new IOException("The local workbench did not confirm closing.");
+    }
     async void ExportProject(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("export-project"));
     async void Save(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("save"));
     async void Edit(object s, RoutedEventArgs e) { if (s is System.Windows.Controls.MenuItem item && item.Tag is string command) await RunMenu(() => EditCommand(command)); }
     async void Reload(object s, RoutedEventArgs e) {
+        if (localSession != null) { await RunMenu(async () => { await ConfirmLocalClose(); Browser.Reload(); }); return; }
         if (ready) await RunMenu(async () => { RequireHandled(await FileCommand("save")); Browser.Reload(); });
         else if (!closing && Browser.CoreWebView2 != null) Browser.Reload();
     }
@@ -263,11 +335,16 @@ public partial class MainWindow : Window
     {
         if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
         try {
-            if (ready) RequireHandled(await FileCommand("save"));
+            if (localSession != null) {
+                if (destination == null) return;
+                await ConfirmLocalClose(); Browser.IsEnabled = false; Browser.Visibility = Visibility.Hidden;
+                await localSession.DisposeAsync(); localSession = null; ready = false;
+            }
+            else if (ready) RequireHandled(await FileCommand("save"));
             if (history < 0 && Browser.CoreWebView2.CanGoBack) Browser.CoreWebView2.GoBack();
             else if (history > 0 && Browser.CoreWebView2.CanGoForward) Browser.CoreWebView2.GoForward();
             else if (destination != null && HostPolicy.BrowserDocument(destination)) Browser.CoreWebView2.Navigate(destination);
-        } catch (Exception error) { Status.Text = error.Message; }
+        } catch (Exception error) { if (localSession != null) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; } Status.Text = error.Message; }
         finally { menuLock.Release(); }
     }
     async void WalletProjects(object s, RoutedEventArgs e) => await NavigateWorkspace(WorkspaceUrl + "projects");
@@ -283,13 +360,14 @@ public partial class MainWindow : Window
         e.Cancel = true; if (closing) return; closing = true;
         try
         {
-            if (ready) { await menuLock.WaitAsync(); try { RequireHandled(await FileCommand("save")); } finally { menuLock.Release(); } }
+            if (localSession != null) { await menuLock.WaitAsync(); try { await ConfirmLocalClose(); Browser.IsEnabled = false; await localSession.DisposeAsync(); localSession = null; } finally { menuLock.Release(); } }
+            else if (ready) { await menuLock.WaitAsync(); try { RequireHandled(await FileCommand("save")); } finally { menuLock.Release(); } }
             var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
             if (geometryPath != "") try { await ProfileStorage.WriteAtomic(geometryPath, JsonSerializer.Serialize(new ProfileStorage.Geometry(bounds.Left, bounds.Top, bounds.Width, bounds.Height))); } catch (Exception error) { Status.Text = "Window position was not saved: " + error.Message; }
             if (acceptance != null) { acceptance.Result["normalCloseSaveAcknowledged"] = true; await acceptance.Finish(null); }
             closed = true; Browser.Dispose(); ReleaseProfile(); Close();
         }
-        catch (Exception error) { closing = false; Status.Text = "Close paused because save was not acknowledged: " + error.Message; }
+        catch (Exception error) { closing = false; Browser.IsEnabled = true; Status.Text = "Close paused because save was not acknowledged: " + error.Message; }
     }
     async Task FinishAcceptance(Exception? error)
     {

@@ -17,6 +17,8 @@ require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-
 require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 require('./cpp-task-supervision').install(require('@theia/task/lib/node/process/process-task-runner').ProcessTaskRunner.prototype);
+if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local')
+  require('./windows-http-stream-bridge.cjs').installInheritedBackend();
 
 // macOS sandbox-exec refuses the setgid system ps binary. Use a nonprivileged
 // native helper which accepts only descendants of this backend, verifies PID
@@ -132,6 +134,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       delete env.YNX_PROJECT_SERVICES_PIPE;
       delete env.YNX_WINDOWS_PROJECT_PIPE;
       delete env.YNX_WINDOWS_TASK_PIPE;
+      delete env.YNX_WINDOWS_HTTP_PIPE;
       if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local' && process.env.YNX_WINDOWS_TASK_PIPE === '10') env.YNX_WINDOWS_TASK_RECOVERY = '1';
       else delete env.YNX_WINDOWS_TASK_RECOVERY;
       if (Number(process.versions.node.split('.')[0]) >= 21)

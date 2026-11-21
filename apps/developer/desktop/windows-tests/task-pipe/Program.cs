@@ -8,6 +8,8 @@ using YNXDeveloper;
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
+if (Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_NODE") is string httpTestNode && Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_SOURCE") is string httpTestSource)
+    await WindowsHttpMuxTests.RunAsync(httpTestNode, httpTestSource);
 {
     var id = Guid.NewGuid().ToString("D"); var uri = "file:///C:/Users/Example/Project";
     var journal = new WindowsWorkbenchUiJournal(id, uri); using var file = new MemoryStream();
@@ -34,10 +36,10 @@ WindowsAppContainerNativeTests.Run();
     try { WindowsTaskSandboxIdentity.For(projectId, "invalid"); throw new Exception("Invalid task identity was accepted."); } catch (ArgumentException) { }
 }
 {
-    var descriptors = WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, (IntPtr)91, (IntPtr)101 }, 8);
-    Check(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(descriptors) == 11 && descriptors[4] == 0x41 && descriptors[13] == 0x09 && descriptors[14] == 0x09 && descriptors[7] == 0 &&
-        System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 9 * 8, 8)) == 91 && System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(15 + 10 * 8, 8)) == 101, "Inherited descriptor layout or scope changed.");
-    try { WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, IntPtr.Zero, (IntPtr)101 }, 8); throw new Exception("Invalid inherited handle was accepted."); } catch (ArgumentException) { }
+    var descriptors = WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, (IntPtr)91, (IntPtr)101, (IntPtr)111 }, 8);
+    Check(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(descriptors) == 12 && descriptors[4] == 0x41 && descriptors[13] == 0x09 && descriptors[14] == 0x09 && descriptors[15] == 0x09 && descriptors[7] == 0 &&
+        System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(16 + 9 * 8, 8)) == 91 && System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(16 + 10 * 8, 8)) == 101 && System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(descriptors.AsSpan(16 + 11 * 8, 8)) == 111, "Inherited descriptor layout or scope changed.");
+    try { WindowsInheritedDescriptors.Build(new[] { (IntPtr)11, (IntPtr)12, (IntPtr)13, IntPtr.Zero, (IntPtr)101, (IntPtr)111 }, 8); throw new Exception("Invalid inherited handle was accepted."); } catch (ArgumentException) { }
 }
 foreach (var unsafeProjectPath in new[] { "../outside", "/absolute", "dir/../outside", "file:stream", "dir\\outside", "CON.txt", "COM¹.txt", "trailing. " })
 { try { WindowsProjectFiles.Parts(unsafeProjectPath); throw new Exception("Unsafe project file path was accepted."); } catch (ArgumentException) { } }
@@ -194,8 +196,13 @@ if (OperatingSystem.IsWindows())
     Directory.CreateDirectory(testWorkspace); WindowsLocalProject? localProject = null;
     try
     {
+        Check(WindowsLocalProject.WouldCreate(testWorkspace), "Fresh workspace was not recognized before owner preflight.");
+        try { WindowsLocalProject.Open(testWorkspace, allowCreate: false); throw new Exception("Existing-only project open created state."); }
+        catch (IOException) { } catch (System.ComponentModel.Win32Exception) { }
+        Check(WindowsLocalProject.WouldCreate(testWorkspace), "Existing-only project open created new state.");
         localProject = WindowsLocalProject.Open(testWorkspace);
         Check(localProject.Fresh, "New workspace did not receive a fresh private project identity.");
+        Check(!WindowsLocalProject.WouldCreate(testWorkspace), "Original project identity was treated as a new project.");
         try { WindowsLocalProject.Open(testWorkspace); throw new Exception("Incomplete project was silently initialized."); }
         catch (IOException) { }
         var originalJournal = WindowsTaskJournal.CreateNew(localProject.Profile, localProject.Workspace, localProject.ProjectId);

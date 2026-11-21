@@ -24,6 +24,37 @@ internal sealed class WindowsTaskHostLauncher : IDisposable
     WindowsTaskHostLauncher(KernelHandle process, uint processId) { this.process = process; ProcessId = processId; }
     public void Dispose() => process.Dispose(); // Closing this handle does not kill or re-dispatch the original owner.
 
+    internal static void CheckStartPrerequisites()
+    {
+        if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out var parentInJob)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (parentInJob) throw new IOException("The desktop host is inside a Job; an independent task owner cannot be safely started.");
+        using var input = OpenVerifiedInput(out _);
+    }
+    static FileStream OpenVerifiedInput(out string executable)
+    {
+        var runtime = Path.Combine(AppContext.BaseDirectory, "Resources", "runtime");
+        executable = Path.Combine(runtime, "ynx-cpp-task-host.exe"); var receipt = Path.Combine(runtime, "task-owner.json");
+        LocalWorkbenchPayload.RequireCanonical(executable, false); LocalWorkbenchPayload.RequireCanonical(receipt, false);
+        using var metadata = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (metadata.Length > 16384) throw new IOException("Original owner receipt exceeds its limit.");
+        using var document = JsonDocument.Parse(metadata); var item = document.RootElement;
+        var digest = item.GetProperty("sha256").GetString();
+        if (item.GetProperty("schemaVersion").GetInt32() != 1 || item.GetProperty("architecture").GetString() != "win32-x64" || digest == null || digest.Length != 64 || !digest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) throw new IOException("Original owner receipt is invalid.");
+        var input = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant() != digest) throw new IOException("Original owner executable changed.");
+            input.Position = 0; using var reader = new BinaryReader(input, Encoding.UTF8, true);
+            if (input.Length < 64 || reader.ReadUInt16() != 0x5a4d) throw new IOException("Original owner is not a Windows executable.");
+            input.Position = 0x3c; var pe = reader.ReadInt32();
+            if (pe < 64 || pe > input.Length - 6) throw new IOException("Original owner executable header is invalid.");
+            input.Position = pe;
+            if (reader.ReadUInt32() != 0x00004550 || reader.ReadUInt16() != 0x8664) throw new IOException("Original owner is not Windows x64.");
+            return input;
+        }
+        catch { input.Dispose(); throw; }
+    }
+
     public static WindowsTaskHostLauncher Start(string profile, string workspace, string project, string pipeName, string capability)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -35,22 +66,7 @@ internal sealed class WindowsTaskHostLauncher : IDisposable
         if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out var parentInJob)) throw new Win32Exception(Marshal.GetLastWin32Error());
         if (parentInJob) throw new IOException("The desktop host is inside a Job; an independent task owner cannot be safely started.");
 
-        var runtime = Path.Combine(AppContext.BaseDirectory, "Resources", "runtime");
-        var executable = Path.Combine(runtime, "ynx-cpp-task-host.exe"); var receipt = Path.Combine(runtime, "task-owner.json");
-        LocalWorkbenchPayload.RequireCanonical(executable, false); LocalWorkbenchPayload.RequireCanonical(receipt, false);
-        using var metadata = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (metadata.Length > 16384) throw new IOException("Original owner receipt exceeds its limit.");
-        using var document = JsonDocument.Parse(metadata); var item = document.RootElement;
-        var digest = item.GetProperty("sha256").GetString();
-        if (item.GetProperty("schemaVersion").GetInt32() != 1 || item.GetProperty("architecture").GetString() != "win32-x64" || digest == null || digest.Length != 64 || !digest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) throw new IOException("Original owner receipt is invalid.");
-        using var executableLock = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (Convert.ToHexString(SHA256.HashData(executableLock)).ToLowerInvariant() != digest) throw new IOException("Original owner executable changed.");
-        executableLock.Position = 0; using var reader = new BinaryReader(executableLock, Encoding.UTF8, true);
-        if (executableLock.Length < 64 || reader.ReadUInt16() != 0x5a4d) throw new IOException("Original owner is not a Windows executable.");
-        executableLock.Position = 0x3c; var pe = reader.ReadInt32();
-        if (pe < 64 || pe > executableLock.Length - 6) throw new IOException("Original owner executable header is invalid.");
-        executableLock.Position = pe;
-        if (reader.ReadUInt32() != 0x00004550 || reader.ReadUInt16() != 0x8664) throw new IOException("Original owner is not Windows x64.");
+        using var executableLock = OpenVerifiedInput(out var executable);
 
         var variables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in new[] { "SystemRoot", "WINDIR", "LOCALAPPDATA", "TEMP", "TMP" })
@@ -75,7 +91,10 @@ internal sealed class WindowsTaskHostLauncher : IDisposable
             created = true; child = new KernelHandle(info.hProcess); thread = new KernelHandle(info.hThread);
             if (!IsProcessInJob(child.DangerousGetHandle(), IntPtr.Zero, out var childInJob)) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (childInJob) throw new IOException("The original task owner was unexpectedly placed in a Job.");
-            if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var previousSuspendCount = ResumeThread(thread);
+            if (previousSuspendCount == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (previousSuspendCount == 0) { resumed = true; throw new IOException("Original owner suspension changed; its outcome is unknown."); }
+            if (previousSuspendCount != 1) throw new IOException("Original owner remains suspended; startup was not confirmed.");
             resumed = true; var result = new WindowsTaskHostLauncher(child, info.dwProcessId); transferred = true; return result;
         }
         finally

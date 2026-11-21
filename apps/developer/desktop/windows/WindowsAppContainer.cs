@@ -49,7 +49,7 @@ internal sealed class WindowsAppContainer : IDisposable
     }
 
     internal void BindBrokerHandles(SafeFileHandle[] handles)
-        => BindHandles(handles, 5);
+        => BindHandles(handles, 6);
     internal void BindWorkerHandles(SafeFileHandle[] handles)
         => BindHandles(handles, 3);
     void BindHandles(SafeFileHandle[] handles, int expected)

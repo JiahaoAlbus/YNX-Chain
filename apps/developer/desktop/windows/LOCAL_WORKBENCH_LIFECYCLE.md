@@ -19,9 +19,12 @@ native bridge; Windows activation and the main-window connection remain open.
 The journal codec and broker have portable regression tests; the Windows ACL and
 restart test exists but has not run on Windows.
 
-The normal WPF entry remains the inherited hosted workspace client. These new
-components are not wired into `MainWindow`, and no new Windows installer or
-local workbench activation is claimed.
+The normal WPF entry remains the inherited hosted workspace client. A local
+folder candidate now calls the project/session launcher, a separately scoped
+HTTP/WebSocket gateway and the local close barrier. The local WebView is hidden
+until its original draft service reports ready; the existing Windows draft store
+still directly accesses protected paths and does not yet satisfy that check. No
+new Windows installer or usable local workbench activation is claimed.
 
 `WindowsJobProcess.Start` is a lifecycle primitive for a trusted caller. It checks
 the executable's installed location, but does not call `LocalWorkbenchPayload.Inspect`,
@@ -52,22 +55,23 @@ children and releases process/profile handles before its Exit task resolves.
 and awaits the owned backend exit without blocking the UI thread. The Job's
 kernel lifetime also covers abrupt termination of its owning app process.
 
-The next real entry must verify the extracted runtime tree against its producer
-pin, create a real project/profile binding, build a whitelisted local environment,
-start this component off the UI thread, await actual backend readiness and route
-WebView2 to that listener. Native close must resolve dirty editors, store/flush
-UI state, then stop the owned component. That work must also port Unix-specific
-local path/private-directory checks and Cocoa-only storage/close detection to the
-Windows host. `WindowsJobProcess.Start` now requires a project-specific
+The candidate session verifies the extracted runtime tree against its producer
+pin, binds a project/profile, builds a limited environment, starts the backend
+off the UI thread and probes the host gateway before navigating WebView2. Native
+close asks the local frontend to resolve dirty editors, flush state and stop
+debug sessions before disposing the owned backend. The Windows draft store still
+needs a host broker; its failed readiness check prevents the local editor from
+being displayed. Windows device validation remains outstanding.
+`WindowsJobProcess.Start` requires a project-specific
 `WindowsAppContainer` without ambient capabilities, confirms the suspended
 process token and project binding, and only then assigns the Job and resumes.
 The Job itself remains a lifecycle boundary. Resource brokering is incomplete and
 real Windows AppContainer behavior is not yet verified; no Wallet, Chain, AI
 or canonical identity authority is supplied.
 
-The launch primitive can now create two host-owned duplex pipes and pass only
+The launch primitive can now create three host-owned duplex pipes and pass only
 their child endpoints plus three NUL standard handles through an explicit handle
-list and Node/libuv startup descriptors 9 and 10. It binds the file broker and
+list and Node/libuv startup descriptors 9, 10 and 11. It binds the file broker and
 task relay to the original project before resuming the child. The inherited task
 channel is used by backend cancellation and extension-side original-terminal
 recovery. The independent owner now requests a project AppContainer for its
@@ -84,8 +88,9 @@ Windows execution as unverified. It does not replace the currently staged
 Both the owner and inherited host relay refuse new task admission until that
 execution path and its resource boundary are proven; original recovery remains
 available.
-MainWindow does not invoke the primitive. The Windows-only native
-descriptor test is in prebuild but has not been run on Windows.
+The session launcher invokes the primitive, but the local readiness check keeps
+the editor hidden while original draft recovery is unavailable. The Windows-only
+native descriptor test is in prebuild but has not been run on Windows.
 
 Known retained inputs include Theia node-pty 1.2.0-beta.12 Windows x64/arm64 ConPTY
 prebuilds. They have not been loaded by an actual Windows Node 26 process. The
@@ -109,10 +114,9 @@ closure via `scripts/stage-windows-task-owner.mjs`; those scripts do not publish
 an installer. The Windows-specific original-task tests are included in the Theia
 prebuild and fail rather than skip on a Windows producer without .NET.
 
-This is not yet a local Windows IDE entry: the existing `MainWindow` still opens
-the hosted workspace, the verified local runtime/profile creation and owner
-launcher are not wired into it, and Windows producer inputs and installed GUI
-evidence are not supplied. A new protected task journal must only be created
+This is not yet a usable local Windows IDE entry: the candidate main-window
+connection cannot pass its draft recovery readiness check, and Windows producer
+inputs and installed GUI evidence are not supplied. A new protected task journal must only be created
 for a provably new profile; an absent journal on an existing profile is not
 permission to replace an unresolved original operation. CustomExecution task
 recovery on Windows is also not yet connected.

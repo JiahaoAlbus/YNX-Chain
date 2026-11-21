@@ -26,8 +26,15 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         => WindowsSandboxResources.Open(Profile, ProjectId, container);
     internal string PrepareRuntime(LocalWorkbenchPayload payload, WindowsAppContainer container)
         => payload.Extract(PrepareSandbox(container).Runtime);
+    internal static bool WouldCreate(string workspace)
+    {
+        WindowsTaskPathPolicy.RequireCanonical(workspace, true);
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(workspace.ToUpperInvariant()))).ToLowerInvariant();
+        var state = Path.Combine(WindowsTaskPathPolicy.LocalProjectsRoot, key);
+        return !Directory.Exists(state) && !File.Exists(state);
+    }
 
-    internal static WindowsLocalProject Open(string workspace)
+    internal static WindowsLocalProject Open(string workspace, bool allowCreate = true)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         WindowsTaskPathPolicy.RequireCanonical(workspace, true);
@@ -35,10 +42,11 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         WindowsTaskPathPolicy.RequireCanonical(local, true);
         var root = WindowsTaskPathPolicy.LocalProjectsRoot;
-        CreatePrivateDirectory(root, user, allowExisting: true);
+        if (allowCreate) CreatePrivateDirectory(root, user, allowExisting: true); else CheckPrivateDirectory(root, user);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(workspace.ToUpperInvariant()))).ToLowerInvariant();
         var state = Path.Combine(root, key);
-        var fresh = CreatePrivateDirectory(state, user, allowExisting: true);
+        var fresh = false;
+        if (allowCreate) fresh = CreatePrivateDirectory(state, user, allowExisting: true); else CheckPrivateDirectory(state, user);
         var profile = Path.Combine(state, "profile"); var temporary = Path.Combine(state, "tmp");
         if (fresh)
         {

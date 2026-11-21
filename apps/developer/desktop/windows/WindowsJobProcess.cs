@@ -10,8 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace YNXDeveloper;
 
-// Lifecycle primitive for a future sealed local-workbench entry. The existing
-// hosted MainWindow does not call it. A suspended child is assigned to our Job
+// Lifecycle primitive for the sealed local-workbench session. A suspended child is assigned to our Job
 // before any Node/project code runs. No external PID can enter this component.
 internal sealed class WindowsJobProcess : IAsyncDisposable
 {
@@ -62,6 +61,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         var originalChannel = WindowsTaskJournal.OpenExisting(profileDirectory, workingDirectory, projectId).ReadChannel();
         if (files.ProjectId != projectId || !tasks.Matches(originalChannel.Name, originalChannel.Capability)) throw new IOException("Project broker does not belong to the original workspace.");
         if (!environment.TryGetValue("YNX_WINDOWS_PROJECT_PIPE", out var projectPipe) || projectPipe != "9" || !environment.TryGetValue("YNX_WINDOWS_TASK_PIPE", out var taskPipe) || taskPipe != "10") throw new IOException("Original project broker descriptors are unavailable.");
+        if (!pipes.UiAttached || !environment.TryGetValue("YNX_WINDOWS_HTTP_PIPE", out var httpPipe) || httpPipe != "11") throw new IOException("Local workbench HTTP transport is unavailable.");
         if (!environment.TryGetValue("YNX_WORKSPACE_MODE", out var mode) || mode != "local" || !environment.TryGetValue("YNX_LOCAL_PROJECT_ID", out var binding) || binding != projectId ||
             !environment.TryGetValue("YNX_LOCAL_WORKSPACE", out var workspace) || !string.Equals(workspace, workingDirectory, StringComparison.OrdinalIgnoreCase) ||
             !environment.TryGetValue("YNX_LOCAL_PROFILE", out var profile) || !string.Equals(profile, profileDirectory, StringComparison.OrdinalIgnoreCase) ||

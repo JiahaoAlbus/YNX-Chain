@@ -17,10 +17,16 @@ const RUN_COMMANDS = new Map([
   ['workbench.action.debug.run', 'ynx.workbench.runCurrentFile'],
 ]);
 class NativeWorkbenchCommands {
-  constructor(commands, target = window, locale = 'en') { Object.assign(this, { commands, target, locale }); }
+  constructor(commands, target = window, locale = 'en', context) { Object.assign(this, { commands, target, locale, context }); }
   onStart() {
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
-    if (!bridge) return;
+    if (bridge) return this.install(bridge);
+    if (!this.target.chrome?.webview || !this.context) return;
+    return Promise.resolve().then(() => this.context.getContext()).then(value => {
+      if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install();
+    });
+  }
+  install(bridge) {
     this.dispatch = async (commandId, requestId) => {
       if (typeof requestId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestId)) return;
       let result;
@@ -36,12 +42,13 @@ class NativeWorkbenchCommands {
           ? 'This command is unavailable or could not complete. Check the workbench notifications and project configuration.'
           : 'This menu command is not supported.' };
       }
-      bridge.postMessage(result);
+      if (bridge) bridge.postMessage(result);
+      return result;
     };
-    this.target.__ynxLocalWorkbenchCommand = this.dispatch;
-    bridge.postMessage({ action: 'locale', locale: this.locale === 'zh-cn' ? 'zh-cn' : 'en' });
+    if (bridge) { this.target.__ynxLocalWorkbenchCommand = this.dispatch; bridge.postMessage({ action: 'locale', locale: this.locale === 'zh-cn' ? 'zh-cn' : 'en' }); }
+    else this.target.__ynxWindowsWorkbenchCommand = this.dispatch;
   }
-  onStop() { if (this.target.__ynxLocalWorkbenchCommand === this.dispatch) delete this.target.__ynxLocalWorkbenchCommand; }
+  onStop() { this.stopped = true; if (this.target.__ynxLocalWorkbenchCommand === this.dispatch) delete this.target.__ynxLocalWorkbenchCommand; if (this.target.__ynxWindowsWorkbenchCommand === this.dispatch) delete this.target.__ynxWindowsWorkbenchCommand; }
 }
 async function selectNativeGoToolchain(target, ...args) {
   if(args.length)throw Error('Go toolchain selection accepts no supplied paths or arguments.');
