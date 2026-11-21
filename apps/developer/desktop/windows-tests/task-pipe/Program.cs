@@ -8,6 +8,9 @@ using YNXDeveloper;
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
+foreach (var unsafeProjectPath in new[] { "../outside", "/absolute", "dir/../outside", "file:stream", "dir\\outside", "CON.txt", "COM¹.txt", "trailing. " })
+{ try { WindowsProjectFiles.Parts(unsafeProjectPath); throw new Exception("Unsafe project file path was accepted."); } catch (ArgumentException) { } }
+Check(WindowsProjectFiles.Parts("src/main.cpp").Length == 2, "Valid project file path was rejected.");
 static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
 {
     var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -120,6 +123,13 @@ if (OperatingSystem.IsWindows())
         catch (IOException) { }
         var originalJournal = WindowsTaskJournal.CreateNew(localProject.Profile, localProject.Workspace, localProject.ProjectId);
         var endpoint = WindowsTaskPipe.GenerateEndpoint(); originalJournal.PublishChannel(endpoint.Name, endpoint.Capability);
+        var fixtureFile = Path.Combine(testWorkspace, "fixture.txt"); File.WriteAllText(fixtureFile, "before");
+        var projectFiles = new WindowsProjectFiles(localProject); var snapshot = projectFiles.ReadExisting("fixture.txt");
+        var savedHash = projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("after"));
+        Check(File.ReadAllText(fixtureFile) == "after" && projectFiles.ReadExisting("fixture.txt").Sha256 == savedHash, "Original project file did not save.");
+        try { projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("stale")); throw new Exception("A stale project edit overwrote newer content."); } catch (IOException) { }
+        Check(File.ReadAllText(fixtureFile) == "after" && Directory.GetFiles(Path.Combine(localProject.Profile, "ynx-file-save-backups-v1"), "*.bin").Any(path => File.ReadAllText(path) == "before"), "Original project file backup or newer edit was lost.");
+        Console.WriteLine("Windows project file save retained its original backup and rejected a stale edit.");
         var reopened = WindowsLocalProject.Open(testWorkspace);
         Check(!reopened.Fresh && reopened.ProjectId == localProject.ProjectId && reopened.Profile == localProject.Profile,
             "Reopening did not preserve the original project identity.");

@@ -64,7 +64,7 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         return new WindowsLocalProject(workspace, profile, temporary, idValue, false);
     }
 
-    static bool CreatePrivateDirectory(string directory, SecurityIdentifier user, bool allowExisting)
+    internal static bool CreatePrivateDirectory(string directory, SecurityIdentifier user, bool allowExisting)
     {
         var security = new DirectorySecurity(); security.SetOwner(user); security.SetAccessRuleProtection(true, false);
         var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
