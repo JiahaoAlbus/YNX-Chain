@@ -606,3 +606,46 @@ for(const [name,change,pattern]of [
   await f.workflow.run();assert.deepEqual(f.executions,['build','run']);assert.equal(f.workflow.status().running,false);
  }finally{await f.close();}
 });
+
+async function moduleSaveFixture(name='go.mod') {
+ const f=await requestFixture(),root=join(f.document.uri.fsPath,'..');
+ await writeFile(join(root,'go.mod'),'module example.test/local\ngo 1.25\n');
+ const descriptor={uri:{scheme:'file',fsPath:join(root,name)},version:1,isDirty:true,isClosed:false,save:async()=>{descriptor.isDirty=false;return true;}};
+ if(name==='go.sum')await writeFile(descriptor.uri.fsPath,'');
+ f.api.workspace.textDocuments=[f.document,descriptor];return Object.assign(f,{descriptor,root});
+}
+for(const name of ['go.mod','go.sum'])test(`Go module save: ${name} refusal blocks task dispatch`,async()=>{
+ const f=await moduleSaveFixture(name);try{let saves=0;f.descriptor.save=async()=>{saves++;return false;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.equal(saves,1);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
+test('Go module save: saves owning module before dispatch and leaves unrelated modules alone',async()=>{
+ const f=await moduleSaveFixture();try{
+  const child=join(f.root,'other');await mkdir(child);await writeFile(join(child,'go.mod'),'module other\n');
+  let unrelated=0,saves=0;const foreign={...f.descriptor,uri:{scheme:'file',fsPath:join(child,'go.mod')},save:async()=>{unrelated++;return false;}};
+  f.api.workspace.textDocuments.push(foreign,{...foreign,uri:{scheme:'file',fsPath:join(f.root,'..','go.mod')}});
+  f.descriptor.save=async()=>{saves++;f.descriptor.isDirty=false;return true;};
+  f.hooks.execute=async(task,execution,listeners)=>{assert.equal(saves,1);assert.equal(f.descriptor.isDirty,false);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await f.workflow.test();assert.equal(unrelated,0);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go module save: cancellation during save blocks dispatch and permits retry',async()=>{
+ const f=await moduleSaveFixture();try{let entered;f.descriptor.save=()=>new Promise(resolve=>{entered=resolve;});const pending=f.workflow.test();while(!entered && !f.executions.length)await new Promise(r=>setImmediate(r));assert.equal(typeof entered,'function','module save must be awaited');f.workflow.cancel();assert.equal((await pending).cancelled,true);assert.deepEqual(f.executions,[]);entered(true);f.descriptor.save=async()=>{f.descriptor.isDirty=false;return true;};await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
+});
+test('Go module save: module changed during build cannot launch program',async()=>{
+ const f=await moduleSaveFixture();try{f.hooks.execute=async(task,execution,listeners)=>{if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);}f.descriptor.version++;f.descriptor.isDirty=true;setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);}finally{await f.close();}
+});
+test('Go module save: nearest nested module owns descriptors, not its parent',async()=>{
+ const f=await moduleSaveFixture();try{
+  const nested=join(f.root,'nested');await mkdir(nested);await writeFile(join(nested,'go.mod'),'module example.test/nested\n');await writeFile(join(nested,'main.go'),'package main\n');
+  let parentSaves=0,nestedSaves=0;f.descriptor.save=async()=>{parentSaves++;return false;};
+  const local={...f.descriptor,uri:{scheme:'file',fsPath:join(nested,'go.mod')},save:async()=>{nestedSaves++;local.isDirty=false;return true;}};
+  f.api.workspace.textDocuments.push(local);f.document.uri.fsPath=join(nested,'main.go');await f.workflow.test();assert.equal(parentSaves,0);assert.equal(nestedSaves,1);assert.equal(f.submitted[0].execution.options.cwd,nested);
+ }finally{await f.close();}
+});
+test('Go module save: linked checksum is refused without saving or dispatch',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{
+  const {symlink}=await import('node:fs/promises');await rm(f.descriptor.uri.fsPath);await symlink(f.document.uri.fsPath,f.descriptor.uri.fsPath);let saves=0;f.descriptor.save=async()=>{saves++;return true;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.equal(saves,0);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('Go module save: descriptor closed while saving blocks dispatch',async()=>{
+ const f=await moduleSaveFixture();try{f.descriptor.save=async()=>{f.descriptor.isClosed=true;f.descriptor.isDirty=false;return true;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});

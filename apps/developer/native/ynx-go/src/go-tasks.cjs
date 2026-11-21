@@ -97,6 +97,18 @@ function createGoTasks(api,context,environment,t=text=>text) {
   }
   await binding.verify();return dirs;
  }
+ async function moduleInputs(binding,cwd) {
+  for(let directory=cwd;;directory=path.dirname(directory)) {
+   const manifest=path.join(directory,'go.mod');
+   try {
+    const stat=await fs.lstat(manifest);
+    if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(manifest)!==manifest)throw Error(t('go.mod must be a regular project file.'));
+    await binding.verify();return new Set([manifest,path.join(directory,'go.sum')]);
+   } catch(error){if(error.code!=='ENOENT')throw error;}
+   if(directory===binding.root)break;
+  }
+  return new Set();
+ }
  async function tasks(binding,config,runId=randomUUID(),prepare=true) {
   const toolchain=await verifyToolchain(config.toolchain,environment),cwd=await targetDirectory(binding,config.target);
   const dirs=await cacheDirectories(binding,prepare);
@@ -146,15 +158,20 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const prepared=await tasks(binding,config);
    if(operation.cancelled)return {cancelled:true};
+   const descriptors=await moduleInputs(binding,prepared.cwd);
    // The dirty flag is an asynchronous mirror. Cross the editor's normal save
    // RPC even when it still appears clean; no compiler may read an old disk copy.
    const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
    for(const document of documents) {
-    if(document?.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go'))continue;
+    if(document?.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go') && !descriptors.has(document.uri.fsPath))continue;
     const relative=path.relative(binding.root,document.uri.fsPath);
     if(!relative || relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))continue;
     if(operation.cancelled)return {cancelled:true};await operation.verify();
     if(document.isClosed)throw Error(t('Save the Go sources before running.'));
+    if(descriptors.has(document.uri.fsPath)) {
+     try {const stat=await fs.lstat(document.uri.fsPath);if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(document.uri.fsPath)!==document.uri.fsPath)throw Error(t('Save the Go sources before running.'));}
+     catch(error){if(error.code!=='ENOENT')throw error;}
+    }
     let saved;
     try {saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);}
     catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
