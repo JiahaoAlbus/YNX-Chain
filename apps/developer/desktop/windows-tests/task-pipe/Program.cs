@@ -1,0 +1,219 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Security.Cryptography;
+using System.Diagnostics;
+using YNXDeveloper;
+
+static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
+{
+    var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    await client.ConnectAsync(5000);
+    await client.WriteAsync(Encoding.ASCII.GetBytes(token + "\n" + suffix));
+    await client.FlushAsync();
+    return client;
+}
+using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+await using var pipe = WindowsTaskPipe.Create();
+var name = pipe.Name; var capability = pipe.Capability;
+Check(name.Length == 56 && capability.Length == 64, "Invalid generated channel identity.");
+try { await using var rejected = WindowsTaskPipe.Restore(name, capability.ToUpperInvariant()); throw new Exception("Invalid capability accepted."); }
+catch (ArgumentException) { }
+var accept = pipe.AcceptAsync(deadline.Token);
+await using (var wrong = await Connect(name, new string('0', 64))) { }
+await using (var client = await Connect(name, capability, "ping"))
+await using (var session = await accept)
+{
+    var message = new byte[4]; await session.Stream.ReadExactlyAsync(message, deadline.Token);
+    Check(Encoding.ASCII.GetString(message) == "ping", "Authentication consumed a later task frame.");
+    using var cancelled = new CancellationTokenSource(); var concurrent = pipe.AcceptAsync(cancelled.Token); cancelled.Cancel();
+    try { await concurrent; throw new Exception("Second controller was admitted."); } catch (OperationCanceledException) { }
+    await session.Stream.WriteAsync(Encoding.ASCII.GetBytes("ok"), deadline.Token);
+    var reply = new byte[2]; await client.ReadExactlyAsync(reply, deadline.Token);
+    Check(Encoding.ASCII.GetString(reply) == "ok", "Authenticated response changed.");
+}
+var second = pipe.AcceptAsync(deadline.Token);
+await using (var client = await Connect(name, capability)) await using (var session = await second) { Check(session.Stream.CanRead, "Original owner could not reconnect."); }
+var waiting = pipe.AcceptAsync(deadline.Token); await pipe.DisposeAsync();
+try { await waiting; throw new Exception("Disposed channel accepted a client."); } catch (OperationCanceledException) { }
+Console.WriteLine("Task pipe authentication, reconnect, framing and cancellation passed.");
+await using (var bounded = WindowsTaskPipe.Create(TimeSpan.FromMilliseconds(50)))
+{
+    var waitingForOwner = bounded.AcceptAsync(deadline.Token);
+    await using var silent = new NamedPipeClientStream(".", bounded.Name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    await silent.ConnectAsync(5000); await Task.Delay(150);
+    await using var actual = await Connect(bounded.Name, bounded.Capability); await using var session = await waitingForOwner;
+    Check(session.Stream.CanRead, "A silent unauthenticated client blocked the original owner.");
+}
+
+var project = Guid.NewGuid().ToString("D"); var request = Guid.NewGuid().ToString("D"); const string workspace = "C:\\project";
+var records = new List<string>(); var previous = new string('0', 64);
+void Add(string kind, string id, int? pid = null, uint? code = null)
+{
+    var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, project, workspace, id, kind, pid, code, previous)); records.Add(line);
+    previous = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
+}
+byte[] Bytes() => Encoding.UTF8.GetBytes(string.Join("\n", records) + "\n");
+Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("target", request, 456);
+Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Active == request, "Original active task was not retained.");
+try { WindowsTaskJournal.Decode(Bytes()[..^1], project, workspace); throw new Exception("Incomplete record was accepted."); } catch (IOException) { }
+try { WindowsTaskJournal.Decode(Bytes(), Guid.NewGuid().ToString("D"), workspace); throw new Exception("Foreign project was accepted."); } catch (IOException) { }
+Add("finish", request, null, 0xc000013a); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed[request] == 0xc000013a, "Original exit was not retained for review.");
+Add("ack", request); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed.Count == 0, "Original acknowledgement was not retained.");
+Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Original request was replayed."); } catch (IOException) { }
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("abandon", request);
+Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Active == null, "Proven undispatched preparation was not abandoned.");
+Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Abandoned request was reused."); } catch (IOException) { }
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("claim", request, 124);
+try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate owner claim was accepted."); } catch (IOException) { }
+Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
+var coldJournal = new FixtureJournal(); var coldRequest = Guid.NewGuid().ToString("D"); coldJournal.Prepare(coldRequest);
+var coldOwner = new WindowsTaskSupervisor(coldJournal, Environment.CurrentDirectory, () => throw new Exception("Original operation must not be replayed."));
+Check(coldOwner.Inspect(coldRequest, 0).Unknown, "Cold recovery did not preserve the unresolved original task.");
+var coldFrame = JsonSerializer.Serialize(new { op = "start", request = coldRequest, command = Environment.ProcessPath, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string, string>(), cols = 80, rows = 24 });
+try { await coldOwner.StartAsync(coldRequest, coldFrame); throw new Exception("Cold recovery replayed an original task."); } catch (IOException) { }
+var interruptedJournal = new FixtureJournal(); var interruptedRequest = Guid.NewGuid().ToString("D");
+new WindowsTaskSupervisor(interruptedJournal, Environment.CurrentDirectory, () => throw new Exception("Unexpected worker.")).Prepare(interruptedRequest);
+var restartedOwner = new WindowsTaskSupervisor(interruptedJournal, Environment.CurrentDirectory, () => throw new Exception("Prepared operation must not be replayed."));
+var interruptedFrame = JsonSerializer.Serialize(new { op = "start", request = interruptedRequest, command = Environment.ProcessPath, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string, string>(), cols = 80, rows = 24 });
+try { await restartedOwner.StartAsync(interruptedRequest, interruptedFrame); throw new Exception("Prepared original operation was replayed."); } catch (IOException) { }
+var completedJournal = new FixtureJournal(); var completedRequest = Guid.NewGuid().ToString("D"); completedJournal.Prepare(completedRequest); completedJournal.Claim(completedRequest, 123); completedJournal.RecordTarget(completedRequest, 456); completedJournal.Finish(completedRequest, 7);
+var completedOwner = new WindowsTaskSupervisor(completedJournal, Environment.CurrentDirectory, () => throw new Exception("Completed operation must not be replayed.")); var coldSnapshot = completedOwner.Inspect(completedRequest, 35);
+Check(coldSnapshot.Ended && coldSnapshot.ExitCode == 7 && coldSnapshot.OutputUnavailable && !coldSnapshot.Unknown, "Cold recovery lost the proven exit or invented its output.");
+Check(completedOwner.Discover().Unreviewed.ContainsKey(completedRequest), "Unreviewed original task was not discoverable."); completedOwner.Acknowledge(completedRequest);
+var fenceJournal = new FixtureJournal(); var fenceRequest = Guid.NewGuid().ToString("D"); var fenceOwner = new WindowsTaskSupervisor(fenceJournal, Environment.CurrentDirectory, () => throw new Exception("Foreign project must not start.")); fenceOwner.Prepare(fenceRequest);
+var foreignFrame = JsonSerializer.Serialize(new { op = "start", request = fenceRequest, command = Environment.ProcessPath, cwd = Path.GetPathRoot(Environment.CurrentDirectory), args = Array.Empty<string>(), env = new Dictionary<string, string>(), cols = 80, rows = 24 });
+try { await fenceOwner.StartAsync(fenceRequest, foreignFrame); throw new Exception("Foreign project task was accepted."); } catch (ArgumentException) { }
+Check(fenceJournal.Targets == 0, "Foreign project task reached a worker."); fenceOwner.AbandonPrepared(fenceRequest);
+var failedJournal = new FixtureJournal(); var failedRequest = Guid.NewGuid().ToString("D");
+var failedOwner = new WindowsTaskSupervisor(failedJournal, Environment.CurrentDirectory, () => new ProcessStartInfo(Path.Combine(Environment.CurrentDirectory, "ynx-missing-worker-for-test")) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true });
+failedOwner.Prepare(failedRequest); var failedFrame = JsonSerializer.Serialize(new { op = "start", request = failedRequest, command = Environment.ProcessPath, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string, string>(), cols = 80, rows = 24 });
+try { await failedOwner.StartAsync(failedRequest, failedFrame); throw new Exception("Missing worker started."); } catch (System.ComponentModel.Win32Exception) { }
+Check(failedOwner.Inspect(failedRequest, 0).Unknown && failedJournal.FirstFailure != null && failedJournal.ActiveRequest() == failedRequest, "Original worker failure was not retained.");
+
+var testNode = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_NODE");
+var testWorker = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_WORKER");
+var testPty = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_PTY");
+if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !string.IsNullOrEmpty(testPty))
+{
+    var testEnvironment = new Dictionary<string, string> { ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? "" };
+    foreach (var variableName in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "ComSpec" }) { var value = Environment.GetEnvironmentVariable(variableName); if (!string.IsNullOrEmpty(value)) testEnvironment[variableName] = value; }
+    var uncertainJournal = new FixtureJournal(); var uncertainRequest = Guid.NewGuid().ToString("D");
+    var uncertainOwner = new WindowsTaskSupervisor(uncertainJournal, Environment.CurrentDirectory, () => {
+        var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'unknown',reason:'first control error'}));setTimeout(()=>console.log(JSON.stringify({op:'exit',code:0})),30)});"); return options;
+    });
+    uncertainOwner.Prepare(uncertainRequest); var uncertainFrame = JsonSerializer.Serialize(new { op = "start", request = uncertainRequest, command = testNode, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = testEnvironment, cols = 80, rows = 24 }); await uncertainOwner.StartAsync(uncertainRequest, uncertainFrame);
+    var uncertainLimit = DateTime.UtcNow + TimeSpan.FromSeconds(10); while (!uncertainOwner.Inspect(uncertainRequest, 0).Ended) { if (DateTime.UtcNow > uncertainLimit) throw new Exception("Original exit did not reconcile the earlier unknown."); await Task.Delay(20); }
+    Check(!uncertainOwner.Inspect(uncertainRequest, 0).Unknown && uncertainJournal.FirstFailure == "first control error" && uncertainJournal.Finishes == 1, "Original exit or first cause was lost."); uncertainOwner.Acknowledge(uncertainRequest);
+    var journal = new FixtureJournal();
+    var supervisor = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => {
+        var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add(testWorker); options.Environment["YNX_CPP_PTY_ENTRY"] = testPty; return options;
+    });
+    var original = Guid.NewGuid().ToString("D");
+    var script = "process.stdout.write('READY\\n');process.stdin.once('data',()=>{process.stdout.write('DONE\\n');process.exit(0)});";
+    var frame = JsonSerializer.Serialize(new { op = "start", request = original, command = testNode, cwd = Environment.CurrentDirectory, args = new[] { "-e", script }, env = testEnvironment, cols = 80, rows = 24 });
+    supervisor.Prepare(original); await supervisor.StartAsync(original, frame);
+    try { await supervisor.StartAsync(original, frame); throw new Exception("Original command was dispatched twice."); } catch (IOException) { }
+    var limit = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+    while (!Encoding.UTF8.GetString(supervisor.Inspect(original, 0).Output.SelectMany(value => value.Bytes).ToArray()).Contains("READY")) { if (DateTime.UtcNow > limit) throw new Exception("Original worker did not become ready."); await Task.Delay(20); }
+    await supervisor.ControlAsync(original, JsonSerializer.Serialize(new { op = "input", data = "go\n" }));
+    while (!supervisor.Inspect(original, 0).Ended) { if (supervisor.Inspect(original, 0).Unknown || DateTime.UtcNow > limit) throw new Exception("Original worker completion is unknown."); await Task.Delay(20); }
+    var snapshot = supervisor.Inspect(original, 0); Check(snapshot.ExitCode == 0 && Encoding.UTF8.GetString(snapshot.Output.SelectMany(value => value.Bytes).ToArray()).Contains("DONE"), "Original worker output or exit changed.");
+    Check(journal.Starts == 1 && journal.Targets == 1 && journal.Finishes == 1, "Original operation was replayed or lost."); supervisor.Acknowledge(original);
+    Console.WriteLine("Independent supervisor relayed a real original PTY and retained its identity.");
+
+    var reconnectJournal = new FixtureJournal();
+    var reconnectOwner = new WindowsTaskSupervisor(reconnectJournal, Environment.CurrentDirectory, () => {
+        var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add(testWorker); options.Environment["YNX_CPP_PTY_ENTRY"] = testPty; return options;
+    });
+    await using var reconnectPipe = WindowsTaskPipe.Create(); using var serverCancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var server = new WindowsTaskSupervisorServer(reconnectPipe, reconnectOwner).RunAsync(serverCancel.Token);
+    var reconnectRequest = Guid.NewGuid().ToString("D");
+    var reconnectFrame = JsonSerializer.Serialize(new { op = "start", request = reconnectRequest, command = testNode, cwd = Environment.CurrentDirectory, args = new[] { "-e", script }, env = testEnvironment, cols = 80, rows = 24 });
+    async Task<JsonDocument> Exchange(Stream stream, StreamReader reader, string value)
+    {
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(value + "\n"), serverCancel.Token); await stream.FlushAsync(serverCancel.Token);
+        return JsonDocument.Parse(await reader.ReadLineAsync(serverCancel.Token) ?? throw new IOException("Owner response lost."));
+    }
+    async Task WaitSnapshot(Stream stream, StreamReader reader, Func<JsonElement, bool> predicate)
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        for (;;) { using var response = await Exchange(stream, reader, JsonSerializer.Serialize(new { op = "inspect", request = reconnectRequest, cursor = 0 })); if (predicate(response.RootElement)) return; if (DateTime.UtcNow > until) throw new IOException("Original owner snapshot timed out."); await Task.Delay(20); }
+    }
+    await using (var firstClient = await Connect(reconnectPipe.Name, reconnectPipe.Capability))
+    using (var firstReader = new StreamReader(firstClient, Encoding.UTF8, false, 1024, true))
+    {
+        using var prepared = await Exchange(firstClient, firstReader, JsonSerializer.Serialize(new { op = "prepare", request = reconnectRequest })); Check(prepared.RootElement.GetProperty("op").GetString() == "prepared", "Original task admission was not persisted.");
+        using var accepted = await Exchange(firstClient, firstReader, reconnectFrame); Check(accepted.RootElement.GetProperty("op").GetString() == "admitted", "Original task was not admitted.");
+        await WaitSnapshot(firstClient, firstReader, value => value.GetProperty("output").EnumerateArray().Any(chunk => Encoding.UTF8.GetString(Convert.FromBase64String(chunk.GetProperty("data").GetString()!)).Contains("READY")));
+    }
+    await using (var secondClient = await Connect(reconnectPipe.Name, reconnectPipe.Capability))
+    using (var secondReader = new StreamReader(secondClient, Encoding.UTF8, false, 1024, true))
+    {
+        await WaitSnapshot(secondClient, secondReader, value => value.GetProperty("output").EnumerateArray().Any(chunk => Encoding.UTF8.GetString(Convert.FromBase64String(chunk.GetProperty("data").GetString()!)).Contains("READY")));
+        using var accepted = await Exchange(secondClient, secondReader, JsonSerializer.Serialize(new { op = "input", request = reconnectRequest, data = "go\n" })); Check(accepted.RootElement.GetProperty("op").GetString() == "control-accepted", "Original task input was not accepted.");
+        await WaitSnapshot(secondClient, secondReader, value => value.GetProperty("ended").GetBoolean() && value.GetProperty("code").GetUInt32() == 0);
+        using var acknowledgement = await Exchange(secondClient, secondReader, JsonSerializer.Serialize(new { op = "ack", request = reconnectRequest })); Check(acknowledgement.RootElement.GetProperty("op").GetString() == "acknowledged", "Original task acknowledgement failed.");
+    }
+    Check(reconnectJournal.Starts == 1 && reconnectJournal.Targets == 1 && reconnectJournal.Finishes == 1, "Reconnection dispatched a replacement task."); serverCancel.Cancel(); try { await server; } catch (OperationCanceledException) { }
+    Console.WriteLine("Authenticated reconnect recovered the same real PTY without a second dispatch.");
+
+    if (!OperatingSystem.IsWindows())
+    {
+        var proxyJournal = new FixtureJournal();
+        var proxyOwner = new WindowsTaskSupervisor(proxyJournal, Environment.CurrentDirectory, () => {
+            var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            options.ArgumentList.Add(testWorker); options.Environment["YNX_CPP_PTY_ENTRY"] = testPty; return options;
+        });
+        await using var proxyPipe = WindowsTaskPipe.Create(); using var proxyCancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var proxyServer = new WindowsTaskSupervisorServer(proxyPipe, proxyOwner).RunAsync(proxyCancel.Token); var proxyRequest = Guid.NewGuid().ToString("D");
+        await using (var initial = await Connect(proxyPipe.Name, proxyPipe.Capability))
+        using (var reader = new StreamReader(initial, Encoding.UTF8, false, 1024, true))
+        {
+            await initial.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "prepare", request = proxyRequest }) + "\n"), proxyCancel.Token); await initial.FlushAsync(proxyCancel.Token);
+            using var response = JsonDocument.Parse(await reader.ReadLineAsync(proxyCancel.Token) ?? "{}"); Check(response.RootElement.GetProperty("op").GetString() == "prepared", "Proxy task preparation failed.");
+        }
+        var folder = Path.GetDirectoryName(testWorker)!;
+        var proxyCode = "const {createWindowsTaskChannel}=require(process.env.YNX_TEST_CHANNEL);const {bridge}=require(process.env.YNX_TEST_PROXY);const channel=createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:process.env.YNX_TEST_NAME,YNX_CPP_OWNER_CAPABILITY:process.env.YNX_TEST_CAP},{socketPath:process.env.YNX_TEST_SOCKET});bridge({channel,request:process.env.YNX_TEST_REQUEST,command:process.execPath,args:['-e',process.env.YNX_TEST_CHILD],cwd:process.cwd(),env:{PATH:process.env.PATH},input:process.stdin,output:process.stdout,intervalMs:20}).then(code=>process.exitCode=code,()=>process.exitCode=1);";
+        var proxyOptions = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        proxyOptions.ArgumentList.Add("-e"); proxyOptions.ArgumentList.Add(proxyCode);
+        proxyOptions.Environment["YNX_TEST_CHANNEL"] = Path.Combine(folder, "cpp-windows-task-channel.cjs"); proxyOptions.Environment["YNX_TEST_PROXY"] = Path.Combine(folder, "cpp-windows-task-proxy.cjs");
+        proxyOptions.Environment["YNX_TEST_NAME"] = proxyPipe.Name; proxyOptions.Environment["YNX_TEST_CAP"] = proxyPipe.Capability; proxyOptions.Environment["YNX_TEST_SOCKET"] = Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + proxyPipe.Name); proxyOptions.Environment["YNX_TEST_REQUEST"] = proxyRequest; proxyOptions.Environment["YNX_TEST_CHILD"] = script;
+        using (var proxy = Process.Start(proxyOptions) ?? throw new IOException("Synthetic backend bridge failed to start."))
+        {
+            for (;;) { var line = await proxy.StandardOutput.ReadLineAsync(proxyCancel.Token) ?? throw new IOException("Synthetic backend bridge exited before output."); if (line.Contains("READY")) break; }
+            proxy.Kill(); await proxy.WaitForExitAsync(proxyCancel.Token); // Only this test bridge is stopped; its original PTY remains owned by proxyOwner.
+        }
+        await using (var recovered = await Connect(proxyPipe.Name, proxyPipe.Capability))
+        using (var reader = new StreamReader(recovered, Encoding.UTF8, false, 1024, true))
+        {
+            async Task<JsonDocument> Send(object value) { await recovered.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value) + "\n"), proxyCancel.Token); await recovered.FlushAsync(proxyCancel.Token); return JsonDocument.Parse(await reader.ReadLineAsync(proxyCancel.Token) ?? throw new IOException("Recovered owner response lost.")); }
+            using (var first = await Send(new { op = "inspect", request = proxyRequest, cursor = 0 })) Check(first.RootElement.GetProperty("output").EnumerateArray().Any(chunk => Encoding.UTF8.GetString(Convert.FromBase64String(chunk.GetProperty("data").GetString()!)).Contains("READY")), "Original output was not recovered.");
+            using (var control = await Send(new { op = "input", request = proxyRequest, data = "go\n" })) Check(control.RootElement.GetProperty("op").GetString() == "control-accepted", "Recovered input was not accepted.");
+            for (;;) { using var state = await Send(new { op = "inspect", request = proxyRequest, cursor = 0 }); if (state.RootElement.GetProperty("ended").GetBoolean()) { Check(state.RootElement.GetProperty("code").GetUInt32() == 0, "Recovered exit changed."); break; } await Task.Delay(20, proxyCancel.Token); }
+            using var ack = await Send(new { op = "ack", request = proxyRequest }); Check(ack.RootElement.GetProperty("op").GetString() == "acknowledged", "Recovered original task was not acknowledged.");
+        }
+        Check(proxyJournal.Starts == 1 && proxyJournal.Targets == 1 && proxyJournal.Finishes == 1, "Backend loss caused original task replay."); proxyCancel.Cancel(); try { await proxyServer; } catch (OperationCanceledException) { }
+        Console.WriteLine("The JS backend bridge was killed; the same original PTY was recovered through the authenticated owner.");
+    }
+}
+else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal tests only.");
+
+sealed class FixtureJournal : IWindowsTaskJournal
+{
+    string? active; readonly Dictionary<string, uint> unreviewed = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
+    public string? ActiveRequest() => active;
+    public void Prepare(string request) { if (active != null) throw new IOException(); active = request; Starts++; }
+    public void Claim(string request, int ownerPid) { if (active != request || ownerPid <= 1) throw new IOException(); }
+    public void RecordTarget(string request, int targetPid) { if (active != request || targetPid <= 1) throw new IOException(); Targets++; }
+    public void Finish(string request, uint code) { if (active != request || Targets != 1) throw new IOException(); active = null; unreviewed.Add(request, code); Finishes++; }
+    public uint? UnreviewedExit(string request) => unreviewed.TryGetValue(request, out var code) ? code : null;
+    public IReadOnlyDictionary<string, uint> Unreviewed() => new Dictionary<string, uint>(unreviewed);
+    public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); }
+    public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
+    public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }
+}

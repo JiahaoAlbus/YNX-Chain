@@ -11,6 +11,15 @@ const source=readFileSync(new URL('../../../native/ynx-cpp/src/cpp-run.cjs',impo
 const start=source.indexOf('async function executeAndWait('),end=source.indexOf('\nfunction terminalLaunchConfiguration(',start);
 assert.ok(start>=0&&end>start);const executeAndWait=vm.runInNewContext('('+source.slice(start,end)+')',{randomUUID});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>listeners.forEach(fn=>fn(value))};}
+test('an acknowledged prepared task is abandoned once when cancelled before dispatch',async()=>{
+ let release,entered,dispatches=0,abandons=0;const admitted=new Promise(resolve=>release=resolve),ready=new Promise(resolve=>entered=resolve),ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]),pending=executeAndWait({Task,tasks:ext},task,token,undefined,undefined,undefined,()=>{entered();return admitted;},undefined,undefined,async()=>{abandons++;});
+ await ready;token.isCancellationRequested=true;release();assert.equal(await pending,undefined);assert.equal(dispatches,0);assert.equal(abandons,1);
+});
+test('a lost prepare acknowledgement stays unknown and is not abandoned or replayed',async()=>{
+ let dispatches=0,abandons=0,unknown=0,prepares=0;const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ await assert.rejects(executeAndWait({Task,tasks:ext},task,token,()=>{unknown++;},undefined,undefined,async()=>{prepares++;throw Error('reply lost');},undefined,undefined,async()=>{abandons++;}),/admission is unknown/);assert.deepEqual({prepares,dispatches,abandons,unknown},{prepares:1,dispatches:0,abandons:0,unknown:1});
+});
 test('real TasksExt retains an observed C++ task through lost launch reply until its matching end',async()=>{
  let terminalId,terminations=0;const failure=Error('launch reply lost');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(dto){terminalId=71;await ext.$onDidStartTask({id:terminalId,task:dto},terminalId);throw failure;},$terminateTask(){terminations++;}})},{});

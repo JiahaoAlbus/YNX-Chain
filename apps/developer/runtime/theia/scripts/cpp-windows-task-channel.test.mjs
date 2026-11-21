@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createServer } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { PassThrough } from 'node:stream';
+const require=createRequire(import.meta.url),{createWindowsTaskChannel}=require('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs');
+const {bridge}=require('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs');
+test('the backend and extension ship the same original Windows task channel',async()=>{
+ const native=await readFile(new URL('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs',import.meta.url));const backend=await readFile(new URL('../../ynx-workbench/lib/cpp-windows-task-channel.cjs',import.meta.url));assert.deepEqual(backend,native);
+});
+async function fixture(t){
+ const dir=await mkdtemp('/private/tmp/ynx-win-channel-'),socketPath=join(dir,'pipe'),name='ynx-cpp-'+'a'.repeat(48),token='b'.repeat(64),state={active:null,unreviewed:{},prepares:0,failures:[],losePrepare:false};
+ const server=createServer(socket=>{socket.setEncoding('utf8');let pending='',authenticated=false;socket.on('error',()=>{});socket.on('data',chunk=>{pending+=chunk;for(let at;(at=pending.indexOf('\n'))>=0;){const line=pending.slice(0,at);pending=pending.slice(at+1);if(!authenticated){if(line!==token)return socket.destroy();authenticated=true;continue;}const frame=JSON.parse(line);let response;if(frame.op==='list')response={op:'list',active:state.active,unreviewed:state.unreviewed};else if(frame.op==='prepare'){state.prepares++;state.active=frame.request;if(state.losePrepare)return socket.destroy();response={op:'prepared',request:frame.request};}else if(frame.op==='abandon-prepared'&&state.active===frame.request){state.active=null;response={op:'prepared-abandoned',request:frame.request};}else if(frame.op==='failure'){state.failures.push(frame);response={op:'failure-recorded',request:frame.request};}else response={op:'error'};socket.write(JSON.stringify(response)+'\n');}});});
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socketPath,resolve);});t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});});
+ return{state,channel:createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:name,YNX_CPP_OWNER_CAPABILITY:token},{socketPath,timeoutMs:1000})};
+}
+test('Windows task channel persists one original admission and its first-cause request',async t=>{
+ const {state,channel}=await fixture(t),request=randomUUID();await channel.assertClear();await channel.prepare(request);assert.equal(state.prepares,1);await assert.rejects(channel.assertClear(),/previous C\/C\+\+ task/);await channel.recordFailure(request,Error('original error'));assert.equal(state.failures[0].request,request);assert.equal(state.failures[0].message,'original error');
+});
+test('a lost admission acknowledgement is not replayed and remains discoverable',async t=>{
+ const {state,channel}=await fixture(t),request=randomUUID();state.losePrepare=true;await assert.rejects(channel.prepare(request),/closed before acknowledgement/);assert.equal(state.prepares,1);assert.equal((await channel.list()).active,request);await assert.rejects(channel.assertClear(),/previous C\/C\+\+ task/);
+});
+test('an unreviewed completion blocks a new task and invalid capabilities fail closed',async t=>{
+ const {state,channel}=await fixture(t);state.unreviewed[randomUUID()]=0;await assert.rejects(channel.assertClear(),/awaiting review/);assert.throws(()=>createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:'bad',YNX_CPP_OWNER_CAPABILITY:'bad'}),/unavailable/);
+});
+test('only the original acknowledged preparation can be explicitly abandoned',async t=>{
+ const {state,channel}=await fixture(t),request=randomUUID();await channel.prepare(request);await assert.rejects(channel.abandonPrepared(randomUUID()),/unresolved/);assert.equal(state.active,request);await channel.abandonPrepared(request);await channel.assertClear();
+});
+test('a lost start reply inspects the same task, forwards split UTF-8 once and acknowledges its original exit',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[],ready=Buffer.from('READY\n'),done=Buffer.from('DONE\n');let entered=false,received='',text='';output.on('data',chunk=>{text+=chunk.toString();if(!entered&&text.includes('READY')){entered=true;const bytes=Buffer.from('你\n');input.write(bytes.subarray(0,1));input.write(bytes.subarray(1));}});
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')throw Error('reply lost');if(frame.op==='input'){received+=frame.data;return{op:'control-accepted',request};}if(frame.op==='inspect'){if(!received)return{op:'snapshot',request,first:0,next:ready.length,output:frame.cursor?[]:[{offset:0,data:ready.toString('base64')}],ended:false,unknown:false,outputUnavailable:false};return{op:'snapshot',request,first:0,next:ready.length+done.length,output:[{offset:ready.length,data:done.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};}if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ const code=await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0,sleep:()=>new Promise(resolve=>setImmediate(resolve))});assert.equal(code,0);assert.equal(received,'你\n');assert.equal(calls.filter(frame=>frame.op==='start').length,1);assert.equal(calls.filter(frame=>frame.op==='input').length,1);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);assert.match(text,/DONE/);input.end();output.end();
+});
+test('a bridge that cannot recover status never replays the start',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[];output.resume();const channel={async call(frame){calls.push(frame);throw Error('offline');}};
+ assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0,sleep:async()=>{}}),1);assert.equal(calls.filter(frame=>frame.op==='start').length,1);assert.equal(calls.filter(frame=>frame.op==='inspect').length,30);input.end();output.end();
+});

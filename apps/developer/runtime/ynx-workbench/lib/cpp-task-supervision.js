@@ -5,6 +5,7 @@ const { fileURLToPath } = require('node:url');
 const { randomBytes } = require('node:crypto');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const { createBackendLiveness } = require('./cpp-task-liveness');
+const { createWindowsTaskChannel } = require('./cpp-windows-task-channel.cjs');
 const installed = new WeakSet();
 const cancellationInstalled = new WeakSet();
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -15,6 +16,7 @@ function install(prototype, options = {}) {
   const original = prototype.getResolvedCommand, originalRun = prototype.run, display = prototype.getCommand, originals = new WeakMap(), leases = new WeakMap();
   const env = options.env || process.env, executable = options.node || process.execPath;
   const script = options.script || join(env.THEIA_APP_PROJECT_PATH || '', 'lib/backend/cpp-task-supervisor.cjs');
+  const windowsProxy = options.windowsProxy || join(env.THEIA_APP_PROJECT_PATH || '', 'lib/backend/cpp-windows-task-proxy.cjs');
   const platform = options.platform || process.platform;
   const keys = ['YNX_WORKSPACE_MODE', 'YNX_LOCAL_WORKSPACE', 'YNX_LOCAL_PROFILE', 'YNX_LOCAL_PROJECT_ID', 'YNX_CORE_WORKSPACE', 'YNX_CORE_SESSION_ID', 'THEIA_CONFIG_DIR', 'TMPDIR'];
   const binding = Object.fromEntries(keys.filter(key => typeof env[key] === 'string').map(key => [key, env[key]]));
@@ -34,14 +36,24 @@ function install(prototype, options = {}) {
   prototype.getResolvedCommand = function (config) {
     const resolved = original.call(this, config);
     if (config?.__ynxCppSupervision !== 1) return resolved;
-    if (platform === 'win32' || !UUID.test(config.__ynxExecutionRequest || '') || typeof config._scope !== 'string' || fileURLToPath(config._scope) !== root || !isAbsolute(executable) || !isAbsolute(script)) throw Error('C/C++ task supervision is unavailable for this project.');
-    const stat = fs.lstatSync(script);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(script) !== script) throw Error('C/C++ task supervisor is not a verified runtime file.');
-    if (resolved.commandLine || typeof resolved.command !== 'string' || !Array.isArray(resolved.args) || resolved.args.some(value => typeof value !== 'string')) throw Error('C/C++ task command cannot be supervised.');
+    const selected = platform === 'win32' ? windowsProxy : script;
+    if (!UUID.test(config.__ynxExecutionRequest || '') || typeof config._scope !== 'string' || fileURLToPath(config._scope) !== root || !isAbsolute(executable) || !isAbsolute(selected)) throw Error('C/C++ task supervision is unavailable for this project.');
+    const stat = fs.lstatSync(selected), actual = fs.realpathSync(selected);
+    if (!stat.isFile() || stat.isSymbolicLink() || (platform === 'win32' ? actual.toLowerCase() !== selected.toLowerCase() : actual !== selected)) throw Error('C/C++ task supervisor is not a verified runtime file.');
+    if (resolved.commandLine && platform !== 'win32' || typeof resolved.command !== 'string' || !Array.isArray(resolved.args) || resolved.args.some(value => typeof value !== 'string') || platform === 'win32' && resolved.commandLine !== undefined && (typeof resolved.commandLine !== 'string' || resolved.commandLine.includes('\0'))) throw Error('C/C++ task command cannot be supervised.');
     const lease = reconnectable ? leases.get(config) || options.liveness : undefined;
     if (reconnectable && !lease) throw Error('C/C++ backend liveness is unavailable.');
     const targetEnv = { ...(resolved.options?.env || process.env) }, nodeEnvironment = {};
-    for (const key of Object.keys(targetEnv)) if (key.startsWith('NODE_')) { nodeEnvironment[key] = targetEnv[key]; delete targetEnv[key]; }
+    for (const key of Object.keys(targetEnv)) if (platform === 'win32' ? /^NODE_/i.test(key) : key.startsWith('NODE_')) { nodeEnvironment[key] = targetEnv[key]; delete targetEnv[key]; }
+    if (platform === 'win32') {
+      createWindowsTaskChannel(env); // Validate the trusted owner binding before dispatch.
+      for (const key of Object.keys(targetEnv)) if (/^YNX_CPP_OWNER_(?:PIPE|CAPABILITY)$/i.test(key)) delete targetEnv[key];
+      targetEnv.YNX_CPP_OWNER_PIPE = env.YNX_CPP_OWNER_PIPE; targetEnv.YNX_CPP_OWNER_CAPABILITY = env.YNX_CPP_OWNER_CAPABILITY;
+      let windowsKey; do { windowsKey = 'YNX_CPP_WINDOWS_' + randomBytes(16).toString('hex').toUpperCase(); } while (Object.keys(targetEnv).some(key => key.toUpperCase() === windowsKey));
+      targetEnv[windowsKey] = JSON.stringify({ node: nodeEnvironment, ...(resolved.commandLine !== undefined ? { commandLine: resolved.commandLine } : {}) });
+      const wrapped = { ...resolved, command: executable, args: [selected, windowsKey, config.__ynxExecutionRequest, resolved.command, ...resolved.args], options: { ...resolved.options, env: targetEnv } };
+      originals.set(wrapped, resolved); return wrapped;
+    }
     let environmentKey; do { environmentKey = 'YNX_CPP_SUPERVISOR_' + randomBytes(16).toString('hex').toUpperCase(); } while (Object.hasOwn(targetEnv, environmentKey));
     targetEnv[environmentKey] = JSON.stringify({ node: nodeEnvironment, ...(lease ? { liveness: { socket: lease.socket, token: lease.token } } : {}) });
     const wrapped = { ...resolved, command: executable, args: [script, Buffer.from(JSON.stringify(binding)).toString('base64url'), config.__ynxExecutionRequest, environmentKey, ptyEntry, resolved.command, ...resolved.args], options: { ...resolved.options, env: targetEnv } };
@@ -58,14 +70,22 @@ function installCancellation(prototype, options = {}) {
     if (this.options?.config?.__ynxCppSupervision !== 1 || platform === 'darwin' && env.YNX_WORKSPACE_MODE === 'local') return original.call(this);
     if (pending.has(this)) return pending.get(this);
     const processHandle = this.process;
-    if (!processHandle || typeof processHandle.onClose !== 'function' || typeof processHandle.kill !== 'function') return Promise.reject(Error('C/C++ supervised task cancellation is unavailable.'));
+    if (!processHandle || typeof processHandle.onClose !== 'function' || platform !== 'win32' && typeof processHandle.kill !== 'function') return Promise.reject(Error('C/C++ supervised task cancellation is unavailable.'));
     const operation = new Promise((resolve, reject) => {
       let settled = false, subscription, timer;
       const finish = error => { if (settled) return; settled = true; clearTimeout(timer); subscription?.dispose(); error ? reject(error) : resolve(); };
       subscription = processHandle.onClose(() => finish());
       if (settled) { subscription?.dispose(); return; }
       timer = setTimeout(() => finish(Error('C/C++ task exit was not confirmed after cancellation.')), options.timeoutMs || 6000);
-      try { processHandle.kill('SIGTERM'); } catch (error) { finish(error); }
+      if (platform === 'win32') {
+        const request = this.options?.config?.__ynxExecutionRequest;
+        if (!UUID.test(request || '')) return finish(Error('Original task cancellation identity is unavailable.'));
+        try {
+          const channel = options.channel || createWindowsTaskChannel(env);
+          const send = async () => { for (let attempt = 0;; attempt++) { try { return await channel.call({ op: 'cancel', request }); } catch (error) { if (error.sent !== false || attempt >= 9) throw error; await new Promise(resolve => setTimeout(resolve, 75)); } } };
+          send().then(reply => { if (reply.op !== 'control-accepted' || reply.request !== request) finish(Error('Original task cancellation is unknown.')); }, finish);
+        } catch (error) { finish(error); }
+      } else try { processHandle.kill('SIGTERM'); } catch (error) { finish(error); }
     });
     pending.set(this, operation); operation.then(() => pending.delete(this), () => pending.delete(this)); return operation;
   };

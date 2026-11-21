@@ -43,7 +43,26 @@ owned checkout has no bundled Windows Node, no Windows sealed Theia artifact and
 no retained fixed WebView2 runtime; its drivelist binary is Darwin arm64. These
 missing inputs are not downloaded or replaced with a hosted page by this source.
 
-Validation on macOS: Node source-contract checks and inherited Windows structural
-checks only. C# compilation, P/Invoke struct layouts, Job failure/descendant/handle
-behavior, ConPTY, WebView2 and installed Windows GUI remain NOT_VERIFIED until a
-real Windows build and execution. No .NET/Windows runtime was installed here.
+macOS cross-compilation checks C# source, and portable tests exercise the owner
+protocol with a real local PTY. P/Invoke struct layouts, Job failure/descendant/
+handle behavior, Windows ACL, Windows ConPTY, WebView2 and installed Windows GUI
+remain NOT_VERIFIED until a real Windows build and execution.
+
+The original-task owner now has a separate `WindowsTaskOwner.csproj`, an
+exclusive protected journal and owner lease, a current-user pipe with a separate
+capability, and a retained ConPTY worker. `WindowsTaskHostLauncher` verifies an
+owner executable receipt and starts its own suspended child only when both the
+desktop host and that child are outside any Job. It never breaks an existing Job
+or opens a process by historical PID. The Windows producer can build the owner via
+`scripts/build-windows-task-owner.mjs` and stage the pinned owner, Node and Theia
+closure via `scripts/stage-windows-task-owner.mjs`; those scripts do not publish
+an installer. The Windows-specific original-task tests are included in the Theia
+prebuild and fail rather than skip on a Windows producer without .NET.
+
+This is not yet a local Windows IDE entry: the existing `MainWindow` still opens
+the hosted workspace, the verified local runtime/profile creation and owner
+launcher are not wired into it, and Windows producer inputs and installed GUI
+evidence are not supplied. A new protected task journal must only be created
+for a provably new profile; an absent journal on an existing profile is not
+permission to replace an unresolved original operation. CustomExecution task
+recovery on Windows is also not yet connected.

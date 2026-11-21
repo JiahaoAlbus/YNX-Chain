@@ -34,6 +34,21 @@ test('an unauthenticated liveness peer cannot close the original backend connect
  const original=net.createConnection(lease.socket);await new Promise(resolve=>original.once('connect',resolve));original.write(lease.token+'\n');await new Promise(resolve=>original.once('data',resolve));
  intruder.write('bad\n');await new Promise(resolve=>intruder.once('close',resolve));assert.equal(original.destroyed,false);original.destroy();
 });
+test('Windows process tasks use the original owner proxy without leaking its capability to command arguments',async t=>{
+ const f=await fixture(t),proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs'),request=randomUUID(),ownerPipe='ynx-cpp-'+'a'.repeat(48),capability='b'.repeat(64);
+ const env={...f.env,YNX_CPP_OWNER_PIPE:ownerPipe,YNX_CPP_OWNER_CAPABILITY:capability},base={command:'/usr/bin/true',args:['value'],options:{cwd:f.workspace,env:{node_options:'--trace-warnings',ynx_cpp_owner_capability:'untrusted',KEEP:'ok'}}};
+ const proto={getResolvedCommand(){return base;},getCommand(_type,value){return[value.command,...value.args].join(' ');}};install(proto,{env,node:process.execPath,windowsProxy:proxy,platform:'win32'});
+ const wrapped=proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()});assert.equal(wrapped.args[0],proxy);assert.equal(wrapped.args[2],request);assert.equal(wrapped.args[3],base.command);assert.equal(wrapped.options.env.YNX_CPP_OWNER_CAPABILITY,capability);assert.equal(wrapped.options.env.ynx_cpp_owner_capability,undefined);assert.equal(wrapped.options.env.node_options,undefined);assert.equal(JSON.parse(wrapped.options.env[wrapped.args[1]]).node.node_options,'--trace-warnings');assert.equal(wrapped.args.join(' ').includes(capability),false);assert.equal(proto.getCommand('process',wrapped),'/usr/bin/true value');
+});
+test('Windows cancellation targets the original owner once and waits for its exit',async()=>{
+ const request=randomUUID();let listener,kills=0,calls=0,closed=false;const proto={kill(){kills++;},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:{async call(frame){calls++;assert.deepEqual(frame,{op:'cancel',request});return{op:'control-accepted',request};}},timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};const first=task.kill(),second=task.kill();assert.equal(first,second);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);first.then(()=>closed=true);await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);listener();await first;assert.equal(kills,0);
+});
+test('Windows shell proxy retains Theia\'s exact quoted command line',async t=>{
+ const f=await fixture(t),proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs'),request=randomUUID(),env={...f.env,YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},commandLine='/s /c "node -p process.argv 1 2 "  3""';
+ const base={command:'/usr/bin/true',args:['/s','/c','node -p'],commandLine,options:{cwd:f.workspace,env:{}}},proto={getResolvedCommand(){return base;},getCommand(_type,value){return value.commandLine;}};install(proto,{env,node:process.execPath,windowsProxy:proxy,platform:'win32'});
+ const wrapped=proto.getResolvedCommand({__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()});assert.equal(JSON.parse(wrapped.options.env[wrapped.args[1]]).commandLine,commandLine);assert.equal(proto.getCommand('shell',wrapped),commandLine);
+});
 test('supervisor preserves command, task environment, input, output and exit result',async t=>{
  const f=await fixture(t),preload=join(f.workspace,'preload.cjs'),count=join(f.workspace,'preload-count');await writeFile(preload,`require('node:fs').appendFileSync(${JSON.stringify(count)},'x');`);
  const code=`process.stdout.write(process.env.CPP_TEST+'|');process.stdin.once('data',v=>{process.stdout.write(v);process.exitCode=7;});`,originalArgs=['-e',code];
@@ -81,11 +96,11 @@ test('supervised task runs under the local sandbox with the host Node closure',{
 });
 test('the original runtime seal copies the supervisor and its journal unchanged',async t=>{
  const f=await fixture(t),source=join(f.workspace,'source'),runtime=join(f.workspace,'runtime');await mkdir(join(source,'lib'),{recursive:true});await mkdir(join(runtime,'lib/backend'),{recursive:true});
- for(const name of ['python-terminal-creation.js','local-js-launch-observer.js','cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs'])await cp(new URL('../../ynx-workbench/lib/'+name,import.meta.url),join(source,'lib',name));
+ for(const name of ['python-terminal-creation.js','local-js-launch-observer.js','cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs','cpp-conpty-worker.cjs','cpp-windows-task-proxy.cjs','cpp-windows-task-channel.cjs'])await cp(new URL('../../ynx-workbench/lib/'+name,import.meta.url),join(source,'lib',name));
  const script=await readFile(new URL('./sync-owned-workbench.mjs',import.meta.url),'utf8'),start=script.indexOf('  for (const helper of ['),end=script.indexOf('\n  const hashFile',start);
  assert.ok(start>=0&&end>start);const block=script.slice(start,end),copy=new (Object.getPrototypeOf(async function(){}).constructor)('assert','lstat','cp','readFile','join','source','runtime',block);
  await copy(assert,lstat,cp,readFile,join,source,runtime);
- for(const name of ['cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs'])assert.deepEqual(await readFile(join(runtime,'lib/backend',name)),await readFile(join(source,'lib',name)));
+ for(const name of ['cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs','cpp-conpty-worker.cjs','cpp-windows-task-proxy.cjs','cpp-windows-task-channel.cjs'])assert.deepEqual(await readFile(join(runtime,'lib/backend',name)),await readFile(join(source,'lib',name)));
  assert.equal(typeof createRequire(join(runtime,'lib/backend/cpp-task-supervisor.cjs'))('./cpp-task-supervisor.cjs').supervise,'function');
 });
 test('unmarked tasks are unchanged and a missing supervisor fails before target dispatch',async t=>{

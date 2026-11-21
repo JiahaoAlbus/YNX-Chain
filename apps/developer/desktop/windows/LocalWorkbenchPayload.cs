@@ -36,7 +36,7 @@ internal sealed record LocalWorkbenchPayload(string Archive, string Node, string
         foreach (var key in new[] { "kind", "version", "architecture", "lockSha256", "treeSha256", "manifestSha256" })
             if (declared.GetProperty(key).GetString() != pin.GetProperty(key).GetString()) throw new IOException("Workbench distribution and pin disagree.");
         VerifyHash(archive, distribution.GetProperty("archiveSha256").GetString());
-        var runtime = Path.Combine(resources, "runtime"), node = Path.Combine(runtime, "node.exe");
+        var runtime = Path.Combine(resources, "runtime"); var node = Path.Combine(runtime, "node.exe");
         using var nodeDocument = ReadMetadata(Path.Combine(runtime, "node-runtime.json"));
         var nodeReceipt = nodeDocument.RootElement;
         var version = nodeReceipt.GetProperty("nodeVersion").GetString() ?? "";

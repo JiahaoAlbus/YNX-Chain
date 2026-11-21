@@ -1,0 +1,209 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace YNXDeveloper;
+
+// One original operation, owned independently of the workbench backend. The
+// caller supplies only a previously verified worker executable and arguments;
+// authentication of controllers is handled by WindowsTaskPipe.
+internal sealed class WindowsTaskSupervisor
+{
+    const int ReplayLimit = 1024 * 1024, FrameLimit = 256 * 1024;
+    readonly IWindowsTaskJournal journal;
+    readonly string workspace;
+    readonly Func<ProcessStartInfo> workerFactory;
+    readonly object gate = new();
+    readonly SemaphoreSlim inputGate = new(1, 1);
+    Operation? operation;
+    string? preparedRequest;
+    internal sealed record Chunk(long Offset, byte[] Bytes);
+    internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable);
+    sealed class Operation
+    {
+        public required string Request;
+        public Process? Worker;
+        public bool TargetRecorded, Ended, Unknown;
+        public uint? ExitCode;
+        public long First, Next;
+        public int Size;
+        public readonly Queue<Chunk> Output = new();
+    }
+    public WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<ProcessStartInfo> verifiedWorkerFactory)
+    {
+        if (!Path.IsPathFullyQualified(workspace) || !string.Equals(Path.GetFullPath(workspace), workspace, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) throw new ArgumentException("Canonical original project workspace required.");
+        if (OperatingSystem.IsWindows()) WindowsTaskPathPolicy.RequireCanonical(workspace, true);
+        this.journal = journal; this.workspace = workspace; workerFactory = verifiedWorkerFactory;
+    }
+
+    public void Prepare(string request)
+    {
+        if (!Guid.TryParseExact(request, "D", out var id) || id.ToString("D") != request) throw new ArgumentException("Invalid original task request.");
+        lock (gate)
+        {
+            if (operation != null || preparedRequest != null || journal.ActiveRequest() != null || journal.Unreviewed().Count != 0) throw new IOException("An original task is still active or unreviewed.");
+            journal.Prepare(request); preparedRequest = request;
+        }
+    }
+    public void AbandonPrepared(string request)
+    {
+        lock (gate)
+        {
+            if (operation != null || preparedRequest != request || journal.ActiveRequest() != request) throw new IOException("The original prepared task may already have been dispatched.");
+            journal.AbandonPrepared(request); preparedRequest = null;
+        }
+    }
+
+    public async Task StartAsync(string request, string startFrame)
+    {
+        if (!Guid.TryParseExact(request, "D", out var id) || id.ToString("D") != request || Encoding.UTF8.GetByteCount(startFrame) > 1024 * 1024) throw new ArgumentException("Invalid original task request.");
+        using (var document = JsonDocument.Parse(startFrame))
+        {
+            var frame = document.RootElement;
+            if (frame.GetProperty("op").GetString() != "start" || frame.GetProperty("request").GetString() != request) throw new ArgumentException("Original task frame does not match its request.");
+            var command = frame.GetProperty("command").GetString(); var cwd = frame.GetProperty("cwd").GetString();
+            if (string.IsNullOrEmpty(command) || command.Contains('\0') || !Path.IsPathFullyQualified(command) || string.IsNullOrEmpty(cwd) || cwd.Contains('\0') || !Path.IsPathFullyQualified(cwd)) throw new ArgumentException("Original task paths are invalid.");
+            if (!string.Equals(Path.GetFullPath(cwd), cwd, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) throw new ArgumentException("Original task working directory is not canonical.");
+            var relative = Path.GetRelativePath(workspace, cwd); if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathFullyQualified(relative)) throw new ArgumentException("Original task working directory is outside its project.");
+            if (OperatingSystem.IsWindows()) WindowsTaskPathPolicy.RequireCanonical(cwd, true);
+            var args = frame.GetProperty("args");
+            if (args.ValueKind == JsonValueKind.String) { if ((args.GetString() ?? "").Contains('\0')) throw new ArgumentException("Original task command line is invalid."); }
+            else { if (args.ValueKind != JsonValueKind.Array || args.GetArrayLength() > 4096) throw new ArgumentException("Original task arguments are invalid."); foreach (var arg in args.EnumerateArray()) if (arg.ValueKind != JsonValueKind.String || (arg.GetString() ?? "").Contains('\0')) throw new ArgumentException("Original task arguments are invalid."); }
+            var environment = frame.GetProperty("env"); if (environment.ValueKind != JsonValueKind.Object) throw new ArgumentException("Original task environment is invalid.");
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in environment.EnumerateObject()) if (entry.Name.Length == 0 || entry.Name.Contains('=') || entry.Name.Contains('\0') || !keys.Add(entry.Name) || keys.Count > 4096 || entry.Value.ValueKind != JsonValueKind.String || (entry.Value.GetString() ?? "").Contains('\0')) throw new ArgumentException("Original task environment is invalid.");
+            if (!frame.GetProperty("cols").TryGetInt32(out var cols) || cols < 1 || cols > 1000 || !frame.GetProperty("rows").TryGetInt32(out var rows) || rows < 1 || rows > 1000) throw new ArgumentException("Original task terminal dimensions are invalid.");
+        }
+        Operation state;
+        lock (gate)
+        {
+            if (operation != null || preparedRequest != request || journal.ActiveRequest() != request || journal.Unreviewed().Count != 0) throw new IOException("The original task admission is unavailable or ambiguous.");
+            preparedRequest = null; state = new Operation { Request = request }; operation = state;
+            try
+            {
+                journal.Claim(request, Environment.ProcessId);
+                var options = workerFactory();
+                if (options.UseShellExecute || !options.RedirectStandardInput || !options.RedirectStandardOutput || !options.RedirectStandardError || !Path.IsPathFullyQualified(options.FileName)) throw new IOException("Original worker input is not verified.");
+                state.Worker = Process.Start(options) ?? throw new IOException("Original worker did not start.");
+                _ = DrainErrorsAsync(state.Worker);
+                _ = ReadWorkerAsync(state);
+            }
+            catch (Exception error) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } throw; }
+        }
+        try { await SendWorkerAsync(state, startFrame).ConfigureAwait(false); }
+        catch (Exception error) { lock (gate) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } } throw; }
+    }
+
+    static async Task DrainErrorsAsync(Process worker)
+    {
+        var buffer = new char[4096];
+        try { while (await worker.StandardError.ReadAsync(buffer).ConfigureAwait(false) != 0) { } } catch (IOException) { }
+    }
+    async Task SendWorkerAsync(Operation state, string frame)
+    {
+        await inputGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            Process worker;
+            lock (gate) { if (operation != state || state.Worker == null || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; }
+            await worker.StandardInput.WriteLineAsync(frame).ConfigureAwait(false); await worker.StandardInput.FlushAsync().ConfigureAwait(false);
+        }
+        finally { inputGate.Release(); }
+    }
+    public async Task ControlAsync(string request, string frame)
+    {
+        if (Encoding.UTF8.GetByteCount(frame) > 128 * 1024) throw new ArgumentException("Original task control frame exceeds its limit.");
+        using (var document = JsonDocument.Parse(frame))
+        {
+            var op = document.RootElement.GetProperty("op").GetString();
+            if (op != "input" && op != "resize" && op != "cancel") throw new ArgumentException("Invalid original task control.");
+            if (op == "input" && (document.RootElement.GetProperty("data").ValueKind != JsonValueKind.String || Encoding.UTF8.GetByteCount(document.RootElement.GetProperty("data").GetString() ?? "") > 65536)) throw new ArgumentException("Original task input exceeds its limit.");
+            if (op == "resize" && (!document.RootElement.GetProperty("cols").TryGetInt32(out var cols) || cols < 1 || cols > 1000 || !document.RootElement.GetProperty("rows").TryGetInt32(out var rows) || rows < 1 || rows > 1000)) throw new ArgumentException("Original terminal dimensions are invalid.");
+        }
+        Operation state;
+        lock (gate) { state = operation ?? throw new IOException("Original task owner is unavailable."); if (state.Request != request) throw new IOException("Original task identity changed."); }
+        try { await SendWorkerAsync(state, frame).ConfigureAwait(false); } catch { lock (gate) state.Unknown = true; throw; }
+    }
+    async Task ReadWorkerAsync(Operation state)
+    {
+        try
+        {
+            var stream = state.Worker!.StandardOutput.BaseStream; var buffer = new byte[16384]; using var line = new MemoryStream();
+            for (;;)
+            {
+                var count = await stream.ReadAsync(buffer).ConfigureAwait(false); if (count == 0) break;
+                for (var index = 0; index < count; index++)
+                {
+                    if (buffer[index] == (byte)'\n') { HandleWorkerFrame(state, line.ToArray()); line.SetLength(0); }
+                    else { if (line.Length >= FrameLimit) throw new IOException("Original worker frame exceeds its limit."); line.WriteByte(buffer[index]); }
+                }
+            }
+            if (line.Length != 0) throw new IOException("Original worker frame was truncated.");
+            await state.Worker.WaitForExitAsync().ConfigureAwait(false);
+            lock (gate) if (!state.Ended) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
+        }
+        catch (Exception error) { lock (gate) { state.Unknown = true; try { journal.RecordFailure(state.Request, error.Message); } catch { } } }
+    }
+    void HandleWorkerFrame(Operation state, byte[] bytes)
+    {
+        using var document = JsonDocument.Parse(bytes); var frame = document.RootElement; var op = frame.GetProperty("op").GetString();
+        lock (gate)
+        {
+            if (operation != state || state.Ended) throw new IOException("Original worker identity changed.");
+            if (op == "started")
+            {
+                if (state.TargetRecorded || !frame.GetProperty("pid").TryGetInt32(out var pid) || pid <= 1) throw new IOException("Original target identity is invalid.");
+                journal.RecordTarget(state.Request, pid); state.TargetRecorded = true;
+            }
+            else if (op == "output")
+            {
+                var data = Convert.FromBase64String(frame.GetProperty("data").GetString() ?? ""); if (data.Length > 16384) throw new IOException("Original output frame exceeds its limit.");
+                state.Output.Enqueue(new Chunk(state.Next, data)); state.Next += data.Length; state.Size += data.Length;
+                while (state.Size > ReplayLimit) { var removed = state.Output.Dequeue(); state.Size -= removed.Bytes.Length; state.First = removed.Offset + removed.Bytes.Length; }
+            }
+            else if (op == "exit")
+            {
+                if (!state.TargetRecorded || !frame.GetProperty("code").TryGetUInt32(out var code)) throw new IOException("Original task exit is not proven.");
+                journal.Finish(state.Request, code); state.Ended = true; state.Unknown = false; state.ExitCode = code;
+                state.Worker!.StandardInput.Close();
+            }
+            else if (op == "unknown" || op == "error") { state.Unknown = true; var reason = frame.TryGetProperty("reason", out var detail) && detail.ValueKind == JsonValueKind.String ? detail.GetString() : "Original worker reported an unresolved result."; journal.RecordFailure(state.Request, reason ?? "Original worker reported an unresolved result."); }
+            else throw new IOException("Original worker frame is invalid.");
+        }
+    }
+    public Snapshot Inspect(string request, long cursor)
+    {
+        lock (gate)
+        {
+            if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), false, null, true, true);
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, false, true);
+            var state = operation ?? throw new IOException("Original task owner is unavailable.");
+            if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
+            var output = new List<Chunk>();
+            foreach (var chunk in state.Output)
+            {
+                var skipped = Math.Max(0, cursor - chunk.Offset); if (skipped >= chunk.Bytes.Length) continue; var skip = (int)skipped;
+                var copy = new byte[chunk.Bytes.Length - skip]; Buffer.BlockCopy(chunk.Bytes, skip, copy, 0, copy.Length); output.Add(new Chunk(chunk.Offset + skip, copy));
+            }
+            return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false);
+        }
+    }
+    public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
+    { lock (gate) return (journal.ActiveRequest(), journal.Unreviewed()); }
+    public void RecordFailure(string request, string message) { lock (gate) journal.RecordFailure(request, message); }
+    public void Acknowledge(string request)
+    {
+        lock (gate)
+        {
+            if (operation == null && journal.UnreviewedExit(request) != null) { journal.Acknowledge(request); return; }
+            var state = operation ?? throw new IOException("Original task owner is unavailable.");
+            if (state.Request != request || !state.Ended || state.Unknown || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
+            journal.Acknowledge(request); state.Worker?.Dispose(); operation = null;
+        }
+    }
+}

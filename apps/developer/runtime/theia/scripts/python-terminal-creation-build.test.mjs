@@ -66,7 +66,7 @@ test('actual producer seal block copies helper and its receipt detects missing o
  const fs=await import('node:fs/promises'),crypto=await import('node:crypto');
  const runtime=await mkdtemp('/private/tmp/ynx-python-terminal-seal-'),source=join(runtime,'source');await mkdir(join(source,'lib'),{recursive:true});await mkdir(join(runtime,'lib/backend'),{recursive:true});
  for(const name of ['plugin-vscode-init-adapter','python-terminal-creation','local-js-launch-observer'])await copyFile(new URL('../../ynx-workbench/lib/'+name+'.js',import.meta.url),join(source,'lib',name+'.js'));
- for(const name of ['cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs'])await copyFile(new URL('../../ynx-workbench/lib/'+name,import.meta.url),join(source,'lib',name));
+ for(const name of ['cpp-task-supervisor.cjs','cpp-task-intent.cjs','cpp-pty-owner.cjs','cpp-conpty-worker.cjs','cpp-windows-task-proxy.cjs','cpp-windows-task-channel.cjs'])await copyFile(new URL('../../ynx-workbench/lib/'+name,import.meta.url),join(source,'lib',name));
  const ptyRoot=join(require.resolve('node-pty'),'../..'),ptyMetadata=JSON.parse(await readFile(join(ptyRoot,'package.json'),'utf8'));
  await fs.mkdir(join(runtime,'node_modules/node-pty'),{recursive:true});await fs.cp(join(ptyRoot,'lib'),join(runtime,'node_modules/node-pty/lib'),{recursive:true});await fs.copyFile(join(ptyRoot,'package.json'),join(runtime,'node_modules/node-pty/package.json'));
  {const platform=process.platform+'-'+process.arch;await fs.cp(join(ptyRoot,'prebuilds',platform),join(runtime,'node_modules/node-pty/prebuilds',platform),{recursive:true});await fs.cp(join(ptyRoot,'prebuilds',platform),join(runtime,'lib/prebuilds',platform),{recursive:true});}
