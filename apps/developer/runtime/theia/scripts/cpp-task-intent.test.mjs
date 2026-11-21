@@ -146,7 +146,7 @@ test('the local sandbox policy permits journal persistence with the host Node cl
  const fixtureModule=join(workspace,'cpp-task-intent.cjs');await writeFile(fixtureModule,await readFile(modulePath));
  // The test host's Homebrew Node links sibling Homebrew libraries. The real
  // packaged runtime is self-contained under its own admitted runtime root.
- const testRuntime=process.execPath.startsWith('/opt/homebrew/')?'/opt/homebrew':dirname(dirname(process.execPath));
+ const testRuntime=process.execPath.startsWith('/opt/homebrew/')?'/opt/homebrew':process.execPath.startsWith('/usr/local/Cellar/')?'/usr/local':dirname(dirname(process.execPath));
  const input={node:process.execPath,lockHelper:'/usr/bin/true',runtime:{root:testRuntime},context,plugins:workspace,port:43871};
  const env=localWorkbenchEnvironment(input),policy=localWorkbenchSandboxPolicy(input),request=randomUUID();
  const source=`const j=require(${JSON.stringify(fixtureModule)}).createCppTaskIntent(process.env);j.assertClear();j.prepare(process.argv[1]);j.finish(process.argv[1]);j.assertClear();`;
