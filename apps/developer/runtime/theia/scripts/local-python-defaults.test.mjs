@@ -35,3 +35,24 @@ test('hosted, unavailable or out-of-bound Python does not change defaults', asyn
 test('unavailable context service cannot prevent IDE startup', async () => {
   await new defaults.LocalPythonDefaults({ getContext: async () => { throw new Error('offline'); } }, { registerOverride: () => assert.fail('unexpected override') }).initialize();
 });
+async function actualSchema(){const schema=new PreferenceSchemaServiceImpl();schema.logger={warn(){}};schema.validScopes=[PreferenceScope.Default,PreferenceScope.User,PreferenceScope.Workspace,PreferenceScope.Folder];schema.preferenceContributions={getContributions:()=>[]};schema.init();await schema.ready;schema.addSchema({properties:{[key]:{type:'string',default:'python'}}});return schema;}
+test('stopped Python default does not register after delayed context arrives',async()=>{
+ const schema=await actualSchema();let resolve;const context=new Promise(ok=>resolve=ok),contribution=new defaults.LocalPythonDefaults({getContext:()=>context},schema);
+ const pending=contribution.initialize();contribution.onStop();resolve({mode:'local',pythonDefault:executable});await pending;assert.equal(schema.getDefaultValue(key),'python');
+});
+test('Python default cleanup removes only its own registration and preserves later overrides',async()=>{
+ const schema=await actualSchema(),contribution=new defaults.LocalPythonDefaults({getContext:async()=>({mode:'local',pythonDefault:executable})},schema);
+ await contribution.initialize();schema.registerOverride(key,undefined,'/project/custom/python');contribution.onStop();contribution.onStop();
+ assert.equal(schema.getDefaultValue(key),'/project/custom/python');const values=[...schema.defaultOverrides.get(key).values()][0];assert.equal(values.length,1);assert.equal(values[0][1],'/project/custom/python');
+});
+test('stopping during synchronous registration releases the late Python default',async()=>{
+ const schema=await actualSchema(),contribution=new defaults.LocalPythonDefaults({getContext:async()=>({mode:'local',pythonDefault:executable})},schema);
+ const listener=schema.onDidChangeDefaultValue(e=>{if(e.newValue===executable)contribution.onStop();});
+ try{await contribution.initialize();assert.equal(schema.getDefaultValue(key),'python');}finally{listener.dispose();}
+});
+test('repeated startup and same-valued preexisting override preserve the original tuple',async()=>{
+ const schema=await actualSchema();schema.registerOverride(key,undefined,executable);const original=[...schema.defaultOverrides.get(key).values()][0][0];
+ const contribution=new defaults.LocalPythonDefaults({getContext:async()=>({mode:'local',pythonDefault:executable})},schema);
+ const first=contribution.initialize();assert.equal(contribution.initialize(),first);await first;const values=[...schema.defaultOverrides.get(key).values()][0];assert.equal(values.length,2);
+ contribution.onStop();assert.equal(values.length,1);assert.equal(values[0],original);assert.equal(schema.getDefaultValue(key),executable);
+});
