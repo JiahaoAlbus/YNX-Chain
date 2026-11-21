@@ -11,6 +11,7 @@ WindowsAppContainerNativeTests.Run();
 foreach (var unsafeProjectPath in new[] { "../outside", "/absolute", "dir/../outside", "file:stream", "dir\\outside", "CON.txt", "COM¹.txt", "trailing. " })
 { try { WindowsProjectFiles.Parts(unsafeProjectPath); throw new Exception("Unsafe project file path was accepted."); } catch (ArgumentException) { } }
 Check(WindowsProjectFiles.Parts("src/main.cpp").Length == 2, "Valid project file path was rejected.");
+Check(WindowsProjectFiles.ClassifyPending("one", "one", "two") == "original" && WindowsProjectFiles.ClassifyPending("two", "one", "two") == "replacement" && WindowsProjectFiles.ClassifyPending("other", "one", "two") == "unknown", "Interrupted-save reconciliation invented an outcome.");
 static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
 {
     var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -130,6 +131,19 @@ if (OperatingSystem.IsWindows())
         try { projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("stale")); throw new Exception("A stale project edit overwrote newer content."); } catch (IOException) { }
         Check(File.ReadAllText(fixtureFile) == "after" && Directory.GetFiles(Path.Combine(localProject.Profile, "ynx-file-save-backups-v1"), "*.bin").Any(path => File.ReadAllText(path) == "before"), "Original project file backup or newer edit was lost.");
         Console.WriteLine("Windows project file save retained its original backup and rejected a stale edit.");
+        var backupDirectory = Path.Combine(localProject.Profile, "ynx-file-save-backups-v1"); var firstDone = Directory.GetFiles(backupDirectory, "*.done").Single();
+        File.Delete(firstDone); var completedButUnacknowledged = projectFiles.InspectPending().Single();
+        Check(completedButUnacknowledged.State == "replacement", "Completed save without acknowledgement was not recovered.");
+        projectFiles.ReconcilePending(completedButUnacknowledged.Id, completedButUnacknowledged.CurrentSha256);
+        projectFiles.SaveExisting("fixture.txt", savedHash, Encoding.UTF8.GetBytes("finish"));
+        var secondDone = Directory.GetFiles(backupDirectory, "*.done").Single(path => path != firstDone); File.Delete(secondDone);
+        File.WriteAllText(fixtureFile, "partial"); var unresolved = projectFiles.InspectPending().Single();
+        Check(unresolved.State == "unknown", "Interrupted save was incorrectly resolved.");
+        try { projectFiles.SaveExisting("fixture.txt", unresolved.CurrentSha256, Encoding.UTF8.GetBytes("new")); throw new Exception("Pending save did not block an overwrite."); } catch (IOException) { }
+        try { projectFiles.RestorePending(unresolved.Id, snapshot.Sha256); throw new Exception("Stale recovery overwrote the file."); } catch (IOException) { }
+        projectFiles.RestorePending(unresolved.Id, unresolved.CurrentSha256);
+        Check(File.ReadAllText(fixtureFile) == "after" && projectFiles.InspectPending().Count == 0, "Original interrupted-save backup was not restored.");
+        Console.WriteLine("Windows interrupted save recovery retained conflicts and restored the original backup.");
         var reopened = WindowsLocalProject.Open(testWorkspace);
         Check(!reopened.Fresh && reopened.ProjectId == localProject.ProjectId && reopened.Profile == localProject.Profile,
             "Reopening did not preserve the original project identity.");

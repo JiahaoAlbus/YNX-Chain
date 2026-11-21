@@ -23,6 +23,8 @@ internal sealed class WindowsProjectFiles
     const int MaximumBytes = 16 * 1024 * 1024;
     readonly WindowsLocalProject project;
     internal sealed record Snapshot(byte[] Content, string Sha256);
+    internal sealed record PendingSave(string Id, string Path, string OriginalSha256, string ReplacementSha256, string CurrentSha256, string State);
+    sealed record SaveRecord(int Version, string ProjectId, string Path, string OriginalSha256, string ReplacementSha256, string Backup);
     [SupportedOSPlatform("windows")]
     internal WindowsProjectFiles(WindowsLocalProject project)
     {
@@ -37,6 +39,9 @@ internal sealed class WindowsProjectFiles
     }
     [SupportedOSPlatform("windows")]
     internal string SaveExisting(string relative, string expectedSha256, byte[] content)
+        => SaveExistingCore(relative, expectedSha256, content, null);
+    [SupportedOSPlatform("windows")]
+    string SaveExistingCore(string relative, string expectedSha256, byte[] content, string? recovering)
     {
         if (content.Length > MaximumBytes || !Digest(expectedSha256)) throw new ArgumentException("Invalid project save input.");
         using var file = Open(relative, true); var original = SnapshotOf(file.Stream);
@@ -46,12 +51,112 @@ internal sealed class WindowsProjectFiles
         var owner = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
         var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1");
         WindowsLocalProject.CreatePrivateDirectory(backups, owner, allowExisting: true);
+        using var backupsLease = OpenHandle(backups, true, false);
+        var pending = PendingRecords(backups).ToList();
+        if (recovering != null && !pending.Any(record => record.Id == recovering && string.Equals(record.Record.Path, relative, StringComparison.OrdinalIgnoreCase) && record.Record.OriginalSha256 == Hash(content)))
+            throw new IOException("Original save record changed before recovery.");
+        if (pending.Any(record => string.Equals(record.Record.Path, relative, StringComparison.OrdinalIgnoreCase) && record.Id != recovering))
+            throw new IOException("A previous save is unresolved; recover or reconcile its original backup first.");
         var id = Guid.NewGuid().ToString("N"); var backup = Path.Combine(backups, id + ".bin");
         using (var saved = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) { saved.Write(original.Content); saved.Flush(true); }
         var metadata = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, projectId = project.ProjectId, path = relative, originalSha256 = original.Sha256, replacementSha256 = Hash(content), backup = id + ".bin" });
         using (var record = new FileStream(Path.Combine(backups, id + ".json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) { record.Write(metadata); record.Flush(true); }
         file.Stream.Position = 0; file.Stream.Write(content); file.Stream.SetLength(content.Length); file.Stream.Flush(true);
+        MarkComplete(backups, id, Hash(content));
         return Hash(content);
+    }
+    [SupportedOSPlatform("windows")]
+    internal IReadOnlyList<PendingSave> InspectPending()
+    {
+        using var profile = LockAncestors(project.Profile); _ = WindowsTaskJournal.OpenExisting(project.Profile, project.Workspace, project.ProjectId);
+        var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); if (!Directory.Exists(backups)) return Array.Empty<PendingSave>();
+        ValidateBackups(backups);
+        using var backupsLease = OpenHandle(backups, true, false);
+        var result = new List<PendingSave>();
+        foreach (var pending in PendingRecords(backups))
+        {
+            var current = ReadExisting(pending.Record.Path).Sha256;
+            var state = ClassifyPending(current, pending.Record.OriginalSha256, pending.Record.ReplacementSha256);
+            result.Add(new PendingSave(pending.Id, pending.Record.Path, pending.Record.OriginalSha256, pending.Record.ReplacementSha256, current, state));
+        }
+        return result;
+    }
+    internal static string ClassifyPending(string current, string original, string replacement)
+        => current == original ? "original" : current == replacement ? "replacement" : "unknown";
+    // Reconciliation never alters the file. It is permitted only when the
+    // current bytes prove either the original or the intended replacement.
+    [SupportedOSPlatform("windows")]
+    internal void ReconcilePending(string id, string expectedCurrentSha256)
+    {
+        var pending = InspectPending().SingleOrDefault(item => item.Id == id) ?? throw new IOException("Original save record is unavailable.");
+        if (pending.CurrentSha256 != expectedCurrentSha256 || pending.State == "unknown") throw new IOException("Original save remains unresolved.");
+        using var file = Open(pending.Path, false);
+        if (SnapshotOf(file.Stream).Sha256 != expectedCurrentSha256) throw new IOException("Project file changed during reconciliation.");
+        using var profile = LockAncestors(project.Profile); var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); ValidateBackups(backups);
+        using var backupsLease = OpenHandle(backups, true, false);
+        var original = PendingRecords(backups).SingleOrDefault(item => item.Id == id);
+        if (original.Record == null || original.Record.Path != pending.Path) throw new IOException("Original save record changed.");
+        MarkComplete(backups, id, expectedCurrentSha256);
+    }
+    // Restoring is an explicit operation against the currently observed bytes;
+    // SaveExistingCore first preserves those bytes in a second private backup.
+    [SupportedOSPlatform("windows")]
+    internal string RestorePending(string id, string expectedCurrentSha256)
+    {
+        var pending = InspectPending().SingleOrDefault(item => item.Id == id) ?? throw new IOException("Original save record is unavailable.");
+        if (pending.CurrentSha256 != expectedCurrentSha256) throw new IOException("Project file changed before recovery.");
+        byte[] backup;
+        using (var profile = LockAncestors(project.Profile))
+        {
+            var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); ValidateBackups(backups);
+            using var backupsLease = OpenHandle(backups, true, false);
+            var original = PendingRecords(backups).SingleOrDefault(item => item.Id == id);
+            if (original.Record == null || original.Record.Path != pending.Path) throw new IOException("Original save record changed.");
+            using var stream = new FileStream(OpenHandle(Path.Combine(backups, original.Record.Backup), false, false), FileAccess.Read, 4096, false);
+            var snapshot = SnapshotOf(stream); if (snapshot.Sha256 != pending.OriginalSha256) throw new IOException("Original save backup changed."); backup = snapshot.Content;
+        }
+        var restored = SaveExistingCore(pending.Path, expectedCurrentSha256, backup, id);
+        using (var profile = LockAncestors(project.Profile)) { var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); ValidateBackups(backups); using var backupsLease = OpenHandle(backups, true, false); MarkComplete(backups, id, restored); }
+        return restored;
+    }
+    [SupportedOSPlatform("windows")]
+    void ValidateBackups(string backups)
+    {
+        _ = WindowsTaskJournal.OpenExisting(project.Profile, project.Workspace, project.ProjectId);
+        var owner = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
+        WindowsLocalProject.CreatePrivateDirectory(backups, owner, allowExisting: true);
+    }
+    [SupportedOSPlatform("windows")]
+    IEnumerable<(string Id, SaveRecord Record)> PendingRecords(string backups)
+    {
+        var paths = Directory.GetFiles(backups, "*.json"); if (paths.Length > 10000) throw new IOException("Project save history exceeds its limit.");
+        foreach (var path in paths)
+        {
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (id.Length != 32 || id.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f'))) throw new IOException("Original save record name is invalid.");
+            using var stream = new FileStream(OpenHandle(path, false, false), FileAccess.Read, 4096, false);
+            if (stream.Length > 16384) throw new IOException("Original save record exceeds its limit.");
+            var record = JsonSerializer.Deserialize<SaveRecord>(stream, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new IOException("Original save record is invalid.");
+            if (record.Version != 1 || record.ProjectId != project.ProjectId || !Digest(record.OriginalSha256 ?? "") || !Digest(record.ReplacementSha256 ?? "") || record.Backup != id + ".bin") throw new IOException("Original save record changed.");
+            _ = Parts(record.Path);
+            var donePath = Path.Combine(backups, id + ".done");
+            if (File.Exists(donePath))
+            {
+                using var done = new FileStream(OpenHandle(donePath, false, false), FileAccess.Read, 4096, false);
+                if (done.Length > 4096) throw new IOException("Original save completion is invalid.");
+                using var doc = JsonDocument.Parse(done); var completion = doc.RootElement;
+                var result = completion.GetProperty("sha256").GetString();
+                if (completion.GetProperty("version").GetInt32() != 1 || completion.GetProperty("id").GetString() != id || (result != record.OriginalSha256 && result != record.ReplacementSha256)) throw new IOException("Original save completion changed.");
+                continue;
+            }
+            yield return (id, record);
+        }
+    }
+    static void MarkComplete(string backups, string id, string sha256)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, id, sha256 });
+        using var done = new FileStream(Path.Combine(backups, id + ".done"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+        done.Write(bytes); done.Flush(true);
     }
     static bool Digest(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static string Hash(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
