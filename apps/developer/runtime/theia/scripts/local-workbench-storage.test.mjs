@@ -57,3 +57,20 @@ test('local storage retains falsy first failure across later writes and close fl
   assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(notifications.length,1);
  }
 });
+test('flush observes write failures that arrive while the backend flush is pending',async()=>{
+ let release,entered;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),failure=Error('late write failure');
+ const adapter=new LocalWorkbenchStorage({}, {setData:()=>Promise.reject(failure),async flush(){entered();await gate;}}, {error(){}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const closing=adapter.flush().then(()=>({ok:true}),error=>({error}));await started;
+ await adapter.setData('layout',{}).catch(error=>assert.equal(error,failure));release();
+ const result=await closing;assert.equal(result.error,failure);assert.equal(Object.hasOwn(result,'ok'),false);
+});
+test('flush waits for a successful write started during backend flush before reporting completion',async()=>{
+ let releaseFlush,enterFlush,releaseWrite,flushCalls=0;const entered=new Promise(resolve=>enterFlush=resolve),gate=new Promise(resolve=>releaseFlush=resolve),writing=new Promise(resolve=>releaseWrite=resolve);
+ const adapter=new LocalWorkbenchStorage({}, {setData:()=>writing,async flush(){flushCalls++;if(flushCalls===1){enterFlush();await gate;}}}, {error(){}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ let done=false;const closing=adapter.flush().then(()=>{done=true;});await entered;const write=adapter.setData('layout',{});releaseFlush();await new Promise(resolve=>setImmediate(resolve));assert.equal(done,false);releaseWrite();await Promise.all([write,closing]);assert.equal(flushCalls,2);
+});
+test('synchronous write failure is retained for the native close barrier',async()=>{
+ const failure=Error('synchronous backend failure');const adapter=new LocalWorkbenchStorage({}, {setData(){throw failure;},async flush(){assert.fail('must not flush');}}, {error(){}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const result=await adapter.setData('layout',{}).then(()=>({ok:true}),error=>({error}));assert.equal(result.error,failure);
+ const close=await adapter.flush().then(()=>({ok:true}),error=>({error}));assert.equal(close.error,failure);
+});
