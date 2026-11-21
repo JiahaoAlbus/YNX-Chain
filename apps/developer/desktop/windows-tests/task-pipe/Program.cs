@@ -6,6 +6,7 @@ using System.Diagnostics;
 using YNXDeveloper;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+RuntimeArchiveTests.Run();
 static async Task<NamedPipeClientStream> Connect(string name, string token, string suffix = "")
 {
     var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

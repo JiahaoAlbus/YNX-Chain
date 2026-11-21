@@ -6,11 +6,17 @@ using System.Text.Json;
 
 namespace YNXDeveloper;
 
-// Producer-input inspection only. This does NOT extract/launch the runtime or
-// attest its installed tree, terminal ABI, WebView2 availability or isolation.
+// Inspection and staged extraction do not establish terminal ABI, WebView2
+// availability, runtime isolation, or permission to launch a local workspace.
 // No hosted URL or canonical grant substitutes for missing Windows inputs.
-internal sealed record LocalWorkbenchPayload(string Archive, string Node, string TreeSha256, string NodeVersion)
+internal sealed record LocalWorkbenchPayload(string Archive, string Node, string TreeSha256, string NodeVersion, WindowsRuntimeArchive.Pin Pin)
 {
+    public string Extract(string privateParent)
+    {
+        RequireCanonical(privateParent, true);
+        _ = WindowsTaskPathPolicy.ProfileRoot(privateParent);
+        return WindowsRuntimeArchive.Extract(Archive, privateParent, Pin);
+    }
     public static LocalWorkbenchPayload Inspect(string resources)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows runtime input inspection requires Windows.");
@@ -52,7 +58,8 @@ internal sealed record LocalWorkbenchPayload(string Archive, string Node, string
         if (pe < 64 || pe > file.Length - 6) throw new IOException("Invalid Windows Node executable header.");
         file.Position = pe;
         if (reader.ReadUInt32() != 0x00004550 || reader.ReadUInt16() != 0x8664) throw new IOException("Bundled Node is not Windows x64.");
-        return new LocalWorkbenchPayload(archive, node, pin.GetProperty("treeSha256").GetString()!, version);
+        return new LocalWorkbenchPayload(archive, node, pin.GetProperty("treeSha256").GetString()!, version,
+            new WindowsRuntimeArchive.Pin(distribution.GetProperty("archiveSha256").GetString()!, pin.GetProperty("treeSha256").GetString()!, pin.GetProperty("manifestSha256").GetString()!, pin.GetProperty("lockSha256").GetString()!));
     }
     static void RequirePin(JsonElement value)
     {

@@ -15,7 +15,12 @@ architecture `win32-x64`, exact `nodeVersion` (e.g. `v26.7.0`) matching the comp
 distribution's requiredNodeVersion, and lowercase SHA-256 `sha256` of `node.exe`.
 Missing/changed metadata, Darwin artifacts, foreign executable locations,
 reparse-point ancestry and an incompatible PE machine fail before process start.
-Inspection does not verify an extracted runtime tree or authenticate any account.
+`LocalWorkbenchPayload.Extract` now stages a fresh archive under a private project
+profile and checks the archive digest, bounded paths and types, extracted inventory,
+tree hash, manifest and lock. It reserves 2 GiB of free space and retains failed
+staging for diagnosis. It does not authenticate any account or establish isolation.
+The extraction code has portable fixture coverage; a Windows producer archive and
+Windows filesystem execution have not yet been verified.
 
 The lifecycle component locks only its OS-user profile with `FileShare.None`,
 creates an unnamed Job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, creates its own

@@ -22,6 +22,8 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         => Fresh ? WindowsTaskOwnerConnection.StartFreshAsync(Profile, Workspace, ProjectId, cancellationToken)
                  : WindowsTaskOwnerConnection.AttachExistingAsync(Profile, Workspace, ProjectId, cancellationToken);
 
+    internal string PrepareRuntime(LocalWorkbenchPayload payload) => payload.Extract(Profile);
+
     internal static WindowsLocalProject Open(string workspace)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
