@@ -7,9 +7,9 @@ const { timingSafeEqual } = require('node:crypto');
 // Disconnecting a client never sends input, kills the child, or creates a new
 // task. An authenticated reconnect receives retained output with an explicit
 // gap notice when the bounded in-memory buffer has wrapped.
-function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024 }) {
+function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
+  let child, controller, exited, identityError, identityRecorded = false, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
@@ -39,7 +39,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         }
         if (frame?.op === 'input' && !exited && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) child.write(frame.data);
         else if (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000) child.resize(frame.cols, frame.rows);
-        else if (frame?.op === 'cancel' && !exited) child.kill('SIGTERM');
+        else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           try { onAcknowledge?.(); acknowledged = true; send({ op: 'acknowledged' }); connection.end(); }
           catch (error) { send({ op: 'error', message: error.message }); }
@@ -62,23 +62,32 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
       }
     }
   }
+  function rememberIdentity() {
+    if (identityRecorded || identityError || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
+    try { onStarted?.(child.pid); identityRecorded = true; } catch (error) { identityError = error; }
+  }
   function signalName(number) { return Object.entries(constants.signals).find(([, value]) => value === number)?.[0] || null; }
   async function start() {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.removeListener('error', reject); resolve(); }); });
     try { onListening?.(); child = pty.spawn(command, args, { cwd, env, name: env.TERM || 'xterm-256color', cols, rows }); }
     catch (error) { server.close(); throw error; }
-    try { onStarted?.(child.pid); } catch (error) { identityError = error; }
-    child.onData(push);
+    // ConPTY exposes its original child PID only after the data pipe is ready.
+    // Never invent a PID or treat its initial absence as a completed task.
+    rememberIdentity();
+    if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', rememberIdentity);
+    child.onData(data => { rememberIdentity(); push(data); });
     child.onExit(event => {
+      rememberIdentity();
       const signal = event.signal ? signalName(event.signal) : null;
-      exited = { code: event.signal ? null : Number.isInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= 255 ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
-      try { if (identityError) throw identityError; if (event.signal && !signal) throw Error('Original task signal is unknown.'); onExit?.(exited); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
+      const validExit = Number.isSafeInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= (platform === 'win32' ? 0xffffffff : 255);
+      exited = { code: event.signal ? null : validExit ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
+      try { if (identityError) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); onExit?.(exited); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
       if (controller && !controller.destroyed) controller.write(JSON.stringify({ op: 'exit', ...exited }) + '\n');
     });
     return { pid: child.pid };
   }
   function shutdown() { if (closed) return Promise.resolve(); if (child && !exited) throw Error('Cannot close an active original C/C++ terminal.'); closed = true; for (const client of clients) client.destroy(); return new Promise(resolve => server.close(resolve)); }
-  function cancel() { if (child && !exited) child.kill('SIGTERM'); }
+  function cancel() { if (child && !exited) platform === 'win32' ? child.kill() : child.kill('SIGTERM'); }
   return { start, shutdown, cancel, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
 }
 module.exports = { createPtyOwner };

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, cp, lstat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { createConnection, createServer } from 'node:net';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
 const require = createRequire(import.meta.url);
 const { createPtyOwner } = require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
@@ -16,6 +18,28 @@ function client(path, token, request, cursor=0) {
  socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));
  return {socket,frames,send:frame=>socket.write(JSON.stringify(frame)+'\n'),text:()=>Buffer.concat(frames.filter(frame=>frame.op==='output').map(frame=>Buffer.from(frame.data,'base64'))).toString('utf8')};
 }
+test('ConPTY-style delayed identity, unsigned exit and signal-free cancellation keep the original owner',{skip:process.platform==='win32'},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-windows-contract-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onData,onExit,started,ended,killed;
+ const terminal=new EventEmitter();Object.assign(terminal,{pid:0,onData(fn){onData=fn;},onExit(fn){onExit=fn;},write(){},resize(){},kill(...args){killed=args;}});
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request,token,socket,platform:'win32',onStarted:pid=>{started=pid;},onExit:value=>{ended=value;}});await owner.start();
+ try{assert.equal(started,undefined);terminal.pid=12345;terminal.emit('ready_datapipe');assert.equal(started,12345);onData('READY');const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'cancel'});await waitFor(()=>killed);assert.deepEqual(killed,[]);onExit({exitCode:0xc000013a});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.deepEqual(ended,{code:0xc000013a,signal:null});session.socket.destroy();}finally{if(owner.exited)await owner.shutdown();}
+});
+test('an unobserved ConPTY identity cannot publish a completed task',{skip:process.platform==='win32'},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-windows-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit,completed=false;const terminal={pid:0,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),platform:'win32',onExit(){completed=true;}});await owner.start();onExit({exitCode:0});assert.equal(completed,false);assert.match(owner.exited.recoveryError,/identity was not observed/);await owner.shutdown();
+});
+test('the pinned ConPTY terminal accepts queued input and cancellation without waiting for output',async()=>{
+ const vendor=require.resolve('node-pty/lib/windowsTerminal'),source=await readFile(vendor,'utf8'),{transformConptyReady}=await import('./cpp-conpty-ready.mjs');assert.throws(()=>transformConptyReady(source+'\n'),/source changed/);const log=[];let agent;
+ class FakeAgent{constructor(){agent=this;this.outSocket=new EventEmitter();this.innerPid=0;this.inSocket={write:value=>log.push(['input',value])};}kill(){log.push(['kill']);}}
+ const compiled=new Module(vendor);compiled.filename=vendor;compiled.paths=Module._nodeModulePaths(dirname(vendor));const originalRequire=compiled.require;compiled.require=function(name){return name==='./windowsPtyAgent'?{WindowsPtyAgent:FakeAgent}:originalRequire.call(this,name);};compiled._compile(transformConptyReady(source),vendor);
+ const terminal=new compiled.exports.WindowsTerminal('fixture.exe',[],{cwd:tmpdir(),env:{},cols:80,rows:24});terminal.write('input\n');terminal.kill();assert.deepEqual(log,[]);agent.innerPid=12345;agent.outSocket.emit('ready_datapipe');assert.equal(terminal.pid,12345);assert.deepEqual(log,[['input','input\n'],['kill']]);
+});
+test('Windows ConPTY staging verifies the retained x64 native and worker closure without executing it',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-conpty-input-'));t.after(()=>rm(root,{recursive:true,force:true}));const original=dirname(dirname(require.resolve('node-pty'))),packageRoot=join(root,'node_modules/node-pty');await mkdir(packageRoot,{recursive:true});await cp(join(original,'lib'),join(packageRoot,'lib'),{recursive:true});await cp(join(original,'package.json'),join(packageRoot,'package.json'));const metadata=JSON.parse(await readFile(join(original,'package.json'),'utf8'));await writeFile(join(root,'package-lock.json'),JSON.stringify({packages:{'node_modules/node-pty':{version:metadata.version}}}));
+ await cp(join(original,'prebuilds/win32-x64'),join(packageRoot,'prebuilds/win32-x64'),{recursive:true});await cp(join(original,'prebuilds/win32-x64'),join(root,'lib/prebuilds/win32-x64'),{recursive:true});
+ const {stageCppPtyRuntime}=await import('./stage-cpp-pty-runtime.mjs');await stageCppPtyRuntime(root,{platform:'win32',arch:'x64'});const {transformConptyReady}=await import('./cpp-conpty-ready.mjs');assert.equal(await readFile(join(root,'lib/node-pty-js/windowsTerminal.js'),'utf8'),transformConptyReady(await readFile(join(packageRoot,'lib/windowsTerminal.js'),'utf8')));const binary=await readFile(join(root,'lib/prebuilds/win32-x64/conpty.node'));assert.equal(binary.readUInt16LE(0),0x5a4d);assert.equal(binary.readUInt16LE(binary.readUInt32LE(0x3c)+4),0x8664);
+ await writeFile(join(root,'lib/prebuilds/win32-x64/conpty.node'),'changed');await assert.rejects(stageCppPtyRuntime(root,{platform:'win32',arch:'x64'}),/differs from the locked/);
+});
 test('original PTY accepts input after authenticated detach and reattach without relaunch',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const code=`process.stdout.write('READY\\n');process.stdin.on('data',b=>{let s=b.toString();if(s.includes('one'))process.stdout.write('FIRST\\n');if(s.includes('two')){process.stdout.write('SECOND\\n');process.exit(4)}});`;
@@ -62,6 +86,7 @@ test('the locked Theia PTY JS runs beside its existing native prebuild',{skip:pr
  const root=await mkdtemp('/private/tmp/ynxpty-stage-');t.after(()=>rm(root,{recursive:true,force:true}));const packageRoot=dirname(dirname(require.resolve('node-pty'))),metadata=JSON.parse(await readFile(join(packageRoot,'package.json'),'utf8'));
  await mkdir(join(root,'node_modules/node-pty'),{recursive:true});await mkdir(join(root,'lib/prebuilds',process.platform+'-'+process.arch),{recursive:true});
  await cp(join(packageRoot,'package.json'),join(root,'node_modules/node-pty/package.json'));await cp(join(packageRoot,'lib'),join(root,'node_modules/node-pty/lib'),{recursive:true});
+ await cp(join(packageRoot,'prebuilds',process.platform+'-'+process.arch),join(root,'node_modules/node-pty/prebuilds',process.platform+'-'+process.arch),{recursive:true});
  for(const name of ['pty.node','spawn-helper'])await cp(join(packageRoot,'prebuilds',process.platform+'-'+process.arch,name),join(root,'lib/prebuilds',process.platform+'-'+process.arch,name));
  await writeFile(join(root,'package-lock.json'),JSON.stringify({packages:{'node_modules/node-pty':{version:metadata.version}}}));
  const {stageCppPtyRuntime}=await import('./stage-cpp-pty-runtime.mjs');await stageCppPtyRuntime(root);
