@@ -71,7 +71,7 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows original task storage requires Windows.");
         if (!Guid.TryParseExact(project, "D", out var parsed) || parsed.ToString("D") != project) throw new ArgumentException("Invalid original project identity.");
-        WindowsTaskPathPolicy.RequireCanonical(profile, true); WindowsTaskPathPolicy.RequireCanonical(workspace, true); WindowsTaskPathPolicy.RequireWithin(profile, WindowsTaskPathPolicy.Root);
+        WindowsTaskPathPolicy.RequireCanonical(profile, true); WindowsTaskPathPolicy.RequireCanonical(workspace, true); var profileRoot = WindowsTaskPathPolicy.ProfileRoot(profile);
         var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
         var result = new WindowsTaskJournal(Path.Combine(profile, "ynx-cpp-task-intent-windows-v1"), workspace, project, user);
         // A private child is insufficient if another identity can replace it
@@ -79,7 +79,7 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
         for (var directory = profile;; directory = Path.GetDirectoryName(directory) ?? throw new IOException("Original task profile ancestry changed."))
         {
             result.CheckSecurity(new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner), true);
-            if (Same(directory, WindowsTaskPathPolicy.Root)) break;
+            if (Same(directory, profileRoot)) break;
         }
         var bindingFile = Path.Combine(profile, "ynx-local-project.json"); WindowsTaskPathPolicy.RequireCanonical(bindingFile, false);
         using var stream = new FileStream(bindingFile, FileMode.Open, FileAccess.Read, FileShare.Read);

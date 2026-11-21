@@ -56,7 +56,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         LocalWorkbenchPayload.RequireCanonical(executable, false);
         LocalWorkbenchPayload.RequireCanonical(workingDirectory, true);
         LocalWorkbenchPayload.RequireCanonical(profileDirectory, true);
-        LocalWorkbenchPayload.RequireWithin(profileDirectory, ProfileStorage.Root);
+        _ = WindowsTaskPathPolicy.ProfileRoot(profileDirectory);
         var lockPath = Path.Combine(profileDirectory, "local-workbench.lock");
         if (File.Exists(lockPath)) LocalWorkbenchPayload.RequireCanonical(lockPath, false);
         FileStream? lease = null; KernelHandle? job = null, child = null, thread = null;

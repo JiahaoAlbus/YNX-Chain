@@ -6,6 +6,15 @@ namespace YNXDeveloper;
 internal static class WindowsTaskPathPolicy
 {
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YNXDeveloper");
+    public static string LocalProjectsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YNXDeveloperLocalProjects");
+    public static string ProfileRoot(string profile)
+    {
+        foreach (var root in new[] { Root, LocalProjectsRoot })
+        {
+            try { RequireWithin(profile, root); return root; } catch (IOException) { }
+        }
+        throw new IOException("Original task profile is outside this OS user's YNX directories.");
+    }
     public static void RequireWithin(string path, string parent)
     {
         var full = Path.GetFullPath(path); var prefix = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;

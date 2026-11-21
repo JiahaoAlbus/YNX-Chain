@@ -77,6 +77,32 @@ Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, works
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("claim", request, 124);
 try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate owner claim was accepted."); } catch (IOException) { }
 Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
+if (OperatingSystem.IsWindows())
+{
+    var testWorkspace = Path.Combine(Path.GetTempPath(), "ynx-project-test-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(testWorkspace); WindowsLocalProject? localProject = null;
+    try
+    {
+        localProject = WindowsLocalProject.Open(testWorkspace);
+        Check(localProject.Fresh, "New workspace did not receive a fresh private project identity.");
+        try { WindowsLocalProject.Open(testWorkspace); throw new Exception("Incomplete project was silently initialized."); }
+        catch (IOException) { }
+        var originalJournal = WindowsTaskJournal.CreateNew(localProject.Profile, localProject.Workspace, localProject.ProjectId);
+        var endpoint = WindowsTaskPipe.GenerateEndpoint(); originalJournal.PublishChannel(endpoint.Name, endpoint.Capability);
+        var reopened = WindowsLocalProject.Open(testWorkspace);
+        Check(!reopened.Fresh && reopened.ProjectId == localProject.ProjectId && reopened.Profile == localProject.Profile,
+            "Reopening did not preserve the original project identity.");
+        var originalRequest = Guid.NewGuid().ToString("D"); originalJournal.Prepare(originalRequest);
+        Check(WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId).ActiveRequest() == originalRequest,
+            "Reopening lost the original pending task.");
+        Console.WriteLine("Private Windows project identity and original task recovery passed.");
+    }
+    finally
+    {
+        if (localProject != null) Directory.Delete(Path.GetDirectoryName(localProject.Profile)!, true);
+        Directory.Delete(testWorkspace, true);
+    }
+}
 var coldJournal = new FixtureJournal(); var coldRequest = Guid.NewGuid().ToString("D"); coldJournal.Prepare(coldRequest);
 var coldOwner = new WindowsTaskSupervisor(coldJournal, Environment.CurrentDirectory, () => throw new Exception("Original operation must not be replayed."));
 Check(coldOwner.Inspect(coldRequest, 0).Unknown, "Cold recovery did not preserve the unresolved original task.");
