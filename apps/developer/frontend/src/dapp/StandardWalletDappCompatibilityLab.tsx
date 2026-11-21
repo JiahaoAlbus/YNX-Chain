@@ -15,7 +15,7 @@ import {
 import type { StandardWalletConnectState } from "../../../vendor/wallet-auth/src/index.js";
 import { WalletIdentityMark } from "../wallet/WalletIdentityMark";
 
-const initialTransaction: TestnetTransactionRequest = { to: "", value: "", data: "" };
+const initialTransaction: TestnetTransactionRequest = { to: "", value: "" };
 
 /** A visible, executable consumer lab. It never turns its test responses into runtime claims. */
 export function StandardWalletDappCompatibilityLab() {
@@ -110,7 +110,7 @@ export function StandardWalletDappCompatibilityLab() {
               <>
                 <input aria-label="Testnet recipient" value={transaction.to} onChange={(event) => setTransaction({ ...transaction, to: event.target.value.trim() })} placeholder="Recipient 0x address" />
                 <input aria-label="Testnet value" value={transaction.value} onChange={(event) => setTransaction({ ...transaction, value: event.target.value.trim() })} placeholder="Value quantity, e.g. 0x0" />
-                <input aria-label="Testnet data" value={transaction.data || ""} onChange={(event) => setTransaction({ ...transaction, data: event.target.value.trim() })} placeholder="Optional data, e.g. 0x" />
+                <input aria-label="Testnet data" value={transaction.data || ""} onChange={(event) => setTransaction({ ...transaction, data: event.target.value.trim() })} placeholder="Optional hex data (blank for none)" />
               </>
             )}
             {profile.operation === "walletconnect" ? (

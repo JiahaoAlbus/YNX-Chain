@@ -30,6 +30,33 @@ test("each real-provider profile emits only its standard EIP-1193 request and va
   await assert.rejects(() => executeDappCompatibilityOperation(provider, "walletconnect-v2-bridge", account), /does not simulate sessions/);
 });
 
+test("transaction profile accepts omitted or cleared optional data and preserves explicit calldata", async () => {
+  for (const fields of [{}, { data: undefined }, { data: "" }, { data: "0x" }, { data: "0xAB00" }]) {
+    const calls = [];
+    const provider = { async request(input) { calls.push(input); return "fixture-provider-response"; } };
+    const transaction = Object.freeze({ to: account, value: "0x0", ...fields });
+    assert.equal(await executeDappCompatibilityOperation(provider, "safe-reference", account, transaction), "fixture-provider-response");
+    assert.equal(calls.length, 1);
+    const expected = { from: account, to: account, value: "0x0" };
+    if (fields.data !== undefined && fields.data !== "") expected.data = fields.data;
+    assert.deepEqual(calls[0], { method: "eth_sendTransaction", params: [expected] });
+    assert.equal(Object.hasOwn(calls[0].params[0], "data"), Object.hasOwn(expected, "data"));
+    assert.deepEqual(transaction, { to: account, value: "0x0", ...fields });
+  }
+});
+
+test("transaction profile rejects malformed nonempty data before asking a provider", async () => {
+  const calls = [];
+  const provider = { async request(input) { calls.push(input); return "fixture-provider-response"; } };
+  for (const data of ["0x0", "0xgg", "00", " \t", "0x00 "]) {
+    await assert.rejects(
+      () => executeDappCompatibilityOperation(provider, "safe-reference", account, { to: account, value: "0x0", data }),
+      /optional even-length hex data/,
+    );
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("the visible lab and chooser keep YNX Wallet and MetaMask identities separate without custom navigation", async () => {
   const [lab, profiles, identityMark, panel] = await Promise.all([
     readFile(new URL("../frontend/src/dapp/StandardWalletDappCompatibilityLab.tsx", import.meta.url), "utf8"),

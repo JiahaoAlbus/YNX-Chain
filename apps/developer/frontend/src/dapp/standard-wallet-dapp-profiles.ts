@@ -107,12 +107,13 @@ export async function executeDappCompatibilityOperation(
     };
     return provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typedData)] });
   }
-  if (!transaction || !accountPattern.test(transaction.to) || !quantityPattern.test(transaction.value) || (transaction.data !== undefined && !hexPattern.test(transaction.data))) {
+  const data = transaction?.data === "" ? undefined : transaction?.data;
+  if (!transaction || !accountPattern.test(transaction.to) || !quantityPattern.test(transaction.value) || (data !== undefined && !hexPattern.test(data))) {
     throw new Error("Provide a 20-byte recipient, a 0x-prefixed testnet value, and optional even-length hex data before the Wallet is asked to send a transaction.");
   }
   return provider.request({
     method: "eth_sendTransaction",
-    params: [Object.freeze({ from: account, to: transaction.to, value: transaction.value, ...(transaction.data ? { data: transaction.data } : {}) })],
+    params: [Object.freeze({ from: account, to: transaction.to, value: transaction.value, ...(data !== undefined ? { data } : {}) })],
   });
 }
 
