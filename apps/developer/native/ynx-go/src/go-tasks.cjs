@@ -34,9 +34,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(active && active!==request || configuring)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
   configuring=true; const abort=new AbortController(); configurationAbort=abort;
   const pickerCancellation=new api.CancellationTokenSource(); const stopPicker=()=>pickerCancellation.cancel(); abort.signal.addEventListener('abort',stopPicker,{once:true});
+  // Standalone Configure has no Run owner. Capture its source before the
+  // first await, and retire the picker even if the user switches away and back.
+  const editor=request?.document||api.window?.activeTextEditor?.document;
+  const editorChange=api.window?.onDidChangeActiveTextEditor?.(current=>{if(current?.document!==editor)abort.abort();});
   try {
    binding=binding||await project();
-   const verify=async()=>{await binding.verify();abort.signal.throwIfAborted();if(request)await request.verify();};
+   const verify=async()=>{await binding.verify();abort.signal.throwIfAborted();if(api.window?.activeTextEditor?.document!==editor || editor?.isClosed)throw Error(t('The Go project changed. Configure or run it again.'));if(request)await request.verify();};
    await verify();
    let toolchain;
    try {toolchain=await admittedToolchain(environment);}
@@ -52,7 +56,6 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const chosen=await waitForSignal(()=>api.window.showQuickPick([{label:toolchain.version,description:toolchain.root,toolchain}],{title:t('Choose the installed Go toolchain'),placeHolder:t('Local compilation and running; language service and debugging are separate.')},pickerCancellation.token),abort.signal);
    if(!chosen)return;abort.signal.throwIfAborted();
    await verify();await verifyToolchain(toolchain,environment);await verify();
-   const editor=request?.document||api.window.activeTextEditor?.document;
    if(!editor || editor.uri.scheme!=='file' || !editor.uri.fsPath.endsWith('.go'))throw Error(t('Open a Go source file inside this project to choose its package.'));
    const directory=path.dirname(editor.uri.fsPath),target=path.relative(binding.root,directory).split(path.sep).join('/')||'.';
    if(!validTarget(target) || await fs.realpath(editor.uri.fsPath)!==editor.uri.fsPath)throw Error(t('Select a regular Go file inside this project.'));
@@ -74,7 +77,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    catch { /* A disposed notification cannot undo the saved configuration. */ }
    return config;
   } catch(error) {if(!abort.signal.aborted)throw error;}
-  finally {abort.signal.removeEventListener('abort',stopPicker);pickerCancellation.dispose();if(configurationAbort===abort)configurationAbort=undefined;configuring=false;}
+  finally {editorChange?.dispose();abort.signal.removeEventListener('abort',stopPicker);pickerCancellation.dispose();if(configurationAbort===abort)configurationAbort=undefined;configuring=false;}
  }
  async function targetDirectory(binding,target) {
   if(!validTarget(target))throw Error(t('The Go package path is invalid.'));

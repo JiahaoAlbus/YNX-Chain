@@ -348,6 +348,30 @@ test('switching editor during a pending save cancels the old request without wai
  }finally{await f.close();}
 });
 
+test('standalone Configure cannot retarget to another directory while its toolchain picker is pending',{timeout:2000},async()=>{
+ const f=await requestFixture();try {
+  let release;f.hooks.pick=items=>new Promise(resolve=>{release=()=>resolve(items[0]);});
+  const pending=f.workflow.configure();while(!release)await new Promise(resolve=>setImmediate(resolve));
+  const directory=join(f.document.uri.fsPath,'..','other');await mkdir(directory);const file=join(directory,'other.go');await writeFile(file,'package main; func main() {}');
+  f.switchEditor({...f.document,uri:{scheme:'file',fsPath:file}});release();await pending;
+  assert.equal(f.api.workspace.getConfiguration().inspect().workspaceFolderValue,undefined);
+  assert.equal(f.workflow.status().running,false);assert.equal(f.workflow.status().configuring,false);assert.deepEqual(f.executions,[]);
+  delete f.hooks.pick;f.switchEditor(f.document);await f.workflow.configure();await f.workflow.run();assert.deepEqual(f.executions,['build','run']);
+ }finally{await f.close();}
+});
+test('standalone Configure retires on away-and-back without awaiting a picker reply and allows a fresh choice',{timeout:2000},async()=>{
+ const f=await requestFixture();try {
+  let release;f.hooks.pick=items=>new Promise(resolve=>{release=()=>resolve(items[0]);});
+  const pending=f.workflow.configure();while(!release)await new Promise(resolve=>setImmediate(resolve));
+  await assert.rejects(f.workflow.configure(),/already running/);await assert.rejects(f.workflow.run(),/already running/);
+  f.switchEditor(undefined);f.switchEditor(f.document);await pending;
+  assert.equal(f.workflow.status().configuring,false);assert.equal(f.api.workspace.getConfiguration().inspect().workspaceFolderValue,undefined);
+  delete f.hooks.pick;await f.workflow.configure();const chosen=f.api.workspace.getConfiguration().inspect().workspaceFolderValue;
+  release();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.api.workspace.getConfiguration().inspect().workspaceFolderValue,chosen);
+  await f.workflow.run();assert.deepEqual(f.executions,['build','run']);
+ }finally{await f.close();}
+});
+
 // Join the real toolbar method/current-editor handler, Go registration and
 // retained requestFixture's original Go workflow/task callbacks. Toolchain and
 // task-process boundaries stay fixture controls, not a real compiler or App run.
