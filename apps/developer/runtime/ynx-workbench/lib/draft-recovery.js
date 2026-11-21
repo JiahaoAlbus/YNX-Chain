@@ -11,7 +11,9 @@ class DraftRecoveryContribution {
   }
   warning(uri, error) {
     if (this.warned.has(uri)) return;
-    this.warned.add(uri); this.messages.warn(`${error.message || error} Save your changes before closing this window.`);
+    this.warned.add(uri);
+    const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
+    try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
   }
   enqueue(uri, task) {
     this.serial = this.serial.then(task).then(() => this.warned.delete(uri)).catch(error => this.warning(uri, error));
@@ -21,18 +23,19 @@ class DraftRecoveryContribution {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
     if (!uri || !['file', 'untitled'].includes(new URI(uri).scheme)) return;
     if (this.tracked.has(uri)) { this.watchClose(widget, uri, this.tracked.get(uri)); return; }
-    const record = { widget, document, hadDirty: document.dirty, baseline: this.service.getBaseline(uri, document.getText()).catch(error => ({ error })) };
+    const readBaseline = () => this.service.getBaseline(uri, document.getText()).catch(error => ({ failed: true, error }));
+    const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline() };
     this.tracked.set(uri, record);
     const schedule = () => {
       clearTimeout(record.timer);
       if (!document.dirty) {
-        record.baseline = this.service.getBaseline(uri, document.getText()).catch(error => ({ error }));
+        record.baseline = readBaseline();
         if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
       } else { record.hadDirty = true; record.timer = setTimeout(() => {
         const version = document.version, text = document.getText();
         this.enqueue(uri, async () => {
           const baseline = await record.baseline;
-          if (baseline.error) throw baseline.error;
+          if (baseline.failed) throw baseline.error;
           if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
         });
       }, 200); }
@@ -54,7 +57,9 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
-    if (result.warning && result.entries.length) this.messages.warn(result.warning);
+    if (result.warning) {
+      try { Promise.resolve(this.messages.warn(result.warning)).catch(() => {}); } catch {}
+    }
     for (const entry of result.entries) {
       const uri = new URI(entry.uri);
       let widget, baseline;

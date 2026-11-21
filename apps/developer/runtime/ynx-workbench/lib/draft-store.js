@@ -82,7 +82,7 @@ class DraftRecoveryStore {
   }
   async list() {
     try { const state = await this.load(); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
-    catch (error) { return { status: 'unavailable', entries: [], warning: error.message }; }
+    catch (error) { return { status: 'unavailable', entries: [], warning: typeof error?.message === 'string' && error.message ? error.message : 'Draft recovery is unavailable. Existing backups have been kept.' }; }
   }
   async getBaseline(uri, loadedText) {
     if (typeof loadedText !== 'string' || Buffer.byteLength(loadedText) > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
