@@ -9,12 +9,15 @@
   },
   "main": "./src/extension.cjs",
   "activationEvents": [
+    "onStartupFinished",
     "onDebugResolve:lldb-dap",
     "onLanguage:c",
     "onLanguage:cpp",
     "onCommand:ynx.cpp.configureBuildTasks",
     "onCommand:ynx.cpp.runActive",
-    "onCommand:ynx.cpp.debugActive"
+    "onCommand:ynx.cpp.debugActive",
+    "onCommand:ynx.cpp.reconnectOriginalTask",
+    "onCommand:ynx.cpp.acknowledgeRecoveredTask"
   ],
   "extensionKind": [
     "workspace"
@@ -100,6 +103,16 @@
       {
         "command": "ynx.cpp.debugActive",
         "title": "%debugActive%",
+        "category": "YNX C/C++"
+      },
+      {
+        "command": "ynx.cpp.reconnectOriginalTask",
+        "title": "%reconnectOriginalTask%",
+        "category": "YNX C/C++"
+      },
+      {
+        "command": "ynx.cpp.acknowledgeRecoveredTask",
+        "title": "%acknowledgeRecoveredTask%",
         "category": "YNX C/C++"
       }
     ],

@@ -101,6 +101,23 @@ export async function reclaimLocalIpcSessions() {
   }
   return result;
 }
+// Only a retained session bound to this exact project and original directory
+// inode may become a read/connect exception in a later workbench sandbox.
+export async function originalCppTerminalSessions(context, records) {
+  if (!UUID.test(context.id) || typeof context.workspace !== 'string' || await realpath(context.workspace) !== context.workspace || !Array.isArray(records)) throw Error('Original C/C++ terminal project is invalid.');
+  const root = localIpcRoot(), rootStat = await rootDirectory(root), digest = createHash('sha256').update(context.workspace).digest('hex'), result = new Set();
+  for (const record of records) {
+    if (!UUID.test(record?.request || '') || record.projectId !== context.id || record.workspace !== context.workspace || typeof record.ipc !== 'string' || !record.ipc.startsWith(root + '/') || !NAME.test(record.ipc.slice(root.length + 1)) || !/^cpp-[a-f0-9]{16}\.sock$/.test(record.socketName || '') || !/^[a-f0-9]{64}$/.test(record.token || '')) continue;
+    try {
+      const sessionName = record.ipc.slice(root.length + 1), lease = await readLease(join(root, sessionName + '.json'));
+      if (!same(await directory(root), rootStat) || lease.value.name !== sessionName || lease.value.projectId !== context.id || lease.value.workspaceSha256 !== digest || lease.value.phase !== 'running') continue;
+      const stat = await directory(record.ipc); if (stat.dev !== lease.value.dev || stat.ino !== lease.value.ino) continue;
+      const socket = await lstat(join(record.ipc, record.socketName)); if (!socket.isSocket() || socket.isSymbolicLink() || socket.uid !== process.getuid()) continue;
+      result.add(record.ipc);
+    } catch { /* Preserve an unavailable or damaged original session. */ }
+  }
+  return [...result];
+}
 export async function createLocalIpcSession(context) {
   if (!UUID.test(context.id) || typeof context.workspace !== 'string' || await realpath(context.workspace) !== context.workspace || !(await lstat(context.workspace)).isDirectory())
     throw Error('Local IPC session requires a canonical bound project.');

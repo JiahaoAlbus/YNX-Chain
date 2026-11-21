@@ -18,7 +18,8 @@ import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { createServer } from 'node:net';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createLocalIpcSession, localIpcRoot } from './local-workbench-ipc.mjs';
+import { createRequire } from 'node:module';
+import { createLocalIpcSession, localIpcRoot, originalCppTerminalSessions } from './local-workbench-ipc.mjs';
 import { createDebugSessionSupervisor } from './local-debug-session.mjs';
 import { createJsDebugSessionSupervisor } from './local-js-debug-session.mjs';
 import { assertAdmittedLocalGoToolchain } from './local-go-selection.mjs';
@@ -99,6 +100,17 @@ export async function prepareLocalGitConfig(context) {
   return path;
 }
 const goAdmissions = new WeakMap();
+const cppRecoveryAdmissions = new WeakMap();
+export async function admitLocalCppRecovery(context, records) {
+  const paths = await originalCppTerminalSessions(context, records), admission = Object.freeze({});
+  cppRecoveryAdmissions.set(admission, { id: context.id, workspace: context.workspace, profile: context.profile, paths }); return admission;
+}
+function verifiedCppRecovery(admission, context) {
+  if (admission === undefined) return [];
+  const binding = cppRecoveryAdmissions.get(admission);
+  if (!binding || binding.id !== context.id || binding.workspace !== context.workspace || binding.profile !== context.profile) throw Error('C/C++ terminal recovery requires the original project binding.');
+  return binding.paths;
+}
 export async function admitLocalGoReadScope(toolchain, context) {
   await assertAdmittedLocalGoToolchain(toolchain, context);
   goAdmissions.set(toolchain, { id: context.id, workspace: context.workspace, profile: context.profile, temporary: context.temporary });
@@ -134,12 +146,13 @@ export function localWorkbenchEnvironment({ node, runtime, context, plugins, git
     // because the independent language-server probe was unavailable.
     ...(clangd || python ? { DEVELOPER_DIR: '/Library/Developer/CommandLineTools' } : {}) };
 }
-export function localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context, port, git, goToolchain, pathIdentities = [] }) {
+export function localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context, port, git, goToolchain, cppRecovery, pathIdentities = [] }) {
   const go = verifiedGo(goToolchain, context);
+  const cppPaths = verifiedCppRecovery(cppRecovery, context);
   const escape = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
   const ipc = context.ipcTemporary;
   if (ipc && (!ipc.startsWith(localIpcRoot() + '/') || !/^[a-f0-9]{8}-[A-Za-z0-9]{6}$/.test(ipc.slice(localIpcRoot().length + 1)) || Buffer.byteLength(ipc) > 48)) throw Error('Local IPC policy requires its owned short session directory.');
-  const reads = ['/System', '/usr', '/bin', '/sbin', '/dev', '/Library/Developer/CommandLineTools', ...(git?.readPaths || []), dirname(node), lockHelper, runtime.root, context.workspace, context.profile, context.temporary, ...(go ? [go.root] : []), ...(ipc ? [ipc] : [])];
+  const reads = ['/System', '/usr', '/bin', '/sbin', '/dev', '/Library/Developer/CommandLineTools', ...(git?.readPaths || []), dirname(node), lockHelper, runtime.root, context.workspace, context.profile, context.temporary, ...(go ? [go.root] : []), ...(ipc ? [ipc] : []), ...cppPaths];
   const pathsFor = path => pathIdentities.find(proof => proof.canonical === path)?.paths || [path];
   const ancestors = new Set(); for (const path of reads) for (let p = dirname(path); p !== '/'; p = dirname(p)) ancestors.add(p);
   for (const proof of pathIdentities) if (reads.includes(proof.canonical)) for (const ancestor of proof.ancestors) ancestors.add(ancestor);
@@ -148,11 +161,12 @@ export function localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context
     ...[...ancestors].map(path => `(allow file-read-metadata (literal "${escape(path)}"))`),
     ...[context.workspace, context.profile, context.temporary, '/dev', ...(ipc ? [ipc] : [])].flatMap(pathsFor).map(path => `(allow file-write* (subpath "${escape(path)}"))`),
     ...(ipc ? [`(allow network-bind (local unix-socket (subpath "${escape(ipc)}")))`, `(allow network-outbound (remote unix-socket (subpath "${escape(ipc)}")))`] : []),
+    ...cppPaths.map(path => `(allow network-outbound (remote unix-socket (subpath "${escape(path)}")))`),
     `(allow network-bind (local ip "localhost:${port}"))`, `(allow network-inbound (local ip "localhost:${port}"))`].join('\n');
 }
-export async function localWorkbenchPathIdentities({ helper, node, lockHelper, runtime, context, git, goToolchain }) {
+export async function localWorkbenchPathIdentities({ helper, node, lockHelper, runtime, context, git, goToolchain, cppRecovery }) {
   const go = verifiedGo(goToolchain, context);
-  const paths = [...new Set(['/System', '/usr', '/bin', '/sbin', '/dev', '/Library/Developer/CommandLineTools', ...(git?.readPaths || []), runtime.root, context.workspace, context.profile, context.temporary, ...(go ? [go.root] : []), ...(context.ipcTemporary ? [context.ipcTemporary] : [])])];
+  const paths = [...new Set(['/System', '/usr', '/bin', '/sbin', '/dev', '/Library/Developer/CommandLineTools', ...(git?.readPaths || []), runtime.root, context.workspace, context.profile, context.temporary, ...(go ? [go.root] : []), ...(context.ipcTemporary ? [context.ipcTemporary] : []), ...verifiedCppRecovery(cppRecovery, context)])];
   // Every alias is proved to be the same selected vnode, never an entire volume
   // substitution. The proof's ancestor access is metadata-only.
   const proofs = [];
@@ -295,6 +309,16 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   node = executionInputs.node; lockHelper = executionInputs.lockHelper;
   const context = await localProjectContext({ supportRoot, projectDirectory });
   if (goToolchain !== undefined) await admitLocalGoReadScope(goToolchain, context);
+  let cppRecovery, hasCppTerminals = false;
+  try {
+    await lstat(join(context.profile, 'ynx-cpp-task-intent-v1', 'terminals'));
+    hasCppTerminals = true;
+  } catch (error) { if (error.code !== 'ENOENT') log.write(`YNX_CPP_TERMINAL_RECOVERY_UNAVAILABLE: ${error.message}\n`); }
+  if (hasCppTerminals) try {
+    const journalModule = createRequire(import.meta.url)(join(runtime.root, 'lib/backend/cpp-task-intent.cjs'));
+    const binding = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: context.workspace, YNX_LOCAL_PROFILE: context.profile, YNX_LOCAL_PROJECT_ID: context.id, THEIA_CONFIG_DIR: context.profile };
+    cppRecovery = await admitLocalCppRecovery(context, journalModule.createCppTaskIntent(binding).listTerminals());
+  } catch (error) { log.write(`YNX_CPP_TERMINAL_RECOVERY_UNAVAILABLE: ${error.message}\n`); }
   const ipc = await createLocalIpcSession(context);
   context.ipcTemporary = ipc.path;
   let debugSupervisor, jsDebugSupervisor, pluginCopy, projectServices, projectPipe;
@@ -312,8 +336,8 @@ export async function startLocalWorkbench({ payload, supportRoot, projectDirecto
   });
   const plugins = pluginCopy.plugins;
   const pathIdentityHelper = join(dirname(lockHelper), 'workspace-path-identity');
-  const pathIdentities = await localWorkbenchPathIdentities({ helper: pathIdentityHelper, node, lockHelper, runtime, context, git, goToolchain });
-  const policy = localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context, port, git, goToolchain, pathIdentities });
+  const pathIdentities = await localWorkbenchPathIdentities({ helper: pathIdentityHelper, node, lockHelper, runtime, context, git, goToolchain, cppRecovery });
+  const policy = localWorkbenchSandboxPolicy({ node, lockHelper, runtime, context, port, git, goToolchain, cppRecovery, pathIdentities });
   debugSupervisor = await createDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy,
     pathIdentities, pathIdentityHelper, ...(executionInputs.bootstrap ? { bootstrap: executionInputs.bootstrap } : {}), warn: error => log.write(`YNX_LOCAL_DEBUG_CLEANUP_FAILED: ${error.message}\n`), env: localWorkbenchEnvironment({ node, runtime, context, plugins, git, gitConfig, clangd, python, goToolchain }) });
   jsDebugSupervisor = await createJsDebugSessionSupervisor({ context, plugins, runtime, basePolicy: policy, pathIdentities, node, warn: error => log.write(`YNX_LOCAL_JS_DEBUG_CLEANUP_FAILED: ${error.message}\n`) });

@@ -179,6 +179,44 @@ function createCppTaskIntent(env) {
     try { fs.writeFileSync(fd, JSON.stringify({ request, supervisorPid: process.pid, pid })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(claim);
   }
+  function terminalLocation(ipc, socketName) {
+    const root = `/private/tmp/yi-${process.getuid()}`;
+    if (!local || process.platform !== 'darwin' || typeof ipc !== 'string' || dirname(ipc) !== root || !/^[a-f0-9]{8}-[A-Za-z0-9]{6}$/.test(basename(ipc)) || !/^cpp-[a-f0-9]{16}\.sock$/.test(socketName || '') || Buffer.byteLength(join(ipc, socketName)) > 103) throw retained('Invalid original C/C++ terminal location.');
+    privateDirectory(root); privateDirectory(ipc);
+    return join(ipc, socketName);
+  }
+  function publishTerminal(request, { ipc, socketName, token }) {
+    if (!UUID.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '')) throw retained('Invalid original C/C++ terminal capability.');
+    const dir = directory(), active = join(dir, 'active'), claim = join(active, 'supervisor');
+    privateDirectory(active); privateDirectory(claim);
+    if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ terminal does not match the original request.');
+    const owner = readPrivate(join(claim, 'owner.json'));
+    if (owner.request !== request || owner.pid !== process.pid) throw retained('C/C++ terminal supervisor ownership changed.');
+    const socket = terminalLocation(ipc, socketName), stat = fs.lstatSync(socket);
+    if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw retained('Original C/C++ terminal socket is unsafe.');
+    archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token });
+  }
+  function terminalAcknowledged(request) {
+    if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
+    archive('terminal-closed', request + '.json', { version: 1, projectId, workspace, request, outcome: 'acknowledged' });
+  }
+  function listTerminals() {
+    const dir = directory(), terminals = join(dir, 'terminals'); let names;
+    try { privateDirectory(terminals); names = fs.readdirSync(terminals); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    if (names.length > 4096) throw retained('C/C++ terminal history exceeds the recovery limit.');
+    const result = [];
+    for (const name of names) {
+      if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5))) throw retained('C/C++ terminal history contains an unexpected record.');
+      const request = name.slice(0, -5), value = readPrivate(join(terminals, name));
+      if (!matches(value, request) || !/^[a-f0-9]{64}$/.test(value.token || '')) throw retained('C/C++ terminal history is invalid.');
+      let done; try { done = readPrivate(join(dir, 'terminal-closed', name)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (done) { if (!matches(done, request) || done.outcome !== 'acknowledged') throw retained('C/C++ terminal acknowledgement is invalid.'); continue; }
+      // A missing original session is an unavailable record, not evidence of
+      // completion. Retain its identity so the UI can report the first cause.
+      result.push(value);
+    }
+    return result;
+  }
   function finish(request, exit) {
     if (!UUID.test(request || '')) return false;
     if (exit !== undefined && (!exit || typeof exit !== 'object' || !(exit.code === null || Number.isInteger(exit.code) && exit.code >= 0 && exit.code <= 255) || !(exit.signal === null || typeof exit.signal === 'string' && /^SIG[A-Z0-9]+$/.test(exit.signal)) || !(exit.startFailed === undefined || exit.startFailed === true))) throw retained('Invalid C/C++ task completion.');
@@ -210,6 +248,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, finish, recordFailure, recordBackendFailure };
+  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, listTerminals, terminalLocation, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };

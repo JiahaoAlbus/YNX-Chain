@@ -1,18 +1,105 @@
 'use strict';
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const { join, isAbsolute } = require('node:path');
+const { randomBytes } = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
+const { createPtyOwner } = require('./cpp-pty-owner.cjs');
+
+async function superviseReconnectable({ binding, request, command, args, targetEnv, journal, ptyEntry, liveness, runtime }) {
+  // Opening a dead controlling TTY can block in Node's lazy stream setup.
+  // Initialize the outer streams before the original command is started.
+  const outerInput = runtime.stdin, outerOutput = runtime.stdout, outerError = runtime.stderr;
+  outerInput.on('error', () => {}); outerOutput.on('error', () => {}); outerError.on('error', () => {});
+  if (!isAbsolute(ptyEntry)) throw Error('The owned C/C++ PTY runtime is unavailable.');
+  const stat = fs.lstatSync(ptyEntry);
+  if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(ptyEntry) !== ptyEntry) throw Error('The owned C/C++ PTY runtime is invalid.');
+  const pty = require(ptyEntry), ipc = binding.TMPDIR, socketName = 'cpp-' + randomBytes(8).toString('hex') + '.sock';
+  const socket = journal.terminalLocation(ipc, socketName), token = randomBytes(32).toString('hex'), leasePath = join(ipc, socketName + '.lease');
+  const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
+  if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
+  let owner, bridge, backendConnection, outerAlive = true, result, onInput, onResize, cancelRequested = false;
+  const send = value => { if (bridge && !bridge.destroyed) bridge.write(JSON.stringify(value) + '\n'); };
+  const detach = () => { if (!outerAlive) return; outerAlive = false; bridge?.destroy(); };
+  const hangup = () => detach(), terminate = () => { cancelRequested = true; owner?.cancel(); };
+  runtime.on('SIGHUP', hangup); runtime.on('SIGTERM', terminate);
+  try {
+    backendConnection = net.createConnection(liveness.socket); backendConnection.setEncoding('utf8');
+    await new Promise((resolve, reject) => {
+      let settled = false, bytes = ''; const timer = setTimeout(() => finish(Error('Original C/C++ backend did not acknowledge its connection.')), 30000); timer.unref();
+      function finish(error) { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(); }
+      backendConnection.once('connect', () => backendConnection.write(liveness.token + '\n'));
+      backendConnection.on('data', value => { bytes += value; for (let at; (at = bytes.indexOf('\n')) >= 0;) { const line = bytes.slice(0, at); bytes = bytes.slice(at + 1); if (!settled && line === 'OK') finish(); else if (!settled || line !== '.') { backendConnection.destroy(); finish(Error('Original C/C++ backend connection was refused.')); return; } } if (bytes.length > 3) { backendConnection.destroy(); finish(Error('Original C/C++ backend connection was refused.')); } });
+      backendConnection.setTimeout(8000, () => backendConnection.destroy());
+      backendConnection.on('end', detach); backendConnection.on('error', error => finish(error)); backendConnection.on('close', () => { detach(); finish(Error('Original C/C++ backend connection closed.')); });
+    });
+    owner = createPtyOwner({ pty, command, args, cwd: runtime.cwd(), env: targetEnv, request, token, socket,
+      cols: runtime.stdout.columns || 80, rows: runtime.stdout.rows || 24,
+      onListening: () => journal.publishTerminal(request, { ipc, socketName, token }),
+      onStarted: pid => journal.recordSupervisedTarget(request, pid),
+      onExit: value => { result = value; if (!journal.finish(request, value)) throw Error('Original C/C++ task completion could not be recorded.'); },
+      onAcknowledge: () => {
+        const current = fs.lstatSync(leasePath);
+        if (!current.isFile() || current.isSymbolicLink() || current.dev !== leaseStat.dev || current.ino !== leaseStat.ino || current.nlink !== 1) throw Error('Original C/C++ terminal lease changed.');
+        journal.terminalAcknowledged(request); fs.unlinkSync(leasePath); fs.closeSync(lease);
+        setImmediate(() => { void owner.shutdown().then(() => {
+          runtime.removeListener('SIGHUP', hangup); runtime.removeListener('SIGTERM', terminate);
+          backendConnection?.end();
+          if (onInput) runtime.stdin.removeListener('data', onInput); if (onResize) runtime.stdout.removeListener('resize', onResize);
+          runtime.stdin.pause(); try { if (runtime.stdin.isTTY && runtime.stdin.isRaw) runtime.stdin.setRawMode(false); } catch {}
+          if (result?.signal) { try { runtime.kill(runtime.pid, result.signal); } catch { runtime.exitCode = 1; } } else runtime.exitCode = Number.isInteger(result?.code) ? result.code : 1;
+        }); });
+      } });
+    await owner.start();
+    if (cancelRequested) owner.cancel();
+    if (!outerAlive) return;
+    bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '';
+    bridge.on('error', () => detach());
+    bridge.on('connect', () => send({ op: 'attach', request, token, cursor: 0 }));
+    bridge.on('data', chunk => {
+      pending += chunk; if (Buffer.byteLength(pending) > 256 * 1024) { detach(); return; }
+      for (let at; (at = pending.indexOf('\n')) >= 0;) {
+        let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
+        if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
+        else if (frame.op === 'gap' && outerAlive) runtime.stdout.write('\r\n[Earlier terminal output is unavailable.]\r\n');
+        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive) send({ op: 'ack' }); else detach(); });
+        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
+      }
+    });
+    runtime.stdout.on('error', detach); runtime.stdin.on('error', detach); runtime.stdin.on('end', detach);
+    if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
+    const decoder = new StringDecoder('utf8');
+    onInput = data => {
+      if (!outerAlive) return;
+      const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
+      for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; send({ op: 'input', data: text.slice(index, end) }); index = end; }
+    }; runtime.stdin.on('data', onInput);
+    onResize = () => { if (outerAlive && runtime.stdout.columns && runtime.stdout.rows) send({ op: 'resize', cols: runtime.stdout.columns, rows: runtime.stdout.rows }); }; runtime.stdout.on('resize', onResize);
+  } catch (error) {
+    // Once the child exists, a failed outer PTY must not strand the control
+    // socket or tear down its witness. Its output remains recoverable.
+    if (owner?.pid) { detach(); backendConnection?.destroy(); return; }
+    try { fs.closeSync(lease); } catch {}
+    backendConnection?.destroy();
+    runtime.removeListener('SIGHUP', hangup); runtime.removeListener('SIGTERM', terminate);
+    throw error;
+  }
+}
 
 // This process, rather than the workbench backend, is the direct parent of the
 // original command. Its inherited PTY is unchanged. It retains the task claim
 // if it cannot prove that the exact child ended.
 function supervise(argv, runtime = process, onClaim) {
-  const [encodedBinding, request, nodeEnvironmentKey, command, ...args] = argv;
+  const [encodedBinding, request, nodeEnvironmentKey, ptyEntry, command, ...args] = argv;
   if (!encodedBinding || !request || !/^YNX_CPP_SUPERVISOR_[A-F0-9]{32}$/.test(nodeEnvironmentKey || '') || !command || command.includes('\0') || args.some(value => typeof value !== 'string' || value.includes('\0'))) throw Error('Invalid C/C++ supervised task.');
   const binding = JSON.parse(Buffer.from(encodedBinding, 'base64url').toString('utf8'));
-  const nodeEnvironment = JSON.parse(runtime.env[nodeEnvironmentKey] || 'null');
+  const transport = JSON.parse(runtime.env[nodeEnvironmentKey] || 'null'), nodeEnvironment = transport?.node;
   if (!nodeEnvironment || typeof nodeEnvironment !== 'object' || Array.isArray(nodeEnvironment) || Object.entries(nodeEnvironment).some(([key, value]) => !/^NODE_/.test(key) || typeof value !== 'string')) throw Error('Invalid C/C++ task environment.');
   const targetEnv = { ...runtime.env, ...nodeEnvironment }; delete targetEnv[nodeEnvironmentKey];
   const journal = createCppTaskIntent(binding); journal.claimSupervisor(request); onClaim?.();
+  if (binding.YNX_WORKSPACE_MODE === 'local' && binding.TMPDIR && runtime.platform === 'darwin') return superviseReconnectable({ binding, request, command, args, targetEnv, journal, ptyEntry, liveness: transport.liveness, runtime });
   const child = spawn(command, args, { cwd: runtime.cwd(), env: targetEnv, stdio: 'inherit', shell: false });
   // A lost terminal must not kill the witness before it has observed the
   // child. The original child retains the OS's own SIGHUP behaviour.
@@ -45,10 +132,11 @@ function supervise(argv, runtime = process, onClaim) {
 }
 if (require.main === module) {
   let ownsClaim = false;
-  try { supervise(process.argv.slice(2), process, () => { ownsClaim = true; }); }
-  catch (error) {
+  const fail = error => {
     if (ownsClaim) try { const binding = JSON.parse(Buffer.from(process.argv[2] || '', 'base64url').toString('utf8')); createCppTaskIntent(binding).recordBackendFailure(process.argv[3], error); } catch {}
     try { process.stderr.write('C/C++ task supervision unavailable: ' + error.message + '\n'); } catch {} process.exitCode = 1;
-  }
+  };
+  try { const result = supervise(process.argv.slice(2), process, () => { ownsClaim = true; }); if (result && typeof result.then === 'function') result.catch(fail); }
+  catch (error) { fail(error); }
 }
 module.exports = { supervise };

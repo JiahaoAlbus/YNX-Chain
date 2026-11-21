@@ -1,6 +1,6 @@
 'use strict';
 const { realpath, access, mkdir, lstat } = require('node:fs/promises');
-const { constants } = require('node:fs');
+const { constants, existsSync } = require('node:fs');
 const { relative, isAbsolute, dirname, basename, join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
@@ -8,6 +8,7 @@ const { isGeneratedActiveDebug, launchConfiguration, installedCompiler, createBu
 const { cppProjectRoot } = require('./project-root.cjs');
 const { createCppRestorationGuard } = require('./cpp-task-restoration.cjs');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
+const { createRecoveredTerminal } = require('./cpp-terminal-recovery.cjs');
 const TEXT = {
   project: ['Open one trusted local C/C++ project.', '请打开一个受信任的本地 C/C++ 项目。'],
   mismatch: ['The selected YNX active-file C/C++ configuration does not match this editor. Select a C/C++ source file, or use the appropriate language debugger.', '已选的 YNX 活动文件 C/C++ 配置不适用于当前编辑器。请选择 C/C++ 源文件，或使用对应语言的调试器。'],
@@ -25,6 +26,9 @@ const TEXT = {
   restoreAmbiguous: ['C/C++ task ownership is ambiguous. Check the original task terminal before retrying.', 'C/C++ 任务归属不明确。请先检查原任务终端，再重试。'],
   restorePrevious: ['A previous C/C++ task is still running or its project is unknown. Check its original task terminal before retrying.', '先前的 C/C++ 任务仍在运行，或其项目无法确定。请先检查原任务终端，再重试。'],
   restoreChanged: ['C/C++ task state changed. Check the original task terminal before retrying.', 'C/C++ 任务状态已改变。请先检查原任务终端，再重试。'],
+  noRecovered: ['No original C/C++ terminal is available to reconnect.', '没有可重新连接的原 C/C++ 终端。'],
+  noAcknowledgement: ['No completed recovered C/C++ terminal can be acknowledged.', '没有可确认的已结束 C/C++ 恢复终端。'],
+  chooseAcknowledgement: ['Select the recovered task to acknowledge', '选择要确认的已恢复任务'],
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
   launch: ['Select the existing project debug configuration', '选择已有项目调试配置'],
@@ -196,7 +200,17 @@ async function createDebugBuildTarget(env, request) {
 }
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map();
-  const taskIntent = createCppTaskIntent(env);
+  const taskIntent = createCppTaskIntent(env), recovered = new Map();
+  async function restoreOriginalTerminals(quiet = false) {
+    if (env.YNX_WORKSPACE_MODE !== 'local' || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0].uri?.fsPath !== cppProjectRoot(env) || !vscode.EventEmitter || typeof vscode.window.createTerminal !== 'function' || !env.YNX_LOCAL_PROFILE || !existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
+    const controls = taskIntent.listTerminals(); let opened = 0;
+    for (const control of controls) {
+      if (recovered.has(control.request)) continue;
+      const view = createRecoveredTerminal(vscode, taskIntent, control, { onClose: () => recovered.delete(control.request) });
+      recovered.set(control.request, view); opened++;
+    }
+    if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered'));
+  }
   if (vscode.debug.registerDebugConfigurationProvider) context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('lldb-dap', {
     async resolveDebugConfiguration(folder, configuration) {
       const language = ['c', 'cpp'].find(value => configuration.name === launchConfiguration(value).name);
@@ -463,6 +477,14 @@ function registerCppRun(vscode, context, env) {
   function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, () => callback().catch(error => vscode.window.showErrorMessage(typeof error?.message === 'string' && error.message ? error.message : t('taskEnded'))))); }
   command('ynx.cpp.runActive', () => operation(false));
   command('ynx.cpp.debugActive', () => operation(true));
+  command('ynx.cpp.reconnectOriginalTask', () => restoreOriginalTerminals());
+  command('ynx.cpp.acknowledgeRecoveredTask', async () => {
+    const choices = [...recovered.entries()].filter(([, view]) => view.ended).map(([request, view]) => ({ label: request, view }));
+    if (!choices.length) { void vscode.window.showInformationMessage(t('noAcknowledgement')); return; }
+    const selected = await vscode.window.showQuickPick(choices, { title: t('chooseAcknowledgement') });
+    if (selected) selected.view.acknowledge();
+  });
+  void restoreOriginalTerminals(true).catch(error => vscode.window.showErrorMessage(error.message));
   command('ynx.cpp.configureBuildTasks', async () => {
     const root = cppProjectRoot(env); if (!root) throw Error(t('project'));
     if (active.has(root)) { vscode.window.showInformationMessage(t('busy')); return; }

@@ -1,0 +1,84 @@
+'use strict';
+const net = require('node:net');
+const { constants } = require('node:os');
+const { timingSafeEqual } = require('node:crypto');
+
+// The owner holds the real PTY master independently of a workbench connection.
+// Disconnecting a client never sends input, kills the child, or creates a new
+// task. An authenticated reconnect receives retained output with an explicit
+// gap notice when the bounded in-memory buffer has wrapped.
+function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024 }) {
+  if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
+  let child, controller, exited, identityError, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
+  const clients = new Set();
+  const server = net.createServer(connection => {
+    if (clients.size >= 8) { connection.destroy(); return; }
+    clients.add(connection); let input = '', authenticated = false;
+    const send = value => { if (!connection.destroyed) connection.write(JSON.stringify(value) + '\n'); };
+    const timer = setTimeout(() => { if (!authenticated) connection.destroy(); }, 5000); timer.unref();
+    connection.setEncoding('utf8'); connection.on('error', () => {});
+    connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (controller === connection) controller = undefined; });
+    connection.on('data', bytes => {
+      input += bytes; if (Buffer.byteLength(input) > 256 * 1024) { connection.destroy(); return; }
+      for (let end; (end = input.indexOf('\n')) >= 0;) {
+        const line = input.slice(0, end); input = input.slice(end + 1); let frame;
+        try { frame = JSON.parse(line); } catch { connection.destroy(); return; }
+        if (!authenticated) {
+          const supplied = typeof frame?.token === 'string' && /^[a-f0-9]{64}$/.test(frame.token) ? Buffer.from(frame.token, 'hex') : undefined;
+          const cursor = frame?.cursor === undefined ? 0 : frame.cursor;
+          if (frame?.op !== 'attach' || frame.request !== request || !supplied || !timingSafeEqual(supplied, Buffer.from(token, 'hex')) || controller || !Number.isSafeInteger(cursor) || cursor < 0 || cursor > offset) { connection.destroy(); return; }
+          authenticated = true; controller = connection;
+          send({ op: 'attached', first, next: offset, exited: !!exited });
+          if (cursor < first) send({ op: 'gap', droppedBytes: first - cursor });
+          for (const chunk of chunks) {
+            const skip = Math.max(0, cursor - chunk.offset); if (skip >= chunk.bytes) continue;
+            send({ op: 'output', offset: chunk.offset + skip, data: skip ? Buffer.from(chunk.data, 'base64').subarray(skip).toString('base64') : chunk.data });
+          }
+          if (exited) send({ op: 'exit', ...exited });
+          continue;
+        }
+        if (frame?.op === 'input' && !exited && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) child.write(frame.data);
+        else if (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000) child.resize(frame.cols, frame.rows);
+        else if (frame?.op === 'cancel' && !exited) child.kill('SIGTERM');
+        else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
+          try { onAcknowledge?.(); acknowledged = true; send({ op: 'acknowledged' }); connection.end(); }
+          catch (error) { send({ op: 'error', message: error.message }); }
+        }
+        else if (frame?.op === 'detach') connection.end();
+        else { connection.destroy(); return; }
+      }
+    });
+  });
+  function push(data) {
+    const bytes = Buffer.from(data, 'utf8');
+    // Split before buffering so a single huge PTY chunk cannot defeat the cap.
+    for (let cursor = 0; cursor < bytes.length; cursor += 16384) {
+      const piece = bytes.subarray(cursor, cursor + 16384), chunk = { offset, data: piece.toString('base64'), bytes: piece.length };
+      chunks.push(chunk); retained += piece.length; offset += piece.length;
+      while (retained > maxBytes && chunks.length) { const removed = chunks.shift(); retained -= removed.bytes; first = removed.offset + removed.bytes; }
+      if (controller && !controller.destroyed) {
+        if (controller.writableLength > 2 * maxBytes) controller.destroy();
+        else controller.write(JSON.stringify({ op: 'output', offset: chunk.offset, data: chunk.data }) + '\n');
+      }
+    }
+  }
+  function signalName(number) { return Object.entries(constants.signals).find(([, value]) => value === number)?.[0] || null; }
+  async function start() {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.removeListener('error', reject); resolve(); }); });
+    try { onListening?.(); child = pty.spawn(command, args, { cwd, env, name: env.TERM || 'xterm-256color', cols, rows }); }
+    catch (error) { server.close(); throw error; }
+    try { onStarted?.(child.pid); } catch (error) { identityError = error; }
+    child.onData(push);
+    child.onExit(event => {
+      const signal = event.signal ? signalName(event.signal) : null;
+      exited = { code: event.signal ? null : Number.isInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= 255 ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
+      try { if (identityError) throw identityError; if (event.signal && !signal) throw Error('Original task signal is unknown.'); onExit?.(exited); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
+      if (controller && !controller.destroyed) controller.write(JSON.stringify({ op: 'exit', ...exited }) + '\n');
+    });
+    return { pid: child.pid };
+  }
+  function shutdown() { if (closed) return Promise.resolve(); if (child && !exited) throw Error('Cannot close an active original C/C++ terminal.'); closed = true; for (const client of clients) client.destroy(); return new Promise(resolve => server.close(resolve)); }
+  function cancel() { if (child && !exited) child.kill('SIGTERM'); }
+  return { start, shutdown, cancel, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
+}
+module.exports = { createPtyOwner };

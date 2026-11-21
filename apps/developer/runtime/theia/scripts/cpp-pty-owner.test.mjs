@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm, cp, lstat } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { createConnection, createServer } from 'node:net';
+import { createRequire } from 'node:module';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+const require = createRequire(import.meta.url);
+const { createPtyOwner } = require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
+const pty = require('node-pty');
+async function waitFor(check) { const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for original terminal');await new Promise(resolve=>setTimeout(resolve,20));} }
+function client(path, token, request, cursor=0) {
+ const socket=createConnection(path),frames=[];let pending='';socket.setEncoding('utf8');socket.on('error',()=>{});socket.on('data',data=>{pending+=data;for(let at;(at=pending.indexOf('\n'))>=0;){frames.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);}});
+ socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));
+ return {socket,frames,send:frame=>socket.write(JSON.stringify(frame)+'\n'),text:()=>Buffer.concat(frames.filter(frame=>frame.op==='output').map(frame=>Buffer.from(frame.data,'base64'))).toString('utf8')};
+}
+test('original PTY accepts input after authenticated detach and reattach without relaunch',{skip:process.platform==='win32',timeout:30000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
+ const code=`process.stdout.write('READY\\n');process.stdin.on('data',b=>{let s=b.toString();if(s.includes('one'))process.stdout.write('FIRST\\n');if(s.includes('two')){process.stdout.write('SECOND\\n');process.exit(4)}});`;
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onExit:value=>{result=value;}});await owner.start();
+ try {
+  const bad=client(socket,'0'.repeat(64),request);await new Promise(resolve=>bad.socket.once('close',resolve));assert.equal(owner.attached,false);
+  const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='attached'));await waitFor(()=>first.text().includes('READY'));
+  const duplicate=client(socket,token,request);await new Promise(resolve=>duplicate.socket.once('close',resolve));assert.throws(()=>owner.shutdown(),/active original/);
+  first.send({op:'input',data:'one\n'});await waitFor(()=>first.text().includes('FIRST'));
+  const last=first.frames.filter(frame=>frame.op==='output').at(-1),cursor=last.offset+Buffer.from(last.data,'base64').length;
+  first.send({op:'detach'});await new Promise(resolve=>first.socket.once('close',resolve));await waitFor(()=>!owner.attached);
+  const second=client(socket,token,request,cursor);await waitFor(()=>second.frames.some(frame=>frame.op==='attached'));assert.equal(second.text(),'');
+  second.send({op:'resize',cols:100,rows:31});second.send({op:'input',data:'two\n'});await waitFor(()=>second.frames.some(frame=>frame.op==='exit'));
+  assert.match(second.text(),/SECOND/);assert.deepEqual(result,{code:4,signal:null});assert.equal(owner.pid>1,true);second.socket.destroy();
+ } finally { if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown(); }
+});
+test('a bounded replay reports a gap and authenticated cancellation waits for the original PTY exit',{skip:process.platform==='win32',timeout:30000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
+ const code=`process.stdout.write('X'.repeat(6000));setTimeout(()=>{},30000);`;
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,maxBytes:1024,onExit:value=>{result=value;}});await owner.start();
+ try {
+  await waitFor(()=>owner.offset>=6000);const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));
+  await waitFor(()=>session.frames.some(frame=>frame.op==='gap'));assert.ok(session.frames.find(frame=>frame.op==='gap').droppedBytes>0);
+  session.send({op:'cancel'});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.equal(result.signal,'SIGTERM');session.socket.destroy();
+ } finally {if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('bound original terminal remains discoverable through exit until explicit acknowledgement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-profile-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+ const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+ const ipc=await mkdtemp(join(root,'12345678-'));t.after(async()=>{await rm(ipc,{recursive:true,force:true});await rm(base,{recursive:true,force:true});});
+ const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socket=join(ipc,socketName);
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',`process.stdout.write('REPLAY\\n');process.stdin.once('data',()=>process.exit(0));`],cwd:workspace,env:process.env,request,token,socket,
+  onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>journal.terminalAcknowledged(request)});
+ await owner.start();try{
+  const original=journal.listTerminals();assert.equal(original.length,1);assert.equal(original[0].request,request);
+  const session=client(socket,token,request);await waitFor(()=>session.text().includes('REPLAY'));session.send({op:'input',data:'done\n'});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));
+  assert.equal(createCppTaskIntent(env).listTerminals().length,1);session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='acknowledged'));
+  assert.deepEqual(createCppTaskIntent(env).listTerminals(),[]);assert.ok((await readFile(join(profile,'ynx-cpp-task-intent-v1','terminal-closed',request+'.json'))).length>0);journal.assertClear();
+ }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('the locked Theia PTY JS runs beside its existing native prebuild',{skip:process.platform==='win32',timeout:30000},async t=>{
+ const root=await mkdtemp('/private/tmp/ynxpty-stage-');t.after(()=>rm(root,{recursive:true,force:true}));const packageRoot=dirname(dirname(require.resolve('node-pty'))),metadata=JSON.parse(await readFile(join(packageRoot,'package.json'),'utf8'));
+ await mkdir(join(root,'node_modules/node-pty'),{recursive:true});await mkdir(join(root,'lib/prebuilds',process.platform+'-'+process.arch),{recursive:true});
+ await cp(join(packageRoot,'package.json'),join(root,'node_modules/node-pty/package.json'));await cp(join(packageRoot,'lib'),join(root,'node_modules/node-pty/lib'),{recursive:true});
+ for(const name of ['pty.node','spawn-helper'])await cp(join(packageRoot,'prebuilds',process.platform+'-'+process.arch,name),join(root,'lib/prebuilds',process.platform+'-'+process.arch,name));
+ await writeFile(join(root,'package-lock.json'),JSON.stringify({packages:{'node_modules/node-pty':{version:metadata.version}}}));
+ const {stageCppPtyRuntime}=await import('./stage-cpp-pty-runtime.mjs');await stageCppPtyRuntime(root);
+ const staged=createRequire(join(root,'lib/node-pty-js/index.js'))('./index.js'),terminal=staged.spawn('/usr/bin/printf',['stage-ok'],{cwd:root,env:process.env,name:'xterm',cols:80,rows:24});let output='';terminal.onData(data=>output+=data);
+ const result=await new Promise(resolve=>terminal.onExit(resolve));assert.equal(result.exitCode,0);assert.equal(output,'stage-ok');
+});
+test('only the original project session and socket qualify for a recovery sandbox exception',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const {originalCppTerminalSessions}=await import('../../../desktop/local-workbench-ipc.mjs'),workspace=await mkdtemp('/private/tmp/ynxpty-project-'),root=`/private/tmp/yi-${process.getuid()}`;
+ try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'0123abcd-')),name=ipc.slice(root.length+1),metadata=ipc+'.json',stat=await lstat(ipc);
+ const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',server=createServer(connection=>connection.destroy());
+ await writeFile(metadata,JSON.stringify({schemaVersion:1,name,projectId,workspaceSha256:createHash('sha256').update(workspace).digest('hex'),token:randomBytes(16).toString('hex'),ownerPid:process.pid,backendPid:process.pid,phase:'running',dev:stat.dev,ino:stat.ino}),{flag:'wx',mode:0o600});
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(join(ipc,socketName),resolve);});
+ t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(metadata,{force:true});await rm(ipc,{recursive:true,force:true});await rm(workspace,{recursive:true,force:true});});
+ const record={request,projectId,workspace,ipc,socketName,token},context={id:projectId,workspace};assert.deepEqual(await originalCppTerminalSessions(context,[record]),[ipc]);
+ assert.deepEqual(await originalCppTerminalSessions(context,[{...record,projectId:randomUUID()},{...record,socketName:'../foreign.sock'}]),[]);
+ assert.deepEqual(await originalCppTerminalSessions({...context,id:randomUUID()},[record]),[]);
+ const {admitLocalCppRecovery,localWorkbenchSandboxPolicy}=await import('../../../desktop/local-workbench.mjs'),profile=await mkdtemp('/private/tmp/ynxpty-policy-'),nextIpc=await mkdtemp(join(root,'deadbeef-'));
+ t.after(async()=>{await rm(profile,{recursive:true,force:true});await rm(nextIpc,{recursive:true,force:true});});
+ const bound={...context,profile,temporary:workspace,ipcTemporary:nextIpc},admission=await admitLocalCppRecovery(bound,[record]);
+ const runtimeRoot=process.execPath.startsWith('/opt/homebrew/')?'/opt/homebrew':process.execPath.startsWith('/usr/local/Cellar/')?'/usr/local':dirname(dirname(process.execPath));
+ const input={node:process.execPath,lockHelper:'/usr/bin/true',runtime:{root:runtimeRoot},context:bound,port:43873,cppRecovery:admission};const policy=localWorkbenchSandboxPolicy(input);
+ assert.throws(()=>localWorkbenchSandboxPolicy({...input,cppRecovery:{}}),/original project binding/);
+ const child=spawn('/usr/bin/sandbox-exec',['-p',policy,process.execPath,'-e',`const net=require('node:net');const s=net.createConnection(${JSON.stringify(join(ipc,socketName))});s.once('connect',()=>process.exit(0));s.once('error',e=>{process.stderr.write(e.message);process.exit(1)});`],{env:{PATH:process.env.PATH},stdio:['ignore','pipe','pipe']});let stderr='';child.stderr.on('data',value=>stderr+=value);
+ const exit=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(exit,0,stderr);
+});
