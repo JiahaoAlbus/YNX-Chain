@@ -6,12 +6,20 @@ test('Windows lifecycle source assigns our suspended child before resume and clo
  const source=await read('WindowsJobProcess.cs');
  const start=source.indexOf('if (!CreateProcessW('),assign=source.indexOf('if (!AssignProcessToJobObject('),resume=source.indexOf('if (ResumeThread(');
  assert.ok(start>0&&assign>start&&resume>assign);
+ const verify=source.indexOf('container.VerifySuspendedProcess(');assert.ok(verify>start&&verify<assign);
+ assert.match(source,/ExtendedStartupInfo/);assert.match(source,/Attributes = container.Attributes/);
  assert.match(source,/CreateSuspended \| CreateNoWindow \| CreateUnicodeEnvironment/);
  assert.match(source,/CreateJobObjectW\(IntPtr.Zero, null\)/);assert.match(source,/KillOnJobClose = 0x00002000/);
  assert.match(source,/FileShare.None/);assert.match(source,/thread\?\.Dispose\(\)/);assert.match(source,/if \(!transferred\)/);
  assert.match(source,/TerminateProcess\(child, 1\)/);assert.match(source,/job\?\.Dispose\(\); child\?\.Dispose\(\); lease\?\.Dispose\(\)/);
  assert.match(source,/job.Dispose\(\).*Kernel kills/);assert.match(source,/await exit.ConfigureAwait\(false\)/);
  assert.match(source,/Marshal.FreeHGlobal\(block\)/);assert.doesNotMatch(source,/OpenProcess|Process.GetProcessById|BREAKAWAY|taskkill/i);
+});
+test('AppContainer is scoped to the original project and requests no ambient capabilities',async()=>{
+ const source=await read('WindowsAppContainer.cs');
+ assert.match(source,/Guid.TryParseExact\(projectId, "D"/);assert.match(source,/YNX.Developer.Project./);
+ assert.match(source,/CapabilityCount = 0/);assert.match(source,/TokenIsAppContainer/);assert.match(source,/EqualSid\(sid, actual\)/);
+ assert.doesNotMatch(source,/DeleteAppContainerProfile|LoopbackExempt|AllApplicationPackages/i);
 });
 test('Windows local payload source refuses missing foreign or hosted inputs instead of faking local activation',async()=>{
  const source=await read('LocalWorkbenchPayload.cs');

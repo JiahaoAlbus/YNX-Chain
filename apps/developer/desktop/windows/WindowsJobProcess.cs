@@ -15,7 +15,7 @@ namespace YNXDeveloper;
 // before any Node/project code runs. No external PID can enter this component.
 internal sealed class WindowsJobProcess : IAsyncDisposable
 {
-    const uint CreateSuspended = 0x00000004, CreateNoWindow = 0x08000000, CreateUnicodeEnvironment = 0x00000400;
+    const uint CreateSuspended = 0x00000004, CreateNoWindow = 0x08000000, CreateUnicodeEnvironment = 0x00000400, ExtendedStartupInfo = 0x00080000;
     const uint KillOnJobClose = 0x00002000, Infinite = 0xffffffff, WaitObject0 = 0;
     readonly KernelHandle job, process;
     readonly FileStream profileLock;
@@ -44,7 +44,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
     }
 
     public static WindowsJobProcess Start(string executable, IReadOnlyList<string> arguments,
-        string workingDirectory, string profileDirectory, IReadOnlyDictionary<string, string> environment)
+        string workingDirectory, string profileDirectory, IReadOnlyDictionary<string, string> environment, WindowsAppContainer container, string projectId)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows local workbench requires Windows.");
         // This primitive verifies executable location, not runtime provenance.
@@ -57,6 +57,8 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         LocalWorkbenchPayload.RequireCanonical(workingDirectory, true);
         LocalWorkbenchPayload.RequireCanonical(profileDirectory, true);
         _ = WindowsTaskPathPolicy.ProfileRoot(profileDirectory);
+        if (container.ProjectId != projectId) throw new IOException("Local workbench AppContainer belongs to another project.");
+        _ = WindowsTaskJournal.OpenExisting(profileDirectory, workingDirectory, projectId);
         var lockPath = Path.Combine(profileDirectory, "local-workbench.lock");
         if (File.Exists(lockPath)) LocalWorkbenchPayload.RequireCanonical(lockPath, false);
         FileStream? lease = null; KernelHandle? job = null, child = null, thread = null;
@@ -79,11 +81,12 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
             block = Marshal.StringToHGlobalUni(text);
             var command = new StringBuilder(string.Join(" ", new[] { executable }.Concat(arguments).Select(QuoteArgument)));
             if (command.Length >= 32767) throw new ArgumentException("Local runtime command exceeds its limit.");
-            var startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfo>() };
+            var startup = new StartupInfoEx { Startup = new StartupInfo { cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, Attributes = container.Attributes };
             if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
-                CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment, block, workingDirectory, ref startup, out var info))
+                CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfo, block, workingDirectory, ref startup, out var info))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             created = true; child = new KernelHandle(info.hProcess); thread = new KernelHandle(info.hThread);
+            container.VerifySuspendedProcess(child.DangerousGetHandle());
             if (!AssignProcessToJobObject(job, child)) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
             var result = new WindowsJobProcess(job, child, lease, info.dwProcessId);
@@ -134,10 +137,11 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
     [StructLayout(LayoutKind.Sequential)] struct IoCounters { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
     [StructLayout(LayoutKind.Sequential)] struct ExtendedLimitInformation { public BasicLimitInformation BasicLimitInformation; public IoCounters IoInfo; public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed; }
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct StartupInfo { public uint cb; public string? lpReserved, lpDesktop, lpTitle; public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public ushort wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
+    [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }
     [StructLayout(LayoutKind.Sequential)] struct ProcessInformation { public IntPtr hProcess, hThread; public uint dwProcessId, dwThreadId; }
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern IntPtr CreateJobObjectW(IntPtr attributes, string? name);
     [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool SetInformationJobObject(KernelHandle job, int informationClass, ref ExtendedLimitInformation information, uint length);
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation process);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfoEx startup, out ProcessInformation process);
     [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool AssignProcessToJobObject(KernelHandle job, KernelHandle process);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(KernelHandle thread);
     [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool TerminateProcess(KernelHandle process, uint code);

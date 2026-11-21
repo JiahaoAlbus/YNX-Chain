@@ -6,7 +6,7 @@ local workbench activation is claimed.
 
 `WindowsJobProcess.Start` is a lifecycle primitive for a trusted caller. It checks
 the executable's installed location, but does not call `LocalWorkbenchPayload.Inspect`,
-verify the Node version/core tree or supply a filesystem/network sandbox. A future
+verify the Node version/core tree or broker filesystem/network access. A future
 entry must establish isolation/project binding and inspect its payload before
 enabling Start. The separate inspector requires the exact Windows x64 pin, archive digest,
 explicit `localWorkspace` opt-in and bundled Windows Node 26 input. Node metadata
@@ -39,8 +39,12 @@ start this component off the UI thread, await actual backend readiness and route
 WebView2 to that listener. Native close must resolve dirty editors, store/flush
 UI state, then stop the owned component. That work must also port Unix-specific
 local path/private-directory checks and Cocoa-only storage/close detection to the
-Windows host. The Job is a lifecycle boundary, not an AppContainer/network policy,
-and it provides no Wallet, Chain, AI or canonical identity authority.
+Windows host. `WindowsJobProcess.Start` now requires a project-specific
+`WindowsAppContainer` without ambient capabilities, confirms the suspended
+process token and project binding, and only then assigns the Job and resumes.
+The Job itself remains a lifecycle boundary. Resource brokering and real Windows
+AppContainer behavior are not yet implemented or verified; no Wallet, Chain, AI
+or canonical identity authority is supplied.
 
 Known retained inputs include Theia node-pty 1.2.0-beta.12 Windows x64/arm64 ConPTY
 prebuilds. They have not been loaded by an actual Windows Node 26 process. The
