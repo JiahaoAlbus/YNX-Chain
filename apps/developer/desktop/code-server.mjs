@@ -117,9 +117,10 @@ if (process.env.YNX_DEVELOPER_DESKTOP_MODE === 'local-workbench') {
         if (parentCleanup?.firstFailure) process.exitCode = 1;
         try {
           await workbench.finishProjectServicesCleanup();
-          retireWallet();
-          if (!await finishWalletCleanup()) process.exitCode = 1;
         } catch { process.exitCode=1;console.error('YNX_PROJECT_SERVICES_CLEANUP_INCOMPLETE'); }
+        // A project drain failure must not skip the independent Wallet owner.
+        try { retireWallet(); } catch { process.exitCode=1;console.error('YNX_WALLET_ADMISSION_RETIRE_INCOMPLETE'); }
+        if (!await finishWalletCleanup()) process.exitCode = 1;
         if (!await finishToolsCleanup()) process.exitCode = 1;
       }
     })();

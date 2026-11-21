@@ -104,7 +104,7 @@ for (const supplied of [true,false]) test('normal local launcher ' + (supplied ?
   } finally {await rm(root,{recursive:true,force:true});}
 });
 
-for (const scenario of ['incomplete', 'async-close', 'missing-tools', 'launch-failure', 'cleanup-failure', 'launch-and-cleanup-failure']) test(`normal local launcher retains cleanup through ${scenario}`, async () => {
+for (const scenario of ['incomplete', 'async-close', 'missing-tools', 'project-drain-failure', 'launch-failure', 'cleanup-failure', 'launch-and-cleanup-failure']) test(`normal local launcher retains cleanup through ${scenario}`, async () => {
   const root = await resourcesFixture(join(tmpdir(), 'ynx-public-cleanup-launcher-'));
   try {
     const desktop = join(root, 'code/apps/developer/desktop');
@@ -122,17 +122,19 @@ for (const scenario of ['incomplete', 'async-close', 'missing-tools', 'launch-fa
         close(){if(++closes!==1)throw Error('PUBLIC_DUPLICATE_CLOSE');console.log('PUBLIC_CLOSE');
           ${scenario === 'async-close' ? "return Promise.resolve().then(()=>{console.log('PUBLIC_ASYNC_OBSERVED');return {complete:true};});" : 'return {complete:false,outstanding:1,errors:[]};'}},
         async finishCleanup(){console.log('PUBLIC_FINISH');${scenario.includes('cleanup-failure') ? "throw Error('PUBLIC_CLEANUP_FAILURE');" : 'return {complete:true,outstanding:0,errors:[]};'}}};
-      export async function openBundledWalletAdmission(){return {admittedProject:project${scenario === 'missing-tools' ? '' : ',nativeTools:{openProject(){throw Error("not entered");}}'}};}
+      export async function openBundledWalletAdmission(){return {close(){console.log('PUBLIC_WALLET_CLOSE');},async finishCleanup(){console.log('PUBLIC_WALLET_DRAIN');return {complete:true};},admittedProject:project${scenario === 'missing-tools' ? '' : ',nativeTools:{openProject(){throw Error("not entered");}}'}};}
     `);
     await writeFile(join(desktop, 'local-workbench.mjs'), `
       export async function localProjectContext(){return {id:'PUBLIC-project',workspace:'/PUBLIC/project'};}
       export async function startLocalWorkbench(){${scenario.startsWith('launch-') ? "throw Object.assign(Error('PUBLIC_PRIMARY_LAUNCH_FAILURE'),{code:'PUBLIC_PRIMARY'});" : "return {exited:Promise.resolve({code:0}),retireProjectServices(){},async finishProjectServicesCleanup(){},stop:async()=>{console.log('PUBLIC_STOP');}};"}}
     `);
+    if (scenario === 'project-drain-failure') {const file=join(desktop,'local-workbench.mjs');await writeFile(file,(await readFile(file,'utf8')).replace('async finishProjectServicesCleanup(){}',"async finishProjectServicesCleanup(){throw Error('PUBLIC_DRAIN_FAILURE');}"));}
     const result = spawnSync(process.execPath, [join(root, 'server.mjs')], {encoding:'utf8',timeout:10000,
       env:{PATH:'/usr/bin:/bin',YNX_DEVELOPER_DESKTOP_MODE:'local-workbench',YNX_CODE_DESKTOP_SUPPORT_DIR:join(root,'support')}});
     assert.equal(result.error, undefined);
     if (scenario.startsWith('launch-')) { assert.notEqual(result.status,0); assert.match(result.stderr,/PUBLIC_PRIMARY_LAUNCH_FAILURE/); }
-    else assert.equal(result.status,scenario.includes('cleanup-failure') ? 1 : 0,result.stderr);
+    else assert.equal(result.status,scenario.includes('cleanup-failure') || scenario === 'project-drain-failure' ? 1 : 0,result.stderr);
+    assert.match(result.stdout,/PUBLIC_WALLET_CLOSE/);assert.match(result.stdout,/PUBLIC_WALLET_DRAIN/);
     assert.equal(result.stdout.split('PUBLIC_CLOSE').length-1,1,result.stdout);
     assert.match(result.stdout, scenario === 'async-close' ? /PUBLIC_ASYNC_OBSERVED/ : /PUBLIC_FINISH/);
     if (scenario === 'async-close') assert.doesNotMatch(result.stdout,/PUBLIC_FINISH/);
