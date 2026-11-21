@@ -27,6 +27,7 @@ test('durable intent survives a cold process and blocks a new request until its 
  assert.equal(JSON.parse(await readFile(join(directory,'failures',request+'.json'),'utf8')).message,'original lost acknowledgement');
  assert.equal(JSON.parse(await readFile(join(directory,'history',request+'.json'),'utf8')).outcome,'ended');
  assert.throws(()=>journal.recordFailure(request,Error('different later error')),/differs/);
+ assert.throws(()=>journal.prepare(request),/already used/);journal.assertClear();
  journal.prepare(randomUUID());assert.throws(()=>journal.assertClear(),/unresolved/);
 });
 test('a partial or damaged record remains blocked and is never inferred complete',async t=>{

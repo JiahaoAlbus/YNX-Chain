@@ -127,6 +127,13 @@ function createCppTaskIntent(env) {
     const dir = directory(), active = join(dir, 'active');
     try { fs.mkdirSync(active, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw retained('A previous C/C++ task is unresolved.'); throw error; }
     syncDirectory(dir);
+    // Never let an old completion or first cause become evidence for a new
+    // request, even if an identifier is accidentally reused by a caller.
+    for (const path of [join(dir, 'history', request + '.json'), join(dir, 'failures', request + '.json'), join(dir, 'retired', request)]) {
+      try { fs.lstatSync(path); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      fs.rmdirSync(active); syncDirectory(dir); throw retained('C/C++ task request identity was already used.');
+    }
     const path = join(active, 'intent.json'), fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
     try { fs.writeFileSync(fd, JSON.stringify({ version: 1, projectId, workspace, request })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(active);
