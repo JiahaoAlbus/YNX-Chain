@@ -676,3 +676,24 @@ test('Go descriptor race: normal atomic save may replace its own inode',async()=
 test('Go descriptor race: disk replacement during build blocks program dispatch',async()=>{
  const f=await moduleSaveFixture('go.sum');try{f.hooks.execute=async(task,execution,listeners)=>{await writeFile(f.descriptor.uri.fsPath,'changed on disk');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);}finally{await f.close();}
 });
+test('Go task rejection: actual TasksExt keeps a started execution for every falsy RPC failure',async()=>{
+ const require=createRequire(import.meta.url),{TasksExtImpl}=require('../../../runtime/theia/node_modules/@theia/plugin-ext/lib/plugin/tasks/tasks'),types=require('../../../runtime/theia/node_modules/@theia/plugin-ext/lib/plugin/types-impl');
+ for(const cause of [undefined,null,false,0,'']){
+  let ext,terminated=0;const bridge={async $executeTask(dto){await ext.$onDidStartTask({id:1,task:dto},1);throw cause;},$terminateTask(){terminated++;}};ext=new TasksExtImpl({getProxy:()=>bridge},{});
+  const task=new types.Task({type:'ynx-go',runId:'owned',stage:'build'},types.TaskScope.Workspace,'Build','YNX Go',new types.ProcessExecution('/fixture/not-executed',[]),[]),operation={cancelled:false};
+  const result=await executeGoTask({tasks:ext},task,operation).then(value=>({resolved:true,value}),error=>({rejected:true,error}));
+  try{assert.equal(result.rejected,true);assert.equal(result.error,cause);assert.equal(Object.hasOwn(operation,'failure'),true);assert.equal(operation.failure,cause);assert.equal(operation.cleanupPending,true);assert.equal(terminated,1);assert.equal(ext.taskExecutions.length,1);}finally{ext.$onDidEndTask(1);}
+  assert.equal(operation.cleanupPending,false);
+ }
+});
+test('Go task rejection: falsy started failure blocks retries until its own end',async()=>{
+ for(const cause of [undefined,null,false,0,'']){const f=await requestFixture();try{
+  let end,terminations=0;f.hooks.signalStart=true;f.hooks.execute=async(task,execution,listeners)=>{execution.terminate=()=>{terminations++;};end=()=>{for(const fn of listeners)fn({execution,exitCode:143});};throw cause;};
+  const result=await f.workflow.test().then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,cause);assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.run(),/already running/);assert.equal(f.workflow.cancel(),true);assert.equal(terminations,1);end();assert.equal(f.workflow.status().running,false);delete f.hooks.execute;await f.workflow.test();assert.deepEqual(f.executions,['test','test']);
+ }finally{await f.close();}}
+});
+test('Go task rejection: falsy cleanup failure cannot replace the first launch cause',async()=>{
+ const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start;
+ const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate(){throw null;}}});throw false;}}};
+ const result=await executeGoTask(api,task,operation).then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,false);assert.equal(operation.failure,false);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.equal(operation.cleanupFailure,null);assert.equal(operation.cleanupPending,true);for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,false);
+});

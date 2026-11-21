@@ -251,22 +251,24 @@ function executeGoTask(api,task,operation) {
    const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
    const ownedExecution={task,terminate:()=>terminateOwned()};
    const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
-   const finish=(error,code)=>{
-    if(error && !operation.failure)operation.failure=error;
+   const finish=(error,code,failed=false)=>{
+    // Rejections may carry any JavaScript value. Their truthiness cannot
+    // establish process completion or release an observed live execution.
+    if(failed && !Object.hasOwn(operation,'failure'))operation.failure=error;
     if(done){
-     if(error){operation.cleanupFailure ||= error;return;}
+     if(failed){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;return;}
      if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}
      return;
     }
     done=true;
-    if(error && execution){operation.cleanupPending=true;reject(error);terminateOwned();return;}
-    cleanup();error?reject(error):resolve(code);
+    if(failed && execution){operation.cleanupPending=true;reject(error);terminateOwned();return;}
+    cleanup();failed?reject(error):resolve(code);
    };
    function terminateOwned(){
     if(!execution || terminationRequested)return;
     terminationRequested=true;
-    try {Promise.resolve(execution.terminate()).catch(error=>finish(error));}
-    catch(error){finish(error);}
+    try {Promise.resolve(execution.terminate()).catch(error=>finish(error,undefined,true));}
+    catch(error){finish(error,undefined,true);}
    }
    const processEnd=api.tasks.onDidEndTaskProcess(event=>{if(matches(event))finish(undefined,event.exitCode);});
    const taskEnd=api.tasks.onDidEndTask(event=>{if(matches(event))finish(undefined,undefined);});
@@ -279,9 +281,9 @@ function executeGoTask(api,task,operation) {
    });
    Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
-    if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'));return;}
+    if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
     execution ||= value;operation.execution=ownedExecution;if(operation.cancelled)terminateOwned();
-   }).catch(error=>finish(error));
+   }).catch(error=>finish(error,undefined,true));
   });
  }
 
