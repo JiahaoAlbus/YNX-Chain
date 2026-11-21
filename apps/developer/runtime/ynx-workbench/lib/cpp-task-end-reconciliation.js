@@ -9,13 +9,31 @@ const installed = new WeakSet();
 function install(prototype, options = {}) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
-  const original = prototype.fireTaskExitedEvent, env = options.env || process.env;
+  const original = prototype.fireTaskExitedEvent, originalRun = prototype.run, env = options.env || process.env;
   const root = env.YNX_WORKSPACE_MODE === 'local' ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
-  const journal = createCppTaskIntent(env);
+  const journal = createCppTaskIntent(env), sessions = new WeakMap();
+  function state(server, request) {
+    let requests = sessions.get(server); if (!requests) { requests = new Map(); sessions.set(server, requests); }
+    let entry = requests.get(request); if (!entry) { entry = { pending: 0, ended: new Set(), launched: new Set(), failed: false }; requests.set(request, entry); }
+    return entry;
+  }
+  function finalize(server, request, entry) {
+    const running = server.taskManager?.getTasks?.();
+    if (!entry.ended.size || entry.pending || entry.failed || [...entry.launched].some(id => !entry.ended.has(id)) || !Array.isArray(running) || running.some(other => other.options?.config?.__ynxExecutionRequest === request)) return;
+    if (journal.finish(request)) sessions.get(server)?.delete(request);
+  }
+  if (typeof originalRun === 'function') prototype.run = async function (config, ...args) {
+    const request = config?.__ynxExecutionRequest;
+    if (typeof request !== 'string') return originalRun.call(this, config, ...args);
+    const entry = state(this, request); entry.pending++;
+    try { const result = await originalRun.call(this, config, ...args); if (Number.isSafeInteger(result?.taskId)) entry.launched.add(result.taskId); else entry.failed = true; return result; }
+    catch (error) { entry.failed = true; throw error; }
+    finally { entry.pending--; try { finalize(this, request, entry); } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); } }
+  };
   prototype.fireTaskExitedEvent = function (event, task) {
     try {
       const config = event?.config, request = config?.__ynxExecutionRequest;
-      if (typeof request === 'string' && typeof config?._scope === 'string' && fileURLToPath(config._scope) === root) journal.finish(request);
+      if (typeof request === 'string' && typeof config?._scope === 'string' && fileURLToPath(config._scope) === root && Number.isSafeInteger(event.taskId)) { const entry = state(this, request); entry.ended.add(event.taskId); finalize(this, request, entry); }
     } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); }
     return original.call(this, event, task);
   };

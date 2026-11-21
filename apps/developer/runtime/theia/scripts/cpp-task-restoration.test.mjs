@@ -112,6 +112,7 @@ test('normal C++ command retains unknown original owner and blocks retries until
  const f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json',installedCompiler:async()=>({}),readGeneratedTasks:async()=>undefined}});
  f.folder.uri=URI.file(f.root);let dto,saves=0;const failure=Error('original task acknowledgement lost');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){assert.fail('no implicit termination');}})},{});
+ ext.onDidEndTask(event=>require('../../../native/ynx-cpp/src/cpp-task-intent.cjs').createCppTaskIntent(f.env).finish(event.execution.task.definition.__ynxExecutionRequest));
  const selected=new Task({type:'process'},f.folder,'User build','Workspace',new ProcessExecution('/usr/bin/true'),[]);ext.fetchTasks=async()=>[selected];f.vscode.tasks=ext;f.vscode.Task=Task;f.vscode.ProcessExecution=ProcessExecution;f.vscode.ProgressLocation={Notification:15};
  const cancel={isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})};
  let notify;const unknownNotice=new Promise(resolve=>notify=resolve);
@@ -150,11 +151,12 @@ test('a source identity change during the final restoration barrier prevents con
  const pending=f.commands.get('ynx.cpp.configureBuildTasks')();await waiting;f.document.uri.fsPath=f.root+'/other.cpp';release();await pending;
  assert.equal(opened,0);assert.equal(f.state.active.size,0);assert.equal(f.errors.length,1);
 });
-test('a new plugin session preserves a lost original start and reconciles only its restored end',async t=>{
+test('a new plugin session preserves a lost original start until its restored end is reconciled',async t=>{
  require('reflect-metadata');const {TasksExtImpl}=require('@theia/plugin-ext/lib/plugin/tasks/tasks'),{Task,ProcessExecution,URI}=require('@theia/plugin-ext/lib/plugin/types-impl');
  const f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json',installedCompiler:async()=>({}),readGeneratedTasks:async()=>undefined}});f.folder.uri=URI.file(f.root);
  let dto,saves=0,notify;const unknown=new Promise(resolve=>notify=resolve),failure=Error('lost launch reply');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){assert.fail('must not kill');}})},{});
+ ext.onDidEndTask(event=>require('../../../native/ynx-cpp/src/cpp-task-intent.cjs').createCppTaskIntent(f.env).finish(event.execution.task.definition.__ynxExecutionRequest));
  ext.fetchTasks=async()=>[new Task({type:'process'},f.folder,'User build','Workspace',new ProcessExecution('/usr/bin/true'),[])];
  f.vscode.tasks=ext;f.vscode.Task=Task;f.vscode.ProcessExecution=ProcessExecution;f.vscode.ProgressLocation={Notification:15};
  f.vscode.window.withProgress=(_options,action)=>action({},{isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});

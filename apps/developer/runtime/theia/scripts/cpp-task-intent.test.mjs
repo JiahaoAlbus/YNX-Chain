@@ -76,8 +76,33 @@ test('an unreadable original record never suppresses the backend task-end notifi
  const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
  await writeFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','intent.json'),'{');
  let forwarded=0,logged=0;const prototype={fireTaskExitedEvent(){forwarded++;}};install(prototype,{env});
- prototype.fireTaskExitedEvent.call({logger:{error(){logged++;}}},{config:{_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request}},{});
+ prototype.fireTaskExitedEvent.call({logger:{error(){logged++;}},taskManager:{getTasks:()=>[]}},{taskId:1,config:{_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request}},{});
  assert.equal(forwarded,1);assert.equal(logged,1);assert.throws(()=>journal.assertClear(),/unresolved/);
+});
+test('the backend keeps the original record while a duplicate request is still running',async t=>{
+ const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ let running=[{options:{config:{__ynxExecutionRequest:request}}}],forwarded=0;
+ const prototype={fireTaskExitedEvent(){forwarded++;}};install(prototype,{env});
+ const server={logger:{error(){}},taskManager:{getTasks:()=>running}},event={taskId:1,config:{_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request}};
+ prototype.fireTaskExitedEvent.call(server,event,{});assert.throws(()=>journal.assertClear(),/unresolved/);
+ running=[];event.taskId=2;prototype.fireTaskExitedEvent.call(server,event,{});journal.assertClear();assert.equal(forwarded,2);
+});
+test('a pending duplicate launch cannot be cleared by the first task end',async t=>{
+ const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ const pending=[];const prototype={run(){return new Promise(resolve=>pending.push(resolve));},fireTaskExitedEvent(){}};install(prototype,{env});
+ const server={logger:{error(){}},taskManager:{getTasks:()=>[]}},config={_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request};
+ const first=prototype.run.call(server,config),second=prototype.run.call(server,config);
+ prototype.fireTaskExitedEvent.call(server,{taskId:1,config},{});pending[0]({taskId:1});await first;assert.throws(()=>journal.assertClear(),/unresolved/);
+ pending[1]({taskId:2});await second;assert.throws(()=>journal.assertClear(),/unresolved/);
+ prototype.fireTaskExitedEvent.call(server,{taskId:1,config},{});assert.throws(()=>journal.assertClear(),/unresolved/);
+ prototype.fireTaskExitedEvent.call(server,{taskId:2,config},{});journal.assertClear();
+});
+test('an uncertain backend launch error cannot be cleared by another matching task end',async t=>{
+ const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ const prototype={async run(){throw Error('launch response unknown');},fireTaskExitedEvent(){}};install(prototype,{env});
+ const server={logger:{error(){}},taskManager:{getTasks:()=>[]}},config={_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request};
+ await assert.rejects(prototype.run.call(server,config),/launch response unknown/);
+ prototype.fireTaskExitedEvent.call(server,{taskId:9,config},{});assert.throws(()=>journal.assertClear(),/unresolved/);
 });
 test('a host killed during intent creation leaves a blocking record',async t=>{
  const env=await fixture(t),request=randomUUID();

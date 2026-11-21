@@ -47,6 +47,8 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
  const profile=await mkdtemp(join(tmpdir(),'ynx-cpp-profile-'));testProfiles.push(profile);
  const env = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: '12345678-1234-1234-1234-123456789abc', YNX_LOCAL_PROFILE:profile, THEIA_CONFIG_DIR:profile };
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:env.YNX_LOCAL_PROJECT_ID}),{mode:0o600});
+ const journal=require('./cpp-task-intent.cjs').createCppTaskIntent(env);
+ ended.event(({execution})=>{const request=execution.task.definition.__ynxExecutionRequest;if(request)journal.finish(request);});
  const ipc = await createLocalIpcSession({ workspace: root, id: env.YNX_LOCAL_PROJECT_ID }); ipcSessions.push(ipc); env.TMPDIR = ipc.path;
  const context = { subscriptions: [] }; registerCppRun(vscode, context, env);
  return { root, path, document, folder, vscode, env, errors, output, commands, end, ended };
