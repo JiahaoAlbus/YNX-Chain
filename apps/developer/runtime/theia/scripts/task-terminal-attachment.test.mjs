@@ -144,3 +144,9 @@ test('timed-out start never sends its pending text when channel arrives late',as
  const w=new Widget();let pending,writes=0;Object.assign(w,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){pending=this.waitForConnection=new Deferred();},shellTerminalServer:{onAttachAttempted:async()=>{},close:async()=>{}},onDidOpenEmitter:{fire(){w.sendText('must-not-replay');}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(w,'terminalId',{get(){return this._terminalId;}});
  await assert.rejects(w.start(),/timed out/);pending.resolve({getWriteBuffer(){writes++;return{writeString(){return this;},commit(){}};}});await flush();assert.equal(writes,0);
 });
+test('terminal connection failure keeps first cause and both cleanup failures',async()=>{
+ const {Deferred}=require('@theia/core/lib/common/promise-util');class Widget{}Widget.prototype.start=actualStart;installOn(Widget.prototype,10);
+ const closeError=Error('close failed'),releaseError=Error('release failed'),calls=[];
+ const widget=new Widget();Object.assign(widget,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){this.waitForConnection=new Deferred();},shellTerminalServer:{async close(){calls.push('close');throw closeError;},async onAttachAttempted(){calls.push('release');throw releaseError;}},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(widget,'terminalId',{get(){return this._terminalId;}});
+ await assert.rejects(widget.start(),error=>{assert.ok(error instanceof AggregateError);assert.match(error.errors[0].message,/timed out/);assert.equal(error.errors[1],closeError);assert.equal(error.errors[2],releaseError);assert.equal(error.cause,error.errors[0]);return true;});assert.deepEqual(calls,['close','release']);
+});
