@@ -97,7 +97,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   }
   await binding.verify();return dirs;
  }
- async function moduleInputs(binding,cwd) {
+ async function moduleInputs(binding,cwd,documents=[]) {
   for(let directory=cwd;;directory=path.dirname(directory)) {
    const manifest=path.join(directory,'go.mod');
    try {
@@ -105,6 +105,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(manifest)!==manifest)throw Error(t('go.mod must be a regular project file.'));
     await binding.verify();return new Set([manifest,path.join(directory,'go.sum')]);
    } catch(error){if(error.code!=='ENOENT')throw error;}
+   // A named editor buffer may precede creation or survive deletion on disk.
+   // It still owns this nearest module boundary; never fall through to a
+   // parent module while its manifest is waiting for the normal save RPC.
+   if(documents.some(document=>document?.uri?.scheme==='file' && document.uri.fsPath===manifest && !document.isClosed)) {
+    if(await fs.realpath(directory)!==directory)throw Error(t('The Go package path changed or uses a symbolic link.'));
+    await binding.verify();return new Set([manifest,path.join(directory,'go.sum')]);
+   }
    if(directory===binding.root)break;
   }
   return new Set();
@@ -156,12 +163,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
    }
    if(!config){config=await configure(operation,binding);if(!config)return;}
    if(operation.cancelled)return {cancelled:true};await operation.verify();
+   const configuredMode=config.mode;
    const prepared=await tasks(binding,config);
    if(operation.cancelled)return {cancelled:true};
-   const descriptors=await moduleInputs(binding,prepared.cwd);
+   const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
+   const descriptors=await moduleInputs(binding,prepared.cwd,[...documents]);
    // The dirty flag is an asynchronous mirror. Cross the editor's normal save
    // RPC even when it still appears clean; no compiler may read an old disk copy.
-   const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
    for(const document of documents) {
     if(document?.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go') && !descriptors.has(document.uri.fsPath))continue;
     const relative=path.relative(binding.root,document.uri.fsPath);
@@ -169,6 +177,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(operation.cancelled)return {cancelled:true};await operation.verify();
     if(document.isClosed)throw Error(t('Save the Go sources before running.'));
     if(descriptors.has(document.uri.fsPath)) {
+     if(await fs.realpath(path.dirname(document.uri.fsPath))!==path.dirname(document.uri.fsPath))throw Error(t('Save the Go sources before running.'));
      try {const stat=await fs.lstat(document.uri.fsPath);if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(document.uri.fsPath)!==document.uri.fsPath)throw Error(t('Save the Go sources before running.'));}
      catch(error){if(error.code!=='ENOENT')throw error;}
     }
@@ -179,7 +188,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(!saved || document.isClosed || document.isDirty)throw Error(t('Save the Go sources before running.'));
     operation.savedSources.push({document,path:document.uri.fsPath,version:document.version});
    }
-   if(operation.cancelled)return {cancelled:true};await operation.verify();operation.preparing=false;
+   if(operation.cancelled)return {cancelled:true};await operation.verify();
+   const savedDescriptors=await moduleInputs(binding,prepared.cwd);
+   await operation.verify();
+   // Keep the user's persisted mode and the original task request. Saving a
+   // new module does not silently authorize changing either during this run.
+   if((savedDescriptors.size?'module':'package')!==configuredMode || [...descriptors].some(file=>!savedDescriptors.has(file)))throw Error(t('The Go project configuration is invalid. Configure Go for this project again.'));
+   operation.preparing=false;
    // Tests compile their own test binary, including library packages. Reuse
    // the original operation owner and task lifecycle; never launch a main
    // program or bypass the first-use save/configuration checks to test.
