@@ -70,10 +70,13 @@ internal static class WindowsTaskOwnerConnection
         }
         if (response.Length > 1024 * 1024) throw new IOException("Original owner discovery exceeded its limit.");
         using var document = JsonDocument.Parse(response.ToArray()); var value = document.RootElement;
-        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("op", out var op) || op.GetString() != "list" ||
-            !value.TryGetProperty("active", out var active) || (active.ValueKind != JsonValueKind.String && active.ValueKind != JsonValueKind.Null) ||
+        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("op", out var op) || op.ValueKind != JsonValueKind.String || op.GetString() != "list" ||
+            !value.TryGetProperty("active", out var active) || (active.ValueKind != JsonValueKind.Null && (active.ValueKind != JsonValueKind.String || !ValidRequest(active.GetString()))) ||
             !value.TryGetProperty("unreviewed", out var unreviewed) || unreviewed.ValueKind != JsonValueKind.Object)
             throw new IOException("Original owner discovery response is invalid.");
+        foreach (var task in unreviewed.EnumerateObject())
+            if (!ValidRequest(task.Name) || task.Value.ValueKind != JsonValueKind.Number || !task.Value.TryGetUInt32(out _)) throw new IOException("Original owner discovery response is invalid.");
         return value.Clone();
     }
+    static bool ValidRequest(string? value) => value != null && Guid.TryParseExact(value, "D", out var request) && request.ToString("D") == value;
 }

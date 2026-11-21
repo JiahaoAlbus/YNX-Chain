@@ -39,13 +39,14 @@ await using (var client = await Connect(name, capability)) await using (var sess
 var waiting = pipe.AcceptAsync(deadline.Token); await pipe.DisposeAsync();
 try { await waiting; throw new Exception("Disposed channel accepted a client."); } catch (OperationCanceledException) { }
 Console.WriteLine("Task pipe authentication, reconnect, framing and cancellation passed.");
-await using (var malformed = WindowsTaskPipe.Create())
+foreach (var invalidResponse in new[] { "{\"op\":\"admitted\"}", "{\"op\":\"list\",\"active\":\"not-a-request\",\"unreviewed\":{}}", "{\"op\":\"list\",\"active\":null,\"unreviewed\":{\"00000000-0000-0000-0000-000000000000\":-1}}" })
 {
+    await using var malformed = WindowsTaskPipe.Create();
     var discovery = WindowsTaskOwnerConnection.DiscoverAsync(malformed.Name, malformed.Capability, deadline.Token);
     await using var session = await malformed.AcceptAsync(deadline.Token);
     var requestBytes = new byte[14]; await session.Stream.ReadExactlyAsync(requestBytes, deadline.Token);
     Check(Encoding.ASCII.GetString(requestBytes) == "{\"op\":\"list\"}\n", "Discovery sent a task-changing operation.");
-    await session.Stream.WriteAsync(Encoding.ASCII.GetBytes("{\"op\":\"admitted\"}\n"), deadline.Token);
+    await session.Stream.WriteAsync(Encoding.ASCII.GetBytes(invalidResponse + "\n"), deadline.Token);
     try { await discovery; throw new Exception("Malformed discovery was accepted."); } catch (IOException) { }
 }
 await using (var bounded = WindowsTaskPipe.Create(TimeSpan.FromMilliseconds(50)))
