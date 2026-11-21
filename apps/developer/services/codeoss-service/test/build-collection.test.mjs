@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBuildCollection } from '../src/build-collection.mjs';
 import { createNativeToolsService } from '../src/tools-service.mjs';
+import { createServer, request as httpRequest } from 'node:http';
+import { createSolidityCompiler } from '../src/solidity-compiler.mjs';
 const project={realm:'ynx',tenant:'qa',kind:'project',id:'A',rev:'1'};
 const ctx={realm:'ynx',tenant:'qa',actor:'qa-user',actorEpoch:'1',traceId:'trace',requestId:'request'};
 async function fixture(t) {
@@ -14,6 +16,73 @@ async function fixture(t) {
  return {directory,collection,calls,revoke:()=>{allowed=false;}};
 }
 const evidence={exit:0,artifact:{bytecode:'0x6000'},toolchain:{name:'solc',version:'0.8.24'},logs:[]};
+
+test('disconnecting an authenticated collected HTTP build cancels its worker and seals no artifact', {timeout:10000}, async t=>{
+ const h=await fixture(t),compiler=createSolidityCompiler({maxConcurrent:1});
+ const sessionId='12345678-1234-1234-1234-123456789012',origin='https://developer.ynxweb4.com';
+ const admission={context:{owner:'qa-user',projectId:'A',runtimeId:'r',sessionId},identity:{account:'qa-user',generation:1},expiresAt:Date.now()+60000};
+ let workerStarted,completed,workerOutcome,handle;
+ const running=new Promise(resolve=>workerStarted=resolve),finished=new Promise(resolve=>completed=resolve);
+ const collection={...h.collection,
+  async begin(...args){handle=await h.collection.begin(...args);return handle;},
+  async complete(...args){const result=await h.collection.complete(...args);completed(result);return result;},
+ };
+ const tools=createNativeToolsService({
+  buildCollection:collection,
+  coreService:{async authorizeConnection(request,id){
+   assert.equal(id,sessionId);
+   if(request.headers.cookie!=='wallet=A')throw Object.assign(Error('Identity rejected'),{status:401});
+   return admission;
+  }},
+  buildBindingForAdmission:async(value,meta)=>{
+   assert.equal(value,admission);assert.equal(meta.source,'pragma solidity 0.8.24; contract Hello {}');
+   return {ctx,project,gen:'1',commit:meta.sourceSha256,assertCurrentSource:async()=>{}};
+  },
+  compiler:{compile(input){
+   const pending=compiler.compile(input);
+   workerOutcome=pending.then(value=>({value}),error=>({error}));
+   workerStarted(input.signal);
+   return pending;
+  }},
+ });
+ const server=createServer((req,res)=>tools.handler(req,res));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+ const send=(path,body,cookie='wallet=A')=>new Promise((resolve,reject)=>{
+  const req=httpRequest({hostname:'127.0.0.1',port:server.address().port,
+   path:'/runtime/native-tools/'+path+'?sessionId='+sessionId,method:body?'POST':'GET',
+   headers:{host:'developer.ynxweb4.com',cookie,...(body?{origin,'content-type':'application/json','sec-fetch-site':'same-origin'}:{})}},
+   res=>{let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve({status:res.statusCode,value:JSON.parse(data)}));});
+  req.on('error',reject);req.end(body?JSON.stringify(body):undefined);
+ });
+ assert.equal((await send('context',undefined,'wallet=B')).status,401);
+ const context=await send('context');assert.equal(context.status,200);
+ const body={csrf:context.value.csrf,name:'Hello',source:'pragma solidity 0.8.24; contract Hello {}'};
+ const req=httpRequest({hostname:'127.0.0.1',port:server.address().port,
+  path:'/runtime/native-tools/chain/compile?sessionId='+sessionId,method:'POST',
+  headers:{host:'developer.ynxweb4.com',cookie:'wallet=A',origin,'content-type':'application/json','sec-fetch-site':'same-origin'}});
+ const requestErrors=[];req.on('error',error=>requestErrors.push(error.code));t.after(()=>req.destroy());
+ req.end(JSON.stringify(body));
+ const signal=await running;
+ assert.equal(compiler.status().active,1);
+ assert.ok(handle);
+ req.destroy();
+ const outcome=await workerOutcome,terminal=await finished;
+ assert.equal(signal.aborted,true);
+ assert.equal(outcome.error?.code,'compiler_retired');assert.equal(outcome.value,undefined);
+ assert.equal(compiler.status().active,0,'quota is released only after the real worker terminates');
+ assert.equal(terminal.exit,1);assert.equal(terminal.cancelled,true);
+ await assert.rejects(h.collection.collectBuild(ctx,handle.job,project,'1'),{code:'build_failed'});
+ await assert.rejects(h.collection.readBuildArtifact(ctx,handle.job,project,'1'),{code:'build_failed'});
+ const jobs=await readdir(h.directory);assert.equal(jobs.length,1);
+ const files=await readdir(join(h.directory,jobs[0]));
+ assert.equal(files.includes('artifact.json'),false);assert.equal(files.includes('toolchain.json'),false);
+ const stored=JSON.parse(await readFile(join(h.directory,jobs[0],'completed.json'),'utf8'));
+ assert.equal(stored.exit,1);assert.equal(stored.cancelled,true);assert.equal(stored.artifact,undefined);
+ await assert.rejects(h.collection.complete(handle,evidence),{code:'build_terminal'});
+ assert.equal((await send('chain/compile',body)).status,403,'disconnect cannot replay the consumed CSRF ticket');
+ assert.ok(requestErrors.every(code=>code==='ECONNRESET'));
+});
 test('sealed actual bytes, independent jobs, restart readback and permission recheck',async t=>{
  const h=await fixture(t), handle=await h.collection.begin(ctx,{project,gen:'1',commit:'source-A'});
  await h.collection.complete(handle,evidence);
