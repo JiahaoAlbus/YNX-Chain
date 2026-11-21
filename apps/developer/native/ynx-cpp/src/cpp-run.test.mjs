@@ -444,3 +444,20 @@ test('foreign same-project termination during C++ startup cannot release its own
  terminated.fire({...current,id:undefined});assert.equal(state.active.size,1);
  terminated.fire(current);assert.equal(state.active.size,0,'the actual owned termination releases startup ownership');
 });
+test('C++ task launch rejection after observed start preserves the original task until its end',async()=>{
+ const started=emitter(),end=emitter(),ended=emitter(),cancel=emitter();let execution,terminations=0;const failure=Error('original launch reply failed');
+ const token={isCancellationRequested:false,onCancellationRequested:cancel.event};
+ const vscode={Task,tasks:{onDidStartTask:started.event,onDidEndTaskProcess:end.event,onDidEndTask:ended.event,async executeTask(task){execution={task,terminate(){terminations++;}};started.fire({execution});throw failure;}}};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);let settled=false;
+ const pending=executeAndWait(vscode,task,token).then(()=>({ok:true}),error=>({error})).then(value=>{settled=true;return value;});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);assert.equal(terminations,0);assert.equal(ended.count(),1);
+ ended.fire({execution:{task:execution.task}});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ token.isCancellationRequested=true;cancel.fire();assert.equal(terminations,1);
+ ended.fire({execution});const outcome=await pending;assert.equal(outcome.error,failure);assert.equal(ended.count(),0);assert.equal(started.count(),0);
+});
+test('C++ rejected task reply retains falsy first cause after observed task ends',async()=>{
+ const started=emitter(),end=emitter(),ended=emitter(),cancel=emitter();let execution;const token={isCancellationRequested:false,onCancellationRequested:cancel.event};
+ const vscode={Task,tasks:{onDidStartTask:started.event,onDidEndTaskProcess:end.event,onDidEndTask:ended.event,async executeTask(task){execution={task,terminate(){assert.fail('no implicit cancellation');}};started.fire({execution});throw undefined;}}};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeAndWait(vscode,task,token).then(()=>({ok:true}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));ended.fire({execution});const result=await pending;assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,undefined);
+});

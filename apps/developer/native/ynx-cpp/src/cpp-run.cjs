@@ -58,12 +58,16 @@ async function executeAndWait(vscode, task, token) {
   const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request }, task.scope, task.name, task.source, task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
   for (const key of ['isBackground', 'group', 'presentationOptions', 'runOptions', 'detail']) if (task[key] !== undefined) trackedTask[key] = task[key];
-  let execution, settled = false, resolveResult, rejectResult;
+  let execution, observedStart, settled = false, resolveResult, rejectResult, resolveObservedEnd;
+  const observedEnd = new Promise(resolve => { resolveObservedEnd = resolve; });
   const early = new Map(), endedEarly = new Set(), result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
   const end = vscode.tasks.onDidEndTaskProcess(event => { if (!execution) early.set(event.execution, event.exitCode); else if (event.execution === execution && !settled) { settled = true; resolveResult(event.exitCode); } });
   // A task can terminate before its process starts (launch error/cancel).
-  const terminal = vscode.tasks.onDidEndTask(event => { if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(undefined); } });
-  const cancel = token.onCancellationRequested(() => { if (execution && !settled) execution.terminate(); });
+  const terminal = vscode.tasks.onDidEndTask(event => { if (event.execution === observedStart) resolveObservedEnd(); if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(undefined); } });
+  const started = vscode.tasks.onDidStartTask?.(event => {
+    if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) observedStart = event.execution;
+  });
+  const cancel = token.onCancellationRequested(() => { const target = execution || observedStart; if (target && !settled && !endedEarly.has(target)) target.terminate(); });
   try {
     if (token.isCancellationRequested) return undefined;
     execution = await vscode.tasks.executeTask(trackedTask);
@@ -87,8 +91,13 @@ async function executeAndWait(vscode, task, token) {
     if (completed) { settled = true; resolveResult(early.get(completed)); }
     else if (token.isCancellationRequested) execution.terminate();
     return await result;
-  } catch (error) { rejectResult(error); await result.catch(() => {}); throw error; }
-  finally { end.dispose(); terminal.dispose(); cancel.dispose(); }
+  } catch (error) {
+    // A failed RPC reply is not evidence that an observed task stopped. Keep
+    // the caller's operation owner until the exact task-end event arrives.
+    if (observedStart && !endedEarly.has(observedStart)) await observedEnd;
+    rejectResult(error); await result.catch(() => {}); throw error;
+  }
+  finally { end.dispose(); terminal.dispose(); cancel.dispose(); started?.dispose(); }
 }
 function terminalLaunchConfiguration(selected, device) {
   if (!/^\/dev\/ttys[0-9]+$/.test(device || '')) throw Error('C/C++ terminal device is invalid');
