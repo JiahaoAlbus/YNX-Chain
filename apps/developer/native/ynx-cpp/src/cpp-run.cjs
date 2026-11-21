@@ -208,7 +208,7 @@ async function createDebugBuildTarget(env, request) {
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map();
   const windows = process.platform === 'win32' && env.YNX_WORKSPACE_MODE === 'local';
-  const taskIntent = windows ? require('./cpp-windows-task-channel.cjs').createWindowsTaskChannel(env) : createCppTaskIntent(env), recovered = new Map();
+  const taskIntent = windows ? (env.YNX_WINDOWS_TASK_RECOVERY === '1' ? require('./cpp-windows-recovery-command.cjs').createWindowsRecoveryChannel(vscode) : require('./cpp-windows-task-channel.cjs').createWindowsTaskChannel(env)) : createCppTaskIntent(env), recovered = new Map();
   const customWitness = (execution, request, onClose) => {
     if (windows && !(vscode.ProcessExecution && execution instanceof vscode.ProcessExecution || vscode.ShellExecution && execution instanceof vscode.ShellExecution)) throw Error('Windows custom-task recovery is unavailable; the original task was not dispatched.');
     return require('./cpp-custom-task-witness.cjs').witnessCustomExecution(vscode, execution, request, taskIntent, error => { void vscode.window.showErrorMessage(error.message); }, onClose);

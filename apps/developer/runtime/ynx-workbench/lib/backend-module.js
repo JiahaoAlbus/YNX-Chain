@@ -62,6 +62,11 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     bind(BackendApplicationContribution).toConstantValue(require('./local-plugin-shutdown').install(HostedPluginProcess.prototype));
   }
   require('./cpp-task-supervision').installCancellation(require('@theia/task/lib/node/process/process-task').ProcessTask.prototype);
+  if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local' && process.env.YNX_WINDOWS_TASK_PIPE === '10') {
+    const relay = require('./cpp-windows-task-relay-channel.cjs').inheritedTaskRelay();
+    const api = require('./cpp-windows-recovery-rpc.cjs').createRecoveryRpc(relay);
+    bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-cpp-task-recovery', () => api));
+  }
   require('./local-filesystem-watcher').bindLocalFilesystemWatcher(rebind);
   let localization, keyboardLocalization, walletLocalization;
   bind(BackendApplicationContribution).toDynamicValue(context => ({
@@ -120,6 +125,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       delete env.YNX_PROJECT_SERVICES_PIPE;
       delete env.YNX_WINDOWS_PROJECT_PIPE;
       delete env.YNX_WINDOWS_TASK_PIPE;
+      if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local' && process.env.YNX_WINDOWS_TASK_PIPE === '10') env.YNX_WINDOWS_TASK_RECOVERY = '1';
+      else delete env.YNX_WINDOWS_TASK_RECOVERY;
       if (Number(process.versions.node.split('.')[0]) >= 21)
         env.NODE_OPTIONS = `${env.NODE_OPTIONS || ''} --no-experimental-global-navigator`.trim();
     },

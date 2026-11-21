@@ -363,13 +363,18 @@ test('clean extension mirror still crosses actual document save RPC before compi
  const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'#include <iostream>\nint main(){std::cout<<"STALE_DISK";}');
  const {DocumentDataExt}=runtimeRequire('@theia/plugin-ext/lib/plugin/document-data');
  let enter,release,saves=0,executions=0;const reached=new Promise(ok=>enter=ok),gate=new Promise(ok=>release=ok);
- f.document.save=()=>DocumentDataExt.prototype.save.call({disposed:false,uri:f.document.uri,proxy:{$trySaveDocument:async()=>{saves++;enter();await gate;await writeFile(f.path,'#include <iostream>\nint main(){std::cout<<"CURRENT_EDITOR";}');f.document.version++;return true;}}});
+ f.document.save=()=>DocumentDataExt.prototype.save.call({disposed:false,uri:f.document.uri,proxy:{$trySaveDocument:async()=>{saves++;enter();await gate;await writeFile(f.path,'#include <iostream>\nint main(){std::cout<<"CURRENT_EDITOR";}');return true;}}});
  const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{executions++;return execute(task)};
  const running=f.commands.get('ynx.cpp.runActive')();
  // No timing sleep: the first observable boundary must be the save RPC.
  await Promise.race([reached,running.then(()=>{throw Error('Run skipped current editor save RPC')})]);
  assert.equal(executions,0);assert.equal(f.document.isDirty,false);release();await running;
  assert.equal(saves,1);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('CURRENT_EDITOR'));assert.ok(!f.output.includes('STALE_DISK'));
+});
+test('an edit during the save RPC blocks compilation until that version is saved',async t=>{
+ const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let executions=0;
+ f.document.save=async()=>{f.document.version++;return true;};f.vscode.tasks.executeTask=async()=>{executions++;throw Error('Unexpected compile');};
+ await f.commands.get('ynx.cpp.runActive')();assert.equal(executions,0);assert.match(f.errors[0],/Save the source file/);
 });
 test('save cancellation or failure never compiles an old file even when extension mirror says clean',async t=>{
  for(const kind of ['cancel','failure']){const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let executions=0;f.document.save=async()=>{if(kind==='failure')throw Error('Save permission failure');return false};f.vscode.tasks.executeTask=async()=>{executions++;throw Error('Unexpected compile')};await f.commands.get('ynx.cpp.runActive')();assert.equal(executions,0);assert.equal(f.errors.length,1);}

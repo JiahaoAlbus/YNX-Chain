@@ -231,6 +231,10 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     context.container.get(CommandRegistry), window, nls.locale,
   )).inSingletonScope();
   bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
+    const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-cpp-task-recovery');
+    commands.registerCommand({ id: 'ynx.internal.cppTaskRecovery' }, { execute: frame => rpc.call(frame) });
+  } }));
+  bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
     const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-public-chain');
     commands.registerCommand({ id: 'ynx.internal.publicChainRead' }, { execute: (id, action, params) => rpc.read(id, action, params) });
     commands.registerCommand({ id: 'ynx.internal.publicChainCancel' }, { execute: id => rpc.cancel(id) });
