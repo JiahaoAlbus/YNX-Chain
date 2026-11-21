@@ -156,6 +156,7 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, UriAwareCom
         if (active.has(contribution)) return undefined;
         active.add(contribution);
         const subscriptions = [];
+        let current = () => true;
         try {
           const workspace = contribution.workspaceService, root = workspace.tryGetRoots()[0];
           const workspaceRoot = localExplorerFileUri(root?.resource);
@@ -164,7 +165,7 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, UriAwareCom
           for (const event of ['onWorkspaceChanged', 'onWorkspaceLocationChanged']) {
             if (typeof workspace[event] === 'function') subscriptions.push(workspace[event](() => { invalidated = true; }));
           }
-          const current = () => !invalidated && workspace.tryGetRoots()[0] === root;
+          current = () => !invalidated && workspace.tryGetRoots()[0] === root;
           const selection = localExplorerFileUri(selected ?? root.resource);
           if (!selection || !workspaceRoot.isEqualOrParent(selection)) return undefined;
           // The upstream helper falls back to the parent even after a failed
@@ -210,6 +211,7 @@ function installNativeExplorerCreation({ WorkspaceContribution, URI, UriAwareCom
           }
           return current() ? uri : undefined;
         } catch (error) {
+          if (!current()) return undefined;
           const fallback = folder
             ? localize('nativeExplorerCreateFolderFailed', 'The new folder could not be created.')
             : localize('nativeNewFileFailed', 'The new file could not be created or opened.');

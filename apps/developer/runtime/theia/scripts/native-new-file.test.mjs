@@ -125,6 +125,41 @@ test('a project switch and switch back while native create is pending does not a
   assert.equal(f.listeners.size,0);
  }
 });
+
+test('a rejected native creation from a closed project does not notify the new project, and current errors still allow retry',async()=>{
+ for(const action of ['run','folder'])for(const phase of ['prepare','commit']){
+  const f=fixture(),token='d8ae0488-3d13-421f-bbef-21e49b78c502';
+  const prepared={prepared:true,token,ttlMs:15000,uris:['file:///project/new.py'],rootUri:'file:///project'};
+  let reject,requests=0,cancels=0;
+  const rejection=()=>new Promise((_,failed)=>{reject=failed;});
+  Object.assign(f.bridge,{
+   createProtocol:1,
+   prepareCreate:()=>{requests++;return phase==='prepare'?rejection():Promise.resolve(prepared);},
+   commitCreate:()=>rejection(),
+   cancelCreate:async received=>{assert.equal(received,token);cancels++;},
+  });
+  f.instance.fileService={resolve:f.instance.fileService.resolve,
+   async createExplorerResource(uri,{current,commit}){assert.equal(current(),true);return commit(uri);}};
+  const pending=f[action]();
+  await new Promise(resolve=>setImmediate(resolve));
+  const oldRoot=f.roots[0];
+  f.roots[0]={resource:new URI('file:///another-project')};f.changed();
+  f.roots[0]=oldRoot;f.changed();
+  reject(Error('The old directory no longer exists'));
+  await pending;
+  assert.equal(f.events.some(event=>Array.isArray(event)&&event[0]==='error'),false);
+  assert.equal(f.listeners.size,0);
+  assert.equal(cancels,phase==='commit'?1:0);
+
+  f.bridge.prepareCreate=()=>{requests++;return Promise.reject(Error('Permission denied in the current project'));};
+  await f[action]();
+  assert.deepEqual(f.events.at(-1),['error','Permission denied in the current project']);
+  f.bridge.prepareCreate=async()=>{requests++;return {cancelled:true};};
+  await f[action]();
+  assert.equal(requests,3);
+  assert.equal(f.listeners.size,0);
+ }
+});
 test('native duplicate and permission failures surface once without notification or editor activation and allow retry',async()=>{
  for(const [action,message] of [['run','File already exists'],['folder','Folder already exists'],['run','Permission denied']]){
   const f=fixture();f.picker(async()=>{throw Error(message);});await f[action]();
