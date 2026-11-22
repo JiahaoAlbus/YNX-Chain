@@ -77,6 +77,7 @@ class DraftRecoveryStore {
       } catch (error) { if (error.code !== 'ENOENT') damaged.push(path); }
     }
     valid.sort((a, b) => b.generation - a.generation);
+    if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');
     if (!valid.length && damaged.length) throw fault('RECOVERY_DAMAGED', 'Draft backups need review. Existing backups have been kept.');
     return { generation: valid[0]?.generation || 0, entries: valid[0]?.entries || [], damaged: [...new Set([...damaged, ...pending.map(name => join(scope.directory, name))])] };
   }

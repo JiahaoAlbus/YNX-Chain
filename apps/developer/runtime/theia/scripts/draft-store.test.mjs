@@ -80,6 +80,18 @@ test('corrupt latest slot restores older data read-only and preserves damaged by
   await assert.rejects(reopened.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'replacement' }), { code: 'RECOVERY_DAMAGED' });
   assert.equal(await readFile(path, 'utf8'), damaged);
 });
+test('conflicting valid snapshots with the same generation remain read-only and retain both originals', async () => {
+  const f = await fixture(); await f.store.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'first original' });
+  const first = join(f.archive, 'a.json'), second = join(f.archive, 'b.json'), firstBytes = await readFile(first, 'utf8');
+  const envelope = JSON.parse(firstBytes); envelope.data.entries[0].text = 'different original'; envelope.sha256 = hash(JSON.stringify(envelope.data));
+  const secondBytes = JSON.stringify(envelope); await writeFile(second, secondBytes);
+  const reopened = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
+  assert.equal((await reopened.list()).status, 'read-only');
+  await assert.rejects(reopened.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'overwrite' }), { code: 'RECOVERY_DAMAGED' });
+  await assert.rejects(reopened.remove(f.uri), { code: 'RECOVERY_DAMAGED' });
+  assert.equal(await readFile(first, 'utf8'), firstBytes); assert.equal(await readFile(second, 'utf8'), secondBytes);
+  assert.equal(await readFile(f.path, 'utf8'), f.original);
+});
 test('completed interrupted atomic snapshot is recoverable but retained for review', async () => {
   const f = await fixture(); await f.store.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'committed' });
   const data = { schema: 1, workspaceHash: hash(f.workspace), generation: 2, entries: [{ uri: f.uri, baseHash: f.baseHash, text: 'complete pending checkpoint' }] };
