@@ -129,7 +129,7 @@ class TerminalPanelHandler {
       catch (error) { this.attachmentFailures.set(panel, error); throw error; }
       finally { if (this.attachments.get(panel) === attachment) this.attachments.delete(panel); }
     }
-    if (terminal.isDisposed) return true;
+    if (terminal.isDisposed || terminal.parent !== panel) return true;
     if (panel.isDisposed) throw Error('Terminal panel was closed during attachment.');
     const mode = options.mode || 'activate';
     if (mode === 'activate') await this.shell.activateWidget(terminal.id);

@@ -127,6 +127,14 @@ test('a terminal disposed during panel attachment is not activated',async()=>{
  const widget=terminal('disposed'),opening=handler.onWillOpenTerminal(widget);await started;widget.dispose();release();
  assert.equal(await opening,true);assert.deepEqual(calls,[]);assert.deepEqual(panel.getTrackableWidgets(),[]);panel.dispose();
 });
+test('a terminal moved during panel attachment is not activated in its former panel',async()=>{
+ const panel=new TerminalPanel(),destination=new TerminalPanel(),calls=[];let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const handler=new TerminalPanelHandler({async addWidget(){entered();await gate;},async activateWidget(){calls.push('activate');}}, {async getOrCreateWidget(){return panel;}});
+ const widget=terminal('moved-while-opening'),opening=handler.onWillOpenTerminal(widget);await started;destination.addTerminal(widget);release();
+ assert.equal(await opening,true);assert.deepEqual(calls,[]);assert.equal(widget.parent,destination);assert.equal(panel.getTrackableWidgets().length,0);
+ destination.dispose();panel.dispose();
+});
 test('completion during asynchronous factory acquisition cannot attach a disposed terminal',async()=>{
  let resolve;const pending=new Promise(r=>resolve=r),panel=new TerminalPanel(),t=terminal('cancelled');const handler=new TerminalPanelHandler({addWidget(){assert.fail('attached');}},{getOrCreateWidget:()=>pending});
  const open=handler.onWillOpenTerminal(t);t.dispose();resolve(panel);assert.equal(await open,true);assert.equal(panel.getTrackableWidgets().length,0);panel.dispose();
