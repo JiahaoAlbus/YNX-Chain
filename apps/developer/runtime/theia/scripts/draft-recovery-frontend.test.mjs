@@ -10,6 +10,15 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('close flush waits for a draft operation appended while an earlier one is pending',async()=>{
+ let releaseFirst,releaseSecond,enteredSecond;const first=new Promise(resolve=>releaseFirst=resolve),second=new Promise(resolve=>releaseSecond=resolve),started=new Promise(resolve=>enteredSecond=resolve);
+ const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
+ contribution.enqueue('file:///project/a.cpp',()=>first);
+ let closed=false;const closing=contribution.flush().then(()=>closed=true);
+ contribution.enqueue('file:///project/b.cpp',async()=>{enteredSecond();await second;});
+ releaseFirst();await started;await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);
+ releaseSecond();await closing;assert.equal(closed,true);
+});
 test('a dirty editor cannot overwrite an original draft while startup restoration is pending',async()=>{
  let markReady;const ready=new Promise(resolve=>markReady=resolve),actions=[],source='file:///project/main.cpp';
  const document={dirty:true,version:2,getText:()=> 'new edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};

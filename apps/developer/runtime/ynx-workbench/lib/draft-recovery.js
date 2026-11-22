@@ -69,9 +69,10 @@ class DraftRecoveryContribution {
         if (record.document.dirty) this.checkpoint(uri, record);
         else if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
       }
-      await this.serial;
+      const pending = this.serial;
+      await pending;
       if (this.errors.size) throw this.errors.values().next().value;
-      if (generation === this.changeGeneration) return;
+      if (generation === this.changeGeneration && pending === this.serial) return;
     }
   }
   async whenRestored() {
