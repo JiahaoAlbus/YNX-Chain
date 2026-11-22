@@ -54,20 +54,24 @@ internal sealed class WindowsWorkbenchUiStore
             }
             if (!GetFileInformationByHandle(handle, out var info) || info.Links != 1 || (info.Attributes & (0x400 | 0x10)) != 0) throw new IOException("Original UI journal file identity is unsafe.");
             using var stream = new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read, 4096, false); handle = null;
-            var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
-            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null); var security = stream.GetAccessControl();
-            if (!user.Equals(security.GetOwner(typeof(SecurityIdentifier)))) throw new IOException("Original UI journal owner changed.");
-            var ownerAllowed = false;
-            foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-            {
-                if (rule.AccessControlType != AccessControlType.Allow) continue;
-                if (!user.Equals(rule.IdentityReference) && !system.Equals(rule.IdentityReference)) throw new IOException("Original UI journal grants another identity access.");
-                if (user.Equals(rule.IdentityReference) && (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl) ownerAllowed = true;
-            }
-            if (!ownerAllowed) throw new IOException("Original UI journal owner lost access.");
+            CheckPrivateFile(stream);
             return action(stream, fresh);
         }
         finally { handle?.Dispose(); }
+    }
+    internal static void CheckPrivateFile(FileStream stream)
+    {
+        var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null); var security = stream.GetAccessControl();
+        if (!user.Equals(security.GetOwner(typeof(SecurityIdentifier)))) throw new IOException("Original private file owner changed.");
+        var ownerAllowed = false;
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+            if (!user.Equals(rule.IdentityReference) && !system.Equals(rule.IdentityReference)) throw new IOException("Original private file grants another identity access.");
+            if (user.Equals(rule.IdentityReference) && (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl) ownerAllowed = true;
+        }
+        if (!ownerAllowed) throw new IOException("Original private file owner lost access.");
     }
     [StructLayout(LayoutKind.Sequential)] struct FileInformation { public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);

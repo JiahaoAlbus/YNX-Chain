@@ -1,5 +1,5 @@
 'use strict';
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const MAX_FRAME = 24 * 1024 * 1024;
 
 // The native host supplies an already-authorized duplex stream for one bound
@@ -65,6 +65,27 @@ function createProjectFileClient(stream) {
     async uiFlush() {
       const row = await request('ui-flush');
       if (!row || row.flushed !== true) throw fail('Original UI flush is unresolved.');
+    },
+    async draftList() {
+      const row = await request('draft-list');
+      if (!row || Object.keys(row).join() !== 'names' || !Array.isArray(row.names) || row.names.length > 1024 || new Set(row.names).size !== row.names.length ||
+          row.names.some(name => typeof name !== 'string' || !(name === 'a.json' || name === 'b.json' || /^\.pending-[a-f0-9-]+$/.test(name)))) throw fail('Invalid original draft inventory.');
+      return row.names;
+    },
+    async draftRead(name) {
+      const row = await request('draft-read', { name });
+      if (!row || Object.keys(row).join() !== 'content' || typeof row.content !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.content)) throw fail('Invalid original draft record.');
+      const bytes = Buffer.from(row.content, 'base64'); if (bytes.length > 16 * 1024 * 1024) throw fail('Original draft record exceeds its limit.'); return bytes;
+    },
+    async draftCheck(uri, target) { const row = await request('draft-check', { uri, target }); if (!row || Object.keys(row).join() !== 'valid' || row.valid !== true) throw fail('Original draft location is unavailable.'); },
+    async draftBaseline(uri, text) {
+      const row = await request('draft-baseline', { uri, text });
+      if (!row || Object.keys(row).sort().join() !== 'exists,hash' || typeof row.exists !== 'boolean' || !(row.hash === null || row.exists && /^[a-f0-9]{64}$/.test(row.hash || ''))) throw fail('Invalid original draft baseline.'); return row;
+    },
+    async draftCommit(target, record, content, expected) {
+      if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !Array.isArray(expected)) throw fail('Invalid original draft write.');
+      try { const row = await request('draft-commit', { target, record, content: content.toString('base64'), expected }); if (!row || Object.keys(row).sort().join() !== 'generation,saved,sha256' || row.saved !== true || !Number.isSafeInteger(row.generation) || row.sha256 !== createHash('sha256').update(content).digest('hex')) throw fail('Original draft write is unresolved.'); return row; }
+      catch (error) { close(); throw error; }
     },
     close,
   };

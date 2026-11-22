@@ -30,7 +30,7 @@ test('Windows local payload and main window bind a separately guarded project se
  assert.doesNotMatch(source,/https?:\/\/|HttpClient|WebClient|Download|grantToken/);
  const window=await read('MainWindow.xaml.cs');assert.match(window,/WorkspaceUrl \+ "projects"/);assert.match(window,/WindowsLocalWorkbenchSession\.StartAsync/);
  assert.match(window,/localSession != null \? !LocalDocument\(args.Uri\) : !HostPolicy\.BrowserDocument\(args.Uri\)/);
- assert.match(window,/__ynxWindowsWorkbenchReady/);assert.match(window,/__ynxWindowsWorkbenchClose/);assert.match(window,/Browser.Visibility = Visibility.Hidden/);
+ assert.match(window,/__ynxWindowsWorkbenchReady/);assert.match(window,/__ynxWindowsWorkbenchClose/);assert.match(window,/LocalLoadingShield.Visibility = Visibility.Visible/);
  const session=await read('WindowsLocalWorkbenchSession.cs');
  assert.ok(session.indexOf('LocalWorkbenchPayload.Inspect')<session.indexOf('WindowsLocalProject.Open'));
  for(const marker of ['ConnectOwnerAsync','PrepareRuntime','CreateUiTransport','WindowsLocalGateway','WindowsJobProcess.Start','WaitReadyAsync'])assert.ok(session.includes(marker),marker);

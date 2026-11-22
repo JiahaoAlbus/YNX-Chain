@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const require = createRequire(import.meta.url);
+const { WindowsBrokeredDraftStore } = require('../../ynx-workbench/lib/windows-brokered-draft-store.cjs');
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const env = { YNX_WORKSPACE_MODE:'local', YNX_LOCAL_WORKSPACE:'C:\\YNX 项目', YNX_LOCAL_PROFILE:'C:\\private\\profile', THEIA_CONFIG_DIR:'C:\\private\\profile', YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc' };
+const uri = 'file:///C:/YNX%20%E9%A1%B9%E7%9B%AE/main.cpp';
+function fixture() {
+ const records=new Map(), files=new Map([[uri,Buffer.from('before\r\n')]]);let commits=0,closed=false;
+ const channel={
+  async draftList(){return [...records.keys()].sort();},
+  async draftRead(name){if(!records.has(name))throw Error('missing');return Buffer.from(records.get(name));},
+  async draftCheck(value){const u=new URL(value);if(u.protocol==='untitled:')return;const p=fileURLToPath(u,{windows:true}),r=win32.relative(env.YNX_LOCAL_WORKSPACE,p);if(!r||r==='..'||r.startsWith('..\\')||win32.isAbsolute(r))throw Error('outside');},
+  async draftBaseline(value,text){await this.draftCheck(value);const data=files.get(value);if(!data)return {hash:null,exists:false};const normalize=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');return {hash:normalize(data.toString())===normalize(text)?hash(data):null,exists:true};},
+  async draftCommit(target,record,bytes,expected){assert.match(record,/^[a-f0-9-]{36}$/);assert.deepEqual(expected.map(row=>row.name).sort(),[...records.keys()].sort());for(const row of expected)assert.equal(row.sha256,hash(records.get(row.name)));records.set(target,Buffer.from(bytes));commits++;return {saved:true,generation:JSON.parse(bytes).data.generation,sha256:hash(bytes)};},
+  close(){closed=true;},
+ };
+ return {channel,records,files,get commits(){return commits;},get closed(){return closed;},store:()=>new WindowsBrokeredDraftStore(channel,env)};
+}
+test('original snapshot format saves, reopens and rejects a stale baseline without replacing the draft',async()=>{
+ const f=fixture(),store=f.store(),baseline=await store.getBaseline(uri,'before\n');assert.equal(baseline.hash,hash(f.files.get(uri)));
+ assert.deepEqual(await store.list(),{status:'ready',entries:[],warning:undefined});
+ await store.upsert({uri,text:'unsaved 一',baseHash:baseline.hash});
+ const first=JSON.parse(f.records.get('a.json'));assert.equal(first.data.workspaceHash,hash(env.YNX_LOCAL_WORKSPACE));assert.equal(first.sha256,hash(JSON.stringify(first.data)));
+ const reopened=f.store();assert.equal((await reopened.list()).entries[0].text,'unsaved 一');
+ await assert.rejects(reopened.upsert({uri,text:'overwrite',baseHash:'a'.repeat(64)}),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);
+ await reopened.upsert({uri,text:'later',baseHash:baseline.hash});assert.equal((await f.store().list()).entries[0].text,'later');assert.equal(f.commits,2);
+ await f.store().remove(uri);assert.deepEqual((await f.store().list()).entries,[]);assert.equal(f.commits,3);
+});
+test('original pending or damaged snapshots are retained and block writes',async()=>{
+ const f=fixture(),store=f.store();await store.upsert({uri:'untitled:Untitled-1',text:'first',baseHash:null});
+ f.records.set('.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',Buffer.from('interrupted'));const original=Buffer.from(f.records.get('.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'));
+ const state=await f.store().list();assert.equal(state.status,'read-only');assert.equal(state.entries[0].text,'first');
+ await assert.rejects(f.store().upsert({uri:'untitled:Untitled-1',text:'second',baseHash:null}),{code:'RECOVERY_DAMAGED'});
+ assert.deepEqual(f.records.get('.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),original);assert.equal(f.commits,1);
+});
+test('foreign project paths and changed bindings cannot create a draft',async()=>{
+ const f=fixture();await assert.rejects(f.store().upsert({uri:'file:///C:/outside/file.cpp',text:'no',baseHash:null}),/outside/);
+ const wrong=new WindowsBrokeredDraftStore(f.channel,{...env,THEIA_CONFIG_DIR:'C:\\other'});assert.equal((await wrong.list()).status,'unavailable');assert.equal(f.commits,0);
+});
+test('conflicting original snapshots with the same generation remain read-only',async()=>{
+ const f=fixture();await f.store().upsert({uri:'untitled:one',text:'one',baseHash:null});
+ const envelope=JSON.parse(f.records.get('a.json'));envelope.data.entries[0].text='other';envelope.sha256=hash(JSON.stringify(envelope.data));
+ f.records.set('b.json',Buffer.from(JSON.stringify(envelope)));const before=Buffer.from(f.records.get('b.json'));
+ assert.equal((await f.store().list()).status,'read-only');
+ await assert.rejects(f.store().upsert({uri:'untitled:one',text:'new',baseHash:null}),{code:'RECOVERY_DAMAGED'});
+ assert.deepEqual(f.records.get('b.json'),before);assert.equal(f.commits,1);
+});
+test('many editor baselines share the bounded original broker without dropping requests',async()=>{
+ const f=fixture();let active=0,maximum=0;const original=f.channel.draftBaseline.bind(f.channel);
+ f.channel.draftBaseline=async(...args)=>{active++;maximum=Math.max(maximum,active);await new Promise(resolve=>setImmediate(resolve));try{return await original(...args);}finally{active--;}};
+ const store=f.store(),values=await Promise.all(Array.from({length:32},()=>store.getBaseline(uri,'before\n')));
+ assert.equal(values.length,32);assert.equal(maximum,1);assert.ok(values.every(value=>value.hash===hash(f.files.get(uri))));
+});
+test('a mismatched generation acknowledgement is left unknown and the channel is retired',async()=>{
+ const f=fixture(),original=f.channel.draftCommit.bind(f.channel);f.channel.draftCommit=async(...args)=>({...await original(...args),generation:99});
+ await assert.rejects(f.store().upsert({uri:'untitled:one',text:'retain',baseHash:null}),{code:'RECOVERY_UNKNOWN'});
+ assert.equal(f.commits,1);assert.equal(f.closed,true);assert.ok(f.records.has('a.json'));
+});

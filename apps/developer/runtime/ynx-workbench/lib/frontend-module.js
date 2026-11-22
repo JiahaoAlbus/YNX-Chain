@@ -225,7 +225,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWindowClose(
     context.container.get(WindowService), window, context.container.get(ShellLayoutRestorer), context.container.get(LocalStorageService),
     () => debugStatePersistence.persistDebugState([context.container.get(DebugConfigurationManager), context.container.get(BreakpointManager), context.container.get(DebugWatchManager)]),
-    () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi),
+    () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi), () => context.container.get(DraftRecoveryContribution).flush(),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWorkbenchCommands(
     context.container.get(CommandRegistry), window, nls.locale, context.container.get(LocalWorkspaceContextApi),
@@ -375,13 +375,14 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       });
     },
   })).inSingletonScope();
-  bind(FrontendApplicationContribution).toDynamicValue(context => new DraftRecoveryContribution(
+  bind(DraftRecoveryContribution).toDynamicValue(context => new DraftRecoveryContribution(
     context.container.get(EditorManager), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-draft-recovery'),
     context.container.get(MessageService), context.container.get(FrontendApplicationStateService),
   )).inSingletonScope();
+  bind(FrontendApplicationContribution).toService(DraftRecoveryContribution);
   bind(FrontendApplicationContribution).toDynamicValue(context => new (require('./windows-local-readiness').WindowsLocalReadiness)(
     context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-draft-recovery'),
-    context.container.get(FrontendApplicationStateService), window,
+    context.container.get(FrontendApplicationStateService), window, context.container.get(DraftRecoveryContribution),
   )).inSingletonScope();
   rebind(VSXExtension).to(YnxVSXExtension);
   rebind(ViewContainer.Factory).toFactory(context => options => {

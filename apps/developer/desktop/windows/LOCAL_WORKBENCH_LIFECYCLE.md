@@ -21,10 +21,11 @@ restart test exists but has not run on Windows.
 
 The normal WPF entry remains the inherited hosted workspace client. A local
 folder candidate now calls the project/session launcher, a separately scoped
-HTTP/WebSocket gateway and the local close barrier. The local WebView is hidden
-until its original draft service reports ready; the existing Windows draft store
-still directly accesses protected paths and does not yet satisfy that check. No
-new Windows installer or usable local workbench activation is claimed.
+HTTP/WebSocket gateway and the local close barrier. A loading shield and disabled
+WebView input remain until the original draft service completes recovery. Windows draft reads and
+writes now pass through the project-bound host broker and use the original a/b
+snapshot format; interrupted and conflicting records remain read-only. No new
+Windows installer or usable local workbench activation is claimed.
 
 `WindowsJobProcess.Start` is a lifecycle primitive for a trusted caller. It checks
 the executable's installed location, but does not call `LocalWorkbenchPayload.Inspect`,
@@ -59,9 +60,10 @@ The candidate session verifies the extracted runtime tree against its producer
 pin, binds a project/profile, builds a limited environment, starts the backend
 off the UI thread and probes the host gateway before navigating WebView2. Native
 close asks the local frontend to resolve dirty editors, flush state and stop
-debug sessions before disposing the owned backend. The Windows draft store still
-needs a host broker; its failed readiness check prevents the local editor from
-being displayed. Windows device validation remains outstanding.
+debug sessions before disposing the owned backend. Draft restoration and close
+flush use the host broker; missing or damaged original records block the local
+editor rather than falling back to browser storage. Windows device validation
+of the ACL, atomic replacement, inherited handles and GUI remains outstanding.
 `WindowsJobProcess.Start` requires a project-specific
 `WindowsAppContainer` without ambient capabilities, confirms the suspended
 process token and project binding, and only then assigns the Job and resumes.
@@ -114,9 +116,8 @@ closure via `scripts/stage-windows-task-owner.mjs`; those scripts do not publish
 an installer. The Windows-specific original-task tests are included in the Theia
 prebuild and fail rather than skip on a Windows producer without .NET.
 
-This is not yet a usable local Windows IDE entry: the candidate main-window
-connection cannot pass its draft recovery readiness check, and Windows producer
-inputs and installed GUI evidence are not supplied. A new protected task journal must only be created
+This is not yet a verified local Windows IDE entry: Windows producer inputs and
+installed GUI evidence are not supplied. A new protected task journal must only be created
 for a provably new profile; an absent journal on an existing profile is not
 permission to replace an unresolved original operation. CustomExecution task
 recovery on Windows is also not yet connected.

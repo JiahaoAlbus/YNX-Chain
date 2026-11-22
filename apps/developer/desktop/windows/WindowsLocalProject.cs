@@ -92,11 +92,11 @@ internal sealed record WindowsLocalProject(string Workspace, string Profile, str
         finally { pin.Free(); }
         CheckPrivateDirectory(directory, user); return created;
     }
-    static void CheckPrivateDirectory(string directory, SecurityIdentifier user)
+    internal static void CheckPrivateDirectory(string directory, SecurityIdentifier user, bool requireProtected = true)
     {
         WindowsTaskPathPolicy.RequireCanonical(directory, true);
         var security = new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
-        if (!user.Equals(security.GetOwner(typeof(SecurityIdentifier))) || !security.AreAccessRulesProtected) throw new IOException("Local project directory is not private to its owner.");
+        if (!user.Equals(security.GetOwner(typeof(SecurityIdentifier))) || requireProtected && !security.AreAccessRulesProtected) throw new IOException("Local project directory is not private to its owner.");
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null); var ownerAllowed = false;
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {

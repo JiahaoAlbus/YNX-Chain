@@ -1,0 +1,62 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using YNXDeveloper;
+
+internal static class WindowsDraftBridgeTests
+{
+    internal static async Task RunAsync(string node, string channel, string store)
+    {
+        var fixture = new FixtureDrafts();
+        var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(), drafts: fixture);
+        var options = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("const {Duplex}=require('node:stream'),{createProjectFileClient}=require(process.argv[1]),{WindowsBrokeredDraftStore}=require(process.argv[2]);const c=createProjectFileClient(Duplex.from({readable:process.stdin,writable:process.stdout}));const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'C:\\\\project',YNX_LOCAL_PROFILE:'C:\\\\profile',THEIA_CONFIG_DIR:'C:\\\\profile',YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc'};(async()=>{const uri='untitled:one';await new WindowsBrokeredDraftStore(c,env).upsert({uri,text:'first 一',baseHash:null});let s=await new WindowsBrokeredDraftStore(c,env).list();if(s.status!=='ready'||s.entries[0].text!=='first 一')throw Error('original draft not reopened');await new WindowsBrokeredDraftStore(c,env).upsert({uri,text:'second',baseHash:null});await new WindowsBrokeredDraftStore(c,env).remove(uri);s=await new WindowsBrokeredDraftStore(c,env).list();if(s.status!=='ready'||s.entries.length)throw Error('draft removal not recorded');c.close();})().catch(e=>{process.stderr.write(String(e.stack||e));c.close();process.exitCode=1});");
+        options.ArgumentList.Add(channel); options.ArgumentList.Add(store);
+        using var child = Process.Start(options) ?? throw new IOException("Draft bridge fixture did not start.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            await broker.RunAsync(child.StandardOutput.BaseStream, child.StandardInput.BaseStream, deadline.Token);
+            await child.WaitForExitAsync(deadline.Token);
+            var error = await child.StandardError.ReadToEndAsync(deadline.Token);
+            if (child.ExitCode != 0 || fixture.Commits != 3) throw new IOException("Node and native original-draft contracts disagree: " + error);
+            Console.WriteLine("Native project broker and Node restored the same original draft snapshots.");
+        }
+        finally { if (!child.HasExited) child.Kill(); }
+        var unknown = new FixtureDrafts { FailAfterCommit = true };
+        var uncertainBroker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(), drafts: unknown);
+        var uncertainOptions = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        uncertainOptions.ArgumentList.Add("-e"); uncertainOptions.ArgumentList.Add("const {Duplex}=require('node:stream'),{createProjectFileClient}=require(process.argv[1]),{WindowsBrokeredDraftStore}=require(process.argv[2]);const c=createProjectFileClient(Duplex.from({readable:process.stdin,writable:process.stdout}));const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'C:\\\\project',YNX_LOCAL_PROFILE:'C:\\\\profile',THEIA_CONFIG_DIR:'C:\\\\profile',YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc'};(async()=>{const s=new WindowsBrokeredDraftStore(c,env);try{await s.upsert({uri:'untitled:one',text:'retain',baseHash:null});throw Error('unknown write accepted')}catch(e){if(e.code!=='PROJECT_WRITE_UNKNOWN')throw e}const state=await s.list();if(state.status!=='unavailable')throw Error('unknown write replayed');c.close()})().catch(e=>{process.stderr.write(String(e.stack||e));c.close();process.exitCode=1});");
+        uncertainOptions.ArgumentList.Add(channel); uncertainOptions.ArgumentList.Add(store);
+        using var uncertainChild = Process.Start(uncertainOptions) ?? throw new IOException("Unknown draft fixture did not start.");
+        using var uncertainDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            await uncertainBroker.RunAsync(uncertainChild.StandardOutput.BaseStream, uncertainChild.StandardInput.BaseStream, uncertainDeadline.Token);
+            await uncertainChild.WaitForExitAsync(uncertainDeadline.Token);
+            var error = await uncertainChild.StandardError.ReadToEndAsync(uncertainDeadline.Token);
+            if (uncertainChild.ExitCode != 0 || unknown.Commits != 1 || unknown.List().Length != 1) throw new IOException("Unknown draft outcome was replayed or lost: " + error);
+            Console.WriteLine("Native draft commit with unknown acknowledgement retained the original result without replay.");
+        }
+        finally { if (!uncertainChild.HasExited) uncertainChild.Kill(); }
+    }
+    sealed class FixtureDrafts : IWindowsDraftFiles
+    {
+        readonly Dictionary<string, byte[]> snapshots = new(StringComparer.Ordinal); internal int Commits; internal bool FailAfterCommit;
+        const string Workspace = "C:\\project";
+        public string[] List() => snapshots.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        public byte[] Read(string name) => snapshots.TryGetValue(name, out var value) ? value : throw new IOException();
+        public object Check(string uri, bool target) { if (!uri.StartsWith("untitled:", StringComparison.Ordinal)) throw new IOException(); return new { valid = true }; }
+        public object Baseline(string uri, string text) { _ = Check(uri, true); return new { hash = (string?)null, exists = false }; }
+        public object Commit(string target, string request, byte[] bytes, JsonElement expected)
+        {
+            if (!Guid.TryParseExact(request, "D", out _) || expected.GetArrayLength() != snapshots.Count) throw new IOException();
+            foreach (var row in expected.EnumerateArray()) { var name = row.GetProperty("name").GetString()!; if (!snapshots.TryGetValue(name, out var value) || row.GetProperty("sha256").GetString() != WindowsDraftSnapshot.Hash(value)) throw new IOException(); }
+            var generation = WindowsDraftSnapshot.Validate(bytes, Workspace, uri => { _ = Check(uri, false); });
+            if (generation != Commits + 1 || target != (generation % 2 == 1 ? "a.json" : "b.json")) throw new IOException();
+            snapshots[target] = bytes.ToArray(); Commits++; if (FailAfterCommit) throw new IOException("Original result is unknown."); return new { saved = true, generation, sha256 = WindowsDraftSnapshot.Hash(bytes) };
+        }
+    }
+}

@@ -10,6 +10,35 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('close flush checkpoints a dirty editor and waits for its original draft acknowledgement',async()=>{
+ let finish;const saving=new Promise(resolve=>finish=resolve),calls=[];
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const service={getBaseline:async()=>({hash:'a'.repeat(64)}),upsert:async entry=>{calls.push(entry);await saving;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(){}},{});contribution.track(widget);
+ let done=false;const pending=contribution.flush().then(()=>done=true);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(done,false);assert.equal(calls.length,1);assert.equal(calls[0].text,'unsaved');finish();await pending;assert.equal(done,true);
+});
+test('failed original draft checkpoint rejects close flush without falling back',async()=>{
+ const failure=Error('original acknowledgement unknown');const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),upsert:async()=>{throw failure;}},{warn(){}},{});
+ contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);
+});
+test('an edit arriving during draft flush is checkpointed before close completes',async()=>{
+ let changed,release;const first=new Promise(resolve=>release=resolve),written=[];
+ const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(fn){changed=fn;return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){written.push(entry.text);if(written.length===1)await first;}},{warn(){}},{});
+ contribution.track(widget);let done=false;const closing=contribution.flush().then(()=>done=true);await new Promise(resolve=>setImmediate(resolve));
+ document.version=2;document.text='second';changed();release();await closing;assert.equal(done,true);assert.deepEqual(written,['first','second']);
+});
+test('close flush retires the original draft after a confirmed clean editor even if its event is delayed',async()=>{
+ const removed=[];const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),upsert:async()=>{},remove:async uri=>removed.push(uri)},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();document.dirty=false;await contribution.flush();assert.deepEqual(removed,['file:///project/a.cpp']);
+});
 test('unavailable empty backup archive warns the user without opening or deleting drafts',async()=>{
  const warnings=[],actions=[];
  const contribution=new DraftRecoveryContribution({open:async()=>actions.push('open')},{list:async()=>({status:'unavailable',entries:[],warning:'Draft backups need review. Existing backups have been kept.'}),remove:async()=>actions.push('remove')},{warn:message=>warnings.push(message)},{});

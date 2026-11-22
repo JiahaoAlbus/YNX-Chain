@@ -1,7 +1,7 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context }); }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); }
   onStart(application) {
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
@@ -23,11 +23,13 @@ class NativeWindowClose {
         const previousAllowVetoes = this.windows.allowVetoes;
         let committed = false;
         try {
+          if (!bridge && this.flushDrafts) await this.flushDrafts();
           if (this.initialized) this.layout?.storeLayout(application); await this.storage?.flush?.();
           const safe = await this.windows.isSafeToShutDown(StopReason.Close);
           if (!safe) return false;
           await this.persistDebugState?.();
           if (this.initialized) this.layout?.storeLayout(application);
+          if (!bridge && this.flushDrafts) await this.flushDrafts();
           await this.storage?.flush?.();
           await this.stopDebugSessions();
           committed = true;

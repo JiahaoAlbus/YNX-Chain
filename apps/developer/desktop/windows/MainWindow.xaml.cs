@@ -123,7 +123,7 @@ public partial class MainWindow : Window
         var expected = generation;
         try
         {
-            if (localSession == null && !localPreparing) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; }
+            if (localSession == null && !localPreparing) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
             if (!e.IsSuccess) throw new IOException("Workspace navigation failed: " + e.WebErrorStatus);
             if (localSession != null)
             {
@@ -133,7 +133,7 @@ public partial class MainWindow : Window
                     AssertDocument(expected);
                     var state = await Evaluate("(async()=>{if(!window.__ynxWindowsWorkbenchClose||!window.__ynxWindowsWorkbenchCommand||!window.__ynxWindowsWorkbenchReady)return 'starting';try{return await window.__ynxWindowsWorkbenchReady()?'ready':'starting'}catch{return 'draft-unavailable'}})()", expected);
                     if (state.ValueKind == JsonValueKind.String && state.GetString() == "draft-unavailable") throw new IOException("Original draft recovery is unavailable; the local editor was not opened.");
-                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "ready") { ready = true; localPresented = true; Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested(); return; }
+                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "ready") { ready = true; localPresented = true; LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested(); return; }
                     await Task.Delay(500);
                 }
                 throw new TimeoutException("The local workbench did not confirm its original project context.");
@@ -291,12 +291,12 @@ public partial class MainWindow : Window
         {
             var picker = new OpenFolderDialog { Title = "Open local project folder" };
             if (picker.ShowDialog(this) != true) return;
-            if (localSession != null) { await ConfirmLocalClose(); Browser.IsEnabled = false; Browser.Visibility = Visibility.Hidden; await localSession.DisposeAsync(); localSession = null; ready = false; }
+            if (localSession != null) { await ConfirmLocalClose(); Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; await localSession.DisposeAsync(); localSession = null; ready = false; }
             else if (ready) RequireHandled(await FileCommand("save"));
             localPreparing = true; Browser.IsEnabled = false;
             Status.Text = "Preparing the selected local project…";
             var session = await Task.Run(() => WindowsLocalWorkbenchSession.StartAsync(picker.FolderName, CancellationToken.None));
-            localSession = session; localPreparing = false; localPresented = false; Browser.Visibility = Visibility.Hidden;
+            localSession = session; localPreparing = false; localPresented = false; LocalLoadingShield.Visibility = Visibility.Visible;
             var cookie = Browser.CoreWebView2.CookieManager.CreateCookie(session.CookieName, session.CookieValue, session.CookieDomain, "/");
             cookie.IsHttpOnly = true; cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict; Browser.CoreWebView2.CookieManager.AddOrUpdateCookie(cookie);
             ready = false; Browser.CoreWebView2.Navigate(session.Origin.AbsoluteUri);
@@ -304,8 +304,8 @@ public partial class MainWindow : Window
         catch (Exception error) {
             localPreparing = false;
             if (localSession != null && !localPresented) { var failed = localSession; localSession = null; await failed.DisposeAsync(); Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
-            else if (localSession != null) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; }
-            else if (Browser.Visibility != Visibility.Visible) Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
+            else if (localSession != null) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
+            else if (LocalLoadingShield.Visibility == Visibility.Visible) Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
             else Browser.IsEnabled = true;
             Status.Text = "Local project did not start: " + error.Message; MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -337,14 +337,14 @@ public partial class MainWindow : Window
         try {
             if (localSession != null) {
                 if (destination == null) return;
-                await ConfirmLocalClose(); Browser.IsEnabled = false; Browser.Visibility = Visibility.Hidden;
+                await ConfirmLocalClose(); Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible;
                 await localSession.DisposeAsync(); localSession = null; ready = false;
             }
             else if (ready) RequireHandled(await FileCommand("save"));
             if (history < 0 && Browser.CoreWebView2.CanGoBack) Browser.CoreWebView2.GoBack();
             else if (history > 0 && Browser.CoreWebView2.CanGoForward) Browser.CoreWebView2.GoForward();
             else if (destination != null && HostPolicy.BrowserDocument(destination)) Browser.CoreWebView2.Navigate(destination);
-        } catch (Exception error) { if (localSession != null) { Browser.Visibility = Visibility.Visible; Browser.IsEnabled = true; } Status.Text = error.Message; }
+        } catch (Exception error) { if (localSession != null) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; } Status.Text = error.Message; }
         finally { menuLock.Release(); }
     }
     async void WalletProjects(object s, RoutedEventArgs e) => await NavigateWorkspace(WorkspaceUrl + "projects");

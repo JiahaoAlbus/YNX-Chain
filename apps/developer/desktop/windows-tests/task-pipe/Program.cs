@@ -8,8 +8,19 @@ using YNXDeveloper;
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
+{
+    var draftWorkspaceFixture = "C:\\project"; var data = JsonSerializer.Serialize(new { schema = 1, workspaceHash = WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(draftWorkspaceFixture)), generation = 1, entries = new[] { new { uri = "untitled:one", text = "unsaved", baseHash = (string?)null } } });
+    var bytes = Encoding.UTF8.GetBytes("{\"data\":" + data + ",\"sha256\":\"" + WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(data)) + "\"}");
+    var paths = new List<string>(); Check(WindowsDraftSnapshot.Validate(bytes, draftWorkspaceFixture, paths.Add) == 1 && paths.SequenceEqual(new[] { "untitled:one" }), "Original draft snapshot did not validate.");
+    try { WindowsDraftSnapshot.Validate(bytes, "C:\\other", _ => { }); throw new Exception("Foreign draft archive was accepted."); } catch (IOException) { }
+    var damaged = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(bytes).Replace("unsaved", "changed", StringComparison.Ordinal));
+    try { WindowsDraftSnapshot.Validate(damaged, draftWorkspaceFixture, _ => { }); throw new Exception("Damaged draft archive was accepted."); } catch (IOException) { }
+    Console.WriteLine("Original a/b draft snapshot checksum and project binding passed.");
+}
 if (Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_NODE") is string httpTestNode && Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_SOURCE") is string httpTestSource)
     await WindowsHttpMuxTests.RunAsync(httpTestNode, httpTestSource);
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string draftTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string draftTestChannel && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_STORE") is string draftTestStore)
+    await WindowsDraftBridgeTests.RunAsync(draftTestNode, draftTestChannel, draftTestStore);
 {
     var id = Guid.NewGuid().ToString("D"); var uri = "file:///C:/Users/Example/Project";
     var journal = new WindowsWorkbenchUiJournal(id, uri); using var file = new MemoryStream();
@@ -219,6 +230,34 @@ if (OperatingSystem.IsWindows())
         Console.WriteLine("Windows UI state retains the original project and interrupted records.");
         var fixtureFile = Path.Combine(testWorkspace, "fixture.txt"); File.WriteAllText(fixtureFile, "before");
         var projectFiles = new WindowsProjectFiles(localProject); var snapshot = projectFiles.ReadExisting("fixture.txt");
+        var draftDirectory = Path.Combine(localProject.Profile, "ynx-draft-recovery-v1"); Directory.CreateDirectory(draftDirectory);
+        var draftFiles = new WindowsDraftFiles(projectFiles); Check(draftFiles.List().Length == 0, "Fresh inherited-ACL draft directory was not empty.");
+        var draftUri = new Uri(fixtureFile).AbsoluteUri; var baseHash = snapshot.Sha256;
+        byte[] DraftSnapshot(int generation, string text)
+        {
+            var data = JsonSerializer.Serialize(new { schema = 1, workspaceHash = WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(localProject.Workspace)), generation,
+                entries = new[] { new { uri = draftUri, text, baseHash } } });
+            return Encoding.UTF8.GetBytes("{\"data\":" + data + ",\"sha256\":\"" + WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(data)) + "\"}");
+        }
+        var originalDraft = DraftSnapshot(1, "draft one");
+        File.WriteAllBytes(Path.Combine(draftDirectory, "a.json"), originalDraft);
+        Check(draftFiles.Read("a.json").SequenceEqual(originalDraft), "Original draft archive changed on read.");
+        var firstManifest = JsonSerializer.SerializeToElement(new[] { new { name = "a.json", sha256 = WindowsDraftSnapshot.Hash(originalDraft) } });
+        var secondDraft = DraftSnapshot(2, "draft two"); _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest);
+        var secondManifest = JsonSerializer.SerializeToElement(new[] { new { name = "a.json", sha256 = WindowsDraftSnapshot.Hash(originalDraft) }, new { name = "b.json", sha256 = WindowsDraftSnapshot.Hash(secondDraft) } });
+        var thirdDraft = DraftSnapshot(3, "draft three"); _ = draftFiles.Commit("a.json", Guid.NewGuid().ToString("D"), thirdDraft, secondManifest);
+        Check(new WindowsDraftFiles(projectFiles).Read("a.json").SequenceEqual(thirdDraft) && draftFiles.List().SequenceEqual(new[] { "a.json", "b.json" }), "Original draft did not survive reopen or atomic replacement.");
+        var baselineResult = JsonSerializer.SerializeToElement(draftFiles.Baseline(draftUri, "before"));
+        Check(baselineResult.GetProperty("exists").GetBoolean() && baselineResult.GetProperty("hash").GetString() == baseHash, "Original project draft baseline changed.");
+        var settingsPath = Path.Combine(localProject.Profile, "settings.json"); File.WriteAllText(settingsPath, "{}");
+        var settingsBaseline = JsonSerializer.SerializeToElement(draftFiles.Baseline(new Uri(settingsPath).AbsoluteUri, "{}"));
+        Check(settingsBaseline.GetProperty("exists").GetBoolean() && settingsBaseline.GetProperty("hash").GetString() == WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes("{}")), "Original settings draft baseline changed.");
+        try { draftFiles.Check(new Uri(Path.Combine(Path.GetTempPath(), "outside-draft.cpp")).AbsoluteUri, true); throw new Exception("Foreign draft path was accepted."); } catch (IOException) { }
+        var tornDraft = Path.Combine(draftDirectory, ".pending-" + Guid.NewGuid().ToString("D")); File.WriteAllText(tornDraft, "interrupted");
+        var retainedDraft = File.ReadAllBytes(tornDraft);
+        try { draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), DraftSnapshot(4, "must not overwrite"), secondManifest); throw new Exception("Interrupted draft did not block a new write."); } catch (IOException) { }
+        Check(File.ReadAllBytes(tornDraft).SequenceEqual(retainedDraft) && draftFiles.Read("a.json").SequenceEqual(thirdDraft), "Interrupted draft or latest snapshot changed.");
+        Console.WriteLine("Windows original draft snapshots reopen and retain interrupted writes.");
         Check(projectFiles.Stat("").Directory && projectFiles.Stat("fixture.txt").Size == 6 && projectFiles.List("").Any(entry => entry.Name == "fixture.txt" && !entry.Stat.Directory), "Project directory listing or file metadata changed.");
         var savedHash = projectFiles.SaveExisting("fixture.txt", snapshot.Sha256, Encoding.UTF8.GetBytes("after"));
         Check(File.ReadAllText(fixtureFile) == "after" && projectFiles.ReadExisting("fixture.txt").Sha256 == savedHash, "Original project file did not save.");

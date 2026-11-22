@@ -254,7 +254,7 @@ internal sealed class WindowsProjectFiles
         }
         catch { foreach (var handle in handles) handle.Dispose(); throw; }
     }
-    static SafeFileHandle OpenHandle(string path, bool directory, bool write)
+    internal static SafeFileHandle OpenHandle(string path, bool directory, bool write)
     {
         var handle = CreateFileW(path, directory ? ReadAttributes : GenericRead | (write ? GenericWrite : 0), directory ? ShareRead | ShareWrite : ShareRead, IntPtr.Zero, OpenExisting, OpenReparsePoint | (directory ? BackupSemantics : 0), IntPtr.Zero);
         if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }

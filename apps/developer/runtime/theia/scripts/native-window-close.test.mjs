@@ -7,6 +7,12 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const module = {exports:{}};
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('draft checkpoint failure prevents native shutdown before dirty editors are closed',async()=>{
+ let shutdowns=0;const target={chrome:{webview:{}}};const failure=Error('draft outcome unknown');
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,{flush:async()=>{}},undefined,undefined,5000,
+  {getContext:async()=>({mode:'local',platform:'win32'})},async()=>{throw failure;});
+ await close.onStart({});assert.equal(await target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(shutdowns,0);close.onStop();
+});
 test('Windows local close waits for flush and dirty-editor confirmation and returns the original decision',async()=>{
  const events=[],target={chrome:{webview:{}}};let resolveFlush;
  const storage={flush:()=>{events.push('flush');return new Promise(resolve=>resolveFlush=resolve);}};

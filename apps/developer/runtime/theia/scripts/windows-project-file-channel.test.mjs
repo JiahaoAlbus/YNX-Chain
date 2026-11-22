@@ -50,3 +50,18 @@ test('a lost UI write acknowledgement is not repeated', async () => {
  await assert.rejects(channel.uiSet('layout', { tabs: [] }, false), error => error.sent === true && /lost/.test(error.message));
  assert.equal(writes, 1); await assert.rejects(channel.uiFlush(), /unavailable/); channel.close();
 });
+test('a lost original draft commit retires the inherited channel without replay',async()=>{
+ let commits=0;const {channel,toClient}=fixture(frame=>{assert.equal(frame.op,'draft-commit');commits++;toClient.end();});
+ await assert.rejects(channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]),error=>error.sent===true);
+ await assert.rejects(channel.draftList(),/unavailable/);assert.equal(commits,1);
+});
+test('an unresolved draft commit reply also prevents a new write',async()=>{
+ let commits=0;const {channel}=fixture((frame,output)=>{assert.equal(frame.op,'draft-commit');commits++;output.write(JSON.stringify({id:frame.id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');});
+ await assert.rejects(channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]),{code:'PROJECT_WRITE_UNKNOWN'});
+ await assert.rejects(channel.draftList(),/unavailable/);assert.equal(commits,1);
+});
+test('a draft acknowledgement with a different snapshot digest retires the channel',async()=>{
+ let commits=0;const {channel}=fixture((frame,output)=>{commits++;output.write(JSON.stringify({id:frame.id,ok:true,result:{saved:true,generation:1,sha256:'a'.repeat(64)}})+'\n');});
+ await assert.rejects(channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]),/unresolved/);
+ await assert.rejects(channel.draftList(),/unavailable/);assert.equal(commits,1);
+});

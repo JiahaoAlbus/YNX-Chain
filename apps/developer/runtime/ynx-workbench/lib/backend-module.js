@@ -96,7 +96,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   const aiRpc = require('./local-ai-tools-channel').rpc(require('./local-ai-tools-channel').inherited());
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-ai', () => aiRpc));
   bind(BackendApplicationContribution).toConstantValue({ onStop: () => aiRpc.close() });
-  const drafts = new DraftRecoveryStore();
+  const drafts = windowsProjectChannel ? new (require('./windows-brokered-draft-store.cjs').WindowsBrokeredDraftStore)(windowsProjectChannel) : new DraftRecoveryStore();
   const draftApi = Object.freeze({ list: () => drafts.list(), getBaseline: (uri, text) => drafts.getBaseline(uri, text),
     upsert: entry => drafts.upsert(entry), remove: uri => drafts.remove(uri) });
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-draft-recovery', () => draftApi));

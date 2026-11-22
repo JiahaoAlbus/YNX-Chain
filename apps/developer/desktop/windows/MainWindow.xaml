@@ -7,6 +7,11 @@
    <MenuItem Header="_Help"><MenuItem Header="Check for Updates…" Click="CheckUpdates"/><MenuItem Header="About Testnet Preview" Click="About"/></MenuItem>
   </Menu>
   <StatusBar DockPanel.Dock="Bottom"><TextBlock x:Name="Status" Text="Opening the workspace…" TextWrapping="Wrap"/></StatusBar>
-  <wv2:WebView2 x:Name="Browser"/>
+  <Grid>
+   <wv2:WebView2 x:Name="Browser"/>
+   <Border x:Name="LocalLoadingShield" Background="#FFF5F5F5" Visibility="Collapsed">
+    <TextBlock Text="Preparing the local project…" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="18"/>
+   </Border>
+  </Grid>
  </DockPanel>
 </Window>

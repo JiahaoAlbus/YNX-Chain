@@ -2,12 +2,13 @@ const URI = require('@theia/core/lib/common/uri').default;
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set();
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.changeGeneration = 0;
   }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
     for (const widget of this.editors.all) this.track(widget);
-    this.state.reachedState('ready').then(() => this.restore()).catch(error => this.warning('restore', error));
+    this.restoration = this.state.reachedState('ready').then(() => this.restore());
+    this.restoration.catch(error => this.warning('restore', error));
   }
   warning(uri, error) {
     if (this.warned.has(uri)) return;
@@ -16,7 +17,7 @@ class DraftRecoveryContribution {
     try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
   }
   enqueue(uri, task) {
-    this.serial = this.serial.then(task).then(() => this.warned.delete(uri)).catch(error => this.warning(uri, error));
+    this.serial = this.serial.then(task).then(() => { this.warned.delete(uri); this.errors.delete(uri); }).catch(error => { this.errors.set(uri, error); this.warning(uri, error); });
     return this.serial;
   }
   track(widget) {
@@ -27,22 +28,41 @@ class DraftRecoveryContribution {
     const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline() };
     this.tracked.set(uri, record);
     const schedule = () => {
+      this.changeGeneration++;
       clearTimeout(record.timer);
       if (!document.dirty) {
         record.baseline = readBaseline();
         if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
-      } else { record.hadDirty = true; record.timer = setTimeout(() => {
-        const version = document.version, text = document.getText();
-        this.enqueue(uri, async () => {
-          const baseline = await record.baseline;
-          if (baseline.failed) throw baseline.error;
-          if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
-        });
-      }, 200); }
+      } else { record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200); }
     };
     record.content = document.onContentChanged(schedule); record.dirty = document.onDirtyChanged(schedule);
     this.watchClose(widget, uri, record);
     if (document.dirty) schedule();
+  }
+  checkpoint(uri, record) {
+    const document = record.document, version = document.version, text = document.getText();
+    this.enqueue(uri, async () => {
+      const baseline = await record.baseline;
+      if (baseline.failed) throw baseline.error;
+      if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
+    });
+  }
+  async flush() {
+    for (;;) {
+      const generation = this.changeGeneration;
+      for (const [uri, record] of this.tracked) {
+        clearTimeout(record.timer);
+        if (record.document.dirty) this.checkpoint(uri, record);
+        else if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
+      }
+      await this.serial;
+      if (this.errors.size) throw this.errors.values().next().value;
+      if (generation === this.changeGeneration) return;
+    }
+  }
+  async whenRestored() {
+    if (!this.restoration) throw Error('Original draft recovery has not started.');
+    if (await this.restoration !== 'ready') throw Error('Original draft recovery is unavailable.');
   }
   watchClose(widget, uri, record) {
     widget.onDispose(() => {
@@ -83,6 +103,7 @@ class DraftRecoveryContribution {
         this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.');
       }
     }
+    return result.status;
   }
 }
 module.exports = { DraftRecoveryContribution };

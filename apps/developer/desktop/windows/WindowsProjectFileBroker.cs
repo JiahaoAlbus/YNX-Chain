@@ -24,18 +24,20 @@ internal sealed class WindowsProjectFileBroker
     readonly Func<string, WindowsWorkbenchUiJournal.Result>? uiGet;
     readonly Action<string, JsonElement, bool>? uiSet;
     readonly Action? uiFlush;
+    readonly IWindowsDraftFiles? drafts;
     internal string? ProjectId { get; }
     [SupportedOSPlatform("windows")]
     internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending)
     {
         ProjectId = files.ProjectId;
         var ui = new WindowsWorkbenchUiStore(files.Project); uiGet = ui.Get; uiSet = ui.Set; uiFlush = ui.Flush;
+        drafts = new WindowsDraftFiles(files);
     }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore,
-        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null)
-    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; }
+        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null)
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
@@ -61,16 +63,21 @@ internal sealed class WindowsProjectFileBroker
                     "ui-get" when Keys(frame, "id", "key", "op") && uiGet != null => uiGet(frame.GetProperty("key").GetString()!),
                     "ui-set" when Keys(frame, "id", "key", "op", "remove", "value") && uiSet != null => SetUi(frame),
                     "ui-flush" when Keys(frame, "id", "op") && uiFlush != null => FlushUi(),
+                    "draft-list" when Keys(frame, "id", "op") && drafts != null => new { names = drafts.List() },
+                    "draft-read" when Keys(frame, "id", "name", "op") && drafts != null => new { content = Convert.ToBase64String(drafts.Read(frame.GetProperty("name").GetString()!)) },
+                    "draft-check" when Keys(frame, "id", "op", "target", "uri") && drafts != null => drafts.Check(frame.GetProperty("uri").GetString()!, frame.GetProperty("target").GetBoolean()),
+                    "draft-baseline" when Keys(frame, "id", "op", "text", "uri") && drafts != null => drafts.Baseline(frame.GetProperty("uri").GetString()!, frame.GetProperty("text").GetString()!),
+                    "draft-commit" when Keys(frame, "content", "expected", "id", "op", "record", "target") && drafts != null => DraftCommit(frame),
                     _ => throw new ArgumentException("Unknown project operation.")
                 };
                 response = new { id, ok = true, result };
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or FormatException or InvalidOperationException or System.ComponentModel.Win32Exception or JsonException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or FormatException or InvalidOperationException or System.ComponentModel.Win32Exception or JsonException or System.Collections.Generic.KeyNotFoundException)
             {
                 // A failed mutating call might have reached the original file.
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
-                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
+                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
             if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
@@ -82,6 +89,12 @@ internal sealed class WindowsProjectFileBroker
     object Reconcile(string record, string expected) { reconcile(record, expected); return new { reconciled = true }; }
     object SetUi(JsonElement frame) { uiSet!(frame.GetProperty("key").GetString()!, frame.GetProperty("value"), frame.GetProperty("remove").GetBoolean()); return new { saved = true }; }
     object FlushUi() { uiFlush!(); return new { flushed = true }; }
+    object DraftCommit(JsonElement frame)
+    {
+        var bytes = Convert.FromBase64String(frame.GetProperty("content").GetString()!);
+        if (bytes.Length > WindowsDraftSnapshot.MaxArchive) throw new ArgumentException("Draft archive exceeds its limit.");
+        return drafts!.Commit(frame.GetProperty("target").GetString()!, frame.GetProperty("record").GetString()!, bytes, frame.GetProperty("expected"));
+    }
     static bool Keys(JsonElement value, params string[] expected) => value.EnumerateObject().Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(expected);
     sealed class FrameReader
     {
