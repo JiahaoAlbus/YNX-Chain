@@ -53,6 +53,17 @@ test('invalid draft receipt is checked before admitting queued requests',async()
  const [original,...others]=await Promise.all([write,...rest]);assert.match(original.error.message,/unresolved/);
  assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
 });
+test('invalid original save receipt retires the channel before admitting queued requests',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const write=channel.save('file0','a'.repeat(64),Buffer.from('new')).then(()=>({ok:true}),error=>({error}));
+ const rest=Array.from({length:8},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ output.write(JSON.stringify({id:requests[0].id,ok:true,result:{sha256:'b'.repeat(64)}})+'\n');
+ const original=await write;if(!original.error){channel.close();await Promise.all(rest);assert.fail('Invalid save receipt was accepted.');}assert.match(original.error.message,/unresolved/);
+ const others=await Promise.all(rest);
+ assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);
+ await assert.rejects(channel.read('file0'),/unavailable/);
+});
 test('bounded project channel carries the original read and save once', async () => {
  let content = Buffer.from('old'), saves = 0;
  const { channel } = fixture((frame, output) => {

@@ -66,7 +66,15 @@ function createProjectFileClient(stream) {
       if (createHash('sha256').update(content).digest('hex') !== value.sha256) { close(); throw fail('Original project read digest does not match its content.'); }
       return { content, sha256: value.sha256 };
     },
-    save(path, expected, content) { if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) return Promise.reject(fail('Invalid project save.')); return request('save', { path, expected, content: content.toString('base64') }); },
+    async save(path, expected, content) {
+      if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) throw fail('Invalid project save.');
+      const digest = createHash('sha256').update(content).digest('hex');
+      try {
+        const row = await request('save', { path, expected, content: content.toString('base64') });
+        if (!row || Object.keys(row).join() !== 'sha256' || row.sha256 !== digest) throw fail('Original project save is unresolved.');
+        return row;
+      } catch (error) { close(); throw error; }
+    },
     pending() { return request('pending'); },
     reconcile(record, expected) { return request('reconcile', { record, expected }); },
     restore(record, expected) { return request('restore', { record, expected }); },
