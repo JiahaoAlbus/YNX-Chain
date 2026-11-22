@@ -90,6 +90,13 @@ test('finished session still admits its bound trailing exit, but closed/foreign/
  await assert.rejects(f.lifecycle.prepare('one'),/current local/);f.sessions.get('two').options.workspaceFolderUri='file:///private/tmp/foreign';await assert.rejects(f.lifecycle.prepare('two'),/current local/);widget.close();f.lifecycle.onStop();
  const hosted=fixture('hosted');await assert.rejects(hosted.lifecycle.prepare('one'),/current local/);hosted.lifecycle.onStop();
 });
+for(const replacement of [false,true])test(`Python terminal cannot bind after its original session ${replacement?'was replaced':'ended'}`,async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);
+ if(replacement)f.sessions.set('one',{configuration:{type:'debugpy',request:'launch'},options:{workspaceFolderUri:'file:///private/tmp/project'}});
+ else f.sessions.delete('one');
+ assert.throws(()=>f.lifecycle.bind(cap,widget.id),/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
+ f.lifecycle.abandon(cap);assert.equal(widget.isDisposed,true);f.lifecycle.onStop();
+});
 test('official current-file Python command may omit folder but must resolve inside the admitted project',async()=>{
  const f=fixture(),session=f.sessions.get('one');
  session.options.workspaceFolderUri=undefined;

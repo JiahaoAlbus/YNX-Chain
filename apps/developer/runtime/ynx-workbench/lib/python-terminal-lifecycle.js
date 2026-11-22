@@ -41,7 +41,7 @@ class PythonTerminalLifecycle {
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     this.installThreadLifecycle(session);
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, phase: 'prepared' };
+    const entry = { sessionId, session, phase: 'prepared' };
     entry.timeout = setTimeout(() => this.abandon(capability), 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
@@ -102,6 +102,7 @@ class PythonTerminalLifecycle {
   }
   bind(capability, id) {
     const entry = this.entries.get(capability), widget = entry?.widget;
+    if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
     if (this.stopped || entry?.phase !== 'prepared' || !widget || widget.isDisposed || widget.id !== id || this.terminals.getById(id) !== widget ||
         widget.ownedPythonCreation !== capability) throw Error('Python terminal does not match its exact creation.');
     clearTimeout(entry.timeout); entry.phase = 'bound'; return true;
