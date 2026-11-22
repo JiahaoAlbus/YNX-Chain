@@ -99,6 +99,19 @@ test('an unacknowledged PTY close is not dispatched again',async()=>{
  await assert.rejects(h.contribution.release(id),error=>error===failure);
  await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
 });
+test('simultaneous original session and PTY cleanup failures retain both causes without redispatch',async()=>{
+ const h=setup(),stopFailure=Error('original session stop unknown'),closeFailure=Error('original PTY close unknown');let stops=0,closes=0;
+ await h.contribution.prepare(id,'/project');h.terminal.shellTerminalServer.close=async()=>{closes++;throw closeFailure;};
+ const session={id:'owned-dual-failure',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){stops++;throw stopFailure;}};h.created.fire(session);
+ for(let attempt=0;attempt<2;attempt++)await assert.rejects(h.contribution.release(id),error=>error instanceof AggregateError&&error.cause===stopFailure&&error.errors[0]===stopFailure&&error.errors[1]===closeFailure);
+ assert.equal(stops,1);assert.equal(closes,1);assert.equal(h.contribution.records.has(id),true);
+});
+test('a falsy original session cleanup failure remains unresolved',async()=>{
+ const h=setup();let stops=0;await h.contribution.prepare(id,'/project');
+ const session={id:'owned-falsy-failure',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){stops++;throw undefined;}};h.created.fire(session);
+ for(let attempt=0;attempt<2;attempt++){const result=await h.contribution.release(id).then(()=>({ok:true}),error=>({error}));assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,undefined);}
+ assert.equal(stops,1);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);
+});
 test('cleanup reporting preserves the original failure when logging or notification fails',async()=>{
  for(const mode of ['throw','reject']){
   const h=setup(),failure=Error('original cleanup unknown'),record={session:{logger:{error(){throw Error('logger unavailable');}}}};

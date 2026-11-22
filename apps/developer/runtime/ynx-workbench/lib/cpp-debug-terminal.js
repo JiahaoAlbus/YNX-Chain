@@ -78,12 +78,16 @@ class CppDebugTerminalContribution {
     }
     record.closing = Promise.resolve().then(async () => {
       record.closeListener?.dispose(); record.disposeListener?.dispose();
-      let stopError;
-      try { await this.stopSession(record); } catch (error) { stopError = error; }
-      if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
-        { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal.shellTerminalServer.close(record.terminal.terminalId)); await record.terminalClosePromise; record.terminalClosed = true; }
-      else if (!record.terminalClosed) { record.terminal?.dispose(); record.terminalClosed = true; }
-      if (stopError) throw stopError; // Preserve record/tombstone obligations for retry.
+      let stopError, closeError, stopFailed = false, closeFailed = false;
+      try { await this.stopSession(record); } catch (error) { stopFailed = true; stopError = error; }
+      try {
+        if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
+          { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal.shellTerminalServer.close(record.terminal.terminalId)); await record.terminalClosePromise; record.terminalClosed = true; }
+        else if (!record.terminalClosed) { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal?.dispose()); await record.terminalClosePromise; record.terminalClosed = true; }
+      } catch (error) { closeFailed = true; closeError = error; }
+      if (stopFailed && closeFailed) throw new AggregateError([stopError, closeError], 'C/C++ debug cleanup was not confirmed.', { cause: stopError });
+      if (stopFailed) throw stopError;
+      if (closeFailed) throw closeError;
       record.closeListener?.dispose(); record.disposeListener?.dispose();
       if ((record.discard || record.session) && this.records.get(id) === record) this.records.delete(id);
       // A user may close the PTY between preparation and session creation.
