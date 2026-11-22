@@ -144,7 +144,7 @@ class DraftRecoveryContribution {
         copy.editor.document.applySnapshot({ value: entry.text });
         await this.service.upsert({ uri: recovered.toString(), text: entry.text, baseHash: null });
         await this.service.remove(entry.uri);
-        this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.');
+        try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }
     return result.status;

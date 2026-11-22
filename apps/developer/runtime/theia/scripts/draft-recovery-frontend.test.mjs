@@ -54,6 +54,13 @@ test('two conflicting drafts with the same basename never share a recovered copy
  finally {Date.now=realNow;}
  assert.equal(state.size,2);assert.deepEqual([...state.values()].map(row=>row.text).sort(),['draft-0','draft-1']);assert.equal(applied.size,2);
 });
+test('a failed recovered-copy notification does not stop remaining original drafts',async()=>{
+ const entries=['one','two'].map(dir=>({uri:`file:///project/${dir}.cpp`,text:dir,baseHash:'a'.repeat(64)})),actions=[];
+ const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:false,applySnapshot(value){actions.push(['apply',value.value]);}}}};}};
+ const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){throw Error('notification unavailable');}},{});
+ assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions.map(row=>row[0]),['apply','upsert','remove','apply','upsert','remove']);
+});
 test('a recovered filename with a hash is encoded as a path and never a URI fragment',async()=>{
  const source='file:///project/a%23b.cpp',entries=[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}],writes=[];
  const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:false,applySnapshot(){}}}};}};
