@@ -10,6 +10,27 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('disposing a dirty editor before its debounce still checkpoints its last draft',async()=>{
+ let dispose;const written=[],document={dirty:true,version:1,getText:()=> 'latest unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){dispose=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return {hash:'a'.repeat(64)};},async upsert(entry){written.push(entry);}}, {warn(){}},{});
+ contribution.track(widget);dispose();await contribution.serial;
+ assert.equal(written.length,1);assert.equal(written[0].text,'latest unsaved');assert.equal(written[0].baseHash,'a'.repeat(64));
+});
+test('a failed disposed-editor checkpoint blocks close flush and retains the original failure',async()=>{
+ let dispose;const failure=Error('original checkpoint unknown'),document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){dispose=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return {hash:null};},async upsert(){throw failure;}}, {warn(){}},{});
+ contribution.track(widget);dispose();await assert.rejects(contribution.flush(),error=>error===failure);
+});
+test('disposing one of two views does not checkpoint or discard the live shared model',async()=>{
+ let dispose;const actions=[],document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri=()=>({toString:()=> 'file:///project/a.cpp'}),second={editor:{document},getResourceUri:uri,isDisposed:false};
+ const first={editor:{document},getResourceUri:uri,onDispose(fn){dispose=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[first,second]},{async getBaseline(){return {hash:null};},async upsert(){actions.push('upsert');}}, {warn(){}},{});
+ contribution.track(first);dispose();assert.equal(contribution.tracked.get(uri().toString()).widget,second);assert.deepEqual(actions,[]);
+ await contribution.flush();assert.deepEqual(actions,['upsert']);
+});
 test('failed original file open or baseline lookup preserves the original draft and rejects readiness',async()=>{
  for(const failAt of ['open','baseline']){
   const failure=Error('original lookup unavailable'),actions=[];

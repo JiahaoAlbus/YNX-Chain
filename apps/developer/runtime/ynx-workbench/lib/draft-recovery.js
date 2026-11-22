@@ -69,6 +69,20 @@ class DraftRecoveryContribution {
       if (this.tracked.get(uri) !== record) return;
       const other = this.editors.all.find(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);
       if (other) { record.widget = other; return; }
+      // Capture while the model still exists: disposal can cancel a pending
+      // debounce before its latest dirty contents have reached the journal.
+      // A clean model still follows the explicit save/discard removal path.
+      if (record.document.dirty) {
+        let text, captureFailed = false, captureError;
+        try { text = record.document.getText(); } catch (error) { captureFailed = true; captureError = error; }
+        const baseline = record.baseline;
+        this.enqueue(uri, async () => {
+          if (captureFailed) throw captureError;
+          const original = await baseline;
+          if (original.failed) throw original.error;
+          await this.service.upsert({ uri, text, baseHash: original.hash });
+        });
+      }
       clearTimeout(record.timer); record.content.dispose(); record.dirty.dispose(); this.tracked.delete(uri);
       // The framework reverts after an explicit Don't Save. Reload/disconnect
       // of a dirty model retains its checkpoint instead of discarding it.
