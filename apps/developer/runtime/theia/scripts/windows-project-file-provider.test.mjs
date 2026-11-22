@@ -37,17 +37,33 @@ test('an older read resolving after an unknown save cannot reauthorize another w
   async save(){saves++;throw Error('reply lost');}};
  const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\a');
  const late=provider.readFile('C:\\project\\a');await assert.rejects(provider.writeFile('C:\\project\\a',Buffer.from('new'),{}),/reply lost/);
- resolveRead({content:Buffer.from('old'),sha256:'a'.repeat(64)});await late;
+ resolveRead({content:Buffer.from('old'),sha256:'a'.repeat(64)});await assert.rejects(late,/changed during reading/);
  await assert.rejects(provider.writeFile('C:\\project\\a',Buffer.from('new'),{}),/read before saving/);assert.equal(saves,1);
 });
 test('a read started during a confirmed save cannot replace its new baseline',async()=>{
- let finishSave,finishRead,reads=0;const saved=[];const disk={capabilities:2,toFilePath:value=>value};
- const channel={read(){if(++reads===1)return Promise.resolve({content:Buffer.from('old'),sha256:'a'.repeat(64)});return new Promise(resolve=>finishRead=resolve);},
+ let finishSave,reads=0;const saved=[];const disk={capabilities:2,toFilePath:value=>value};
+ const channel={read(){reads++;return Promise.resolve(reads===1?{content:Buffer.from('old'),sha256:'a'.repeat(64)}:{content:Buffer.from('new'),sha256:digestOf('new')});},
   save(_path,expected,content){saved.push(expected);if(saved.length===1)return new Promise(resolve=>finishSave=()=>resolve({sha256:digestOf(content)}));return Promise.resolve({sha256:digestOf(content)});}};
  const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\a');
- const write=provider.writeFile('C:\\project\\a',Buffer.from('new'),{});const late=provider.readFile('C:\\project\\a');
- finishSave();await write;finishRead({content:Buffer.from('old'),sha256:'a'.repeat(64)});await late;
+ const write=provider.writeFile('C:\\project\\a',Buffer.from('new'),{});const waiting=provider.readFile('C:\\project\\a');
+ assert.equal(reads,1);finishSave();await write;assert.equal((await waiting).toString(),'new');
  await provider.writeFile('C:\\project\\a',Buffer.from('next'),{});assert.deepEqual(saved,['a'.repeat(64),digestOf('new')]);
+});
+test('a read waiting on an unknown save rejects without issuing another broker read',async()=>{
+ let failSave,reads=0;const disk={capabilities:2,toFilePath:value=>value};
+ const channel={async read(){reads++;return {content:Buffer.from('old'),sha256:'a'.repeat(64)};},save(){return new Promise((_,reject)=>failSave=reject);}};
+ const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\a');
+ const write=provider.writeFile('C:\\project\\a',Buffer.from('new'),{}),waiting=provider.readFile('C:\\project\\a');
+ const failure=Error('original save unknown');failSave(failure);
+ await assert.rejects(write,error=>error===failure);await assert.rejects(waiting,error=>error===failure);assert.equal(reads,1);
+});
+test('a read that finishes after a save cannot return stale editor content',async()=>{
+ let finishRead,reads=0;const disk={capabilities:2,toFilePath:value=>value};
+ const channel={read(){if(++reads===1)return Promise.resolve({content:Buffer.from('old'),sha256:'a'.repeat(64)});return new Promise(resolve=>finishRead=resolve);},
+  async save(_path,_expected,content){return {sha256:digestOf(content)};}};
+ const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\a');
+ const stale=provider.readFile('C:\\project\\a');await provider.writeFile('C:\\project\\a',Buffer.from('new'),{});
+ finishRead({content:Buffer.from('old'),sha256:'a'.repeat(64)});await assert.rejects(stale,/changed during reading/);
 });
 test('the original Theia filesystem server uses the brokered project provider', async () => {
  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider');
@@ -57,4 +73,15 @@ test('the original Theia filesystem server uses the brokered project provider', 
  assert.deepEqual(await server.readdir('file:///C:/project'),[['main.cpp',1]]);
  assert.equal(Buffer.from(await server.readFile('file:///C:/project/main.cpp')).toString(),'old');
  await server.writeFile('file:///C:/project/main.cpp',Buffer.from('new'),{overwrite:true});assert.equal(saved,'new');
+});
+test('the original Theia filesystem server waits for a save before reading the same file',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};
+ let content=Buffer.from('old'),finishSave,reads=0;
+ const channel={async read(){reads++;return {content:Buffer.from(content),sha256:digestOf(content)};},
+  save(_path,expected,next){assert.equal(expected,digestOf(content));return new Promise(resolve=>finishSave=()=>{content=Buffer.from(next);resolve({sha256:digestOf(content)});});}};
+ const server=new FileSystemProviderServer();server.provider=projectProvider(disk,channel,'C:\\project');
+ const uri='file:///C:/project/main.cpp';await server.readFile(uri);
+ const write=server.writeFile(uri,Buffer.from('new'),{overwrite:true}),read=server.readFile(uri);
+ assert.equal(reads,1);finishSave();await write;assert.equal(Buffer.from(await read).toString(),'new');assert.equal(reads,2);
 });
