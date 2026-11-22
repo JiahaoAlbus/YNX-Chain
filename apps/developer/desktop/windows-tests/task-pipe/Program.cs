@@ -259,7 +259,14 @@ if (OperatingSystem.IsWindows())
         File.WriteAllBytes(Path.Combine(draftDirectory, "a.json"), originalDraft);
         Check(draftFiles.Read("a.json").SequenceEqual(originalDraft), "Original draft archive changed on read.");
         var firstManifest = JsonSerializer.SerializeToElement(new[] { new { name = "a.json", sha256 = WindowsDraftSnapshot.Hash(originalDraft) } });
-        var secondDraft = DraftSnapshot(2, "draft two"); _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest);
+        var secondDraft = DraftSnapshot(2, "draft two");
+        using (var heldCommit = WindowsDraftFiles.AcquireCommitLease(draftDirectory))
+        {
+            try { _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest); throw new Exception("Concurrent draft commit bypassed the original lease."); }
+            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 32) { }
+            Check(draftFiles.Read("a.json").SequenceEqual(originalDraft) && draftFiles.List().SequenceEqual(new[] { "a.json" }), "Blocked draft commit changed original records.");
+        }
+        _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest);
         var secondManifest = JsonSerializer.SerializeToElement(new[] { new { name = "a.json", sha256 = WindowsDraftSnapshot.Hash(originalDraft) }, new { name = "b.json", sha256 = WindowsDraftSnapshot.Hash(secondDraft) } });
         var thirdDraft = DraftSnapshot(3, "draft three"); _ = draftFiles.Commit("a.json", Guid.NewGuid().ToString("D"), thirdDraft, secondManifest);
         Check(new WindowsDraftFiles(projectFiles).Read("a.json").SequenceEqual(thirdDraft) && draftFiles.List().SequenceEqual(new[] { "a.json", "b.json" }), "Original draft did not survive reopen or atomic replacement.");

@@ -79,10 +79,25 @@ internal sealed class WindowsDraftFiles : IWindowsDraftFiles
         var bytes = new byte[checked((int)file.Length)]; file.ReadExactly(bytes); return bytes;
     }
     static byte[] ReadCore(string path) { using var file = OpenPrivate(path); return Contents(file); }
+    // A stable private file provides an OS-held lease across independent host
+    // processes. The handle closes on crash; the lock file itself is retained.
+    internal static FileStream AcquireCommitLease(string dir)
+    {
+        var handle = CreateFileW(Path.Combine(dir, ".commit.lock"), 0xc0000000, 0, IntPtr.Zero, 4, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
+        try
+        {
+            if (!GetFileInformationByHandle(handle, out var info) || info.Links != 1 || (info.Attributes & (0x400 | 0x10)) != 0) throw new IOException("Original draft commit lease identity is unsafe.");
+            var file = new FileStream(handle, FileAccess.ReadWrite, 1, false); handle = null!;
+            try { WindowsWorkbenchUiStore.CheckPrivateFile(file); return file; } catch { file.Dispose(); throw; }
+        }
+        finally { handle?.Dispose(); }
+    }
     public object Commit(string target, string request, byte[] bytes, JsonElement expected)
     {
         if (target is not ("a.json" or "b.json") || !Guid.TryParseExact(request, "D", out var id) || id.ToString("D") != request || bytes.Length > WindowsDraftSnapshot.MaxArchive || expected.ValueKind != JsonValueKind.Array) throw new ArgumentException("Invalid draft commit.");
         return InDirectory(dir => {
+            using var commitLease = AcquireCommitLease(dir);
             var names = Names(dir); if (names.Any(name => Pending.IsMatch(name))) throw new IOException("Original interrupted draft record needs review.");
             var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var item in expected.EnumerateArray())
