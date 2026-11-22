@@ -4,10 +4,11 @@ const {pathToFileURL} = require('node:url');
 const {createHash,randomUUID} = require('node:crypto');
 const {uiKey,UI_KEYS} = require('./local-workbench-storage-keys');
 const MAX_FILE=4*1024*1024, MAX_VALUE=1024*1024, MAX_KEYS=256;
+const profileOperations=new Map(),profileFailures=new Map();
 const sha = value => createHash('sha256').update(value).digest('hex');
 const fail = message => Error(message + ' Existing local layout data was retained.');
 class LocalWorkbenchStorageStore {
-  constructor(environment=process.env) { this.mode=environment.YNX_WORKSPACE_MODE; this.workspace=environment.YNX_LOCAL_WORKSPACE; this.profile=environment.YNX_LOCAL_PROFILE; this.projectId=environment.YNX_LOCAL_PROJECT_ID; this.theiaProfile=environment.THEIA_CONFIG_DIR; this.serial=Promise.resolve(); }
+  constructor(environment=process.env) { this.mode=environment.YNX_WORKSPACE_MODE; this.workspace=environment.YNX_LOCAL_WORKSPACE; this.profile=environment.YNX_LOCAL_PROFILE; this.projectId=environment.YNX_LOCAL_PROJECT_ID; this.theiaProfile=environment.THEIA_CONFIG_DIR; }
   async scope() {
     if(this.mode!=='local'||this.theiaProfile!==this.profile||!this.projectId?.match(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/))throw fail('Local layout profile is not bound.');
     for(const path of [this.workspace,this.profile]) {if(!path||!isAbsolute(path)||resolve(path)!==path||await fs.realpath(path)!==path)throw fail('Local layout path changed.');const s=await fs.lstat(path);if(!s.isDirectory()||s.isSymbolicLink())throw fail('Invalid local layout directory.');if(path===this.profile&&(s.uid!==process.getuid()||(s.mode&0o077)))throw fail('Local layout profile is not private.');}
@@ -29,7 +30,7 @@ class LocalWorkbenchStorageStore {
     for(const [key,value] of Object.entries(data.entries)){this.key(key);if(Buffer.byteLength(JSON.stringify(value))>MAX_VALUE)throw fail('Saved local layout exceeds its limit.');}
     return {entries:data.entries,previous:sha(bytes)};
   }
-  operation(task){const result=this.serial.then(task);this.serial=result.catch(()=>{});return result;}
+  operation(task){const key=this.profile,previous=profileOperations.get(key)||Promise.resolve();const result=previous.then(()=>{if(profileFailures.has(key))throw profileFailures.get(key);return task();}),tail=result.catch(()=>{});profileOperations.set(key,tail);tail.then(()=>{if(profileOperations.get(key)===tail)profileOperations.delete(key);});return result;}
   getData(key){return this.operation(async()=>{const path=await this.scope();this.key(key);const {entries}=await this.load(path);return Object.hasOwn(entries,key)?{found:true,value:entries[key]}:{found:false};});}
   setData(key,value,remove=false){return this.operation(async()=>{
     if(typeof remove!=='boolean')throw fail('Local layout removal flag is invalid.');
@@ -37,10 +38,12 @@ class LocalWorkbenchStorageStore {
     if(remove)delete entries[key];else{const serialized=JSON.stringify(value);if(serialized===undefined||Buffer.byteLength(serialized)>MAX_VALUE)throw fail('Local layout value exceeds its limit.');entries[key]=JSON.parse(serialized);}
     if(Object.keys(entries).length>MAX_KEYS)throw fail('Local layout contains too many entries.');
     const data={schemaVersion:1,projectId:this.projectId,workspace:this.workspace,entries};const bytes=JSON.stringify({data,sha256:sha(JSON.stringify(data))});if(Buffer.byteLength(bytes)>MAX_FILE)throw fail('Local layout archive exceeds its limit.');
-    const pending=join(this.profile,`.ynx-ui-pending-${randomUUID()}`);const handle=await fs.open(pending,'wx',0o600);try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
+    const pending=join(this.profile,`.ynx-ui-pending-${randomUUID()}`);let started=false;
+    try{const handle=await fs.open(pending,'wx',0o600);started=true;try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
     await this.scope();let current=null;try{await this.regular(path);current=sha(await fs.readFile(path,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
     if(current!==state.previous)throw fail('Local layout changed during saving.');
     await fs.rename(pending,path);const directory=await fs.open(this.profile,'r');try{await directory.sync();}catch(e){if(!['EINVAL','ENOTSUP','EISDIR','EPERM'].includes(e.code))throw e;}finally{await directory.close();}
+    }catch(error){if(started&&!profileFailures.has(this.profile))profileFailures.set(this.profile,error);throw error;}
   });}
   flush(){return this.operation(async()=>{await this.load(await this.scope());});}
 }

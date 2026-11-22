@@ -27,6 +27,27 @@ test('an interrupted original layout write blocks reads and writes while preserv
  await assert.rejects(reopened.flush(),/interrupted/i);
  assert.deepEqual(await readFile(archive),original);assert.deepEqual(await readFile(pending),interrupted);
 }));
+test('two layout stores for the same project serialize the original read-modify-write',async()=>fixture(async({store,env})=>{
+ const other=new LocalWorkbenchStorageStore(env);let release,entered,otherEntered=false;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const firstLoad=store.load.bind(store),secondLoad=other.load.bind(other);
+ store.load=async(...args)=>{const state=await firstLoad(...args);entered();await gate;return state;};
+ other.load=async(...args)=>{otherEntered=true;return secondLoad(...args);};
+ const first=store.setData('layout',{tabs:['first.cpp']});await started;
+ const second=other.setData('_global_:perspective-layouts',{active:'second'});
+ await new Promise(resolve=>setTimeout(resolve,50));const overlapped=otherEntered;release();
+ const results=await Promise.allSettled([first,second]);assert.equal(overlapped,false);assert.ok(results.every(result=>result.status==='fulfilled'));
+ const reopened=new LocalWorkbenchStorageStore(env);assert.equal((await reopened.getData('layout')).value.tabs[0],'first.cpp');
+ assert.equal((await reopened.getData('_global_:perspective-layouts')).value.active,'second');
+}));
+test('an unacknowledged layout rename blocks a second store from overwriting it',async()=>fixture(async({store,env,profile})=>{
+ const io=require('node:fs/promises'),originalOpen=io.open,failure=Object.assign(Error('directory sync unavailable'),{code:'EIO'});
+ io.open=async(path,...args)=>{if(path===profile&&args[0]==='r')throw failure;return originalOpen(path,...args);};
+ try{await assert.rejects(store.setData('layout',{tabs:['original.cpp']}),error=>error===failure);}finally{io.open=originalOpen;}
+ const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),other=new LocalWorkbenchStorageStore(env);
+ await assert.rejects(other.setData('layout',{tabs:['replacement.cpp']}),error=>error===failure);
+ assert.deepEqual(await readFile(archive),before);assert.equal(JSON.parse(before).data.entries.layout.tabs[0],'original.cpp');
+}));
 test('canonical mode, changed binding, unrelated prefixes and identity keys refused',async()=>fixture(async({store,env,profile})=>{
  await assert.rejects(new LocalWorkbenchStorageStore({...env,YNX_WORKSPACE_MODE:'canonical'}).getData('layout'),/not bound/);
  await assert.rejects(store.setData('authentication-session-provider','secret'),/presentation state/);await assert.rejects(store.setData('file:///another:layout',{}),/presentation state/);
