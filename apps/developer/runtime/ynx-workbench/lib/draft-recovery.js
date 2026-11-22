@@ -17,7 +17,16 @@ class DraftRecoveryContribution {
     try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
   }
   enqueue(uri, task) {
-    this.serial = this.serial.then(task).then(() => { this.warned.delete(uri); this.errors.delete(uri); }).catch(error => { this.errors.set(uri, error); this.warning(uri, error); });
+    this.serial = this.serial.then(() => {
+      // A failed mutating request may already have persisted. Its original
+      // result must be reconciled before any later write or removal for this
+      // URI; another queued callback cannot turn UNKNOWN into success.
+      if (this.errors.has(uri)) throw this.errors.get(uri);
+      return task();
+    }).then(() => this.warned.delete(uri)).catch(error => {
+      if (!this.errors.has(uri)) this.errors.set(uri, error);
+      this.warning(uri, this.errors.get(uri));
+    });
     return this.serial;
   }
   track(widget) {

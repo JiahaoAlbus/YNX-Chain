@@ -10,6 +10,23 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('an unresolved draft write cannot be replayed or removed by later queued edits',async()=>{
+ const failure=Error('original acknowledgement unknown'),actions=[],uri='file:///project/a.cpp';
+ const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
+ contribution.enqueue(uri,async()=>{actions.push('original');throw failure;});
+ contribution.enqueue(uri,async()=>{actions.push('replay');});
+ contribution.enqueue(uri,async()=>{actions.push('remove');});
+ await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
+ assert.deepEqual(actions,['original']);
+});
+test('a falsy unresolved result remains latched while a different draft can proceed',async()=>{
+ const actions=[],first='file:///project/a.cpp',second='file:///project/b.cpp';
+ const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
+ contribution.enqueue(first,async()=>{throw undefined;});contribution.enqueue(first,async()=>actions.push('replay'));
+ contribution.enqueue(second,async()=>actions.push('other'));await contribution.serial;
+ const result=await contribution.flush().then(()=>({ok:true}),error=>({error}));
+ assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,undefined);assert.deepEqual(actions,['other']);
+});
 test('disposing a dirty editor before its debounce still checkpoints its last draft',async()=>{
  let dispose;const written=[],document={dirty:true,version:1,getText:()=> 'latest unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){dispose=fn;}};
