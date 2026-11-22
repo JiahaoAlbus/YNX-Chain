@@ -124,6 +124,15 @@ test('missing task attachment opens no invalid channel, settles input and permit
  assert.deepEqual(f.paths,['/services/terminals/17']);assert.deepEqual(f.attachments,[17]);assert.deepEqual(f.writes,['valid-retry']);
 });
 function textFixture(){class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=actualSendText;installOn(Widget.prototype);const widget=new Widget();widget.options={};return widget;}
+test('a failed original terminal write prevents subsequent queued text on that connection',async()=>{
+ const {Deferred}=require('@theia/core/lib/common/promise-util'),widget=textFixture(),writes=[];
+ widget.waitForConnection=new Deferred();widget.sendText('first');widget.sendText('second');
+ widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){writes.push(text);return this;},commit(){throw Error('original write outcome unknown');}};}});
+ await flush();assert.deepEqual(writes,['first']);
+ widget.waitForConnection=new Deferred();widget.sendText('new-connection');
+ widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){writes.push(text);return this;},commit(){}};}});
+ await flush();assert.deepEqual(writes,['first','new-connection']);
+});
 test('actual sendText negative control rejects derived promise unhandled',async()=>{
  const{spawnSync}=await import('node:child_process');
  const code=`const send=(${actualSendText.toString().replace('sendText(text)', 'function(text)')});let reject;const promise=new Promise((_r,r)=>reject=r);promise.catch(()=>{});process.once('unhandledRejection',()=>console.log('EXPECTED_UNHANDLED'));send.call({waitForConnection:{promise}},'fixture');reject(Error('failure'));setTimeout(()=>{},10);`;

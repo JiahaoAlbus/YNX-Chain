@@ -21,7 +21,13 @@ function installOn(prototype, timeoutMs = 10000) {
     // retaining the identity of the connection for which text was queued.
     void pending.promise.then(connection => {
       if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending)) return;
-      connection.getWriteBuffer().writeString(text).commit();
+      try { connection.getWriteBuffer().writeString(text).commit(); }
+      catch (error) {
+        // Other callbacks can already be queued on this same connection.
+        // Mark it before they run, even though reporting happens below.
+        failedConnections.add(pending);
+        throw error;
+      }
     }).catch(() => {
       failedConnections.add(pending);
       if (!widget.isDisposed && widget.waitForConnection === pending) reportFailure(pending);
