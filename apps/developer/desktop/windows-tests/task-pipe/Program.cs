@@ -9,6 +9,20 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {
+    var missing = new WindowsProjectFileBroker(_ => throw new FileNotFoundException(), _ => throw new System.ComponentModel.Win32Exception(3), _ => throw new UnauthorizedAccessException(),
+        (_, _, _) => throw new FileNotFoundException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException());
+    var frames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "missing" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "stat", path = "missing" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "list", path = "denied" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save", path = "missing", expected = new string('a', 64), content = "" }) };
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", frames) + "\n")); using var output = new MemoryStream();
+    await missing.RunAsync(input, output, CancellationToken.None);
+    var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    var codes = lines.Select(line => { using var doc = JsonDocument.Parse(line); return doc.RootElement.GetProperty("code").GetString(); }).ToArray();
+    Check(codes.SequenceEqual(new[] { "PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_REQUEST_FAILED", "PROJECT_WRITE_UNKNOWN" }), "Missing, denied or unknown project results were conflated.");
+    Console.WriteLine("Original project broker distinguishes confirmed missing reads from unknown writes.");
+}
+{
     var draftWorkspaceFixture = "C:\\project"; var data = JsonSerializer.Serialize(new { schema = 1, workspaceHash = WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(draftWorkspaceFixture)), generation = 1, entries = new[] { new { uri = "untitled:one", text = "unsaved", baseHash = (string?)null } } });
     var bytes = Encoding.UTF8.GetBytes("{\"data\":" + data + ",\"sha256\":\"" + WindowsDraftSnapshot.Hash(Encoding.UTF8.GetBytes(data)) + "\"}");
     var paths = new List<string>(); Check(WindowsDraftSnapshot.Validate(bytes, draftWorkspaceFixture, paths.Add) == 1 && paths.SequenceEqual(new[] { "untitled:one" }), "Original draft snapshot did not validate.");

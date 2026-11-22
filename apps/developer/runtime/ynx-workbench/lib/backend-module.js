@@ -38,9 +38,10 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   let windowsProjectChannel;
   if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {
     const channel = windowsProjectChannel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();
-    const { FileSystemProvider } = require('@theia/filesystem/lib/common/files');
+    const fileErrors = require('@theia/filesystem/lib/common/files');
+    const { FileSystemProvider } = fileErrors;
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');
-    require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE);
+    require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE, fileErrors);
     bind(BackendApplicationContribution).toConstantValue({ onStop: () => channel.close() });
   }
   if (process.env.YNX_WORKSPACE_MODE === 'local') {

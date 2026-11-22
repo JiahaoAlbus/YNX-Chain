@@ -4,6 +4,20 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 const require = createRequire(import.meta.url), { projectProvider } = require('../../ynx-workbench/lib/windows-project-file-provider.cjs');
 const digestOf = value => createHash('sha256').update(value).digest('hex');
+test('the real Theia filesystem server reports a missing brokered project file as not found',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ const files=require('@theia/filesystem/lib/common/files');
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};
+ const missing=Object.assign(Error('missing'),{code:'PROJECT_NOT_FOUND'}),channel={async stat(){throw missing;},async read(){throw missing;}};
+ const server=new FileSystemProviderServer();server.provider=projectProvider(disk,channel,'C:\\project',files);
+ for(const operation of [()=>server.stat('file:///C:/project/missing.cpp'),()=>server.readFile('file:///C:/project/missing.cpp')])
+  await assert.rejects(operation(),error=>files.toFileSystemProviderErrorCode(error)===files.FileSystemProviderErrorCode.FileNotFound);
+});
+test('unavailable project channel is never misreported as a missing file',async()=>{
+ const files=require('@theia/filesystem/lib/common/files'),failure=Object.assign(Error('channel closed'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});
+ const provider=projectProvider({capabilities:2,toFilePath:value=>value},{async stat(){throw failure;}},'C:\\project',files);
+ await assert.rejects(provider.stat('C:\\project\\missing.cpp'),error=>error===failure&&files.toFileSystemProviderErrorCode(error)!==files.FileSystemProviderErrorCode.FileNotFound);
+});
 test('Theia provider routes project browse, read and existing-file save through the original channel', async () => {
  const calls = [], digest = 'a'.repeat(64), next = digestOf('new');
  const disk = { capabilities: 2 | 4 | 8 | 16 | 4096 | 16777216 | 33554432, toFilePath: value => value, readFile: async value => `outside:${value}`, stat: async () => ({type:1}) };

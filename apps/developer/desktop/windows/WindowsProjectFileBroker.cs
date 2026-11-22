@@ -77,7 +77,9 @@ internal sealed class WindowsProjectFileBroker
                 // A failed mutating call might have reached the original file.
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
-                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" : "PROJECT_REQUEST_FAILED" };
+                var missing = error is FileNotFoundException or DirectoryNotFoundException || error is System.ComponentModel.Win32Exception win && win.NativeErrorCode is 2 or 3;
+                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
+                    op is "read" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
             if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
