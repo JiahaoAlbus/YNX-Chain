@@ -96,6 +96,25 @@ test('concurrent terminals wait for one asynchronous panel attachment before act
  assert.deepEqual(before,['add']);assert.equal(calls.filter(call=>call==='add').length,1);
  assert.deepEqual(calls.filter(call=>call.startsWith('activate:')).sort(),['activate:first','activate:second']);delete panel.isAttached;panel.dispose();
 });
+test('a terminal opened after attachment begins still waits for the original acknowledgement',async()=>{
+ const panel=new TerminalPanel(),calls=[];let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const shell={async addWidget(w){calls.push('add');Object.defineProperty(w,'isAttached',{value:true,configurable:true});entered();await gate;},async activateWidget(id){calls.push(`activate:${id}`);}};
+ const handler=new TerminalPanelHandler(shell,{async getOrCreateWidget(){return panel;}}),one=terminal('first'),two=terminal('second');
+ const first=handler.onWillOpenTerminal(one);await started;const second=handler.onWillOpenTerminal(two);await new Promise(resolve=>setImmediate(resolve));
+ const before=[...calls];release();await Promise.all([first,second]);assert.deepEqual(before,['add']);
+ assert.deepEqual(calls.filter(call=>call.startsWith('activate:')).sort(),['activate:first','activate:second']);delete panel.isAttached;panel.dispose();
+});
+test('a later opener observes the same failed panel attachment',async()=>{
+ const panel=new TerminalPanel(),failure=Error('attachment outcome unknown'),calls=[];let reject,entered;
+ const gate=new Promise((_,fail)=>reject=fail),started=new Promise(resolve=>entered=resolve);
+ const shell={async addWidget(w){Object.defineProperty(w,'isAttached',{value:true,configurable:true});entered();await gate;},async activateWidget(){calls.push('activate');}};
+ const handler=new TerminalPanelHandler(shell,{async getOrCreateWidget(){return panel;}});
+ const first=handler.onWillOpenTerminal(terminal('first'));await started;const second=handler.onWillOpenTerminal(terminal('second'));
+ await new Promise(resolve=>setImmediate(resolve));reject(failure);
+ const results=await Promise.allSettled([first,second]);assert.ok(results.every(row=>row.status==='rejected'&&row.reason===failure));
+ await assert.rejects(handler.onWillOpenTerminal(terminal('third')),error=>error===failure);
+ assert.deepEqual(calls,[]);delete panel.isAttached;panel.dispose();
+});
 test('a failed panel attachment rejects the open and permits a later retry',async()=>{
  const panel=new TerminalPanel(),failure=Error('shell attachment failed'),calls=[];let fail=true;
  const handler=new TerminalPanelHandler({async addWidget(w){calls.push('add');if(fail)throw failure;Object.defineProperty(w,'isAttached',{value:true,configurable:true});},async activateWidget(){calls.push('activate');}}, {async getOrCreateWidget(){return panel;}});
