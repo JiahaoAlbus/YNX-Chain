@@ -17,6 +17,16 @@ test('damaged saved UI archive is reported and remains byte-identical',async()=>
  const path=join(profile,'ynx-workbench-ui-v1.json');await writeFile(path,'damaged-user-record',{mode:0o600});
  await assert.rejects(store.getData('layout'),/damaged/);await assert.rejects(store.setData('layout',{}),/damaged/);assert.equal(await readFile(path,'utf8'),'damaged-user-record');
 }));
+test('an interrupted original layout write blocks reads and writes while preserving both records',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});
+ const archive=join(profile,'ynx-workbench-ui-v1.json'),original=await readFile(archive);
+ const pending=join(profile,'.ynx-ui-pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),interrupted=Buffer.from('retained interrupted original');await writeFile(pending,interrupted,{mode:0o600});
+ const reopened=new LocalWorkbenchStorageStore(env);
+ await assert.rejects(reopened.getData('layout'),/interrupted/i);
+ await assert.rejects(reopened.setData('layout',{tabs:['replacement.cpp']}),/interrupted/i);
+ await assert.rejects(reopened.flush(),/interrupted/i);
+ assert.deepEqual(await readFile(archive),original);assert.deepEqual(await readFile(pending),interrupted);
+}));
 test('canonical mode, changed binding, unrelated prefixes and identity keys refused',async()=>fixture(async({store,env,profile})=>{
  await assert.rejects(new LocalWorkbenchStorageStore({...env,YNX_WORKSPACE_MODE:'canonical'}).getData('layout'),/not bound/);
  await assert.rejects(store.setData('authentication-session-provider','secret'),/presentation state/);await assert.rejects(store.setData('file:///another:layout',{}),/presentation state/);

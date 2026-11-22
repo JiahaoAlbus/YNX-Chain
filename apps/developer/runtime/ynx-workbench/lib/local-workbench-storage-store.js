@@ -21,6 +21,7 @@ class LocalWorkbenchStorageStore {
     if(!uiKey(key)||!UI_KEYS.has(key)&&!['_global_:',pathToFileURL(this.workspace).href+':'].some(prefix=>key.startsWith(prefix)))throw fail('Only this project’s workbench presentation state can be stored.');
   }
   async load(path) {
+    if((await fs.readdir(this.profile)).some(name=>name.startsWith('.ynx-ui-pending-')))throw fail('An interrupted local layout write needs review.');
     let bytes;try{await this.regular(path);bytes=await fs.readFile(path,'utf8');}catch(e){if(e.code==='ENOENT')return {entries:Object.create(null),previous:null};throw e;}
     let envelope;try{envelope=JSON.parse(bytes);}catch{throw fail('Saved local layout is damaged.');}
     const data=envelope?.data;
