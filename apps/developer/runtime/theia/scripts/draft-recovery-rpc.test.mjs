@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+const require = createRequire(import.meta.url);
+require('@theia/core/lib/common/message-rpc');
+const { RpcProxyFactory } = require('@theia/core/lib/common/messaging/proxy-factory');
+const { defaultMsgPack } = require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
+const rpcModule = { exports: {} };
+vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js', import.meta.url), 'utf8'), { module: rpcModule, require });
+const { createDraftApi, isCapacityError } = rpcModule.exports;
+const recoveryModule = { exports: {} }, recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
+vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js', import.meta.url), 'utf8'), { module: recoveryModule, require: recoveryRequire, setTimeout, clearTimeout });
+const { DraftRecoveryContribution } = recoveryModule.exports;
+
+test('Theia RPC retains the confirmed prewrite capacity result and permits later cleanup', async () => {
+ const failure = Object.assign(Error('draft capacity reached'), { code: 'RECOVERY_LIMIT' });
+ const factory = new RpcProxyFactory(createDraftApi({ async upsert() { throw failure; } }));
+ const wire = await factory.onRequest('upsert', {}).then(() => { throw Error('expected rejection'); }, error => error);
+ const decoded = factory.deserializeError(Error('remote request'), defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+ assert.equal(isCapacityError(decoded), true); assert.equal(decoded.message, failure.message);
+ const recovery = new DraftRecoveryContribution({}, {}, { warn() {} }, {}), actions = [];
+ recovery.enqueue('untitled:one', async () => { throw decoded; }); await recovery.serial;
+ recovery.enqueue('untitled:one', async () => actions.push('remove')); await recovery.serial; await recovery.flush();
+ assert.deepEqual(actions, ['remove']);
+});
+
+test('Theia RPC never labels an uncertain write as a confirmed capacity limit', async () => {
+ const factory = new RpcProxyFactory(createDraftApi({ async upsert() { throw Object.assign(Error('write unknown'), { code: 'PROJECT_WRITE_UNKNOWN' }); } }));
+ const wire = await factory.onRequest('upsert', {}).then(() => { throw Error('expected rejection'); }, error => error);
+ const decoded = factory.deserializeError(Error('remote request'), defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+ assert.equal(isCapacityError(decoded), false);
+});

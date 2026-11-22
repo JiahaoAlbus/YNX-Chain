@@ -98,8 +98,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-ai', () => aiRpc));
   bind(BackendApplicationContribution).toConstantValue({ onStop: () => aiRpc.close() });
   const drafts = windowsProjectChannel ? new (require('./windows-brokered-draft-store.cjs').WindowsBrokeredDraftStore)(windowsProjectChannel) : new DraftRecoveryStore();
-  const draftApi = Object.freeze({ list: () => drafts.list(), getBaseline: (uri, text) => drafts.getBaseline(uri, text),
-    upsert: entry => drafts.upsert(entry), remove: uri => drafts.remove(uri) });
+  const draftApi = require('./draft-recovery-rpc').createDraftApi(drafts);
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-draft-recovery', () => draftApi));
   const contextApi = processManager => Object.freeze({ getCppTerminalDevice: require('./cpp-terminal-device').createCppTerminalDevice(processManager, require('@theia/process/lib/node').TerminalProcess), getContext: () => process.env.YNX_WORKSPACE_MODE === 'local'
     ? { mode: 'local', platform: process.platform, workspace: process.env.YNX_LOCAL_WORKSPACE,

@@ -8,7 +8,10 @@ import {join} from 'node:path';
 import vm from 'node:vm';
 const require=createRequire(import.meta.url);
 const module={exports:{}};
-vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
+const rpcModule = {exports:{}};
+vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js',import.meta.url),'utf8'),{module:rpcModule,require});
+const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
+vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
 test('close flush waits for a draft operation appended while an earlier one is pending',async()=>{
  let releaseFirst,releaseSecond,enteredSecond;const first=new Promise(resolve=>releaseFirst=resolve),second=new Promise(resolve=>releaseSecond=resolve),started=new Promise(resolve=>enteredSecond=resolve);
