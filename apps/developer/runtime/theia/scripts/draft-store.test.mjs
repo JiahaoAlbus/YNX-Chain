@@ -107,3 +107,33 @@ test('serialized concurrent drafts survive reopening; explicit clean removal sta
   const reopened = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
   assert.equal((await reopened.list()).entries.length, 7); assert.ok(!(await reopened.list()).entries.some(entry => entry.uri === 'untitled:Draft-3'));
 });
+test('two store instances for one project serialize original draft updates', async () => {
+  const f = await fixture(), other = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
+  let release, entered, secondEntered = false;
+  const held = new Promise(resolve => release = resolve), started = new Promise(resolve => entered = resolve);
+  const firstPersist = f.store.persist.bind(f.store), secondPersist = other.persist.bind(other);
+  f.store.persist = async (...args) => { entered(); await held; return firstPersist(...args); };
+  other.persist = async (...args) => { secondEntered = true; return secondPersist(...args); };
+  const first = f.store.upsert({ uri: 'untitled:first', baseHash: null, text: 'first' });
+  await started;
+  const second = other.upsert({ uri: 'untitled:second', baseHash: null, text: 'second' });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const overlapped = secondEntered; release(); await Promise.all([first, second]);
+  assert.equal(overlapped, false, 'another instance entered persistence before the original completed');
+  assert.deepEqual((await new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile }).list()).entries.map(row => row.text).sort(), ['first', 'second']);
+});
+test('a blocked draft update does not serialize a different project profile', async () => {
+  const first = await fixture(), second = await fixture(); let release, entered;
+  const held = new Promise(resolve => release = resolve), started = new Promise(resolve => entered = resolve);
+  const persist = first.store.persist.bind(first.store);
+  first.store.persist = async (...args) => { entered(); await held; return persist(...args); };
+  const original = first.store.upsert({ uri: 'untitled:first', baseHash: null, text: 'first' });
+  await started;
+  try {
+    await Promise.race([
+      second.store.upsert({ uri: 'untitled:second', baseHash: null, text: 'second' }),
+      new Promise((_, reject) => setTimeout(() => reject(Error('independent profile was blocked')), 1000)),
+    ]);
+  } finally { release(); await original; }
+  assert.equal((await second.store.list()).entries[0].text, 'second');
+});

@@ -3,6 +3,9 @@ const { resolve, dirname, join, relative, isAbsolute } = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { createHash, randomUUID } = require('node:crypto');
 const MAX_DRAFT = 2 * 1024 * 1024, MAX_ARCHIVE = 16 * 1024 * 1024, MAX_ENTRIES = 64;
+// Instances in this backend process that address the same original profile
+// must share the entire read-modify-write sequence, not just their own queue.
+const profileOperations = new Map();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fault = (code, message) => Object.assign(Error(message), { code });
 
@@ -10,7 +13,7 @@ const fault = (code, message) => Object.assign(Error(message), { code });
 // roots; this service creates no identity, admission, subprocess or connection.
 class DraftRecoveryStore {
   constructor({ workspace = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_WORKSPACE : process.env.YNX_CORE_WORKSPACE, profile = process.env.THEIA_CONFIG_DIR, localProjectId = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_PROJECT_ID : undefined } = {}) {
-    this.inputs = { workspace, profile, localProjectId }; this.serial = Promise.resolve();
+    this.inputs = { workspace, profile, localProjectId };
   }
   async scope() {
     if (!this.scopePromise) this.scopePromise = (async () => {
@@ -110,7 +113,13 @@ class DraftRecoveryStore {
     try { await directory.sync(); } catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; } finally { await directory.close(); }
     return { status: 'saved', generation };
   }
-  operation(task) { const result = this.serial.then(task); this.serial = result.catch(() => {}); return result; }
+  operation(task) {
+    const key = this.inputs.profile, previous = profileOperations.get(key) || Promise.resolve();
+    const result = previous.then(task), tail = result.catch(() => {});
+    profileOperations.set(key, tail);
+    tail.then(() => { if (profileOperations.get(key) === tail) profileOperations.delete(key); });
+    return result;
+  }
   upsert(entry) {
     return this.operation(async () => {
       await this.validate(entry); await this.path(entry.uri, true);
