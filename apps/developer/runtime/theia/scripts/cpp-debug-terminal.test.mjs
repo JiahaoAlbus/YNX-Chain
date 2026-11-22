@@ -85,12 +85,26 @@ test('retained Theia late session stop callback reaches exact backend after prio
   await h.contribution.prepare(id,'/project');await h.contribution.release(id);const session=realStopSession(await retainedStop(),{id:'owned-late-stop',logger:{error:error=>errors.push(error)}});h.created.fire(session);
   await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(terminated,['owned-late-stop']);assert.deepEqual(errors,[]);assert.equal(h.counts().close,1);
 });
-
-test('a failed stop still closes the holder and preserves owned cleanup obligation for retry', async () => {
- const h=setup();await h.contribution.prepare(id,'/project');let fail=true;const session={id:'owned-failed-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){if(fail)throw Error('stop failed');callback();}};h.created.fire(session);await assert.rejects(h.contribution.release(id),/stop failed/);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);fail=false;await h.contribution.release(id);assert.equal(h.contribution.records.has(id),false);assert.equal(h.counts().close,1);
+test('an unacknowledged backend termination is not dispatched again',async()=>{
+ const h=setup(),failure=Error('original backend termination unknown');let calls=0;
+ h.contribution.sessions.debug={async terminateDebugSession(){calls++;throw failure;}};
+ await h.contribution.prepare(id,'/project');const session=realStopSession(await retainedStop(),{id:'owned-unknown'});h.created.fire(session);
+ await assert.rejects(h.contribution.release(id),error=>error===failure);
+ await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
+ h.destroyed.fire(session);await h.contribution.release(id,true);assert.equal(h.contribution.records.has(id),false);
+});
+test('an unacknowledged PTY close is not dispatched again',async()=>{
+ const h=setup(),failure=Error('original PTY close unknown');let calls=0;await h.contribution.prepare(id,'/project');
+ h.terminal.shellTerminalServer.close=async()=>{calls++;throw failure;};
+ await assert.rejects(h.contribution.release(id),error=>error===failure);
+ await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
 });
 
-test('disposal reports retained Theia backend termination rejection and retries only its owned session', async () => {
+test('a failed stop closes the holder and preserves the original result until session destruction', async () => {
+ const h=setup();await h.contribution.prepare(id,'/project');let calls=0;const failure=Error('stop failed'),session={id:'owned-failed-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){calls++;throw failure;}};h.created.fire(session);await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);h.destroyed.fire(session);await h.contribution.release(id,true);assert.equal(h.contribution.records.has(id),false);assert.equal(h.counts().close,1);
+});
+
+test('disposal reports retained Theia backend termination rejection without redispatch', async () => {
  const h=setup(),reported=[],terminated=[];let fail=true;
  h.contribution.messages={error:message=>reported.push(message)};
  h.contribution.sessions.debug={terminateDebugSession:async sessionId=>{terminated.push(sessionId);if(fail)throw Error('owned backend termination rejected');}};
@@ -100,7 +114,8 @@ test('disposal reports retained Theia backend termination rejection and retries 
  assert.deepEqual(reported,['C/C++ debug cleanup failed: owned backend termination rejected']);
  assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);
  assert.equal(h.contribution.records.get(id).cleanupError.message,'owned backend termination rejected');
- fail=false;await h.contribution.release(id);
- assert.deepEqual(terminated,['owned-disposal-rejection','owned-disposal-rejection']);
+ fail=false;await assert.rejects(h.contribution.release(id),/owned backend termination rejected/);
+ assert.deepEqual(terminated,['owned-disposal-rejection']);
+ h.destroyed.fire(h.contribution.records.get(id).session);await h.contribution.release(id,true);
  assert.equal(h.counts().close,1);assert.equal(h.contribution.records.size,0);
 });

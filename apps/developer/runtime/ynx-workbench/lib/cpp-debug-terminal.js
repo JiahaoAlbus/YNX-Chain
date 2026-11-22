@@ -61,7 +61,9 @@ class CppDebugTerminalContribution {
       if (!termination && !record.destroyed) termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
       await termination;
     });
-    try { await record.stopPromise; } catch (error) { record.stopPromise = undefined; throw error; }
+    // A failed response can follow a dispatched disconnect or termination.
+    // Keep that original outcome until the session is observed destroyed.
+    await record.stopPromise;
   }
   async release(id, discard = false) {
     const record = this.records.get(id); if (!record) return;
@@ -78,7 +80,7 @@ class CppDebugTerminalContribution {
       let stopError;
       try { await this.stopSession(record); } catch (error) { stopError = error; }
       if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
-        { await record.terminal.shellTerminalServer.close(record.terminal.terminalId); record.terminalClosed = true; }
+        { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal.shellTerminalServer.close(record.terminal.terminalId)); await record.terminalClosePromise; record.terminalClosed = true; }
       else if (!record.terminalClosed) { record.terminal?.dispose(); record.terminalClosed = true; }
       if (stopError) throw stopError; // Preserve record/tombstone obligations for retry.
       record.closeListener?.dispose(); record.disposeListener?.dispose();
