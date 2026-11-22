@@ -10,6 +10,7 @@ function createTerminalPanelClass({ BaseWidget, PanelLayout, Widget, Emitter }) 
       this.title.closable = false;
       this.addClass('ynx-terminal-panel');
       this.terminals = [];
+      this.terminalObservers = new Map();
       this.changed = new Emitter();
       this.onDidChangeTrackableWidgets = this.changed.event;
       this.toDispose.push(this.changed);
@@ -36,16 +37,23 @@ function createTerminalPanelClass({ BaseWidget, PanelLayout, Widget, Emitter }) 
       this.layout.addWidget(terminal);
       const titleChanged = () => this.updateSelector();
       terminal.title.changed.connect(titleChanged);
-      this.toDispose.push(terminal.onDidDispose(() => {
-        terminal.title.changed.disconnect(titleChanged);
-        this.terminals = this.terminals.filter(w => w !== terminal);
-        if (this.activeId === terminal.id) this.revealWidget(this.terminals.at(-1)?.id);
-        this.updateSelector();
-        this.changed.fire(this.getTrackableWidgets());
-      }));
+      const disposal = terminal.onDidDispose(() => this.forgetTerminal(terminal));
+      this.terminalObservers.set(terminal, { titleChanged, disposal });
+      this.toDispose.push(disposal);
       if (!this.selected) this.revealWidget(terminal.id);
       this.updateSelector();
       this.changed.fire(this.getTrackableWidgets());
+    }
+    forgetTerminal(terminal) {
+      const observer = this.terminalObservers.get(terminal); if (!observer) return;
+      this.terminalObservers.delete(terminal); terminal.title.changed.disconnect(observer.titleChanged); observer.disposal.dispose();
+      this.terminals = this.terminals.filter(w => w !== terminal);
+      if (this.activeId === terminal.id) this.revealWidget(this.terminals.at(-1)?.id);
+      this.updateSelector(); this.changed.fire(this.getTrackableWidgets());
+    }
+    onChildRemoved(message) {
+      super.onChildRemoved(message);
+      this.forgetTerminal(message.child);
     }
     updateSelector() {
       this.selector.replaceChildren(...this.terminals.filter(w => !w.isDisposed).map(w => {

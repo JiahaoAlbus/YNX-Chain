@@ -68,6 +68,13 @@ test('layout persistence stores genuine nested widgets and selected terminal', (
  const state = panel.storeState(); assert.equal(state.widgets[0], one); assert.equal(state.activeId, two.id);
  const restored = new TerminalPanel(); restored.restoreState(state); assert.equal(restored.selected, two); assert.equal(two.parent, restored); restored.dispose(); panel.dispose();
 });
+test('moving a live terminal to another panel removes it from the original selector',()=>{
+ const original=new TerminalPanel(),destination=new TerminalPanel(),widget=terminal('moved'),remaining=terminal('remaining');original.addTerminal(remaining);original.addTerminal(widget);original.revealWidget(widget.id);
+ destination.addTerminal(widget);
+ assert.equal(original.getTrackableWidgets().length,1);assert.equal(original.selected,remaining);assert.equal(remaining.isHidden,false);
+ assert.equal(destination.getTrackableWidgets().length,1);assert.equal(destination.getTrackableWidgets()[0],widget);assert.equal(widget.parent,destination);
+ destination.dispose();original.dispose();
+});
 test('canonical handler consolidates concurrent runs without reusing PTY or widening explicit placements', async () => {
  const panel = new TerminalPanel(), shellCalls = [], shell = {addWidget(w,o){shellCalls.push(['add',w,o]);Object.defineProperty(w,'isAttached',{value:true,configurable:true});},activateWidget:async id=>{shellCalls.push(['activate',id]);panel.activateWidget(id);},revealWidget:async id=>{shellCalls.push(['reveal',id]);panel.revealWidget(id);}};
  let factories = 0; const manager = { getOrCreateWidget:async id=>{assert.equal(id,TERMINAL_PANEL_ID);factories++;return panel;} };
