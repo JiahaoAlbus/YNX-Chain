@@ -56,6 +56,12 @@ test('endpoint failure and invalid workspace never leave a running holder', asyn
   const h=setup(); await assert.rejects(h.contribution.prepare(id,'/other')); assert.equal(h.counts().close,0);
   h.context.getCppTerminalDevice = async()=>{throw Error('denied');}; await assert.rejects(h.contribution.prepare(id,'/project'),/denied/); assert.equal(h.counts().close,1);
 });
+test('failed terminal preparation and uncertain cleanup retain both original causes',async()=>{
+ const h=setup(),primary=Error('original endpoint failure'),cleanup=Error('original PTY close unknown');let closes=0;
+ h.context.getCppTerminalDevice=async()=>{throw primary;};h.terminal.shellTerminalServer.close=async()=>{closes++;throw cleanup;};
+ await assert.rejects(h.contribution.prepare(id,'/project'),error=>error instanceof AggregateError&&error.cause===primary&&error.errors[0]===primary&&error.errors[1]===cleanup);
+ await assert.rejects(h.contribution.release(id),error=>error===cleanup);assert.equal(closes,1);assert.equal(h.contribution.records.has(id),true);
+});
 
 test('duplicate concurrent requests cannot create a second terminal while context is pending', async () => {
  const h=setup();let resolve;h.context.getContext=()=>new Promise(r=>resolve=r);const first=h.contribution.prepare(id,'/project');await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/);resolve({mode:'local',workspace:'/project'});await first;assert.equal(h.counts().opens,1);await h.contribution.release(id);
