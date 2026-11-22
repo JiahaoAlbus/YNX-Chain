@@ -1,4 +1,5 @@
 const URI = require('@theia/core/lib/common/uri').default;
+const { FileOperationError } = require('@theia/filesystem/lib/common/files');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
@@ -108,11 +109,18 @@ class DraftRecoveryContribution {
       let widget, baseline;
       // A failed open or baseline lookup does not prove that the file changed.
       // Leave the original snapshot untouched and surface the actual failure.
-      widget = await this.editors.open(uri, { mode: 'reveal', preview: false });
-      if (widget.editor.document.dirty) continue;
-      const version = widget.editor.document.version;
-      baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
-      if (widget.editor.document.dirty || widget.editor.document.version !== version) continue;
+      try { widget = await this.editors.open(uri, { mode: 'reveal', preview: false }); }
+      catch (error) {
+        // Only the framework's explicit not-found result confirms deletion.
+        // Connection, access and unknown errors retain the original record.
+        if (!(uri.scheme === 'file' && error instanceof FileOperationError && error.fileOperationResult === 1)) throw error;
+      }
+      if (widget) {
+        if (widget.editor.document.dirty) continue;
+        const version = widget.editor.document.version;
+        baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
+        if (widget.editor.document.dirty || widget.editor.document.version !== version) continue;
+      }
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
       } else {

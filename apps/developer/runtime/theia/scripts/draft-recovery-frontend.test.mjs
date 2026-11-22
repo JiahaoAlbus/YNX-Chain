@@ -10,6 +10,27 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('a confirmed deleted original is recovered as a backed-up untitled draft',async()=>{
+ const {FileOperationError}=require('@theia/filesystem/lib/common/files'),actions=[];
+ const source='file:///project/deleted.cpp',copy={applySnapshot(value){actions.push(['apply',value.value]);}};
+ const editors={async open(uri){if(uri.scheme==='file')throw new FileOperationError('confirmed missing',1);return {editor:{document:copy}};}};
+ const service={async list(){return {status:'ready',entries:[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}]};},
+  async upsert(entry){actions.push(['upsert',entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
+ assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions,[['apply','unsaved'],['upsert','unsaved'],['remove',source]]);
+});
+test('a missing-looking untyped error never authorizes replacing an original draft',async()=>{
+ const failure=Object.assign(Error('not found'),{fileOperationResult:1}),actions=[];
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution({async open(){throw failure;}},service,{warn(){},info(){}},{});
+ await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
+});
+test('a deleted original remains recorded if its recovered copy cannot be backed up',async()=>{
+ const {FileOperationError}=require('@theia/filesystem/lib/common/files'),failure=Error('backup outcome unknown'),actions=[];
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/deleted.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){throw failure;},async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution({async open(uri){if(uri.scheme==='file')throw new FileOperationError('confirmed missing',1);return {editor:{document:{applySnapshot(){}}}};}},service,{warn(){},info(){}},{});
+ await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
+});
 test('an unresolved draft write cannot be replayed or removed by later queued edits',async()=>{
  const failure=Error('original acknowledgement unknown'),actions=[],uri='file:///project/a.cpp';
  const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
