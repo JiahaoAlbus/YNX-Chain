@@ -47,7 +47,9 @@ function createProjectFileClient(stream) {
     async read(path) {
       const value = await request('read', { path });
       if (!value || typeof value.content !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256 || '') || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.content)) throw fail('Invalid project read response.');
-      return { content: Buffer.from(value.content, 'base64'), sha256: value.sha256 };
+      const content = Buffer.from(value.content, 'base64');
+      if (createHash('sha256').update(content).digest('hex') !== value.sha256) { close(); throw fail('Original project read digest does not match its content.'); }
+      return { content, sha256: value.sha256 };
     },
     save(path, expected, content) { if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) return Promise.reject(fail('Invalid project save.')); return request('save', { path, expected, content: content.toString('base64') }); },
     pending() { return request('pending'); },

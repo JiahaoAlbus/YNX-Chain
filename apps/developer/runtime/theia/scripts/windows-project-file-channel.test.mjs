@@ -31,6 +31,10 @@ test('a lost save reply remains unknown and is never resent', async () => {
  await assert.rejects(channel.save('src/main.cpp', 'a'.repeat(64), Buffer.from('new')), error => error.sent === true && /lost/.test(error.message));
  assert.equal(saves, 1); await assert.rejects(channel.pending(), /unavailable/); channel.close();
 });
+test('a project read with a digest for different bytes is rejected',async()=>{
+ const {channel}=fixture((frame,output)=>{assert.equal(frame.op,'read');output.write(JSON.stringify({id:frame.id,ok:true,result:{content:Buffer.from('actual').toString('base64'),sha256:'a'.repeat(64)}})+'\n');});
+ await assert.rejects(channel.read('src/main.cpp'),/digest/);channel.close();
+});
 test('project channel restores and flushes presentation state through the original broker', async () => {
  const state = new Map(); const operations = [];
  const { channel } = fixture((frame, output) => {

@@ -1,11 +1,13 @@
 'use strict';
 const path = require('node:path').win32;
+const { createHash } = require('node:crypto');
 
 // Existing project files travel through the bound native host. Other runtime
 // resources remain subject to the AppContainer's own filesystem permissions.
 function projectProvider(disk, channel, root) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
-  const versions = new Map();
+  const versions = new Map(), generations = new Map(), saving = new Set();
+  const generation = key => generations.get(key) || 0;
   function relative(uri) {
     const file = disk.toFilePath(uri), candidate = path.relative(root, file);
     if (candidate === '') return '';
@@ -16,15 +18,25 @@ function projectProvider(disk, channel, root) {
   const own = {
     async stat(uri) { const r = relative(uri); return r === null ? disk.stat(uri) : metadata(await channel.stat(r)); },
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await channel.list(r)).map(row => [row.name, row.stat.directory ? 2 : 1]); },
-    async readFile(uri) { const r = relative(uri); if (r === null) return disk.readFile(uri); const value = await channel.read(r); versions.set(r.toLowerCase(), value.sha256); return value.content; },
+    async readFile(uri) {
+      const r = relative(uri); if (r === null) return disk.readFile(uri);
+      const key = r.toLowerCase(), before = generation(key), wasSaving = saving.has(key);
+      const value = await channel.read(r);
+      if (!wasSaving && !saving.has(key) && before === generation(key)) versions.set(key, value.sha256);
+      return value.content;
+    },
     async writeFile(uri, content, options) {
       const r = relative(uri); if (r === null) return disk.writeFile(uri, content, options);
       if (options?.overwrite === false) throw Error('The original project file already exists.');
-      const key = r.toLowerCase(), expected = versions.get(key); if (!expected) throw Error('The original project file must be read before saving.');
+      const key = r.toLowerCase(), expected = versions.get(key); if (!expected || saving.has(key)) throw Error('The original project file must be read before saving.');
       versions.delete(key); // A lost acknowledgement must never trigger an automatic replay.
-      const result = await channel.save(r, expected, Buffer.from(content));
-      if (!result || !/^[a-f0-9]{64}$/.test(result.sha256 || '')) throw Error('The original project save is unresolved.');
-      versions.set(key, result.sha256);
+      saving.add(key); generations.set(key, generation(key) + 1);
+      try {
+        const bytes = Buffer.from(content), digest = createHash('sha256').update(bytes).digest('hex');
+        const result = await channel.save(r, expected, bytes);
+        if (!result || result.sha256 !== digest) throw Error('The original project save is unresolved.');
+        versions.set(key, result.sha256);
+      } finally { generations.set(key, generation(key) + 1); saving.delete(key); }
     },
     async access(uri, mode) { const r = relative(uri); if (r === null) return disk.access(uri, mode); await channel.stat(r); },
     async delete(uri, options) { if (relative(uri) !== null) throw Error('Project deletion is unavailable through this channel.'); return disk.delete(uri, options); },
