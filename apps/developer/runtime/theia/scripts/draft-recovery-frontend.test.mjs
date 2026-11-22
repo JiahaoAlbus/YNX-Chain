@@ -10,6 +10,29 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('a dirty editor cannot overwrite an original draft while startup restoration is pending',async()=>{
+ let markReady;const ready=new Promise(resolve=>markReady=resolve),actions=[],source='file:///project/main.cpp';
+ const document={dirty:true,version:2,getText:()=> 'new edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=>source}),onDispose(){},isDisposed:false};
+ const editors={all:[widget],onCreated(){},async open(uri){if(uri.scheme==='file')return widget;return {editor:{document:{dirty:false,applySnapshot(value){actions.push(['apply',value.value]);}}}};}};
+ const service={async list(){actions.push(['list']);return {status:'ready',entries:[{uri:source,text:'older draft',baseHash:'a'.repeat(64)}]};},
+  async getBaseline(){return {hash:'a'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.uri,entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{reachedState:()=>ready});contribution.onStart();
+ await new Promise(resolve=>setTimeout(resolve,230));assert.deepEqual(actions,[]);
+ markReady();await contribution.whenRestored();await contribution.flush();
+ const copied=actions.find(row=>row[0]==='upsert'&&row[2]==='older draft');assert.ok(copied);assert.ok(copied[1].startsWith('untitled:'));
+ assert.ok(actions.some(row=>row[0]==='upsert'&&row[1]===source&&row[2]==='new edit'));
+ assert.ok(actions.findIndex(row=>row===copied)<actions.findIndex(row=>row[0]==='remove'&&row[1]===source));
+});
+test('a failed startup restoration blocks later dirty checkpoints and preserves the original failure',async()=>{
+ const failure=Error('original recovery unavailable'),actions=[],source='file:///project/main.cpp';
+ const document={dirty:true,version:1,getText:()=> 'edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=>source}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget],onCreated(){}},{async getBaseline(){return {hash:null};},async list(){throw failure;},async upsert(){actions.push('upsert');}},
+  {warn(){}},{reachedState:async()=>{}});
+ contribution.onStart();await assert.rejects(contribution.whenRestored(),error=>error===failure);
+ await assert.rejects(contribution.flush(),error=>error===failure);assert.deepEqual(actions,[]);
+});
 test('two conflicting drafts with the same basename never share a recovered copy',async()=>{
  const entries=['one','two'].map((dir,i)=>({uri:`file:///project/${dir}/main.cpp`,text:`draft-${i}`,baseHash:'a'.repeat(64)}));
  const state=new Map(entries.map(entry=>[entry.uri,entry])),applied=new Map();

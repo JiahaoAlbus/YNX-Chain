@@ -19,7 +19,10 @@ class DraftRecoveryContribution {
     try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
   }
   enqueue(uri, task) {
-    this.serial = this.serial.then(() => {
+    this.serial = this.serial.then(async () => {
+      // No background checkpoint may replace an original snapshot until the
+      // initial restoration has finished reconciling every original draft.
+      if (this.restoration) await this.whenRestored();
       // A failed mutating request may already have persisted. Its original
       // result must be reconciled before any later write or removal for this
       // URI; another queued callback cannot turn UNKNOWN into success.
@@ -118,11 +121,11 @@ class DraftRecoveryContribution {
         // Connection, access and unknown errors retain the original record.
         if (!(uri.scheme === 'file' && error instanceof FileOperationError && error.fileOperationResult === 1)) throw error;
       }
+      if (widget && widget.editor.document.dirty) widget = undefined;
       if (widget) {
-        if (widget.editor.document.dirty) continue;
         const version = widget.editor.document.version;
         baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
-        if (widget.editor.document.dirty || widget.editor.document.version !== version) continue;
+        if (widget.editor.document.dirty || widget.editor.document.version !== version) widget = undefined;
       }
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
