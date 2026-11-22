@@ -99,6 +99,14 @@ test('an unacknowledged PTY close is not dispatched again',async()=>{
  await assert.rejects(h.contribution.release(id),error=>error===failure);
  await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
 });
+test('cleanup reporting preserves the original failure when logging or notification fails',async()=>{
+ for(const mode of ['throw','reject']){
+  const h=setup(),failure=Error('original cleanup unknown'),record={session:{logger:{error(){throw Error('logger unavailable');}}}};
+  h.contribution.messages={error(){if(mode==='throw')throw Error('notification unavailable');return Promise.reject(Error('notification unavailable'));}};
+  assert.doesNotThrow(()=>h.contribution.reportCleanup(record,failure));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(record.cleanupError,failure);
+ }
+});
 
 test('a failed stop closes the holder and preserves the original result until session destruction', async () => {
  const h=setup();await h.contribution.prepare(id,'/project');let calls=0;const failure=Error('stop failed'),session={id:'owned-failed-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){calls++;throw failure;}};h.created.fire(session);await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);h.destroyed.fire(session);await h.contribution.release(id,true);assert.equal(h.contribution.records.has(id),false);assert.equal(h.counts().close,1);

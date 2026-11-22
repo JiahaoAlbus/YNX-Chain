@@ -41,9 +41,10 @@ class CppDebugTerminalContribution {
     finally { record.preparing = false; if (record.ended) await this.release(id, true); }
   }
   reportCleanup(record, error) {
-    record.cleanupError = error;
-    record.session?.logger?.error?.(error);
-    this.messages?.error('C/C++ debug cleanup failed: ' + String(error.message).slice(0, 1000));
+    if (!record.cleanupFailed) { record.cleanupFailed = true; record.cleanupError = error; }
+    const original = record.cleanupError;
+    try { Promise.resolve(record.session?.logger?.error?.(original)).catch(() => {}); } catch {}
+    try { Promise.resolve(this.messages?.error('C/C++ debug cleanup failed: ' + String(original?.message ?? original).slice(0, 1000))).catch(() => {}); } catch {}
   }
   async stopSession(record) {
     if (record.destroyed || !record.session) return;
