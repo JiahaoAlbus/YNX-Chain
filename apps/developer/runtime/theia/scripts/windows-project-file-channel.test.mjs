@@ -44,6 +44,23 @@ test('unknown reconciliation retires the channel without resending the original 
  await assert.rejects(channel.reconcile('original-record','a'.repeat(64)),{code:'PROJECT_WRITE_UNKNOWN'});
  await assert.rejects(channel.pending(),/unavailable/);assert.equal(calls,1);
 });
+for(const [name,invoke,result] of [
+ ['reconciliation',channel=>channel.reconcile('original-record','a'.repeat(64)),{reconciled:false}],
+ ['restore',channel=>channel.restore('original-record','a'.repeat(64)),'invalid'],
+ ['UI write',channel=>channel.uiSet('layout',{tabs:[]},false),{saved:false}],
+]) test(`invalid ${name} receipt retires the original channel`,async()=>{
+ let calls=0;const {channel}=fixture((frame,output)=>{calls++;output.write(JSON.stringify({id:frame.id,ok:true,result})+'\n');});
+ await assert.rejects(invoke(channel),/unresolved/);await assert.rejects(channel.pending(),/unavailable/);assert.equal(calls,1);
+});
+test('valid original reconciliation and restore receipts preserve their results',async()=>{
+ const digest='c'.repeat(64),seen=[];const {channel}=fixture((frame,output)=>{
+  seen.push([frame.op,frame.record,frame.expected]);const result=frame.op==='reconcile'?{reconciled:true}:digest;
+  output.write(JSON.stringify({id:frame.id,ok:true,result})+'\n');
+ });
+ assert.deepEqual(await channel.reconcile('record','a'.repeat(64)),{reconciled:true});
+ assert.equal(await channel.restore('record','b'.repeat(64)),digest);
+ assert.deepEqual(seen,[['reconcile','record','a'.repeat(64)],['restore','record','b'.repeat(64)]]);channel.close();
+});
 test('invalid draft receipt is checked before admitting queued requests',async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const write=channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]).then(()=>({ok:true}),error=>({error}));

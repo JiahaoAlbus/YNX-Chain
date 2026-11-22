@@ -76,16 +76,22 @@ function createProjectFileClient(stream) {
       } catch (error) { close(); throw error; }
     },
     pending() { return request('pending'); },
-    reconcile(record, expected) { return request('reconcile', { record, expected }); },
-    restore(record, expected) { return request('restore', { record, expected }); },
+    async reconcile(record, expected) {
+      try { const row = await request('reconcile', { record, expected }); if (!row || Object.keys(row).join() !== 'reconciled' || row.reconciled !== true) throw fail('Original reconciliation is unresolved.'); return row; }
+      catch (error) { close(); throw error; }
+    },
+    async restore(record, expected) {
+      try { const row = await request('restore', { record, expected }); if (typeof row !== 'string' || !/^[a-f0-9]{64}$/.test(row)) throw fail('Original restore is unresolved.'); return row; }
+      catch (error) { close(); throw error; }
+    },
     async uiGet(key) {
       const row = await request('ui-get', { key });
       if (!row || typeof row.Found !== 'boolean' || !Object.hasOwn(row, 'Value')) throw fail('Invalid original UI response.');
       return row.Found ? { found: true, value: row.Value } : { found: false };
     },
     async uiSet(key, value, remove) {
-      const row = await request('ui-set', { key, value, remove });
-      if (!row || row.saved !== true) throw fail('Original UI save is unresolved.');
+      try { const row = await request('ui-set', { key, value, remove }); if (!row || Object.keys(row).join() !== 'saved' || row.saved !== true) throw fail('Original UI save is unresolved.'); }
+      catch (error) { close(); throw error; }
     },
     async uiFlush() {
       const row = await request('ui-flush');
