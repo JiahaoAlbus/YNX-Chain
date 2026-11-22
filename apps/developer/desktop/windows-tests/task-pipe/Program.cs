@@ -9,17 +9,19 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {
+    var reconciliations = 0;
     var missing = new WindowsProjectFileBroker(_ => throw new FileNotFoundException(), _ => throw new System.ComponentModel.Win32Exception(3), _ => throw new UnauthorizedAccessException(),
-        (_, _, _) => throw new FileNotFoundException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException());
+        (_, _, _) => throw new FileNotFoundException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { reconciliations++; throw new IOException("Completion marker outcome unknown."); }, (_, _) => throw new IOException());
     var frames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "missing" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "stat", path = "missing" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "list", path = "denied" }),
-        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save", path = "missing", expected = new string('a', 64), content = "" }) };
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save", path = "missing", expected = new string('a', 64), content = "" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "reconcile", record = Guid.NewGuid().ToString("D"), expected = new string('a', 64) }) };
     using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", frames) + "\n")); using var output = new MemoryStream();
     await missing.RunAsync(input, output, CancellationToken.None);
     var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
     var codes = lines.Select(line => { using var doc = JsonDocument.Parse(line); return doc.RootElement.GetProperty("code").GetString(); }).ToArray();
-    Check(codes.SequenceEqual(new[] { "PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_REQUEST_FAILED", "PROJECT_WRITE_UNKNOWN" }), "Missing, denied or unknown project results were conflated.");
+    Check(codes.SequenceEqual(new[] { "PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_REQUEST_FAILED", "PROJECT_WRITE_UNKNOWN", "PROJECT_WRITE_UNKNOWN" }) && reconciliations == 1, "Missing, denied or unknown project results were conflated.");
     Console.WriteLine("Original project broker distinguishes confirmed missing reads from unknown writes.");
 }
 {

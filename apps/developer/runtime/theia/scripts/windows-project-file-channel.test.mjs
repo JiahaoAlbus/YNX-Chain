@@ -39,6 +39,11 @@ test('unknown write reply retires queued work before it can be sent',async()=>{
  const [original,...others]=await Promise.all([first,...rest]);assert.equal(original.error.code,'PROJECT_WRITE_UNKNOWN');
  assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
 });
+test('unknown reconciliation retires the channel without resending the original record',async()=>{
+ let calls=0;const {channel}=fixture((frame,output)=>{assert.equal(frame.op,'reconcile');calls++;output.write(JSON.stringify({id:frame.id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');});
+ await assert.rejects(channel.reconcile('original-record','a'.repeat(64)),{code:'PROJECT_WRITE_UNKNOWN'});
+ await assert.rejects(channel.pending(),/unavailable/);assert.equal(calls,1);
+});
 test('invalid draft receipt is checked before admitting queued requests',async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const write=channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]).then(()=>({ok:true}),error=>({error}));

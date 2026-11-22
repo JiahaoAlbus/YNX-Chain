@@ -78,7 +78,7 @@ internal sealed class WindowsProjectFileBroker
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
                 var missing = error is FileNotFoundException or DirectoryNotFoundException || error is System.ComponentModel.Win32Exception win && win.NativeErrorCode is 2 or 3;
-                response = new { id, ok = false, code = op is "save" or "restore" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
+                response = new { id, ok = false, code = op is "save" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
                     op is "read" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
