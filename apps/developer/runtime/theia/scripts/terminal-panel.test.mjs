@@ -80,6 +80,27 @@ test('canonical handler consolidates concurrent runs without reusing PTY or wide
  const attached=terminal('legacy');Object.defineProperty(attached,'isAttached',{value:true,configurable:true});assert.equal(await handler.onWillOpenTerminal(attached),false);delete attached.isAttached;attached.dispose();
  const dead=terminal('dead');dead.dispose();assert.equal(await handler.onWillOpenTerminal(dead),true);assert.equal(factories,2);delete panel.isAttached;panel.dispose();
 });
+test('concurrent terminals wait for one asynchronous panel attachment before activation',async()=>{
+ const panel=new TerminalPanel(),calls=[];let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const shell={async addWidget(w){calls.push('add');entered();await gate;Object.defineProperty(w,'isAttached',{value:true,configurable:true});},async activateWidget(id){calls.push(`activate:${id}`);}};
+ const handler=new TerminalPanelHandler(shell,{async getOrCreateWidget(){return panel;}}),one=terminal('first'),two=terminal('second');
+ const first=handler.onWillOpenTerminal(one),second=handler.onWillOpenTerminal(two);await started;await new Promise(resolve=>setImmediate(resolve));
+ const before=[...calls];release();await Promise.all([first,second]);
+ assert.deepEqual(before,['add']);assert.equal(calls.filter(call=>call==='add').length,1);
+ assert.deepEqual(calls.filter(call=>call.startsWith('activate:')).sort(),['activate:first','activate:second']);delete panel.isAttached;panel.dispose();
+});
+test('a failed panel attachment rejects the open and permits a later retry',async()=>{
+ const panel=new TerminalPanel(),failure=Error('shell attachment failed'),calls=[];let fail=true;
+ const handler=new TerminalPanelHandler({async addWidget(w){calls.push('add');if(fail)throw failure;Object.defineProperty(w,'isAttached',{value:true,configurable:true});},async activateWidget(){calls.push('activate');}}, {async getOrCreateWidget(){return panel;}});
+ const widget=terminal('retry');await assert.rejects(handler.onWillOpenTerminal(widget),error=>error===failure);assert.deepEqual(calls,['add']);
+ fail=false;assert.equal(await handler.onWillOpenTerminal(widget),true);assert.deepEqual(calls,['add','add','activate']);delete panel.isAttached;panel.dispose();
+});
+test('a terminal disposed during panel attachment is not activated',async()=>{
+ const panel=new TerminalPanel(),calls=[];let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const handler=new TerminalPanelHandler({async addWidget(){entered();await gate;},async activateWidget(){calls.push('activate');}}, {async getOrCreateWidget(){return panel;}});
+ const widget=terminal('disposed'),opening=handler.onWillOpenTerminal(widget);await started;widget.dispose();release();
+ assert.equal(await opening,true);assert.deepEqual(calls,[]);assert.deepEqual(panel.getTrackableWidgets(),[]);panel.dispose();
+});
 test('completion during asynchronous factory acquisition cannot attach a disposed terminal',async()=>{
  let resolve;const pending=new Promise(r=>resolve=r),panel=new TerminalPanel(),t=terminal('cancelled');const handler=new TerminalPanelHandler({addWidget(){assert.fail('attached');}},{getOrCreateWidget:()=>pending});
  const open=handler.onWillOpenTerminal(t);t.dispose();resolve(panel);assert.equal(await open,true);assert.equal(panel.getTrackableWidgets().length,0);panel.dispose();

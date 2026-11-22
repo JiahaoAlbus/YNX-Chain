@@ -84,7 +84,7 @@ function createTerminalPanelClass({ BaseWidget, PanelLayout, Widget, Emitter }) 
 }
 class TerminalPanelHandler {
   constructor(shell, widgetManager) {
-    this.shell = shell; this.widgetManager = widgetManager; this.priority = 10;
+    this.shell = shell; this.widgetManager = widgetManager; this.priority = 10; this.attachments = new WeakMap();
   }
   canGroup(terminal, options) {
     // Explicit editor/split placement and already attached user layout belong
@@ -104,7 +104,20 @@ class TerminalPanelHandler {
     if (terminal.isDisposed) return true;
     if (!this.canGroup(terminal, options) || panel.isDisposed) return false;
     panel.addTerminal(terminal);
-    if (!panel.isAttached) this.shell.addWidget(panel, { ...options.widgetOptions, area: 'bottom' });
+    if (!panel.isAttached) {
+      let attachment = this.attachments.get(panel);
+      if (!attachment) {
+        attachment = Promise.resolve().then(() => {
+          if (panel.isDisposed) throw Error('Terminal panel was closed before attachment.');
+          if (!panel.isAttached) return this.shell.addWidget(panel, { ...options.widgetOptions, area: 'bottom' });
+        });
+        this.attachments.set(panel, attachment);
+      }
+      try { await attachment; }
+      finally { if (this.attachments.get(panel) === attachment) this.attachments.delete(panel); }
+    }
+    if (terminal.isDisposed) return true;
+    if (panel.isDisposed) throw Error('Terminal panel was closed during attachment.');
     const mode = options.mode || 'activate';
     if (mode === 'activate') await this.shell.activateWidget(terminal.id);
     else if (mode === 'reveal') await this.shell.revealWidget(terminal.id);
