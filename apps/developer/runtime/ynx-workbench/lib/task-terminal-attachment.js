@@ -6,6 +6,7 @@ function installOn(prototype, timeoutMs = 10000) {
   installed.add(prototype);
   const start = prototype.start;
   const pendingStarts = new WeakMap();
+  const uncertainStarts = new WeakMap();
   const failedConnections = new WeakSet(), notifiedConnections = new WeakSet();
   const reportFailure = pending => {
     if (pending && notifiedConnections.has(pending)) return;
@@ -102,9 +103,12 @@ function installOn(prototype, timeoutMs = 10000) {
           // error propagates, so a failed connection is never called success.
           try { await server.onAttachAttempted(id); } catch (cleanup) { cleanupFailures.push(cleanup); }
         }
-        if (connectionFailed && cleanupFailures.length) throw new AggregateError([firstFailure, ...cleanupFailures], 'Terminal connection failed and cleanup was not fully confirmed.', { cause: firstFailure });
+        if (connectionFailed && cleanupFailures.length) {
+          const error = new AggregateError([firstFailure, ...cleanupFailures], 'Terminal connection failed and cleanup was not fully confirmed.', { cause: firstFailure });
+          uncertainStarts.set(widget, error); throw error;
+        }
         if (connectionFailed) throw firstFailure;
-        if (cleanupFailures.length) throw cleanupFailures[0];
+        if (cleanupFailures.length) { uncertainStarts.set(widget, cleanupFailures[0]); throw cleanupFailures[0]; }
       };
     }});
     this.shellTerminalServer = wrapped;
@@ -120,6 +124,7 @@ function installOn(prototype, timeoutMs = 10000) {
     const widget = this, previous = pendingStarts.get(widget);
     const run = () => {
       if (widget.isDisposed) return Promise.reject(Error('Terminal was closed before start'));
+      if (uncertainStarts.has(widget)) return Promise.reject(uncertainStarts.get(widget));
       return guardedStart.apply(widget, args);
     };
     // Snapshot services only after the preceding attempt restored them. A

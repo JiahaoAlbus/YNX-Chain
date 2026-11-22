@@ -71,6 +71,13 @@ test('failed first real start does not block queued retry',async()=>{
  f.widget.createTerminal=async()=>{if(++attempts===1)throw Error('creation failed');return 17;};
  const first=f.widget.start(),second=f.widget.start();await assert.rejects(first,/creation failed/);await second;assert.equal(attempts,2);
 });
+test('an unconfirmed original shell cleanup blocks a queued second start',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10}),cleanup=Error('original process close unknown');let creates=0;
+ f.widget.createTerminal=async()=>{creates++;return 17;};f.widget.shellTerminalServer.close=async()=>{throw cleanup;};
+ const first=f.widget.start(),second=f.widget.start();const results=await Promise.allSettled([first,second]);
+ assert.equal(results[0].status,'rejected');assert.ok(results[0].reason instanceof AggregateError);
+ assert.equal(results[1].status,'rejected');assert.equal(results[1].reason,results[0].reason);assert.equal(creates,1);
+});
 test('disposed queued start never creates another process; widgets remain independent',async()=>{
  const a=fixture({kind:'user'}),b=fixture({kind:'user'});let releaseA,releaseB,countA=0,countB=0;
  a.widget.createTerminal=()=>{countA++;return new Promise(resolve=>{releaseA=resolve;});};
