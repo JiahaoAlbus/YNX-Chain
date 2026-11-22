@@ -10,6 +10,18 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('failed original file open or baseline lookup preserves the original draft and rejects readiness',async()=>{
+ for(const failAt of ['open','baseline']){
+  const failure=Error('original lookup unavailable'),actions=[];
+  const document={dirty:false,version:1,getText:()=> 'disk'};
+  const editors={async open(uri){actions.push(['open',uri.toString()]);if(failAt==='open')throw failure;return {editor:{document}};}};
+  const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
+   async getBaseline(){throw failure;},async upsert(){actions.push(['upsert']);},async remove(){actions.push(['remove']);}};
+  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
+  await assert.rejects(contribution.restore(),error=>error===failure);
+  assert.deepEqual(actions.map(row=>row[0]),['open']);
+ }
+});
 test('close flush checkpoints a dirty editor and waits for its original draft acknowledgement',async()=>{
  let finish;const saving=new Promise(resolve=>finish=resolve),calls=[];
  const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};

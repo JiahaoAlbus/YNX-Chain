@@ -83,13 +83,13 @@ class DraftRecoveryContribution {
     for (const entry of result.entries) {
       const uri = new URI(entry.uri);
       let widget, baseline;
-      try {
-        widget = await this.editors.open(uri, { mode: 'reveal', preview: false });
-        if (widget.editor.document.dirty) continue;
-        const version = widget.editor.document.version;
-        baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
-        if (widget.editor.document.dirty || widget.editor.document.version !== version) continue;
-      } catch {}
+      // A failed open or baseline lookup does not prove that the file changed.
+      // Leave the original snapshot untouched and surface the actual failure.
+      widget = await this.editors.open(uri, { mode: 'reveal', preview: false });
+      if (widget.editor.document.dirty) continue;
+      const version = widget.editor.document.version;
+      baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
+      if (widget.editor.document.dirty || widget.editor.document.version !== version) continue;
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
       } else {
