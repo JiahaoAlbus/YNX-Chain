@@ -6,6 +6,7 @@ const MAX_DRAFT = 2 * 1024 * 1024, MAX_ARCHIVE = 16 * 1024 * 1024, MAX_ENTRIES =
 // Instances in this backend process that address the same original profile
 // must share the entire read-modify-write sequence, not just their own queue.
 const profileOperations = new Map();
+const profileFailures = new Map();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fault = (code, message) => Object.assign(Error(message), { code });
 
@@ -115,24 +116,31 @@ class DraftRecoveryStore {
   }
   operation(task) {
     const key = this.inputs.profile, previous = profileOperations.get(key) || Promise.resolve();
-    const result = previous.then(task), tail = result.catch(() => {});
+    const result = previous.then(() => { if (profileFailures.has(key)) throw profileFailures.get(key); return task(); }), tail = result.catch(() => {});
     profileOperations.set(key, tail);
     tail.then(() => { if (profileOperations.get(key) === tail) profileOperations.delete(key); });
     return result;
+  }
+  async persistOriginal(entries, state) {
+    // This condition is known before touching the archive and is not an
+    // uncertain write; a later explicit repair may make the profile usable.
+    if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
+    try { return await this.persist(entries, state); }
+    catch (error) { if (!profileFailures.has(this.inputs.profile)) profileFailures.set(this.inputs.profile, error); throw error; }
   }
   upsert(entry) {
     return this.operation(async () => {
       await this.validate(entry); await this.path(entry.uri, true);
       const state = await this.load(), previous = state.entries.find(item => item.uri === entry.uri);
       if (previous && previous.baseHash !== entry.baseHash) throw fault('RECOVERY_STALE', 'Another recovered draft must be reviewed before replacing it.');
-      return this.persist([...state.entries.filter(item => item.uri !== entry.uri), { uri: entry.uri, text: entry.text, baseHash: entry.baseHash }], state);
+      return this.persistOriginal([...state.entries.filter(item => item.uri !== entry.uri), { uri: entry.uri, text: entry.text, baseHash: entry.baseHash }], state);
     });
   }
   remove(uri) {
     return this.operation(async () => {
       await this.path(uri); const state = await this.load();
       if (!state.entries.some(item => item.uri === uri)) return { status: 'unchanged' };
-      return this.persist(state.entries.filter(item => item.uri !== uri), state);
+      return this.persistOriginal(state.entries.filter(item => item.uri !== uri), state);
     });
   }
 }

@@ -137,3 +137,12 @@ test('a blocked draft update does not serialize a different project profile', as
   } finally { release(); await original; }
   assert.equal((await second.store.list()).entries[0].text, 'second');
 });
+test('an uncertain original checkpoint blocks a second instance from changing the same profile', async () => {
+  const f = await fixture(), other = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
+  const failure = Error('original checkpoint acknowledgement lost'), persist = f.store.persist.bind(f.store);
+  f.store.persist = async (...args) => { await persist(...args); throw failure; };
+  await assert.rejects(f.store.upsert({ uri: 'untitled:original', baseHash: null, text: 'retained' }), error => error === failure);
+  await assert.rejects(other.remove('untitled:original'), error => error === failure);
+  await assert.rejects(other.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), error => error === failure);
+  assert.deepEqual((await other.list()).entries.map(row => row.text), ['retained']);
+});
