@@ -22,6 +22,29 @@ test('failed original file open or baseline lookup preserves the original draft 
   assert.deepEqual(actions.map(row=>row[0]),['open']);
  }
 });
+test('matching original baseline restores the unsaved text without retiring the original draft',async()=>{
+ const actions=[],document={dirty:false,version:1,getText:()=> 'disk',applySnapshot(value){actions.push(['apply',value.value]);}};
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
+  async getBaseline(){return {hash:'a'.repeat(64),exists:true};},async remove(){actions.push(['remove']);},async upsert(){actions.push(['upsert']);}};
+ const contribution=new DraftRecoveryContribution({async open(){return {editor:{document}};}},service,{warn(){},info(){}},{});
+ assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions,[['apply','unsaved']]);
+});
+test('confirmed changed file retains its original draft until the recovered copy is backed up',async()=>{
+ const actions=[],document={dirty:false,version:1,getText:()=> 'new disk'},copy={applySnapshot(value){actions.push(['apply',value.value]);}};
+ const editors={async open(uri){actions.push(['open',uri.scheme]);return {editor:{document:uri.scheme==='untitled'?copy:document}};}};
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
+  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(value){actions.push(['upsert',value.text]);},async remove(uri){actions.push(['remove',uri]);}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
+ assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions.map(row=>row[0]),['open','open','apply','upsert','remove']);
+ assert.equal(actions.at(-1)[1],'file:///project/a.cpp');
+});
+test('failed recovered-copy backup never retires the original draft',async()=>{
+ const failure=Error('backup unknown'),actions=[],document={dirty:false,version:1,getText:()=> 'new disk'},copy={applySnapshot(){}};
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
+  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(){throw failure;},async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution({async open(uri){return {editor:{document:uri.scheme==='untitled'?copy:document}};}},service,{warn(){},info(){}},{});
+ await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
+});
 test('close flush checkpoints a dirty editor and waits for its original draft acknowledgement',async()=>{
  let finish;const saving=new Promise(resolve=>finish=resolve),calls=[];
  const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
