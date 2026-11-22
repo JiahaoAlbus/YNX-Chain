@@ -1,4 +1,5 @@
 const URI = require('@theia/core/lib/common/uri').default;
+const { generateUuid } = require('@theia/core/lib/common/uuid');
 const { FileOperationError } = require('@theia/filesystem/lib/common/files');
 
 class DraftRecoveryContribution {
@@ -101,6 +102,8 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
+    const reserved = new Set(result.entries.map(entry => entry.uri));
+    for (const widget of this.editors.all || []) { const uri = widget.getResourceUri()?.toString(); if (uri) reserved.add(uri); }
     if (result.warning) {
       try { Promise.resolve(this.messages.warn(result.warning)).catch(() => {}); } catch {}
     }
@@ -126,8 +129,14 @@ class DraftRecoveryContribution {
       } else {
         // Keep the newer file on disk. A recovered untitled copy is backed up
         // before the old journal record is retired; neither is auto-saved.
-        const recovered = new URI(`untitled:Recovered-${Date.now()}-${uri.path.base}`);
+        let recovered;
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const candidate = URI.fromComponents({ scheme: 'untitled', path: `Recovered-${generateUuid()}-${uri.path.base}` });
+          if (!reserved.has(candidate.toString())) { recovered = candidate; reserved.add(candidate.toString()); break; }
+        }
+        if (!recovered) throw Error('A unique recovered draft could not be allocated.');
         const copy = await this.editors.open(recovered, { mode: 'reveal', preview: false });
+        if (copy.editor.document.dirty) throw Error('The recovered draft is already open with unsaved changes.');
         copy.editor.document.applySnapshot({ value: entry.text });
         await this.service.upsert({ uri: recovered.toString(), text: entry.text, baseHash: null });
         await this.service.remove(entry.uri);

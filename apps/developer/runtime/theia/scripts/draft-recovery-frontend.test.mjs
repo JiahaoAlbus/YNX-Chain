@@ -10,6 +10,32 @@ const require=createRequire(import.meta.url);
 const module={exports:{}};
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('two conflicting drafts with the same basename never share a recovered copy',async()=>{
+ const entries=['one','two'].map((dir,i)=>({uri:`file:///project/${dir}/main.cpp`,text:`draft-${i}`,baseHash:'a'.repeat(64)}));
+ const state=new Map(entries.map(entry=>[entry.uri,entry])),applied=new Map();
+ const editors={all:[],async open(uri){const key=uri.toString();if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};
+  return {editor:{document:{dirty:false,applySnapshot(value){applied.set(key,value.value);}}}};}};
+ const service={async list(){return {status:'ready',entries:[...state.values()]};},async getBaseline(){return {hash:'b'.repeat(64)};},
+  async upsert(entry){state.set(entry.uri,entry);},async remove(uri){state.delete(uri);}};
+ const realNow=Date.now;Date.now=()=>12345;
+ try {const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});assert.equal(await contribution.restore(),'ready');}
+ finally {Date.now=realNow;}
+ assert.equal(state.size,2);assert.deepEqual([...state.values()].map(row=>row.text).sort(),['draft-0','draft-1']);assert.equal(applied.size,2);
+});
+test('a recovered filename with a hash is encoded as a path and never a URI fragment',async()=>{
+ const source='file:///project/a%23b.cpp',entries=[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}],writes=[];
+ const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:false,applySnapshot(){}}}};}};
+ const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){writes.push(entry);},async remove(){}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});await contribution.restore();
+ const restored=new URL(writes[0].uri);assert.equal(restored.hash,'');assert.match(restored.pathname,/%23/);
+});
+test('a preexisting dirty recovered editor is never overwritten or used to retire the original',async()=>{
+ const source='file:///project/main.cpp',actions=[];
+ const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:true,applySnapshot(){actions.push('overwrite');}}}};}};
+ const service={async list(){return {status:'ready',entries:[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}]};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
+ await assert.rejects(contribution.restore(),/already open/);assert.deepEqual(actions,[]);
+});
 test('a confirmed deleted original is recovered as a backed-up untitled draft',async()=>{
  const {FileOperationError}=require('@theia/filesystem/lib/common/files'),actions=[];
  const source='file:///project/deleted.cpp',copy={applySnapshot(value){actions.push(['apply',value.value]);}};
