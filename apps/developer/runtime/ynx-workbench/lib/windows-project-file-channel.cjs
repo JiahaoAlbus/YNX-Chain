@@ -6,12 +6,14 @@ const MAX_FRAME = 24 * 1024 * 1024;
 // project. This client never selects a path to an IPC endpoint or retries a
 // request after its acknowledgement is lost.
 function createProjectFileClient(stream) {
-  let closed = false, buffer = ''; const pending = new Map();
+  let closed = false, buffer = '', queuedBytes = 0; const pending = new Map(), queue = [];
   const fail = message => Object.assign(Error(message), { code: 'PROJECT_CHANNEL_UNAVAILABLE' });
   function close() {
     if (closed) return; closed = true; stream.destroy();
     for (const row of pending.values()) { clearTimeout(row.timer); row.reject(Object.assign(fail('Project response was lost; inspect the original file and save record.'), { sent: row.sent })); }
     pending.clear();
+    for (const row of queue.splice(0)) row.reject(Object.assign(fail('Project channel closed before this request was sent.'), { sent: false }));
+    queuedBytes = 0;
   }
   stream.setEncoding('utf8');
   stream.on('data', chunk => {
@@ -24,17 +26,30 @@ function createProjectFileClient(stream) {
       if (!row || typeof response.ok !== 'boolean' || (response.ok ? Object.keys(response).sort().join() !== 'id,ok,result' : Object.keys(response).sort().join() !== 'code,id,ok' || typeof response.code !== 'string')) return close();
       pending.delete(response.id); clearTimeout(row.timer);
       if (response.ok) row.resolve(response.result);
-      else row.reject(Object.assign(Error('Project request did not complete; inspect the original save record.'), { code: response.code, sent: row.sent }));
+      else {
+        row.reject(Object.assign(Error('Project request did not complete; inspect the original save record.'), { code: response.code, sent: row.sent }));
+        if (response.code === 'PROJECT_WRITE_UNKNOWN') { close(); return; }
+      }
+      // Let the request's receipt validation retire the channel before a
+      // queued operation is admitted after an unresolved response.
+      queueMicrotask(drain);
     }
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
+  function drain() {
+    while (!closed && pending.size < 8 && queue.length) {
+      const row = queue.shift(); queuedBytes -= row.size; pending.set(row.id, row);
+      row.timer = setTimeout(close, 30000); row.timer.unref?.();
+      try { row.sent = true; stream.write(row.frame); } catch { close(); }
+    }
+  }
   function request(op, fields = {}) {
-    if (closed || pending.size >= 8) return Promise.reject(fail('Project channel is unavailable.'));
+    if (closed) return Promise.reject(fail('Project channel is unavailable.'));
     const id = randomUUID(), frame = JSON.stringify({ id, op, ...fields }) + '\n';
-    if (Buffer.byteLength(frame) > MAX_FRAME || stream.writableLength > MAX_FRAME) return Promise.reject(fail('Project request exceeds its limit.'));
+    const size = Buffer.byteLength(frame);
+    if (size > MAX_FRAME || queue.length >= 256 || queuedBytes + size > 32 * 1024 * 1024 || stream.writableLength > MAX_FRAME) return Promise.reject(fail('Project request exceeds its limit.'));
     return new Promise((resolve, reject) => {
-      const row = { resolve, reject, sent: false, timer: setTimeout(close, 30000) }; row.timer.unref?.(); pending.set(id, row);
-      try { row.sent = true; stream.write(frame); } catch { close(); }
+      queue.push({ id, frame, size, resolve, reject, sent: false }); queuedBytes += size; drain();
     });
   }
   return {

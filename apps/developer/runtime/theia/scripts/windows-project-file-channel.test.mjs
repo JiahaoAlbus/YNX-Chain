@@ -12,6 +12,42 @@ function fixture(onRequest) {
  toHost.setEncoding('utf8'); toHost.on('data', chunk => { buffer += chunk; for (let at; (at = buffer.indexOf('\n')) >= 0;) { const frame = JSON.parse(buffer.slice(0, at)); buffer = buffer.slice(at + 1); onRequest(frame, toClient); } });
  return { channel: createProjectFileClient(stream), toHost, toClient };
 }
+test('a burst of project reads waits for bounded channel capacity rather than failing',async()=>{
+ const requests=[];let output;
+ const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const reads=Array.from({length:12},(_,i)=>channel.read('file'+i));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ const answer=frame=>output.write(JSON.stringify({id:frame.id,ok:true,result:{content:Buffer.from(frame.path).toString('base64'),sha256:hash(frame.path)}})+'\n');
+ for(const frame of requests.slice())answer(frame);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,12);
+ for(const frame of requests.slice(8))answer(frame);
+ const values=await Promise.all(reads);assert.deepEqual(values.map(row=>row.content.toString()),Array.from({length:12},(_,i)=>'file'+i));channel.close();
+});
+test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
+ const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));
+ const calls=Array.from({length:10},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);toClient.end();
+ const result=await Promise.all(calls);assert.equal(requests.length,8);
+ assert.ok(result.slice(0,8).every(row=>row.error.sent===true));assert.ok(result.slice(8).every(row=>row.error.sent===false));channel.close();
+});
+test('unknown write reply retires queued work before it can be sent',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const first=channel.save('file0','a'.repeat(64),Buffer.from('new')).then(()=>({ok:true}),error=>({error}));
+ const rest=Array.from({length:8},(_,i)=>channel.read('file'+(i+1)).then(()=>({ok:true}),error=>({error})));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ output.write(JSON.stringify({id:requests[0].id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');
+ const [original,...others]=await Promise.all([first,...rest]);assert.equal(original.error.code,'PROJECT_WRITE_UNKNOWN');
+ assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
+});
+test('invalid draft receipt is checked before admitting queued requests',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const write=channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]).then(()=>({ok:true}),error=>({error}));
+ const rest=Array.from({length:8},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ output.write(JSON.stringify({id:requests[0].id,ok:true,result:{saved:true,generation:1,sha256:'a'.repeat(64)}})+'\n');
+ const [original,...others]=await Promise.all([write,...rest]);assert.match(original.error.message,/unresolved/);
+ assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
+});
 test('bounded project channel carries the original read and save once', async () => {
  let content = Buffer.from('old'), saves = 0;
  const { channel } = fixture((frame, output) => {
