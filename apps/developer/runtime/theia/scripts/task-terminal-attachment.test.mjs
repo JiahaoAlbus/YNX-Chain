@@ -11,6 +11,8 @@ const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer');
 const source=await readFile(require.resolve('@theia/terminal/lib/browser/terminal-widget-impl'),'utf8');
 const begin=source.indexOf('    async start(id) {'),end=source.indexOf('    async attachTerminal(',begin);
 const actualStart=vm.runInNewContext('({'+source.slice(begin,end)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).start;
+const createBegin=source.indexOf('    async createTerminal() {'),createEnd=source.indexOf('    processMessage(',createBegin);
+const actualCreate=vm.runInNewContext('({'+source.slice(createBegin,createEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).createTerminal;
 function fixture({patch=true,connect=true,kind='task',timeout=100}={}) {
  const records=new Map(),terminal=Object.create(TaskTerminalProcess.prototype),ring=new MultiRingBuffer({size:4096}),events=[];
  terminal.id=17;terminal.exited=true;terminal.unregisterProcess=()=>{events.push('unregister');records.delete(17);};ring.enq('Hello C++ 42\r\n');terminal.createOutputStream=()=>ring.getStream();records.set(17,terminal);
@@ -77,6 +79,21 @@ test('an unconfirmed original shell cleanup blocks a queued second start',async(
  const first=f.widget.start(),second=f.widget.start();const results=await Promise.allSettled([first,second]);
  assert.equal(results[0].status,'rejected');assert.ok(results[0].reason instanceof AggregateError);
  assert.equal(results[1].status,'rejected');assert.equal(results[1].reason,results[0].reason);assert.equal(creates,1);
+});
+for(const failureAt of ['creation acknowledgement','created process metadata'])test(`an unknown ${failureAt} blocks another terminal creation`,async()=>{
+ const f=fixture({kind:'user'}),failure=Error(failureAt+' unknown');let creates=0;
+ f.widget.shellTerminalServer.create=async()=>{creates++;if(failureAt==='creation acknowledgement')throw failure;return 17;};
+ f.widget.shellTerminalServer.getProcessInfo=async()=>{throw failure;};
+ f.widget.createTerminal=async function(){const id=await this.shellTerminalServer.create({});await this.shellTerminalServer.getProcessInfo(id);return id;};
+ const first=f.widget.start(),second=f.widget.start();const results=await Promise.allSettled([first,second]);
+ assert.ok(results.every(row=>row.status==='rejected'&&row.reason===failure));assert.equal(creates,1);
+});
+test('the real Theia creation path never repeats a process after metadata lookup fails',async()=>{
+ const f=fixture({kind:'user'}),failure=Error('created process metadata unknown');let creates=0;
+ Object.assign(f.widget,{createTerminal:actualCreate,options:{cwd:{toString:()=> 'file:///project'},shellPath:'/bin/sh',shellArgs:[]},term:{cols:80,rows:24},preferences:{}});
+ f.widget.shellTerminalServer.create=async()=>{creates++;return 17;};f.widget.shellTerminalServer.getProcessInfo=async()=>{throw failure;};
+ const results=await Promise.allSettled([f.widget.start(),f.widget.start()]);
+ assert.ok(results.every(row=>row.status==='rejected'&&row.reason===failure));assert.equal(creates,1);
 });
 test('disposed queued start never creates another process; widgets remain independent',async()=>{
  const a=fixture({kind:'user'}),b=fixture({kind:'user'});let releaseA,releaseB,countA=0,countB=0;

@@ -38,7 +38,7 @@ function installOn(prototype, timeoutMs = 10000) {
     if (this.options?.isPseudoTerminal) return start.apply(this, args);
     const server = this.shellTerminalServer, widget = this;
     const started = Date.now();
-    let failed = false;
+    let failed = false, creationDispatched = false, attachmentStarted = false;
     const provider = this.connectionProvider;
     // Retained listen() drops openChannel rejection. Bridge it to the same
     // widget Deferred instead of leaving commands queued forever. Terminal
@@ -69,8 +69,10 @@ function installOn(prototype, timeoutMs = 10000) {
     // A short task may have exited already. Acknowledging attachment before
     // its output channel opens unregisters the retained backend ring buffer.
     const wrapped = new Proxy(server, { get(target, key) {
+      if (key === 'create') return (...values) => { creationDispatched = true; return target.create(...values); };
       if (key !== 'onAttachAttempted') return Reflect.get(target, key, target);
       return async id => {
+        attachmentStarted = true;
         let timer, disposeListener;
         let firstFailure, connectionFailed = false;
         const cleanupFailures = [];
@@ -114,6 +116,12 @@ function installOn(prototype, timeoutMs = 10000) {
     this.shellTerminalServer = wrapped;
     if (connections) this.connectionProvider = connections;
     try { return await start.apply(this, args); }
+    catch (error) {
+      // A create request may already have started a process even when its
+      // response or the subsequent metadata lookup was lost.
+      if (creationDispatched && !attachmentStarted && !uncertainStarts.has(widget)) uncertainStarts.set(widget, error);
+      throw error;
+    }
     finally {
       if (this.shellTerminalServer === wrapped) this.shellTerminalServer = server;
       if (this.connectionProvider === connections) this.connectionProvider = provider;
