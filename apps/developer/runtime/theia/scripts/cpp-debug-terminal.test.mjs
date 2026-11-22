@@ -46,6 +46,14 @@ test('session destruction closes only its matching terminal and preserves the wi
   h.created.fire(session); h.destroyed.fire({...session}); await Promise.resolve(); assert.equal(h.counts().close,0);
   h.destroyed.fire(session); await h.contribution.release(id); assert.equal(h.counts().close,1); assert.equal(stops,0); assert.equal(h.contribution.records.size,0);
 });
+test('a second session cannot replace the original C++ debug owner',async()=>{
+ const h=setup(),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(id){terminated.push(id);}};
+ await h.contribution.prepare(id,'/project');
+ const session=name=>({id:name,configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){callback();}});
+ const original=session('original'),late=session('late');h.created.fire(original);h.created.fire(late);
+ h.destroyed.fire(late);assert.equal(h.contribution.records.get(id).session,original);await h.contribution.release(id);
+ assert.deepEqual(terminated,['original']);assert.equal(h.counts().close,1);
+});
 test('closing the owned terminal stops its associated debug session and permits retry', async () => {
   const h=setup(); await h.contribution.prepare(id,'/project'); let stops=0;
   const session = { id:'owned-fixture', configuration:{type:'lldb-dap',__ynxCppRunId:id}, options:{workspaceFolderUri:'file:///project'}, async stop(){stops++; this.isStopping=true;} };

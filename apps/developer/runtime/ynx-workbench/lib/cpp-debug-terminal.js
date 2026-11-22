@@ -6,6 +6,9 @@ class CppDebugTerminalContribution {
     this.creation = this.sessions.onDidCreateDebugSession(session => {
       const record = this.records.get(session.configuration?.__ynxCppRunId);
       if (!record || session.configuration?.type !== 'lldb-dap' || session.options?.workspaceFolderUri !== new this.URI(record.workspace).withScheme('file').toString()) return;
+      // A repeated run identifier cannot transfer ownership away from the
+      // session that first bound this terminal.
+      if (record.session && record.session !== session) return;
       record.session = session;
       if (record.ended) void this.stopSession(record).catch(error => this.reportCleanup(record, error));
     });
