@@ -105,6 +105,21 @@ test('an unresolved draft write cannot be replayed or removed by later queued ed
  await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
  assert.deepEqual(actions,['original']);
 });
+test('a confirmed prewrite capacity error clears after the user removes a draft',async()=>{
+ const actions=[],uri='file:///project/a.cpp',failure=Object.assign(Error('backup full'),{code:'RECOVERY_LIMIT'});
+ const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
+ contribution.enqueue(uri,async()=>{throw failure;});await contribution.serial;
+ await assert.rejects(contribution.flush(),error=>error===failure);
+ contribution.enqueue(uri,async()=>actions.push('remove'));await contribution.serial;
+ await contribution.flush();assert.deepEqual(actions,['remove']);
+});
+test('an unknown result after a capacity error remains latched',async()=>{
+ const actions=[],uri='file:///project/a.cpp',limit=Object.assign(Error('full'),{code:'RECOVERY_LIMIT'}),unknown=Error('checkpoint unknown');
+ const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
+ contribution.enqueue(uri,async()=>{throw limit;});contribution.enqueue(uri,async()=>{throw unknown;});
+ contribution.enqueue(uri,async()=>actions.push('replay'));await contribution.serial;
+ await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,[]);
+});
 test('a falsy unresolved result remains latched while a different draft can proceed',async()=>{
  const actions=[],first='file:///project/a.cpp',second='file:///project/b.cpp';
  const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});

@@ -146,3 +146,14 @@ test('an uncertain original checkpoint blocks a second instance from changing th
   await assert.rejects(other.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), error => error === failure);
   assert.deepEqual((await other.list()).entries.map(row => row.text), ['retained']);
 });
+test('a confirmed prewrite capacity limit permits the user to reduce drafts', async () => {
+  const f = await fixture(); await f.store.upsert({ uri: 'untitled:original', baseHash: null, text: 'saved draft' });
+  const persist = f.store.persist.bind(f.store); let rejectLimit = true;
+  f.store.persist = async (...args) => {
+    if (rejectLimit) { rejectLimit = false; throw Object.assign(Error('automatic draft backup is full'), { code: 'RECOVERY_LIMIT' }); }
+    return persist(...args);
+  };
+  await assert.rejects(f.store.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), { code: 'RECOVERY_LIMIT' });
+  await f.store.remove('untitled:original');
+  assert.deepEqual((await f.store.list()).entries, []);
+});

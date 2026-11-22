@@ -26,10 +26,10 @@ class DraftRecoveryContribution {
       // A failed mutating request may already have persisted. Its original
       // result must be reconciled before any later write or removal for this
       // URI; another queued callback cannot turn UNKNOWN into success.
-      if (this.errors.has(uri)) throw this.errors.get(uri);
+      if (this.errors.has(uri) && this.errors.get(uri)?.code !== 'RECOVERY_LIMIT') throw this.errors.get(uri);
       return task();
-    }).then(() => this.warned.delete(uri)).catch(error => {
-      if (!this.errors.has(uri)) this.errors.set(uri, error);
+    }).then(() => { this.errors.delete(uri); this.warned.delete(uri); }).catch(error => {
+      if (!this.errors.has(uri) || this.errors.get(uri)?.code === 'RECOVERY_LIMIT') this.errors.set(uri, error);
       this.warning(uri, this.errors.get(uri));
     });
     return this.serial;

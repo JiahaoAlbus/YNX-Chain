@@ -126,7 +126,11 @@ class DraftRecoveryStore {
     // uncertain write; a later explicit repair may make the profile usable.
     if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
     try { return await this.persist(entries, state); }
-    catch (error) { if (!profileFailures.has(this.inputs.profile)) profileFailures.set(this.inputs.profile, error); throw error; }
+    catch (error) {
+      // Both local and brokered stores reject this limit before writing.
+      if (error?.code !== 'RECOVERY_LIMIT' && !profileFailures.has(this.inputs.profile)) profileFailures.set(this.inputs.profile, error);
+      throw error;
+    }
   }
   upsert(entry) {
     return this.operation(async () => {
