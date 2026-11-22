@@ -1,6 +1,6 @@
 const {uiKey} = require('./local-workbench-storage-keys');
 class LocalWorkbenchStorage {
-  constructor(fallback,api,messages,target=window,context){this.fallback=fallback;this.api=api;this.messages=messages;this.target=target;this.context=context;this.pending=new Set();this.writeGeneration=0;this.failure=undefined;this.hasFailure=false;this.reported=false;}
+  constructor(fallback,api,messages,target=window,context){this.fallback=fallback;this.api=api;this.messages=messages;this.target=target;this.context=context;this.pending=new Set();this.writeSerial=Promise.resolve();this.writeGeneration=0;this.failure=undefined;this.hasFailure=false;this.reported=false;}
   isLocal(){return Boolean(this.target.webkit?.messageHandlers?.ynxLocalWorkbench);}
   isWindowsCandidate(){return Boolean(this.target.chrome?.webview && this.context);}
   windowsLocal(){
@@ -11,7 +11,9 @@ class LocalWorkbenchStorage {
   }
   report(error){if(!this.hasFailure){this.hasFailure=true;this.failure=error;}if(!this.reported){this.reported=true;try{Promise.resolve(this.messages.error('Your local workspace layout could not be saved or restored. Existing saved data was kept.')).catch(()=>{});}catch{}}throw error;}
   track(job){this.pending.add(job);job.then(()=>this.pending.delete(job),()=>this.pending.delete(job));return job;}
-  setData(key,data){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.setData(key,data);this.writeGeneration++;let job;try{job=this.isLocal()?Promise.resolve(this.api.setData(key,data===undefined?null:data,data===undefined)):this.windowsLocal().then(local=>local?this.api.setData(key,data===undefined?null:data,data===undefined):this.fallback.setData(key,data));}catch(error){job=Promise.reject(error);}return this.track(job.catch(error=>this.report(error)));}
+  setData(key,data){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.setData(key,data);this.writeGeneration++;
+    const job=this.writeSerial.then(async()=>{if(this.hasFailure)throw this.failure;return this.isLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):await this.windowsLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):this.fallback.setData(key,data);});
+    const reported=job.catch(error=>this.report(error));this.writeSerial=reported.then(()=>{},()=>{});return this.track(reported);}
   async getData(key,defaultValue){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.getData(key,defaultValue);try{if(!this.isLocal()&&!await this.windowsLocal())return await this.fallback.getData(key,defaultValue);const row=await this.api.getData(key);return row.found?row.value:defaultValue;}catch(error){return this.report(error);}}
   async flush(){
     for(;;){

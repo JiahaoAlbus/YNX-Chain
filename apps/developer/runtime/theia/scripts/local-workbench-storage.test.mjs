@@ -51,11 +51,26 @@ test('local storage retains falsy first failure across later writes and close fl
   const adapter=new LocalWorkbenchStorage({}, {setData(){calls++;return Promise.reject(calls===1?cause:Error('later failure'));},async flush(){assert.fail('failed state must not flush successfully');}}, {error(message){notifications.push(message);}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
   for(let attempt=0;attempt<2;attempt++){
    const result=await adapter.setData('layout',{}).then(()=>({ok:true}),error=>({error}));
-   assert.equal(Object.hasOwn(result,'error'),true);if(attempt===0)assert.equal(result.error,cause);else assert.match(result.error.message,/later failure/);
+   assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);
   }
   const result=await adapter.flush().then(()=>({ok:true}),error=>({error}));
-  assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(notifications.length,1);
+  assert.equal(Object.hasOwn(result,'error'),true);assert.equal(result.error,cause);assert.equal(notifications.length,1);assert.equal(calls,1);
  }
+});
+test('a second local layout write waits for the original acknowledgement and is not dispatched after an unknown result',async()=>{
+ let failOriginal,started;const entered=new Promise(resolve=>started=resolve),unknown=Error('original layout acknowledgement unknown'),calls=[];
+ const api={setData(key){calls.push(key);started();return new Promise((_,reject)=>failOriginal=reject);},async flush(){assert.fail('unknown layout must not flush');}};
+ const adapter=new LocalWorkbenchStorage({},api,{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const first=adapter.setData('layout',{value:1}).then(()=>null,error=>error);await entered;const failFirst=failOriginal;
+ const second=adapter.setData('layout',{value:2}).then(()=>null,error=>error);
+ await new Promise(resolve=>setImmediate(resolve));const before=[...calls];failFirst(unknown);if(failOriginal!==failFirst)failOriginal(Error('unexpected second request'));
+ assert.equal(await first,unknown);assert.equal(await second,unknown);assert.deepEqual(before,['layout']);assert.deepEqual(calls,['layout']);
+});
+test('successful queued layout writes retain the original order',async()=>{
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),values=[];
+ const adapter=new LocalWorkbenchStorage({}, {async setData(_key,value){values.push(value);if(value===1){entered();await gate;}},async flush(){}}, {error(){}}, {webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const first=adapter.setData('layout',1);await started;const second=adapter.setData('layout',2);
+ await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(values,[1]);release();await Promise.all([first,second]);await adapter.flush();assert.deepEqual(values,[1,2]);
 });
 test('flush observes write failures that arrive while the backend flush is pending',async()=>{
  let release,entered;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),failure=Error('late write failure');
