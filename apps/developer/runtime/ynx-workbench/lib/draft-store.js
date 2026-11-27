@@ -86,7 +86,7 @@ class DraftRecoveryStore {
     return { generation: valid[0]?.generation || 0, entries: valid[0]?.entries || [], damaged: [...new Set([...damaged, ...pending.map(name => join(scope.directory, name))])] };
   }
   async list() {
-    try { const state = await this.load(); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
+    try { const state = await this.operation(() => this.load(), true); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
     catch (error) { return { status: 'unavailable', entries: [], warning: typeof error?.message === 'string' && error.message ? error.message : 'Draft recovery is unavailable. Existing backups have been kept.' }; }
   }
   async getBaseline(uri, loadedText) {
@@ -114,14 +114,14 @@ class DraftRecoveryStore {
     try { await directory.sync(); } catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; } finally { await directory.close(); }
     return { status: 'saved', generation };
   }
-  operation(task) {
+  operation(task, readOnly = false) {
     const key = this.inputs.profile, previous = profileOperations.get(key) || Promise.resolve();
     const result = previous.then(async () => {
-      if (profileFailures.has(key)) throw profileFailures.get(key);
+      if (!readOnly && profileFailures.has(key)) throw profileFailures.get(key);
       if (!this.processLease) return task();
       let completed = false;
       try { return await this.processLease((await this.scope()).directory, async () => { const value = await task(); completed = true; return value; }); }
-      catch (error) { if (completed && !profileFailures.has(key)) profileFailures.set(key, error); throw error; }
+      catch (error) { if (!readOnly && completed && !profileFailures.has(key)) profileFailures.set(key, error); throw error; }
     }), tail = result.catch(() => {});
     profileOperations.set(key, tail);
     tail.then(() => { if (profileOperations.get(key) === tail) profileOperations.delete(key); });

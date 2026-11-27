@@ -31,7 +31,7 @@ test('real macOS flock spans the original transaction across independent backend
   const message=await new Promise((resolve,reject)=>{child.once('message',resolve);child.once('error',reject);});assert.equal(message,'locked');
   const store=new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)});
   await assert.rejects(store.upsert({uri:'untitled:second',text:'second',baseHash:null}),{code:'RECOVERY_BUSY'});
-  assert.deepEqual((await store.list()).entries,[]);
+  const blockedRead=await store.list();assert.equal(blockedRead.status,'unavailable');assert.match(blockedRead.warning,/in use/);assert.deepEqual(blockedRead.entries,[]);
   const saved=new Promise(resolve=>child.once('message',resolve));child.send('continue');assert.equal(await saved,'saved');await exited;
   await store.upsert({uri:'untitled:second',text:'second',baseHash:null});
   const reopened=new DraftRecoveryStore({workspace,profile});assert.deepEqual((await reopened.list()).entries.map(entry=>entry.text).sort(),['first','second']);
