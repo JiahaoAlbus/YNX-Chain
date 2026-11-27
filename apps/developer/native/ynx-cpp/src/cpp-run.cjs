@@ -22,6 +22,7 @@ const TEXT = {
   missing: ['The existing task configuration has no usable task. Open it to configure a build target.', '已有任务配置没有可用任务。请打开配置并设置构建目标。'],
   taskEnded: ['The task ended without an exit code. Check Terminal and Output.', '任务已结束但没有退出码，请查看终端和输出。'],
   taskUnknown: ['The C/C++ task admission or start result is unknown. Check the original task record and terminal; another operation remains blocked while it is unresolved.', 'C/C++ 任务的准入或启动结果未知。请检查原任务记录和终端；结果未解决前禁止启动另一操作。'],
+  taskStopUnknown: ['The C/C++ task could not be stopped. Check its original terminal; this operation remains blocked until the task ends.', '无法停止 C/C++ 任务。请检查原终端；任务结束前此操作保持阻止。'],
   restoreUnavailable: ['C/C++ task restoration is unavailable. Check the original task terminal before retrying.', 'C/C++ 任务恢复不可用。请先检查原任务终端，再重试。'],
   restoreAmbiguous: ['C/C++ task ownership is ambiguous. Check the original task terminal before retrying.', 'C/C++ 任务归属不明确。请先检查原任务终端，再重试。'],
   restorePrevious: ['A previous C/C++ task is still running or its project is unknown. Check its original task terminal before retrying.', '先前的 C/C++ 任务仍在运行，或其项目无法确定。请先检查原任务终端，再重试。'],
@@ -99,7 +100,7 @@ function prepareOriginal(scope, request, taskIntent) {
 async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure, customWitness, onUndispatched, verifyAdmission) {
   const request = randomUUID();
   const supervised = !!(vscode.ProcessExecution && task.execution instanceof vscode.ProcessExecution || vscode.ShellExecution && task.execution instanceof vscode.ShellExecution);
-  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart, customCompleted = false, customResult;
+  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, terminationError, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart, customCompleted = false, customResult;
   const witnessed = customWitness?.(task.execution, request, code => { customCompleted = true; customResult = code; if (executionAdmitted && !settled) { settled = true; resolveResult(code); } });
   const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request, ...(supervised ? { __ynxCppSupervision: 1 } : {}), ...(witnessed ? { __ynxCppCustomWitness: 1 } : {}) }, task.scope, task.name, task.source, witnessed || task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
@@ -117,7 +118,16 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     if (event.execution === observedStart) resolveObservedEnd();
     if (!execution) endedEarly.add(event.execution); else if (event.execution === execution && !settled) { settled = true; resolveResult(customCompleted ? customResult : undefined); }
   });
-  const terminateOnce = target => { if (!target || terminationRequested || settled || endedEarly.has(target)) return; terminationRequested = true; target.terminate(); };
+  const terminateOnce = target => {
+    if (!target || terminationRequested || settled || endedEarly.has(target)) return;
+    terminationRequested = true;
+    try { target.terminate(); }
+    catch (error) {
+      terminationError = error;
+      try { Promise.resolve(onUnknown?.(error, request, 'cancellation')).catch(() => {}); } catch {}
+      try { Promise.resolve(onFailure?.(error, request)).catch(() => {}); } catch {}
+    }
+  };
   const started = vscode.tasks.onDidStartTask?.(event => {
     if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) {
       observedStart = event.execution;
@@ -179,7 +189,9 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     }
     if (completed || customCompleted) { settled = true; resolveResult(completed && early.has(completed) ? early.get(completed) : customResult); }
     else if (token.isCancellationRequested) terminateOnce(execution);
-    return await result;
+    const value = await result;
+    if (terminationError) throw terminationError;
+    return value;
   } catch (error) {
     // A failed launch reply may precede even the start event. Keep the exact
     // request and operation owner, including a pre-start user cancellation;
@@ -415,7 +427,7 @@ function registerCppRun(vscode, context, env) {
     const intent = captureSourceIntent(vscode);
     active.set(root, owner);
     const restoration = createCppRestorationGuard(vscode, root, owner.requests, { messages: { unavailable: t('restoreUnavailable'), ambiguous: t('restoreAmbiguous'), previous: t('restorePrevious'), changed: t('restoreChanged') } });
-    const onUnknown = (error, request) => { owner.unknown = { request, error }; return vscode.window.showErrorMessage(t('taskUnknown')); };
+    const onUnknown = (error, request, phase) => { owner.unknown = { request, error }; return vscode.window.showErrorMessage(t(phase === 'cancellation' ? 'taskStopUnknown' : 'taskUnknown')); };
     let sessionAccepted = false;
     try {
       await taskIntent.assertClear();

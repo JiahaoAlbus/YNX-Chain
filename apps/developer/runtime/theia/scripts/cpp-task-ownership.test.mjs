@@ -82,6 +82,15 @@ test('real TasksExt honors cancellation before the matching task-start event',as
  token.isCancellationRequested=true;cancelled.fire();await publish();assert.equal(terminations,1);cancelled.fire();assert.equal(terminations,1);
  rejectLaunch(failure);await new Promise(resolve=>setImmediate(resolve));ext.$onDidEndTask(72);const outcome=await pending;assert.equal(outcome.error,failure);
 });
+test('failed cancellation keeps the original task until its real end and preserves its cause',async()=>{
+ let dto,terminations=0,notice,registered;const failure=Error('original terminate transport failed');
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;await ext.$onDidStartTask({id:76,task:value},76);return {id:76,task:value};},$terminateTask(){terminations++;throw failure;}})},{});
+ const cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ let settled=false;const pending=executeAndWait({Task,tasks:ext},task,token,(error,id)=>{notice={error,id};},id=>{registered=id;}).then(value=>(settled=true,{value}),error=>(settled=true,{error}));
+ await new Promise(resolve=>setImmediate(resolve));token.isCancellationRequested=true;cancelled.fire();cancelled.fire();
+ assert.equal(terminations,1);assert.equal(notice.error,failure);assert.equal(notice.id,registered);assert.equal(dto.__ynxExecutionRequest,registered);assert.equal(settled,false);
+ ext.$onDidEndTask(76);assert.equal((await pending).error,failure);
+});
 test('lost reply before start event retains original task owner, reports unknown and accepts only its later end',async()=>{
  let dto,unknown=0,unknownDetails,terminations=0;const failure=Error('lost acknowledgement');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){terminations++;}})},{});
