@@ -106,8 +106,20 @@ test('launch disconnect acknowledgement precedes adapter teardown and native acc
 test('attach disconnect preserves the external target',async()=>{
  const f=debugFixture({request:'attach'});await f.run();assert.equal(f.events[0][1].terminateDebuggee,false);assert.equal(f.messages[0].accepted,true);
 });
-test('debug rejection or timeout keeps window open and allows retry without force killing',async()=>{
- for(const reply of [async()=>{throw Error('refused')},()=>new Promise(()=>{})]){const f=debugFixture({reply});await f.run();assert.equal(f.messages[0].accepted,false);assert.equal(f.events.length,1);assert.equal(f.session.isStopping,false);assert.equal(f.windows.allowVetoes,true);f.session.sendRequest=async()=>{};await f.run();assert.equal(f.messages[1].accepted,true);}
+test('unknown original debug disconnect is never resent on a repeated close',async()=>{
+ for(const reply of [async()=>{throw Error('unknown')},()=>new Promise(()=>{})]){const f=debugFixture({reply});await f.run();assert.equal(f.messages[0].accepted,false);assert.equal(f.events.length,1);assert.equal(f.session.isStopping,false);assert.equal(f.windows.allowVetoes,true);await f.run();assert.equal(f.messages[1].accepted,false);assert.equal(f.events.length,1);}
+});
+test('a late original disconnect acknowledgement permits close without sending it twice',async()=>{
+ let resolve;const f=debugFixture({reply:()=>new Promise(done=>resolve=done)});await f.run();assert.equal(f.messages[0].accepted,false);resolve();await f.run();
+ assert.equal(f.messages[1].accepted,true);assert.equal(f.events.filter(event=>Array.isArray(event)&&event[0]==='disconnect').length,1);assert.equal(f.events.filter(event=>event==='adapter-stop').length,1);
+});
+test('a lost original adapter termination acknowledgement is never resent on repeated close',async()=>{
+ const f=debugFixture();let attempts=0;f.manager.debug.terminateDebugSession=async()=>{attempts++;throw Error('termination unknown');};
+ await f.run();await f.run();assert.equal(f.messages[0].accepted,false);assert.equal(f.messages[1].accepted,false);assert.equal(attempts,1);assert.equal(f.events.filter(event=>Array.isArray(event)&&event[0]==='disconnect').length,1);
+});
+test('a session removed during original disconnect is not terminated again',async()=>{
+ const f=debugFixture();let termination=0;f.session.sendRequest=async()=>{f.manager.sessions=[];};f.manager.debug.terminateDebugSession=async()=>{termination++;};
+ await f.run();assert.equal(f.messages[0].accepted,true);assert.equal(termination,0);
 });
 test('adapter acknowledgement alone does not claim a remaining session was removed',async()=>{
  const f=debugFixture();f.manager.debug.terminateDebugSession=async()=>{};await f.run();assert.equal(f.messages[0].accepted,false);assert.equal(f.manager.sessions.length,1);

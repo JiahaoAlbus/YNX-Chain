@@ -1,7 +1,7 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); this.debugStops = new WeakMap(); }
   onStart(application) {
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
@@ -66,12 +66,20 @@ class NativeWindowClose {
       const removed = new Promise(resolve => { disposed = manager.onDidDestroyDebugSession(value => { if (value === session) resolve(); }); });
       const alreadyStopping = session.isStopping;
       try {
-        if (!alreadyStopping) {
+        let original = this.debugStops.get(session);
+        if (original || !alreadyStopping) {
           // Keep the adapter alive until it acknowledges disconnect and has
           // reaped its launched target. Attach only detaches from the target.
           session.isStopping = true;
-          await deadline(session.sendRequest('disconnect', { restart: false, terminateDebuggee: session.configuration.request === 'launch' }, this.debugStopTimeout));
-          await deadline(manager.debug.terminateDebugSession(session.id));
+          if (!original) {
+            original = { disconnect: Promise.resolve().then(() => session.sendRequest('disconnect', { restart: false, terminateDebuggee: session.configuration.request === 'launch' }, this.debugStopTimeout)) };
+            this.debugStops.set(session, original);
+          }
+          await deadline(original.disconnect);
+          if (manager.sessions.includes(session)) {
+            original.terminate ||= Promise.resolve().then(() => manager.debug.terminateDebugSession(session.id));
+            await deadline(original.terminate);
+          }
         }
         if (manager.sessions.includes(session)) await deadline(removed);
       } catch (error) {
