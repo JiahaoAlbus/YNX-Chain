@@ -72,7 +72,7 @@ test('actual upstream duplicate filter fetch causes second-refresh object cycle;
   assert.ok(after.requests.every(request => request.filter === undefined));
 });
 
-test('named-only explicit zero uses one request; indexed JS/Python pagination and unknown-count resolution stay upstream', async () => {
+test('named-only explicit zero uses one request and indexed JS/Python pagination stays upstream', async () => {
   const { ExpressionContainer } = loadExpressions();
   adapter.fixNamedVariableFetch(ExpressionContainer.prototype);
   for (const indexedVariables of [undefined, 0, 3, 1001]) {
@@ -86,5 +86,29 @@ test('named-only explicit zero uses one request; indexed JS/Python pagination an
   }
   const calls = [], session = { async sendRequest(command, args) { calls.push(args); return { body: { variables: [] } }; } };
   await new ExpressionContainer({ id: 'unknown', session: () => session, variablesReference: 1 }).doResolve();
-  assert.equal(calls.length, 1); assert.equal(calls[0].filter, 'indexed');
+  assert.equal(calls.length, 1); assert.equal(calls[0].filter, undefined);
+});
+
+test('a protocol-compliant adapter with omitted counts exposes both named and indexed variables', async () => {
+  const { ExpressionContainer } = loadExpressions();adapter.fixNamedVariableFetch(ExpressionContainer.prototype);
+  const requests=[], named={name:'answer',value:'42',variablesReference:0}, indexed={name:'[0]',value:'7',variablesReference:0};
+  for(const indexedVariables of [undefined,0]) {
+    const session={async sendRequest(command,args){requests.push(args);const indexedRows=indexedVariables===0?[]:[indexed];return {body:{variables:args.filter==='indexed'?indexedRows:args.filter==='named'?[named]:[named,...indexedRows]}};}};
+    const container=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,indexedVariables});
+    const result=await container.doResolve();assert.deepEqual(Array.from(result,value=>value.name),indexedVariables===0?['answer']:['answer','[0]']);
+  }
+  assert.equal(requests.length,2);assert.ok(requests.every(value=>value.filter===undefined));
+});
+test('unknown named count still includes named children while preserving indexed pagination', async () => {
+  const {ExpressionContainer}=loadExpressions();adapter.fixNamedVariableFetch(ExpressionContainer.prototype);const requests=[];
+  const named={name:'answer',value:'42',variablesReference:0};
+  const session={async sendRequest(_command,args){requests.push(args);return{body:{variables:args.filter==='named'?[named]:[]}};}};
+  const container=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,indexedVariables:1001});
+  const result=await container.doResolve();assert.equal(result[0].name,'answer');assert.equal(result.length,12);assert.equal(requests.length,1);assert.equal(requests[0].filter,'named');
+});
+test('a debug adapter ignoring both filters does not create duplicate variable IDs', async () => {
+  const {ExpressionContainer}=loadExpressions();adapter.fixNamedVariableFetch(ExpressionContainer.prototype);const requests=[];
+  const session={async sendRequest(_command,args){requests.push(args);return{body:{variables:[{name:'value',value:'42',variablesReference:0}]}};}};
+  const result=await new ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,namedVariables:1,indexedVariables:1}).doResolve();
+  assert.equal(requests.length,2);assert.equal(result.length,1);assert.equal(result[0].name,'value');
 });
