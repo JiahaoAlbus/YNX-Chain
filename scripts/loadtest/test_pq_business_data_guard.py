@@ -100,17 +100,22 @@ class Controls(unittest.TestCase):
                 record = guard.supervise(window, self.command)
                 self.assertIsNotNone(record['firstCause']); self.assertFalse(record['cleanupComplete'])
                 self.assertTrue(record['cleanupDebt'])
+                if fault == 'receipt':
+                    self.assertEqual(record['firstCause'], 'process receipt: OSError: synthetic receipt failure')
+                    self.assertEqual(record['cleanupDebt'], [record['firstCause']])
 
     def test_original_first_cause_wins_over_cleanup(self):
         window = FakeWindow(self.root)
         def wait(_): raise TimeoutError('original timeout')
         def stop(): raise OSError('later close error')
-        window.wait = wait; window.stop = stop
+        def receipt(): raise OSError('later receipt error')
+        window.wait = wait; window.stop = stop; window.process_receipt = receipt
         # Child exits immediately and is explicitly reaped by this test harness.
         record = guard.supervise(window, self.command)
         for row in window.children: row['process'].communicate(timeout=3)
         self.assertIn('original timeout', record['firstCause'])
         self.assertIn('later close error', record['cleanupDebt'][0])
+        self.assertIn('OSError: later receipt error', record['cleanupDebt'][1])
         self.assertFalse(record['cleanupComplete'])
 
     def test_live_entry_nonlinux_refused_before_io(self):

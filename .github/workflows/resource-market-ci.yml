@@ -1871,7 +1871,7 @@ jobs:
               result = unittest.TextTestRunner(verbosity=2).run(suite)
               if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
                   raise RuntimeError('every fresh client control must actually pass without skip')
-          suite = unittest.defaultTestLoader.discover('scripts/loadtest', pattern='test_pq_business_data_guard.py')
+          suite = unittest.TestLoader().discover('scripts/loadtest', pattern='test_pq_business_data_guard.py')
           if suite.countTestCases() != 13:
               raise RuntimeError('exact business guard test inventory required')
           result = unittest.TextTestRunner(verbosity=2).run(suite)

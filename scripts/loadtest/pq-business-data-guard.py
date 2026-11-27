@@ -118,9 +118,12 @@ def receipt(window, first, cleanup_debt):
         children = window.process_receipt()
     except BaseException as error:
         children = []
-        cleanup_debt.append('process receipt: ' + str(error))
+        detail = 'process receipt: ' + type(error).__name__ + ': ' + str(error)
+        cleanup_debt.append(detail)
         if first is None:
-            first = 'process receipt: ' + str(error)
+            first = detail
+    if first is None:
+        first = NOT_SUPPLIED
     return dict(version='YNX-PQ-BUSINESS-DATA-GUARD/v1', firstCause=first,
                 cleanupComplete=not cleanup_debt, cleanupDebt=cleanup_debt,
                 processReceipts=children, sampleCount=len(window.samples),
@@ -151,8 +154,6 @@ def supervise(window, command):
             cleanup_debt.append('original Window cleanup: ' + type(error).__name__ + ': ' + str(error))
         if first is None and cleanup_debt:
             first = cleanup_debt[0]
-    if first is None:
-        first = NOT_SUPPLIED
     return receipt(window, first, cleanup_debt)
 
 
