@@ -6,6 +6,24 @@ const {LocalJsDebugTerminalContribution}=r('../../ynx-workbench/lib/local-js-deb
 const config=()=>({type:'pwa-node',request:'launch',console:'integratedTerminal',runtimeExecutable:'/trusted/runtime/local-js-debug-launcher.sh',__ynxJsLaunch:'6b059717-80f9-4d94-83e7-af6cd017a063',env:{YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063',YNX_WORKSPACE_MODE:'local',YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_CREDENTIAL:'f'.repeat(64)}});
 function session(configuration=config(),folder='file:///project'){const value=new DebugSession();value.data={id:'session',options:{configuration,workspaceFolderUri:folder}};return value;}
 function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project'})},manager);contribution.initialize();return{manager,contribution};}
+test('workbench startup subscribes to the real debug session manager exactly once',()=>{
+ const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode:'local',workspace:'/project'})},manager),value=session(),original=value.runInTerminal;
+ contribution.onStart();contribution.onStart();manager.onDidCreateDebugSessionEmitter.fire(value);
+ assert.notEqual(value.runInTerminal,original);assert.equal(contribution.records.size,1);manager.onDidDestroyDebugSessionEmitter.fire(value);assert.equal(value.runInTerminal,original);contribution.onStop();
+});
+test('unknown original JavaScript terminal close is not dispatched again',async()=>{
+ const {contribution}=fixture(),failure=Error('original close unknown');let calls=0;
+ const terminal={terminalId:7,shellTerminalServer:{async close(){calls++;throw failure;}}};
+ await assert.rejects(contribution.closeTerminal(terminal),error=>error===failure);await assert.rejects(contribution.closeTerminal(terminal),error=>error===failure);
+ assert.equal(calls,1);contribution.onStop();
+});
+test('JavaScript launch and terminal cleanup failures both retain their original causes',async()=>{
+ const {manager,contribution}=fixture(),value=session(),primary=Error('original launch failed'),cleanup=Error('original terminal close unknown');let closes=0;
+ const terminal={terminalId:7,start:async()=>{throw primary;},shellTerminalServer:{async close(){closes++;throw cleanup;}}};
+ value.terminalServer={async newTerminal(){return terminal;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error instanceof AggregateError&&error.cause===primary&&error.errors[0]===primary&&error.errors[1]===cleanup);
+ manager.onDidDestroyDebugSessionEmitter.fire(value);await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);contribution.onStop();
+});
 test('real manager creation adapts only current local Node session, native runInTerminal retains execution and live shell PID',async()=>{
  const {manager,contribution}=fixture(),value=session(),shell=spawn('/bin/bash',['--noprofile','--norc'],{stdio:['pipe','pipe','pipe']});let executed;
  try{const terminal={start:async()=>{},title:{label:'Native test'},processId:Promise.resolve(shell.pid),hasChildProcesses:async()=>false,executeCommand:async options=>{executed=options;shell.stdin.write('printf ORIGINAL_EXECUTED\\n\n');}};value.terminalServer={all:[terminal],newTerminal:async options=>{assert.deepEqual(options.env,{X:'preserved'});return terminal;},open:()=>{}};

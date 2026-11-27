@@ -23,10 +23,14 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
   constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; }
+  onStart() { this.initialize(); }
   initialize() {
-    if (this.creation) return;
-    this.creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
-    this.destruction = this.sessions.onDidDestroyDebugSession(session => this.restore(session));
+    if (this.creation || this.stopped) return;
+    const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
+    let destruction;
+    try { destruction = this.sessions.onDidDestroyDebugSession(session => this.restore(session)); }
+    catch (error) { creation.dispose(); throw error; }
+    this.creation = creation; this.destruction = destruction;
   }
   install(session) {
     const configuration = session.configuration, env = configuration?.env;
@@ -61,7 +65,10 @@ class LocalJsDebugTerminalContribution {
         result = { processId: await terminal.processId };
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
-      } catch (error) { await owner.closeTerminal(terminal); record.terminals.delete(terminal); throw error; }
+      } catch (error) {
+        try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
+        record.terminals.delete(terminal); throw error;
+      }
       if (!Number.isSafeInteger(result?.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
       const { processId, ...remaining } = result;
       // No-debug targets have no Inspector telemetry. Their authenticated host
@@ -78,13 +85,13 @@ class LocalJsDebugTerminalContribution {
     if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0) {
       const closed = Promise.resolve().then(() => terminal.shellTerminalServer.close(terminal.terminalId));
       this.closedTerminals.set(terminal, closed);
-      try { await closed; } catch (error) { this.closedTerminals.delete(terminal); throw error; }
+      await closed;
     }
   }
   restore(session) {
     const record = this.records.get(session); if (!record) return;
     record.ended = true;
-    for (const terminal of record.terminals) void this.closeTerminal(terminal).catch(error => session.logger?.error?.('Local JavaScript shell cleanup failed', error));
+    for (const terminal of record.terminals) void this.closeTerminal(terminal).catch(error => { try { Promise.resolve(session.logger?.error?.('Local JavaScript shell cleanup failed', error)).catch(() => {}); } catch {} });
     if (session.runInTerminal === record.wrapper) {
       if (record.descriptor) Object.defineProperty(session, 'runInTerminal', record.descriptor);
       else delete session.runInTerminal;
