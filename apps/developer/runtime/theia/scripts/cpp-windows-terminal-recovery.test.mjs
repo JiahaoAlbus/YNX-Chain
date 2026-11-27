@@ -44,3 +44,20 @@ test('a Unicode character split across input events is sent intact',async()=>{
   assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['😀\n']);
  } finally {view.pty.close();}
 });
+for(const transition of ['unknown','ended','unavailable'])test('input queued during inspection is not sent after original task becomes '+transition,async()=>{
+ const request=randomUUID(),calls=[];let polls=0,release,entered;const wait=new Promise(resolve=>release=resolve),inspecting=new Promise(resolve=>entered=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){if(++polls===2){entered();await wait;if(transition==='unavailable')throw Error('original inspection failed');return{op:'snapshot',request,first:0,next:0,output:[],ended:transition==='ended',unknown:transition==='unknown',outputUnavailable:false,...(transition==='ended'?{code:0}:{})};}return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try {
+  await inspecting;view.pty.handleInput('must not send');release();
+  await waitFor(()=>transition==='ended'?view.ended:viewUi.text().includes(transition==='unknown'?'outcome remains unknown':'recovery is unavailable'));
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.filter(frame=>frame.op==='input').length,0);
+ } finally {release();view.pty.close();}
+});
+test('input queued during a successful inspection reaches the same running task once',async()=>{
+ const request=randomUUID(),calls=[];let polls=0,release,entered;const wait=new Promise(resolve=>release=resolve),inspecting=new Promise(resolve=>entered=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){if(++polls===2){entered();await wait;}return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try {await inspecting;view.pty.handleInput('continue');release();await waitFor(()=>calls.some(frame=>frame.op==='input'));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['continue']);}
+ finally {release();view.pty.close();}
+});
