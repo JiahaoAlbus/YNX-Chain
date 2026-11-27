@@ -1,4 +1,5 @@
 'use strict';
+const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal-attachment');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
   constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); }
@@ -38,6 +39,7 @@ class CppDebugTerminalContribution {
       record.closeListener = record.terminal.onTerminalDidClose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       record.disposeListener = record.terminal.onDidDispose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       if (!current()) throw Error('C/C++ terminal request ended');
+      beginOwnedTerminalStart(record.terminal);
       await record.terminal.start();
       if (!current()) throw Error('C/C++ terminal request ended');
       const info = await this.context.getCppTerminalDevice(record.terminal.terminalId, id, workspace);
@@ -97,7 +99,7 @@ class CppDebugTerminalContribution {
       try { await this.stopSession(record); } catch (error) { stopFailed = true; stopError = error; }
       try {
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
-          { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal.shellTerminalServer.close(record.terminal.terminalId)); await record.terminalClosePromise; record.terminalClosed = true; }
+          { record.terminalClosePromise ||= closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, record.terminal.terminalId); await record.terminalClosePromise; record.terminalClosed = true; }
         else if (!record.terminalClosed) { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal?.dispose()); await record.terminalClosePromise; record.terminalClosed = true; }
       } catch (error) { closeFailed = true; closeError = error; }
       if (stopFailed && closeFailed) throw new AggregateError([stopError, closeError], 'C/C++ debug cleanup was not confirmed.', { cause: stopError });

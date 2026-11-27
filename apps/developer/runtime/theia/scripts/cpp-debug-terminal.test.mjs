@@ -120,6 +120,20 @@ test('an unacknowledged PTY close is not dispatched again',async()=>{
  await assert.rejects(h.contribution.release(id),error=>error===failure);
  await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
 });
+test('failed C++ terminal attachment and debug cleanup retain the same original close',async()=>{
+ const {installOn}=require('../../ynx-workbench/lib/task-terminal-attachment'),h=setup();let closes=0;const failure=Error('original close unknown');
+ class Widget{}Widget.prototype.start=async function(){this.terminalId=2;this.waitForConnection={promise:Promise.reject(Error('original channel failed'))};await this.shellTerminalServer.onAttachAttempted(2);};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:-1,onTerminalDidClose(){return{dispose(){}};},onDidDispose(){return{dispose(){}};},
+  shellTerminalServer:{async close(){closes++;throw failure;},async onAttachAttempted(){}}});h.terminals.newTerminal=async()=>terminal;
+ await assert.rejects(h.contribution.prepare(id,'/project'));assert.equal(closes,1);await assert.rejects(h.contribution.release(id,true));assert.equal(closes,1);
+});
+test('a reused C++ terminal cannot start another process while its original close is unknown',async()=>{
+ const h=setup(),failure=Error('original close unknown');let starts=0,closes=0;h.terminal.start=async function(){starts++;this.terminalId=2;};
+ h.terminal.shellTerminalServer.close=async()=>{closes++;throw failure;};await h.contribution.prepare(id,'/project');
+ await assert.rejects(h.contribution.release(id),error=>error===failure);
+ await assert.rejects(h.contribution.prepare('22345678-1234-4234-8234-123456789012','/project'),/unresolved|cleanup failed/i);
+ assert.equal(starts,1);assert.equal(closes,1);
+});
 test('simultaneous original session and PTY cleanup failures retain both causes without redispatch',async()=>{
  const h=setup(),stopFailure=Error('original session stop unknown'),closeFailure=Error('original PTY close unknown');let stops=0,closes=0;
  await h.contribution.prepare(id,'/project');h.terminal.shellTerminalServer.close=async()=>{closes++;throw closeFailure;};

@@ -3,12 +3,24 @@ const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new 
 const ownedCloses = new WeakMap();
 const uncertainStarts = new WeakMap();
 function getUncertainTerminalStart(widget) { return uncertainStarts.get(widget); }
+function beginOwnedTerminalStart(widget) {
+  const uncertain = uncertainStarts.get(widget);
+  if (uncertain) throw uncertain;
+  for (const record of ownedCloses.get(widget)?.values() || []) {
+    if (record.state !== 'confirmed') throw Error('Original terminal close outcome is unresolved.');
+  }
+  ownedCloses.delete(widget);
+}
 function closeOwnedTerminal(widget, server, id) {
   if (!Number.isSafeInteger(id) || id < 0) return Promise.resolve();
   let attempts = ownedCloses.get(widget);
   if (!attempts) { attempts = new Map(); ownedCloses.set(widget, attempts); }
-  if (!attempts.has(id)) attempts.set(id, Promise.resolve().then(() => server.close(id)));
-  return attempts.get(id);
+  if (!attempts.has(id)) {
+    const record = { state: 'pending' };
+    record.outcome = Promise.resolve().then(() => server.close(id)).then(value => { record.state = 'confirmed'; return value; }, error => { record.state = 'unknown'; throw error; });
+    attempts.set(id, record);
+  }
+  return attempts.get(id).outcome;
 }
 function beginInputTracking(widget, current = () => true) {
   if (!patchedSend.has(widget.sendText) || widget.options?.isPseudoTerminal) return undefined;
@@ -167,6 +179,7 @@ function installOn(prototype, timeoutMs = 10000) {
     const run = () => {
       if (widget.isDisposed) return Promise.reject(Error('Terminal was closed before start'));
       if (uncertainStarts.has(widget)) return Promise.reject(uncertainStarts.get(widget));
+      try { beginOwnedTerminalStart(widget); } catch (error) { return Promise.reject(error); }
       return guardedStart.apply(widget, args);
     };
     // Snapshot services only after the preceding attempt restored them. A
@@ -179,4 +192,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart };
+module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart, beginOwnedTerminalStart };
