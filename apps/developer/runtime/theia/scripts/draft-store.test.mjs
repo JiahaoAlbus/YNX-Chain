@@ -129,12 +129,15 @@ test('a blocked draft update does not serialize a different project profile', as
   first.store.persist = async (...args) => { entered(); await held; return persist(...args); };
   const original = first.store.upsert({ uri: 'untitled:first', baseHash: null, text: 'first' });
   await started;
+  let timer;
   try {
     await Promise.race([
       second.store.upsert({ uri: 'untitled:second', baseHash: null, text: 'second' }),
-      new Promise((_, reject) => setTimeout(() => reject(Error('independent profile was blocked')), 1000)),
+      // A full prebuild runs many fsync-heavy fixtures in parallel. Keep a
+      // bounded deadlock check without assuming the disk completes in 1 s.
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('independent profile was blocked')), 10000); }),
     ]);
-  } finally { release(); await original; }
+  } finally { clearTimeout(timer); release(); await original; }
   assert.equal((await second.store.list()).entries[0].text, 'second');
 });
 test('an uncertain original checkpoint blocks a second instance from changing the same profile', async () => {
