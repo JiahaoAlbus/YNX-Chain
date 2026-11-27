@@ -13,6 +13,24 @@ test('draft checkpoint failure prevents native shutdown before dirty editors are
   {getContext:async()=>({mode:'local',platform:'win32'})},async()=>{throw failure;});
  await close.onStart({});assert.equal(await target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(shutdowns,0);close.onStop();
 });
+test('macOS project upgrade cannot close while the original draft checkpoint is unresolved',async()=>{
+ let shutdowns=0;const replies=[],failure=Error('original draft acknowledgement unknown');
+ const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:message=>replies.push(message)}}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,{flush:async()=>{}},undefined,undefined,5000,undefined,async()=>{throw failure;});
+ close.onStart({});const result=await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+ assert.equal(result,false);assert.equal(shutdowns,0);assert.equal(replies.length,1);assert.equal(replies[0].accepted,false);close.onStop();
+});
+test('macOS close awaits draft preservation before and after the normal dirty-editor decision',async()=>{
+ const events=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:message=>events.push(message.accepted?'accepted':'rejected')}}}};
+ const close=new NativeWindowClose({async isSafeToShutDown(){events.push('decision');return true;}},target,undefined,{async flush(){events.push('layout');}},undefined,undefined,5000,undefined,async()=>{events.push('draft');});
+ close.onStart({});assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),true);
+ assert.deepEqual(events,['draft','layout','decision','draft','layout','accepted']);close.onStop();
+});
+test('macOS close rejects when the post-decision draft acknowledgement is unknown',async()=>{
+ let count=0;const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage(){}}}}};
+ const close=new NativeWindowClose({async isSafeToShutDown(){return true;}},target,undefined,{async flush(){}},undefined,undefined,5000,undefined,async()=>{if(++count===2)throw Error('original outcome unknown');});
+ close.onStart({});assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(count,2);close.onStop();
+});
 test('Windows local close waits for flush and dirty-editor confirmation and returns the original decision',async()=>{
  const events=[],target={chrome:{webview:{}}};let resolveFlush;
  const storage={flush:()=>{events.push('flush');return new Promise(resolve=>resolveFlush=resolve);}};
