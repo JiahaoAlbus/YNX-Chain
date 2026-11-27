@@ -19,10 +19,11 @@ import subprocess
 import tempfile
 import zipfile
 
-CLIENT_COMMIT = '70e7e450997a0ae77dbad5a8be3682f482c6ddd8'
-CLIENT_TREE = '4866cc3924c060eb6a29939915d39b1c5c625607'
+CLIENT_COMMIT = '491188519d038b361ce04faa80137e79a409bd0e'
+CLIENT_TREE = '1f1ee4d9c0fdafc258f9a64ceaa3548efcac028d'
+CLIENT_FORK_TREE = '3dc2cd40c99512ae628714d17ddb4dab2692e8c6'
 CLIENT_CODE_TREE = '19b9fafcfbb3f434b9ff745fb785afb1d0741247'
-VERSION = 'YNX-SAME-RUN-PERF-CLIENT-DATA/v1'
+VERSION = 'YNX-SAME-RUN-PERF-CLIENT-DATA/v2'
 GO_VERSION = 'go version go1.26.11 linux/amd64'
 REQUIRED_BUILD_ENV = {'GOENV':'off','GOWORK':'off','GOTOOLCHAIN':'local','GOFLAGS':'',
     'GOEXPERIMENT':'','GO111MODULE':'on','GOOS':'linux','GOARCH':'amd64','GOAMD64':'v1','CGO_ENABLED':'1','CC':'gcc'}
@@ -58,6 +59,28 @@ def sha(raw):
 
 def pin(raw):
     return {'bytes': len(raw), 'sha256': sha(raw)}
+
+
+def client_identity():
+    return dict(clientCommit=CLIENT_COMMIT, clientTree=CLIENT_TREE,
+                clientForkTree=CLIENT_FORK_TREE, clientCodeTree=CLIENT_CODE_TREE)
+
+
+def qualification_unknown():
+    return dict(clientSecurityQualification='NOT_SUPPLIED', pqInteroperability='NOT_SUPPLIED',
+                normalRunCompletion='NOT_SUPPLIED')
+
+
+def validate_producer_files(files):
+    need(type(files) is dict and set(files) == MEMBERS | {'clientIdentity'}, 'direct needs producer member pins differ')
+    need(files['clientIdentity'] == client_identity(), 'direct needs client identity differs')
+    for name in MEMBERS:
+        item = files[name]
+        limit = MAX_MEMBER if name == 'ynx-consensus-perf-client' else 65536
+        need(type(item) is dict and set(item) == {'bytes', 'sha256'} and
+             type(item['bytes']) is int and 0 < item['bytes'] <= limit and
+             type(item['sha256']) is str and re.fullmatch('[0-9a-f]{64}', item['sha256']) is not None,
+             'direct needs producer member pins differ')
 
 
 def parse(raw):
@@ -160,6 +183,7 @@ def metadata(run, jobs, artifact, binding):
     source, tree = binding['sourceCommit'], binding['sourceTree']
     run_id, attempt, job_id, artifact_id = (binding[x] for x in ('runId','attempt','producerJobId','artifactId'))
     digest = binding['artifactDigest']
+    validate_producer_files(binding['producerFiles'])
     need(hex40(source) and hex40(tree) and all(integer(x) for x in (run_id, attempt, job_id, artifact_id)) and attempt == 1 and
          isinstance(digest,str) and re.fullmatch('sha256:[0-9a-f]{64}',digest) and
          binding['goVersion'] == GO_VERSION, 'binding values')
@@ -338,17 +362,18 @@ def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_outp
             need(len(raw[x.filename]) == x.file_size, 'archive member truncated')
     need(len(raw['SOURCE.json']) <= 65536, 'source record too large')
     source = parse(raw['SOURCE.json'])
-    need(set(source) == {'version','sourceCommit','sourceTree','runId','attempt','producerJobId','clientCommit','clientTree','clientCodeTree','argv','goVersion','files','sourceOnly','executionAuthorized','publicDeployment'}, 'source record shape')
+    need(set(source) == {'version','sourceCommit','sourceTree','runId','attempt','producerJobId','clientCommit','clientTree','clientForkTree','clientCodeTree','argv','goVersion','files','sourceOnly','executionAuthorized','publicDeployment',*qualification_unknown()}, 'source record shape')
     need(source['version'] == VERSION and all(source[k] == binding[k] for k in ('sourceCommit','sourceTree','runId','attempt','producerJobId')) and
          all(type(source[k]) is int for k in ('runId','attempt','producerJobId')) and
-         source['clientCommit'] == CLIENT_COMMIT and source['clientTree'] == CLIENT_TREE and source['clientCodeTree'] == CLIENT_CODE_TREE and
+         all(source[k] == v for k,v in client_identity().items()) and
+         all(source[k] == v for k,v in qualification_unknown().items()) and
          source['sourceOnly'] is True and source['executionAuthorized'] is False and source['publicDeployment'] is False, 'source record identity differs')
     argv = source['argv']
     need(type(argv) is list and len(argv) == 10 and argv[:8] == ['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o'] and
          isinstance(argv[8],str) and Path(argv[8]).is_absolute() and Path(argv[8]).name == 'ynx-consensus-perf-client' and argv[9] == './cmd/ynx-consensus-perf-client' and
          source['goVersion'] == binding['goVersion'], 'build declaration differs')
     need(source['files'] == {n:pin(raw[n]) for n in ('ynx-consensus-perf-client','go-build-info.txt')}, 'source member pins differ')
-    need(binding['producerFiles'] == {n:pin(raw[n]) for n in sorted(raw)}, 'direct needs producer member pins differ')
+    need(binding['producerFiles'] == {**{n:pin(raw[n]) for n in sorted(raw)}, 'clientIdentity':client_identity()}, 'direct needs producer member pins differ')
     info_valid(raw['go-build-info.txt'],source['goVersion'])
     inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent)
     output = write_verified(verified_output,raw)
@@ -373,6 +398,7 @@ def produce(checkout, output, source_commit, source_tree, run_id, attempt, produ
     def command(*args):
         return subprocess.check_output(args,cwd=root,stderr=subprocess.PIPE).decode().strip()
     need(command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and
+         command('git','rev-parse','HEAD:third_party/cometbft') == CLIENT_FORK_TREE and
          command('git','rev-parse','HEAD:cmd/ynx-consensus-perf-client') == CLIENT_CODE_TREE and
          command('git','status','--porcelain','--untracked-files=all') == '' and
          command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'client source changed')
@@ -391,8 +417,8 @@ def produce(checkout, output, source_commit, source_tree, run_id, attempt, produ
     elf_valid(binary)
     original_info=target.stat(follow_symlinks=False)
     info=subprocess.check_output(['go','version','-m',str(target)],cwd=root,stderr=subprocess.PIPE);info_valid(info,version)
-    need(command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'source changed during build')
-    source={'version':VERSION,'sourceCommit':source_commit,'sourceTree':source_tree,'runId':run_id,'attempt':attempt,'producerJobId':producer_job_id,'clientCommit':CLIENT_COMMIT,'clientTree':CLIENT_TREE,'clientCodeTree':CLIENT_CODE_TREE,'argv':argv,'goVersion':version,'files':{'ynx-consensus-perf-client':pin(binary),'go-build-info.txt':pin(info)},'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False}
+    need(command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','rev-parse','HEAD:third_party/cometbft') == CLIENT_FORK_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'source changed during build')
+    source={'version':VERSION,'sourceCommit':source_commit,'sourceTree':source_tree,'runId':run_id,'attempt':attempt,'producerJobId':producer_job_id,**client_identity(),**qualification_unknown(),'argv':argv,'goVersion':version,'files':{'ynx-consensus-perf-client':pin(binary),'go-build-info.txt':pin(info)},'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False}
     originals={'ynx-consensus-perf-client':binary,'go-build-info.txt':info,'SOURCE.json':(json.dumps(source,sort_keys=True,separators=(',',':'))+'\n').encode()}
     def file_identity(st):return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
     expected={'ynx-consensus-perf-client':file_identity(original_info)}
@@ -412,7 +438,7 @@ def produce(checkout, output, source_commit, source_tree, run_id, attempt, produ
              (after_sync.st_dev,after_sync.st_ino,after_sync.st_size,after_sync.st_mtime_ns,after_sync.st_ctime_ns,after_sync.st_nlink), 'binary identity changed during fsync')
     if _after_producer_files is not None:
         _after_producer_files(out)
-    need(bounded(target,MAX_MEMBER)==binary and command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'binary or source changed after fsync')
+    need(bounded(target,MAX_MEMBER)==binary and command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','rev-parse','HEAD:third_party/cometbft') == CLIENT_FORK_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'binary or source changed after fsync')
     sync_dir(out,dir_identity(out_info));sync_dir(out.parent,dir_identity(parent_info))
     need(set(os.listdir(out))==MEMBERS,'producer original member set changed')
     for name in sorted(MEMBERS):
@@ -426,7 +452,7 @@ def produce(checkout, output, source_commit, source_tree, run_id, attempt, produ
                 size+=len(chunk);need(size<=len(originals[name]),'producer original grew');chunks.append(chunk)
             need(b''.join(chunks)==originals[name] and file_identity(os.fstat(fd))==expected[name]==file_identity((out/name).lstat()),'producer original pin changed')
     need(dir_identity(out.lstat())==dir_identity(out_info) and dir_identity(out.parent.lstat())==dir_identity(parent_info),'producer directory changed after readback')
-    return dict(source,producerFiles={n:pin(originals[n]) for n in sorted(MEMBERS)})
+    return dict(source,producerFiles={**{n:pin(originals[n]) for n in sorted(MEMBERS)}, 'clientIdentity':client_identity()})
 
 
 def main():

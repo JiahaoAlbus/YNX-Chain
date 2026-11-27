@@ -90,7 +90,7 @@ class Controls(unittest.TestCase):
         self.contract = dict(protocolCommit=self.bind['sourceCommit'], protocolTree=self.bind['sourceTree'],
             runId=self.bind['runId'], attempt=self.bind['attempt'], signedBusinessSourceSHA256=core.sha(signed_raw),
             remoteSourceSHA256='1'*64, runtimeSourceSHA256='2'*64, protocolBinaryPins=pins,
-            clientCommit=core.CLIENT_COMMIT, clientTree=core.CLIENT_TREE, clientCodeTree=core.CLIENT_CODE_TREE)
+            clientCommit=core.CLIENT_COMMIT, clientTree=core.CLIENT_TREE, clientForkTree=core.CLIENT_FORK_TREE, clientCodeTree=core.CLIENT_CODE_TREE)
         def fake_git(root, *args):
             if args == ('rev-parse', 'HEAD'): return self.bind['sourceCommit']
             if args == ('rev-parse', 'HEAD^{tree}'): return self.bind['sourceTree']
@@ -120,7 +120,7 @@ class Controls(unittest.TestCase):
         for field, value in [('protocolCommit', 'f'*40), ('protocolTree', 'f'*40), ('runId', True),
                              ('attempt', 2), ('signedBusinessSourceSHA256', 'f'*64),
                              ('remoteSourceSHA256', 'f'*64), ('runtimeSourceSHA256', 'f'*64),
-                             ('clientCommit', 'f'*40), ('clientTree', 'f'*40), ('clientCodeTree', 'f'*40)]:
+                             ('clientCommit', 'f'*40), ('clientTree', 'f'*40), ('clientForkTree', 'f'*40), ('clientCodeTree', 'f'*40)]:
             with self.subTest(field=field):
                 saved = self.contract[field]; self.contract[field] = value
                 with self.assertRaises(Exception): b.seal(*self.args())

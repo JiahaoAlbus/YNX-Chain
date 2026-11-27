@@ -314,6 +314,7 @@ def main():
                    'producerJobId':args.producer_job_id, 'artifactId':args.artifact_id,
                    'artifactDigest':digest, 'goVersion':args.go_version,
                    'producerFiles':core.parse(args.producer_files)}
+        core.validate_producer_files(binding['producerFiles'])
         if args.mode == 'binding':
             result = binding
         else:
@@ -322,7 +323,7 @@ def main():
             run, jobs, artifact, archive = read_official(binding)
             checked = core.consume(run, jobs, artifact, binding, archive, args.scratch_parent,
                                    args.verified_output)
-            result = {'version':'YNX-SAME-RUN-PERF-CLIENT-RECEIVED/v1',
+            result = {'version':'YNX-SAME-RUN-PERF-CLIENT-RECEIVED/v2',
                       'binding':binding, 'validated':checked,
                       'sourceOnly':True, 'executionAuthorized':False,
                       'authorityGranted':False, 'publicDeployment':False}

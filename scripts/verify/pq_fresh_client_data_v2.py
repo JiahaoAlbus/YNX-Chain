@@ -15,7 +15,7 @@ import stat
 
 import pq_fresh_client_same_run as core
 
-VERSION='YNX-FRESH-CLIENT-CAPSULE-DATA/v2'
+VERSION='YNX-FRESH-CLIENT-CAPSULE-DATA/v3'
 API='repos/JiahaoAlbus/YNX-Chain/actions/'
 ROLES=('run','jobs','artifact','archive')
 
@@ -113,14 +113,14 @@ def seal(binding_raw,evidence_root,client_dir,output,scratch):
             for k,raw in entries[role].items():leaves[role+'.'+k]=raw
         for name,raw in leaves.items():write(output/name,raw)
         files={n:core.pin(v) for n,v in leaves.items()}; files.update({'client/'+n:core.pin(v) for n,v in original.items()})
-        manifest=dict(version=VERSION,binding=binding,files=files,archive=result['archive'],originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+        manifest=dict(version=VERSION,binding=binding,files=files,archive=result['archive'],originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
         raw=encode(manifest);write(output/'CAPSULE.json',raw);synced(output);synced(parent)
         verify_files(output,manifest)
         core.need(read(output/'CAPSULE.json',1<<20)==raw and evidence(evidence_root,binding)==entries and
                   {name:read(client_dir/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536) for name in core.MEMBERS}==original and
                   (output.lstat().st_dev,output.lstat().st_ino)==(original_output.st_dev,original_output.st_ino) and
                   (parent.lstat().st_dev,parent.lstat().st_ino)==(original_parent.st_dev,original_parent.st_ino), 'original inputs or capsule directory changed')
-        return dict(version=VERSION,manifestSHA256=core.sha(raw),originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+        return dict(version=VERSION,manifestSHA256=core.sha(raw),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
     except BaseException as error:
         error.add_note('partial capsule retained at '+str(output));raise
 
@@ -128,7 +128,7 @@ def seal(binding_raw,evidence_root,client_dir,output,scratch):
 def verify_files(root,manifest):
     root=private_dir(root);client=private_dir(root/'client')
     expected={'binding.json'}|{r+'.'+k for r in ROLES for k in ('stdout','stderr','result')}|{'client/'+n for n in core.MEMBERS}
-    core.need(type(manifest) is dict and set(manifest)=={'version','binding','files','archive','originalRunStatus','normalRunCompletion','sourceOnly','executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality'} and manifest['version']==VERSION and manifest['originalRunStatus']=='captured-in-progress' and manifest['normalRunCompletion']=='NOT_SUPPLIED' and manifest['sourceOnly'] is True and all(manifest[k] is False for k in ('executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality')),'capsule scope differs')
+    core.need(type(manifest) is dict and set(manifest)=={'version','binding','files','archive','originalRunStatus',*core.qualification_unknown(),'sourceOnly','executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality'} and manifest['version']==VERSION and manifest['originalRunStatus']=='captured-in-progress' and all(manifest[k]==v for k,v in core.qualification_unknown().items()) and manifest['sourceOnly'] is True and all(manifest[k] is False for k in ('executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality')),'capsule scope differs')
     core.need(type(manifest['files']) is dict and set(manifest['files'])==expected and {p.name for p in root.iterdir()}=={n for n in expected if '/' not in n}|{'client','CAPSULE.json'} and {p.name for p in client.iterdir()}==core.MEMBERS,'capsule closed file set differs')
     result={}
     for name,pin in manifest['files'].items():
@@ -152,7 +152,7 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output):
     for name in core.MEMBERS:
         core.need(result['files'][name]==manifest['files']['client/'+name] and read(Path(verified_output)/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536)==files['client/'+name], 'capsule verified client differs')
     core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
-    return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+    return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
 
 
 def main():

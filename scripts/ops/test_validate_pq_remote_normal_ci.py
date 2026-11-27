@@ -5820,7 +5820,7 @@ class FreshClientWorkflowTransportControls(unittest.TestCase):
         for value in ('pq_fresh_client_workflow.py binding','pq_fresh_client_data_v2.py seal',
                       '--evidence-root "$RUNNER_TEMP/ynx-fresh-client-api-evidence"',
                       '--client-dir "$RUNNER_TEMP/ynx-fresh-client-inbound/client"',
-                      "'sourceOnly'",'YNX-FRESH-CLIENT-CAPSULE-DATA/v2'):
+                      "'sourceOnly'",'YNX-FRESH-CLIENT-CAPSULE-DATA/v3'):
             # The JSON field sourceOnly uses double quotes in the actual Python command.
             if value == "'sourceOnly'": value='"sourceOnly"'
             if value not in seal: raise AssertionError('v2 seal binding missing')
@@ -5828,7 +5828,7 @@ class FreshClientWorkflowTransportControls(unittest.TestCase):
                       '${{ steps.pqfreshv2seal.outputs.manifest-sha256 }}','--manifest-sha256 "$YNX_FRESH_CAPSULE_SHA256"',
                       "steps.pqfreshv2seal.outcome == 'success'"):
             if value not in inspect: raise AssertionError('v2 inspect independent binding missing')
-        if "steps.pqfreshv2inspect.outcome == 'success'" not in upload or '        id: pqfreshv2upload\n' not in upload or 'ynx-fresh-client-capsule-data-v2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}' not in upload:
+        if "steps.pqfreshv2inspect.outcome == 'success'" not in upload or '        id: pqfreshv2upload\n' not in upload or 'ynx-fresh-client-capsule-data-v3-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}' not in upload:
             raise AssertionError('v2 DATA artifact gate differs')
         expected_partial=("      - name: Preserve failed partial same-run client capsule DATA\n"
             "        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && (steps.pqfreshv2seal.outcome == 'failure' || steps.pqfreshv2inspect.outcome == 'failure') }}\n"
@@ -5894,7 +5894,7 @@ class FreshClientWorkflowTransportControls(unittest.TestCase):
         for output in ('producer-job-id','producer-files','go-version','artifact-id','artifact-digest'):
             self.assertIn('      '+output+': ${{ steps.',job)
         for item in ('ref: ${{ github.sha }}','persist-credentials: false',
-                     'https://github.com/JiahaoAlbus/YNX-Chain.git 70e7e450997a0ae77dbad5a8be3682f482c6ddd8',
+                     'https://github.com/JiahaoAlbus/YNX-Chain.git 491188519d038b361ce04faa80137e79a409bd0e',
                      'pq_fresh_client_workflow.py identify --checkout "$GITHUB_WORKSPACE"',
                      'pq_fresh_client_workflow.py verify --checkout "$GITHUB_WORKSPACE"',
                      'pq_fresh_client_same_run.py produce --checkout "$RUNNER_TEMP/ynx-fresh-client-source"',

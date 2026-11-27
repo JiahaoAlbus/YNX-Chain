@@ -17,7 +17,7 @@ S='a'*40;T='b'*40;RUN=12;JOB=24;AID=31
 def fixture(members=None):
     info=('client: go1.26.11\n\tpath\tgithub.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client\n\tbuild\t-trimpath=true\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tGOAMD64=v1\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision='+m.CLIENT_COMMIT+'\n\tbuild\tvcs.modified=false\n').encode()
     binary=elf()
-    source=dict(version=m.VERSION,sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,clientCommit=m.CLIENT_COMMIT,clientTree=m.CLIENT_TREE,clientCodeTree=m.CLIENT_CODE_TREE,argv=['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o','/private/ynx-consensus-perf-client','./cmd/ynx-consensus-perf-client'],goVersion='go version go1.26.11 linux/amd64',files={'ynx-consensus-perf-client':m.pin(binary),'go-build-info.txt':m.pin(info)},sourceOnly=True,executionAuthorized=False,publicDeployment=False)
+    source=dict(version=m.VERSION,sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,**m.client_identity(),**m.qualification_unknown(),argv=['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o','/private/ynx-consensus-perf-client','./cmd/ynx-consensus-perf-client'],goVersion='go version go1.26.11 linux/amd64',files={'ynx-consensus-perf-client':m.pin(binary),'go-build-info.txt':m.pin(info)},sourceOnly=True,executionAuthorized=False,publicDeployment=False)
     files={'SOURCE.json':json.dumps(source).encode(),'ynx-consensus-perf-client':binary,'go-build-info.txt':info}
     if members:files=members(files)
     f=io.BytesIO()
@@ -27,7 +27,7 @@ def fixture(members=None):
     run=dict(id=RUN,head_sha=S,event='push',run_attempt=1,status='in_progress',workflow_id=m.WORKFLOW_ID,head_branch=m.HEAD_BRANCH,path='.github/workflows/resource-market-ci.yml',repository=repo,head_repository=copy.deepcopy(repo))
     steps=[dict(name=n,status='completed',conclusion='success',number=i+1) for i,n in enumerate((m.CHECKOUT,m.BUILD,m.UPLOAD))]
     jobs=dict(total_count=1,jobs=[dict(id=JOB,name=m.JOB_NAME,run_id=RUN,run_attempt=1,head_sha=S,status='completed',conclusion='success',steps=steps)])
-    binding=dict(sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,artifactId=AID,artifactDigest='sha256:'+m.sha(blob),goVersion='go version go1.26.11 linux/amd64',producerFiles={n:m.pin(raw) for n,raw in files.items()})
+    binding=dict(sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,artifactId=AID,artifactDigest='sha256:'+m.sha(blob),goVersion='go version go1.26.11 linux/amd64',producerFiles={**{n:m.pin(raw) for n,raw in files.items()},'clientIdentity':m.client_identity()})
     artifact=dict(id=AID,name=f'{m.ARTIFACT_PREFIX}-{S}-{RUN}-1',expired=False,digest=binding['artifactDigest'],size_in_bytes=len(blob),workflow_run=dict(id=RUN,head_sha=S,repository_id=m.REPO_ID,head_repository_id=m.REPO_ID,head_branch=m.HEAD_BRANCH))
     return run,jobs,artifact,binding,blob
 
@@ -100,6 +100,26 @@ class Controls(unittest.TestCase):
             self.assertTrue(any('later close failure' in n for n in caught.exception.__notes__))
             self.assertTrue(target.is_dir())
     def test_official_identity_and_needs_mismatch(self):
+        self.assertEqual(m.client_identity(), dict(clientCommit='491188519d038b361ce04faa80137e79a409bd0e',
+            clientTree='1f1ee4d9c0fdafc258f9a64ceaa3548efcac028d',
+            clientForkTree='3dc2cd40c99512ae628714d17ddb4dab2692e8c6',
+            clientCodeTree='19b9fafcfbb3f434b9ff745fb785afb1d0741247'))
+        for key,value in (('clientCommit','70e7e450997a0ae77dbad5a8be3682f482c6ddd8'),
+                          ('clientTree','4866cc3924c060eb6a29939915d39b1c5c625607'),
+                          ('clientForkTree','f'*40),('clientCodeTree','f'*40)):
+            args=list(fixture());args[3]['producerFiles']['clientIdentity'][key]=value
+            with self.subTest(client_identity=key),self.assertRaisesRegex(ValueError,'client identity'):
+                consume(*args)
+        def consistent_old_source(files):
+            source=json.loads(files['SOURCE.json']);source['version']='YNX-SAME-RUN-PERF-CLIENT-DATA/v1'
+            source['clientCommit']='70e7e450997a0ae77dbad5a8be3682f482c6ddd8'
+            source['clientTree']='4866cc3924c060eb6a29939915d39b1c5c625607';del source['clientForkTree']
+            files['go-build-info.txt']=files['go-build-info.txt'].replace(m.CLIENT_COMMIT.encode(),source['clientCommit'].encode())
+            source['files']['go-build-info.txt']=m.pin(files['go-build-info.txt']);files['SOURCE.json']=json.dumps(source).encode()
+            return files
+        old=list(fixture(consistent_old_source));old[3]['producerFiles'].pop('clientIdentity')
+        with self.assertRaisesRegex(ValueError,'producer member pins'):
+            consume(*old)
         for section,key,value in [(0,'id',13),(0,'status','completed'),(0,'run_attempt',2),(0,'run_attempt',True),(0,'workflow_id',True),(0,'workflow_id',99),(0,'head_branch','main'),(0,'event','workflow_dispatch'),(0,'head_sha','d'*40),(2,'id',32),(2,'expired',True),(2,'name','foreign'),(2,'digest','sha256:'+'0'*64),(3,'sourceTree','e'*40),(3,'artifactId',32),(3,'producerJobId',25),(3,'attempt',2),(3,'goVersion','go version go1.25.13 linux/amd64')]:
             args=list(fixture());args[section][key]=value
             with self.subTest(section=section,key=key),self.assertRaises(Exception):consume(*args)
@@ -160,7 +180,7 @@ class Controls(unittest.TestCase):
         args=list(fixture());args[1]['jobs'][0]['runner_id']=True
         with self.assertRaisesRegex(ValueError,'boolean in integer'):consume(*args)
     def test_archive_shape_and_buildinfo(self):
-        for mode in ('missing','extra','source','badinfo','wrongcommit','wrongtree'):
+        for mode in ('missing','extra','source','badinfo','wrongcommit','wrongtree','oldcommit','oldtree','wrongfork','oldversion','fakequalification'):
             def change(f):
                 if mode=='missing':del f['SOURCE.json']
                 if mode=='extra':f['extra']=b'x'
@@ -168,6 +188,10 @@ class Controls(unittest.TestCase):
                 if mode=='badinfo':f['go-build-info.txt']=b'bad'
                 if mode in ('wrongcommit','wrongtree'):
                     src=json.loads(f['SOURCE.json']);src['clientCommit' if mode=='wrongcommit' else 'clientTree']='f'*40;f['SOURCE.json']=json.dumps(src).encode()
+                if mode in ('oldcommit','oldtree','wrongfork','oldversion'):
+                    src=json.loads(f['SOURCE.json']);key,value={'oldcommit':('clientCommit','70e7e450997a0ae77dbad5a8be3682f482c6ddd8'),'oldtree':('clientTree','4866cc3924c060eb6a29939915d39b1c5c625607'),'wrongfork':('clientForkTree','f'*40),'oldversion':('version','YNX-SAME-RUN-PERF-CLIENT-DATA/v1')}[mode];src[key]=value;f['SOURCE.json']=json.dumps(src).encode()
+                if mode=='fakequalification':
+                    src=json.loads(f['SOURCE.json']);src['clientSecurityQualification']='PASS';f['SOURCE.json']=json.dumps(src).encode()
                 return f
             with self.subTest(mode=mode),self.assertRaises(Exception):consume(*fixture(change))
     def test_archive_digest_crc_truncation_and_symlink(self):
@@ -260,6 +284,7 @@ class Controls(unittest.TestCase):
                 calls.append(argv)
                 if argv==('git','rev-parse','HEAD'):return (m.CLIENT_COMMIT+'\n').encode()
                 if argv==('git','rev-parse','HEAD^{tree}'):return (m.CLIENT_TREE+'\n').encode()
+                if argv==('git','rev-parse','HEAD:third_party/cometbft'):return (m.CLIENT_FORK_TREE+'\n').encode()
                 if argv==('git','rev-parse','HEAD:cmd/ynx-consensus-perf-client'):return (m.CLIENT_CODE_TREE+'\n').encode()
                 if argv==('git','status','--porcelain','--untracked-files=all'):return b''
                 if argv==('git','ls-files','--others','--ignored','--exclude-standard'):return b''
@@ -270,10 +295,16 @@ class Controls(unittest.TestCase):
                 calls.append(argv);self.assertEqual(argv[2:8],['-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o'])
                 Path(argv[8]).write_bytes(elf())
             with patch.dict(m.os.environ,{**m.REQUIRED_BUILD_ENV,'GOSUMDB':'sum.golang.org'},clear=True),patch.object(m.subprocess,'check_output',side_effect=check_output),patch.object(m.subprocess,'run',side_effect=run):
+                for field in ('HEAD', 'HEAD^{tree}', 'HEAD:third_party/cometbft', 'HEAD:cmd/ynx-consensus-perf-client'):
+                    def wrong(argv,**kwargs):
+                        if argv==('git','rev-parse',field):return b'f'*40+b'\n'
+                        return check_output(argv,**kwargs)
+                    with self.subTest(checkout=field),patch.object(m.subprocess,'check_output',side_effect=wrong),self.assertRaisesRegex(ValueError,'client source changed'):
+                        m.produce(str(root),str(directory/('refused-'+str(len(calls)))),S,T,RUN,1,JOB)
                 result=m.produce(str(root),str(out),S,T,RUN,1,JOB)
                 self.assertEqual(result['files']['ynx-consensus-perf-client'],m.pin(elf()))
                 self.assertEqual(set(p.name for p in out.iterdir()),m.MEMBERS)
-                self.assertEqual(result['producerFiles'],{p.name:m.pin(p.read_bytes()) for p in out.iterdir()})
+                self.assertEqual(result['producerFiles'],{**{p.name:m.pin(p.read_bytes()) for p in out.iterdir()},'clientIdentity':m.client_identity()})
                 with self.assertRaises(ValueError):m.produce(str(root),str(out),S,T,RUN,1,JOB)
                 failed=Path(directory)/'failed'
                 with patch.object(m.subprocess,'run',side_effect=RuntimeError('original build failure')):

@@ -4532,7 +4532,7 @@ jobs:
         run: |
           set -euo pipefail
           git init -q "$RUNNER_TEMP/ynx-fresh-client-source"
-          git -C "$RUNNER_TEMP/ynx-fresh-client-source" fetch --no-tags --depth=1 https://github.com/JiahaoAlbus/YNX-Chain.git 70e7e450997a0ae77dbad5a8be3682f482c6ddd8
+          git -C "$RUNNER_TEMP/ynx-fresh-client-source" fetch --no-tags --depth=1 https://github.com/JiahaoAlbus/YNX-Chain.git 491188519d038b361ce04faa80137e79a409bd0e
           git -C "$RUNNER_TEMP/ynx-fresh-client-source" checkout --detach FETCH_HEAD
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -6024,7 +6024,7 @@ jobs:
           umask 077
           python3 -B scripts/verify/pq_fresh_client_workflow.py binding --checkout "$GITHUB_WORKSPACE" --producer-job-id "$YNX_FRESH_PRODUCER_JOB" --artifact-id "$YNX_FRESH_ARTIFACT_ID" --artifact-digest "$YNX_FRESH_ARTIFACT_DIGEST" --go-version "$YNX_FRESH_GO_VERSION" --producer-files "$YNX_FRESH_PRODUCER_FILES" > "$RUNNER_TEMP/ynx-fresh-client-inbound/binding.json"
           python3 -B scripts/verify/pq_fresh_client_data_v2.py seal --binding "$RUNNER_TEMP/ynx-fresh-client-inbound/binding.json" --evidence-root "$RUNNER_TEMP/ynx-fresh-client-api-evidence" --client-dir "$RUNNER_TEMP/ynx-fresh-client-inbound/client" --output "$RUNNER_TEMP/ynx-fresh-client-inbound/capsule" --scratch-parent "$RUNNER_TEMP/ynx-fresh-client-inspection" > "$RUNNER_TEMP/ynx-fresh-client-inbound/seal.json"
-          python3 -B -c 'import json,os,re,sys; r=json.load(open(sys.argv[1])); h=r["manifestSHA256"]; assert re.fullmatch("[0-9a-f]{64}",h) and r["version"]=="YNX-FRESH-CLIENT-CAPSULE-DATA/v2" and r["sourceOnly"] is True and all(r[k] is False for k in ("executionAuthorized","authorityGranted","publicDeployment","nodeStarted","runtimeExecuted","independentFinality")); f=open(os.environ["GITHUB_OUTPUT"],"a"); f.write("manifest-sha256="+h+"\n"); f.close()' "$RUNNER_TEMP/ynx-fresh-client-inbound/seal.json"
+          python3 -B -c 'import json,os,re,sys; r=json.load(open(sys.argv[1])); h=r["manifestSHA256"]; assert re.fullmatch("[0-9a-f]{64}",h) and r["version"]=="YNX-FRESH-CLIENT-CAPSULE-DATA/v3" and r["sourceOnly"] is True and all(r[k] is False for k in ("executionAuthorized","authorityGranted","publicDeployment","nodeStarted","runtimeExecuted","independentFinality")); f=open(os.environ["GITHUB_OUTPUT"],"a"); f.write("manifest-sha256="+h+"\n"); f.close()' "$RUNNER_TEMP/ynx-fresh-client-inbound/seal.json"
       - name: Verify same-run client capsule DATA without running it
         id: pqfreshv2inspect
         if: ${{ success() && steps.pqfreshv2seal.outcome == 'success' }}
@@ -6048,7 +6048,7 @@ jobs:
         if: ${{ success() && steps.pqfreshv2inspect.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ynx-fresh-client-capsule-data-v2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ynx-fresh-client-capsule-data-v3-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ynx-fresh-client-inbound/capsule/
           if-no-files-found: error
           retention-days: 7

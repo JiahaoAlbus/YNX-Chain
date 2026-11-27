@@ -49,7 +49,7 @@ class Controls(unittest.TestCase):
             for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
             self.assertEqual(len(list((root/'capsule').iterdir())),15)
     def test_inspect_wrong_manifest_binding_tamper_and_extra(self):
-        for mode in ('manifest','binding','client','raw','extra','symlink'):
+        for mode in ('manifest','binding','client','raw','extra','symlink','oldversion','fakequalification'):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
                 root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
                 with patch.object(core.subprocess,'check_output',return_value=info):
@@ -59,6 +59,10 @@ class Controls(unittest.TestCase):
                     if mode=='client':put(root/'capsule'/'client'/'SOURCE.json',b'changed')
                     if mode=='raw':put(root/'capsule'/'jobs.stdout',b'changed')
                     if mode=='extra':put(root/'capsule'/'extra',b'changed')
+                    if mode=='oldversion':
+                        path=root/'capsule'/'CAPSULE.json';obj=core.parse(path.read_bytes());obj['version']='YNX-FRESH-CLIENT-CAPSULE-DATA/v2';put(path,raw(obj));sha=core.sha(path.read_bytes())
+                    if mode=='fakequalification':
+                        path=root/'capsule'/'CAPSULE.json';obj=core.parse(path.read_bytes());obj['pqInteroperability']='PASS';put(path,raw(obj));sha=core.sha(path.read_bytes())
                     if mode=='symlink':
                         p=root/'capsule'/'run.stdout';p.unlink();p.symlink_to(root/'client'/'SOURCE.json')
                     with self.assertRaises(Exception):c.inspect(str(root/'capsule'),binding,sha,str(root),str(root/'verified'))

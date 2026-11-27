@@ -19,8 +19,8 @@ import tempfile
 import pq_fresh_client_data_v2 as capsule
 import pq_fresh_client_same_run as core
 
-VERSION = 'YNX-PQ-FRESH-BUSINESS-DATA/v2'
-MANIFEST = 'YNX-PQ-FRESH-BUSINESS-MANIFEST-DATA/v2'
+VERSION = 'YNX-PQ-FRESH-BUSINESS-DATA/v3'
+MANIFEST = 'YNX-PQ-FRESH-BUSINESS-MANIFEST-DATA/v3'
 BINARIES = ('consensus.test', 'ynx-bft-gatewayd', 'ynx-consensus-proof-verify')
 CLIENT = 'ynx-consensus-perf-client'
 LEAVES = ('internal/consensus/pq_network_e2e_test.go',
@@ -37,6 +37,7 @@ FLAGS = dict(sourceOnly=True, executionAuthorized=False, authorityGranted=False,
              publicDeployment=False, nodeStarted=False, runtimeExecuted=False,
              independentFinality=False, normalRunCompletion='NOT_SUPPLIED',
              clientSecurityQualification='NOT_SUPPLIED',
+             pqInteroperability='NOT_SUPPLIED',
              formalReleaseQualification='NOT_SUPPLIED')
 
 
@@ -103,9 +104,9 @@ def contract(raw, binding):
     value = core.parse(raw)
     keys = {'protocolCommit', 'protocolTree', 'runId', 'attempt', 'protocolBinaryPins',
             'signedBusinessSourceSHA256', 'remoteSourceSHA256', 'runtimeSourceSHA256',
-            'clientCommit', 'clientTree', 'clientCodeTree'}
+            'clientCommit', 'clientTree', 'clientForkTree', 'clientCodeTree'}
     need(type(value) is dict and set(value) == keys and
-         all(sha40(value[k]) for k in ('protocolCommit', 'protocolTree', 'clientCommit', 'clientTree', 'clientCodeTree')) and
+         all(sha40(value[k]) for k in ('protocolCommit', 'protocolTree', 'clientCommit', 'clientTree', 'clientForkTree', 'clientCodeTree')) and
          all(sha256(value[k]) for k in ('signedBusinessSourceSHA256', 'remoteSourceSHA256', 'runtimeSourceSHA256')) and
          type(value['protocolBinaryPins']) is dict and set(value['protocolBinaryPins']) == set(BINARIES) and
          all(type(p) is dict and set(p) == {'bytes', 'sha256'} and type(p['bytes']) is int and
@@ -205,7 +206,7 @@ def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha
          'capsule scope differs')
     client = temp / 'client'
     record = core.parse(capsule.read(client / 'SOURCE.json', 65536))
-    need(all(record[k] == c[v] for k, v in (('clientCommit', 'clientCommit'), ('clientTree', 'clientTree'),
+    need(all(record[k] == c[v] for k, v in (('clientCommit', 'clientCommit'), ('clientTree', 'clientTree'), ('clientForkTree', 'clientForkTree'),
                                               ('clientCodeTree', 'clientCodeTree'))), 'client identity differs from independent contract')
     for name in ('SOURCE.json', 'go-build-info.txt', CLIENT):
         raw = protected(client / name, MAX_BINARY if name == CLIENT else 65536, 0o600, elf=name == CLIENT)
@@ -223,7 +224,7 @@ def expected(c, files, binding_raw, capsule_sha):
     pins = {name: core.pin(raw) for name, raw in sorted(files.items())}
     m = dict(version=MANIFEST, protocolCommit=c['protocolCommit'], protocolTree=c['protocolTree'],
              runId=c['runId'], attempt=c['attempt'], clientCommit=c['clientCommit'],
-             clientTree=c['clientTree'], clientCodeTree=c['clientCodeTree'], files=pins, **FLAGS)
+             clientTree=c['clientTree'], clientForkTree=c['clientForkTree'], clientCodeTree=c['clientCodeTree'], files=pins, **FLAGS)
     manifest_raw = capsule.encode(m)
     all_pins = dict(pins, **{'build/business-manifest.json': core.pin(manifest_raw)})
     s = dict(version=VERSION, contract=c, directNeedsSHA256=core.sha(binding_raw),
