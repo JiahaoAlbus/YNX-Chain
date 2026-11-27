@@ -2227,6 +2227,12 @@ def assert_workflow_contract(raw, relocation_source=None):
         "              result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
         "              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
         "                  raise RuntimeError('every fresh client control must actually pass without skip')\n"
+        "          suite = unittest.defaultTestLoader.discover('scripts/loadtest', pattern='test_pq_business_data_guard.py')\n"
+        "          if suite.countTestCases() != 13:\n"
+        "              raise RuntimeError('exact business guard test inventory required')\n"
+        "          result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
+        "          if not result.wasSuccessful() or result.testsRun != 13 or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
+        "              raise RuntimeError('every business guard control must actually pass without skip')\n"
         "          PY\n")
     need(controls[0].count(fresh_controls) == 1 and controls[0].endswith(fresh_controls))
     # Pure source/CLI admission controls need no compiled inputs and must fail
@@ -4076,6 +4082,10 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             ("('test_pq_fresh_client_data_v2.py', 8)", "('test_pq_fresh_client_data_v2.py', 0)"),
             ("('test_pq_fresh_business_data_v2.py', 10)", "('test_pq_fresh_business_data_v2.py', 0)"),
             (", ('test_pq_fresh_business_data_v2.py', 10)", ""),
+            ("test_pq_business_data_guard.py", "test_omitted_business_guard.py"),
+            ("suite.countTestCases() != 13", "suite.countTestCases() != 0"),
+            ("result.testsRun != 13", "result.testsRun != 0"),
+            ("raise RuntimeError('every business guard control must actually pass without skip')", "pass  # ignore guard failures"),
             ("or result.skipped or result.expectedFailures or result.unexpectedSuccesses", "or result.expectedFailures or result.unexpectedSuccesses"),
             ("raise RuntimeError('every fresh client control must actually pass without skip')", "pass  # ignore fresh client failures"),
             ("timeout 45s python3 -B scripts/ops/test_verify_original_native_copy_once.py", "timeout 90s python3 -B scripts/ops/test_verify_original_native_copy_once.py"),
