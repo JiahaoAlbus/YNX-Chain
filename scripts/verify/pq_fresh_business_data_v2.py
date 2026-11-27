@@ -353,20 +353,22 @@ def root_fd_pair(protocol_root_fd, signed_root_fd):
 
 
 def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-              *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None):
+              *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, _retention=None):
     require_runtime()
+    need(type(_retention) is list, 'original retention collector required')
     # The optional FD entry binds inputs to roots held by the original caller.
     # Legacy path callers acquire roots here; that acquisition is not proof of
     # external custody, and does not enable the disabled resource guard.
     root_fd_pair(protocol_root_fd, signed_root_fd)
     with source_tree(protocol_root, protocol_root_fd) as protocol_tree, source_tree(signed_root, signed_root_fd) as signed_tree:
         return _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha,
-                          contract_raw, scratch, protocol_tree, signed_tree, scratch_parent_fd)
+                          contract_raw, scratch, protocol_tree, signed_tree, scratch_parent_fd, _retention)
 
 
 def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-               protocol_tree, signed_tree, scratch_parent_fd):
+               protocol_tree, signed_tree, scratch_parent_fd, _retention=None):
     require_runtime()
+    need(type(_retention) is list, 'original retention collector required')
     protocol_root = Path(protocol_root)
     need(protocol_root.is_absolute() and protocol_root.resolve(strict=True) == protocol_root, 'canonical source checkout required')
     signed_root = capsule.private_dir(signed_root)
@@ -448,6 +450,7 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
     # Retain all temporary results. Never retry a missing or partial original.
     temp_name = 'business-v2-inspect-' + secrets.token_hex(16)
     temp = scratch / temp_name
+    reported = None
     try:
         with source_tree(scratch, scratch_parent_fd) as scratch_tree, contextlib.ExitStack() as stack:
             os.mkdir(temp_name, 0o700, dir_fd=scratch_tree.fd)
@@ -467,6 +470,10 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
             result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'),
                                      scratch_parent_fd=temp_fd, verified_parent_fd=temp_fd,
                                      _retain_verified=retain_client)
+            receipt = result.get('inspectionRetention')
+            need(type(receipt) is dict, 'reported original inspection retention required')
+            receipt = capsule._inspection_retention(receipt, {'bytes': receipt.get('bytes'), 'sha256': receipt.get('sha256')})
+            reported = temp_name + '/' + receipt['directory'] + '/' + receipt['file']
             scratch_tree.check(); temp_tree.check()
             need(result['normalRunCompletion'] == 'NOT_SUPPLIED' and result['executionAuthorized'] is False,
                  'capsule scope differs')
@@ -483,10 +490,47 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
             for name in ('SOURCE.json', 'go-build-info.txt', CLIENT):
                 raw = client_tree.read(name, MAX_BINARY if name == CLIENT else 65536, 0o600, elf=name == CLIENT)
                 files['build/' + name if name == CLIENT else 'client/' + name] = raw
+            retained = capsule._inspection_retention(result.get('inspectionRetention'), core.pin(files['build/' + CLIENT]))
+            retained_fd = acquire_owned_fd(stack, lambda: os.open(
+                retained['directory'], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=temp_fd))
+            retained_tree = SourceTree(temp / retained['directory'], retained_fd)
+            need(stat.S_IMODE(retained_tree.initial.st_mode) == 0o700 and
+                 retained_tree.initial.st_dev == temp_tree.initial.st_dev and
+                 directory_identity(retained_tree.initial) == directory_identity(
+                     os.stat(retained['directory'], dir_fd=temp_fd, follow_symlinks=False)),
+                 'original retained inspection directory changed')
+            with contextlib.ExitStack() as retained_stack:
+                leaf_fd = acquire_owned_fd(retained_stack, lambda: os.open(
+                    retained['file'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=retained_fd))
+                before = os.fstat(leaf_fd)
+                need(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid() and
+                     stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1 and
+                     before.st_dev == retained_tree.initial.st_dev and before.st_size == retained['bytes'] and
+                     identity(before) == identity(os.stat(retained['file'], dir_fd=retained_fd, follow_symlinks=False)),
+                     'original retained inspection file differs')
+                digest = hashlib.sha256(); length = 0
+                while True:
+                    part = os.read(leaf_fd, min(65536, retained['bytes'] + 1 - length))
+                    if not part:
+                        break
+                    length += len(part)
+                    need(length <= retained['bytes'], 'original retained inspection file grew')
+                    digest.update(part)
+                need(length == retained['bytes'] and digest.hexdigest() == retained['sha256'] and
+                     identity(before) == identity(os.fstat(leaf_fd)) ==
+                     identity(os.stat(retained['file'], dir_fd=retained_fd, follow_symlinks=False)),
+                     'original retained inspection file changed')
+            retained_tree.check()
+            _retention.append(dict(path=temp_name + '/' + retained['directory'] + '/' + retained['file'],
+                                   **{key: retained[key] for key in ('bytes','sha256','fileFsyncReturned',
+                                       'directoryFsyncReturned','parentFsyncReturned','initialDirectoryIdentity',
+                                       'exclusiveParent','physicalResourceQualification','nameDeletion')}))
             client_tree.check(); temp_tree.check(); scratch_tree.check()
             os.fsync(temp_fd); os.fsync(scratch_tree.fd)
             client_tree.check(); temp_tree.check(); scratch_tree.check()
     except BaseException as error:
+        if reported is not None and not any(type(item) is dict and item.get('path') == reported for item in _retention):
+            core.note_original(error, 'reported retained inspection relative path (verification UNKNOWN): ', reported)
         core.note_original(error, 'partial scratch DATA retained or creation UNKNOWN at ', temp)
         raise
     need(len({core.sha(files['build/' + n]) for n in (*BINARIES, CLIENT)}) == 4 and
@@ -496,6 +540,28 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
          git(protocol_root, 'rev-parse', 'HEAD') == c['protocolCommit'] and
          git(protocol_root, 'rev-parse', 'HEAD^{tree}') == c['protocolTree'], 'source changed during verification')
     return c, files
+
+
+@contextlib.contextmanager
+def _retention_notes(entries):
+    """On failure, retain the first cause and identify already-recorded DATA."""
+    try:
+        yield
+    except BaseException as error:
+        for item in entries:
+            core.note_original(error, 'original retained inspection relative path: ', item['path'])
+        raise
+
+
+def _inspection_scratch(entries):
+    need(type(entries) is list and len(entries) == 2 and entries[0]['path'] != entries[1]['path'] and
+         entries[0]['bytes'] == entries[1]['bytes'] and entries[0]['sha256'] == entries[1]['sha256'],
+         'two distinct original retained inspections required')
+    logical = sum(item['bytes'] for item in entries)
+    need(logical <= 2 * MAX_BINARY, 'retained inspection logical size exceeds bound')
+    return dict(version='YNX-PQ-BUSINESS-INSPECTION-SCRATCH/v1', state='RETAINED_UNQUALIFIED',
+                entries=[dict(item) for item in entries], logicalBytes=logical,
+                physicalResourceQualification='NOT_SUPPLIED')
 
 
 def expected(c, files, binding_raw, capsule_sha):
@@ -567,10 +633,12 @@ def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, con
     roots = [Path(x).resolve(strict=True) for x in (protocol_root, signed_root, capsule_root, scratch)]
     need(all(output != r and r not in output.parents and output not in r.parents for r in roots),
          'output must be separate from original inputs and scratch')
-    with source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
+    retention = []
+    with _retention_notes(retention), source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
          source_tree(parent, output_parent_fd) as held_parent:
         root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
-                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd)
+                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd,
+                        _retention=retention)
         c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
         manifest_raw, source_raw = expected(c, files, binding_raw, capsule_sha)
         try:
@@ -585,7 +653,9 @@ def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, con
                 c2, files2 = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
                 need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
                      'original inputs changed during seal')
-                return validate(output, core.sha(source_raw), c, files2, binding_raw, capsule_sha, tree=tree)
+                result = validate(output, core.sha(source_raw), c, files2, binding_raw, capsule_sha, tree=tree)
+                result['inspectionScratch'] = _inspection_scratch(retention)
+                return result
         except BaseException as error:
             core.note_original(error, 'partial DATA supply retained or creation UNKNOWN at ', output)
             raise
@@ -600,10 +670,12 @@ def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, 
     roots = [Path(x).resolve(strict=True) for x in (protocol_root, signed_root, capsule_root, scratch)]
     need(all(root != other and other not in root.parents and root not in other.parents for other in roots),
          'supply must be separate from original inputs and scratch')
-    with source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
+    retention = []
+    with _retention_notes(retention), source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
          source_tree(capsule.private_dir(root.parent), output_parent_fd) as held_parent:
         root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
-                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd)
+                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd,
+                        _retention=retention)
         c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
         with data_tree(root, parent_fd=held_parent.fd) as tree:
             result = validate(supply, source_pin, c, files, binding_raw, capsule_sha, tree=tree)
@@ -613,6 +685,7 @@ def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, 
             need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
                  'original inputs changed during inspection')
             validate(supply, source_pin, c, files2, binding_raw, capsule_sha, tree=tree)
+            result['inspectionScratch'] = _inspection_scratch(retention)
             return result
 
 

@@ -47,6 +47,9 @@ class Controls(unittest.TestCase):
                 sealed=c.seal(binding,evidence,client,str(root/'capsule'),str(root))
                 result=c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'verified'))
             self.assertEqual(go.call_count,2);self.assertFalse(result['authorityGranted']);self.assertFalse(result['runtimeExecuted']);self.assertFalse(result['nodeStarted']);self.assertEqual(result['originalRunStatus'],'captured-in-progress');self.assertEqual(result['normalRunCompletion'],'NOT_SUPPLIED')
+            # The legacy no-FD path retains its prior success-cleanup contract.
+            self.assertNotIn('inspectionRetention',result)
+            self.assertEqual(list(root.glob('ynx-client-inspect-*')),[])
             for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
             self.assertEqual(len(list((root/'capsule').iterdir())),15)
 
@@ -65,12 +68,51 @@ class Controls(unittest.TestCase):
                     held=c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'held-verified'),
                                    scratch_parent_fd=fd,verified_parent_fd=fd,_retain_verified=observe_original_client)
                 self.assertEqual(held_go.call_count,1);self.assertEqual(held['manifestSHA256'],sealed['manifestSHA256'])
+                retention=held['inspectionRetention']
+                self.assertEqual(set(retention),{'version','directory','file','bytes','sha256','fileFsyncReturned',
+                                                'directoryFsyncReturned','parentFsyncReturned','initialDirectoryIdentity',
+                                                'exclusiveParent','physicalResourceQualification','nameDeletion'})
+                self.assertEqual(retention['version'],'YNX-FRESH-CLIENT-INSPECTION-RETAINED/v1')
+                self.assertRegex(retention['directory'],r'^ynx-client-inspect-[0-9a-f]{32}$')
+                self.assertEqual(retention['file'],'original-client')
+                original=(client/'ynx-consensus-perf-client').read_bytes()
+                saved=root/retention['directory']/retention['file']
+                self.assertTrue(stat.S_ISDIR(saved.parent.lstat().st_mode))
+                info_saved=saved.lstat()
+                self.assertTrue(stat.S_ISREG(info_saved.st_mode));self.assertEqual(stat.S_IMODE(info_saved.st_mode),0o600)
+                self.assertEqual(info_saved.st_nlink,1);self.assertEqual(saved.read_bytes(),original)
+                self.assertEqual(retention['bytes'],len(original));self.assertEqual(retention['sha256'],core.sha(original))
+                for field in ('fileFsyncReturned','directoryFsyncReturned','parentFsyncReturned'):
+                    self.assertIs(retention[field],True)
+                self.assertEqual(retention['initialDirectoryIdentity'],'UNKNOWN')
+                self.assertEqual(retention['exclusiveParent'],'NOT_SUPPLIED')
+                self.assertEqual(retention['physicalResourceQualification'],'NOT_SUPPLIED')
+                self.assertEqual(retention['nameDeletion'],'NOT_ATTEMPTED')
                 self.assertEqual(len(retained),1)
                 self.assertEqual((retained[0][1].st_dev,retained[0][1].st_ino),
                                  ((root/'held-verified').stat().st_dev,(root/'held-verified').stat().st_ino))
                 with self.assertRaises(OSError):os.fstat(retained[0][0])
                 self.assertFalse(held['authorityGranted']);os.fstat(fd)
                 for name in core.MEMBERS:self.assertEqual((root/'held-verified'/name).read_bytes(),(client/name).read_bytes())
+
+                # Later failures preserve the reported relative name, but a
+                # receipt whose file readback failed stays explicitly UNKNOWN.
+                for verified, target in ((False, 'retention-check-failed'), (True, 'later-client-read-failed')):
+                    with self.subTest(retention_verified=verified):
+                        first=OSError('original retained validation failure' if not verified else 'original later client read failure')
+                        hook='_check_inspection_retained' if not verified else '_read_verified_at'
+                        with patch.object(c,hook,side_effect=first),patch.object(core.subprocess,'check_output',return_value=info):
+                            with self.assertRaises(OSError) as failure:
+                                c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/target),
+                                          scratch_parent_fd=fd,verified_parent_fd=fd)
+                        self.assertIs(failure.exception,first)
+                        prefix=('original retained inspection relative path: ' if verified else
+                                'reported inspection retention relative path (verification UNKNOWN): ')
+                        paths=[note[len(prefix):] for note in getattr(first,'__notes__',()) if note.startswith(prefix)]
+                        self.assertEqual(len(paths),1)
+                        self.assertRegex(paths[0],r'^ynx-client-inspect-[0-9a-f]{32}/original-client$')
+                        self.assertEqual((root/paths[0]).read_bytes(),original)
+                        self.assertTrue((root/target).is_dir());os.fstat(fd)
 
                 observed=[];first=RuntimeError('original verified FD receiver failure')
                 def reject_original_client(child_fd):

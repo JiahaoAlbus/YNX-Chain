@@ -505,6 +505,179 @@ class Controls(unittest.TestCase):
             retained=list(scratch.iterdir());self.assertEqual(len(retained),1)
             self.assertEqual((retained[0]/'original-client').read_bytes(),elf())
 
+        with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:info=z.read('go-build-info.txt')
+
+        # A real outer scratch-FD close can fail after the retained inspection
+        # completed. Its original error stays first and the original relative
+        # directory is identified without retrying the descriptor close.
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            real_dup,real_close=os.dup,os.close;borrowed=[];closed=[]
+            first=OSError('original inspection scratch borrow close failure')
+            def tracked_dup(fd):
+                result=real_dup(fd)
+                if fd==caller and not borrowed:borrowed.append(result)
+                return result
+            def failed_close(fd):
+                closed.append(fd);real_close(fd)
+                if borrowed and fd==borrowed[0]:raise first
+            try:
+                with patch.object(m.os,'dup',side_effect=tracked_dup), \
+                     patch.object(m.os,'close',side_effect=failed_close), \
+                     patch.object(m.subprocess,'check_output',return_value=info):
+                    with self.assertRaises(OSError) as raised:
+                        m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                self.assertIs(raised.exception,first);self.assertEqual(len(borrowed),1)
+                self.assertEqual(closed.count(borrowed[0]),1)
+                retained=list(scratch.glob('ynx-client-inspect-*/original-client'))
+                self.assertEqual(len(retained),1);self.assertEqual(retained[0].read_bytes(),elf());os.fstat(caller)
+                self.assertIn('original inspection scratch retained or status UNKNOWN under scratch at '+retained[0].parent.name,
+                              getattr(first,'__notes__',()))
+            finally:os.close(caller)
+
+        # Once _consume succeeded, a failure closing either of its original
+        # parent duplicates must preserve the same output and retained path.
+        for failed_index in (0,1):
+            with self.subTest(failed_outer_borrow=failed_index),tempfile.TemporaryDirectory() as directory:
+                scratch=Path(directory).resolve();target=scratch/'verified'
+                caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                real_dup,real_close=os.dup,os.close;borrowed=[];closed=[]
+                first=OSError('original consume borrow close failure')
+                def tracked_dup(fd):
+                    result=real_dup(fd)
+                    if fd==caller and len(borrowed)<2:borrowed.append(result)
+                    return result
+                def failed_close(fd):
+                    closed.append(fd);real_close(fd)
+                    if len(borrowed)==2 and fd==borrowed[failed_index]:raise first
+                try:
+                    with patch.object(m.os,'dup',side_effect=tracked_dup), \
+                         patch.object(m.os,'close',side_effect=failed_close), \
+                         patch.object(m.subprocess,'check_output',return_value=info):
+                        with self.assertRaises(OSError) as raised:
+                            m.consume(*fixture(),str(scratch),str(target),
+                                      scratch_parent_fd=caller,verified_parent_fd=caller)
+                    self.assertIs(raised.exception,first);self.assertEqual(len(borrowed),2)
+                    self.assertEqual(closed.count(borrowed[failed_index]),1)
+                    retained=list(scratch.glob('ynx-client-inspect-*/original-client'))
+                    self.assertEqual(len(retained),1);self.assertEqual(retained[0].read_bytes(),elf())
+                    relative=retained[0].relative_to(scratch).as_posix()
+                    self.assertIn('original inspection DATA retained under scratch at '+relative,
+                                  getattr(first,'__notes__',()))
+                    self.assertTrue((target/'SOURCE.json').is_file());os.fstat(caller)
+                finally:os.close(caller)
+
+        # The real held inspection must already be retained when the real
+        # verified-output mkdir is interrupted after creating its directory.
+        # A failing annotation may not replace that original failure.
+        class NoteFailure(InterruptedError):
+            def add_note(self,note):raise RuntimeError('injected note failure')
+        for note_fails in (False,True):
+            with self.subTest(output_failure_note=note_fails),tempfile.TemporaryDirectory() as directory:
+                scratch=Path(directory).resolve();target=scratch/'verified'
+                caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                first=(NoteFailure if note_fails else InterruptedError)('original output mkdir interrupted')
+                original_mkdir=os.mkdir;attempts=[]
+                def interrupted_output(name,mode=0o777,*,dir_fd=None):
+                    if name=='verified' and dir_fd is not None:
+                        attempts.append(name)
+                        original_mkdir(name,mode,dir_fd=dir_fd)
+                        raise first
+                    return original_mkdir(name,mode,dir_fd=dir_fd)
+                try:
+                    with patch.object(m.os,'mkdir',side_effect=interrupted_output), \
+                         patch.object(m.subprocess,'check_output',return_value=info) as go:
+                        with self.assertRaises(InterruptedError) as raised:
+                            m.consume(*fixture(),str(scratch),str(target),
+                                      scratch_parent_fd=caller,verified_parent_fd=caller)
+                    self.assertIs(raised.exception,first);self.assertEqual(attempts,['verified']);self.assertEqual(go.call_count,1)
+                    retained=list(scratch.glob('ynx-client-inspect-*/original-client'))
+                    self.assertEqual(len(retained),1);self.assertEqual(retained[0].read_bytes(),elf())
+                    self.assertTrue(target.is_dir());self.assertEqual(list(target.iterdir()),[]);os.fstat(caller)
+                    if note_fails:
+                        self.assertEqual(first.__dict__.get('ynxCleanupNoteStatus'),'UNKNOWN')
+                    else:
+                        relative=retained[0].relative_to(scratch).as_posix()
+                        self.assertIn('original inspection DATA retained under scratch at '+relative,
+                                      getattr(first,'__notes__',()))
+                finally:os.close(caller)
+
+        # A forged or malformed inspection receipt may not replace the real
+        # output failure, or introduce an untrusted relative path in its notes.
+        malformed=(None,{}, {'directory': [],'file':'original-client'},
+                   {'directory':'../foreign','file':'original-client'},
+                   {'directory':'ynx-client-inspect-'+'a'*32,'file':'../foreign'},
+                   {'directory':'ynx-client-inspect-'+'g'*32,'file':'original-client'})
+        for forged in malformed:
+            with self.subTest(forged_retention=repr(forged)),tempfile.TemporaryDirectory() as directory:
+                scratch=Path(directory).resolve();target=scratch/'verified'
+                caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                first=InterruptedError('original output mkdir interrupted');attempts=[];original_mkdir=os.mkdir
+                def interrupted_output(name,mode=0o777,*,dir_fd=None):
+                    if name=='verified' and dir_fd is not None:
+                        attempts.append(name);original_mkdir(name,mode,dir_fd=dir_fd);raise first
+                    return original_mkdir(name,mode,dir_fd=dir_fd)
+                try:
+                    with patch.object(m.os,'mkdir',side_effect=interrupted_output), \
+                         patch.object(m,'inspect_embedded',return_value=forged) as inspected:
+                        with self.assertRaises(InterruptedError) as raised:
+                            m.consume(*fixture(),str(scratch),str(target),
+                                      scratch_parent_fd=caller,verified_parent_fd=caller)
+                    self.assertIs(raised.exception,first);self.assertEqual(attempts,['verified'])
+                    inspected.assert_called_once()
+                    notes=getattr(first,'__notes__',())
+                    self.assertIn('original inspection DATA location UNKNOWN',notes)
+                    self.assertFalse(any('../foreign' in note for note in notes))
+                    self.assertTrue(target.is_dir());self.assertEqual(list(target.iterdir()),[]);os.fstat(caller)
+                finally:os.close(caller)
+
+        # Legacy path entry keeps its original successful-cleanup behavior.
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve()
+            with patch.object(m.subprocess,'check_output',return_value=info):
+                self.assertIsNone(m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch)))
+            self.assertEqual(list(scratch.iterdir()),[])
+
+        # Reject mutable aliases and inputs over the configured limit before
+        # opening or creating any scratch object or starting Go. The reduced
+        # test limit exercises the real bound without allocating 128 MiB.
+        self.assertEqual(m.MAX_MEMBER,128 << 20)
+        for mode in ('mutable','oversize'):
+            with self.subTest(retained_input=mode),tempfile.TemporaryDirectory() as directory:
+                scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                original_open=os.open;original_mkdir=os.mkdir
+                payload=bytearray(elf()) if mode=='mutable' else elf()
+                limit=len(payload)-1 if mode=='oversize' else m.MAX_MEMBER
+                try:
+                    with patch.object(m,'MAX_MEMBER',limit),patch.object(m.os,'open',wraps=original_open) as opened, \
+                         patch.object(m.os,'mkdir',wraps=original_mkdir) as mkdir, \
+                         patch.object(m.subprocess,'check_output') as no_go:
+                        with self.assertRaisesRegex(ValueError,'retained inspection input exceeds bound'):
+                            m.inspect_embedded(payload,info,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                        opened.assert_not_called();mkdir.assert_not_called();no_go.assert_not_called()
+                    self.assertEqual(list(scratch.iterdir()),[]);os.fstat(caller)
+                finally:os.close(caller)
+
+        def check_retained(receipt,scratch,original,observed=None):
+            self.assertIs(type(receipt),dict)
+            name=receipt.get('directory')
+            self.assertIs(type(name),str)
+            self.assertRegex(name,r'^ynx-client-inspect-[0-9a-f]{32}$')
+            self.assertEqual(receipt,dict(version='YNX-FRESH-CLIENT-INSPECTION-RETAINED/v1',
+                directory=name,file='original-client',bytes=len(original),sha256=m.sha(original),
+                fileFsyncReturned=True,directoryFsyncReturned=True,parentFsyncReturned=True,
+                initialDirectoryIdentity='UNKNOWN',exclusiveParent='NOT_SUPPLIED',
+                physicalResourceQualification='NOT_SUPPLIED',nameDeletion='NOT_ATTEMPTED'))
+            directory=scratch/name;path=directory/'original-client'
+            self.assertTrue(directory.is_dir());self.assertFalse(directory.is_symlink())
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode),0o700)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
+            self.assertEqual(path.stat().st_nlink,1)
+            self.assertEqual(path.stat().st_size,len(original));self.assertEqual(path.read_bytes(),original)
+            self.assertEqual(m.sha(path.read_bytes()),receipt['sha256'])
+            if observed is not None:self.assertEqual((path.stat().st_dev,path.stat().st_ino),observed)
+            return path
+
         # The low-level embedded inspection uses a borrowed scratch parent;
         # Go is a fake PUBLIC fixture and never executes the input binary.
         with tempfile.TemporaryDirectory() as directory:
@@ -512,7 +685,7 @@ class Controls(unittest.TestCase):
             foreign=root/'foreign';foreign.mkdir(mode=0o700)
             fd=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             wrong=os.open(foreign,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-            with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:info=z.read('go-build-info.txt')
+            seen=[]
             try:
                 def probe_held_reader(argv,**kwargs):
                     self.assertEqual(argv[:3],['go','version','-m'])
@@ -525,13 +698,18 @@ class Controls(unittest.TestCase):
                     self.assertEqual(len(original),1)
                     self.assertEqual((os.fstat(reader).st_dev,os.fstat(reader).st_ino),
                                      (original[0].stat().st_dev,original[0].stat().st_ino))
+                    seen.append((os.fstat(reader).st_dev,os.fstat(reader).st_ino))
                     # A child or inspector may advance a shared offset. The
                     # original reader must be rewound before its own readback.
                     self.assertEqual(os.read(reader,7),elf()[:7])
                     return info
-                with patch.object(m.subprocess,'check_output',side_effect=probe_held_reader) as tool:
-                    m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
-                self.assertEqual(tool.call_count,1);self.assertEqual(list(scratch.iterdir()),[]);os.fstat(fd)
+                with patch.object(m.subprocess,'check_output',side_effect=probe_held_reader) as tool, \
+                     patch.object(m.os,'unlink',side_effect=AssertionError('held success must not unlink')), \
+                     patch.object(m.os,'rmdir',side_effect=AssertionError('held success must not rmdir')):
+                    receipt=m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
+                self.assertEqual(tool.call_count,1);self.assertEqual(len(seen),1)
+                retained=check_retained(receipt,scratch,elf(),seen[0]);os.fstat(fd)
+                self.assertEqual(list(scratch.iterdir()),[retained.parent])
                 with patch.object(m.subprocess,'check_output') as no_go:
                     with self.assertRaises((ValueError,RuntimeError,OSError)):
                         m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=wrong)
@@ -545,9 +723,62 @@ class Controls(unittest.TestCase):
                     with self.assertRaises((ValueError,RuntimeError,OSError)):
                         m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
                 self.assertEqual(list(scratch.iterdir()),[])
-                self.assertEqual(len(list(moved.glob('ynx-client-inspect-*/original-client'))),1)
+                self.assertEqual(len(list(moved.glob('ynx-client-inspect-*/original-client'))),2)
+                self.assertEqual((moved/receipt['directory']/'original-client').read_bytes(),elf())
                 os.fstat(fd)
             finally:os.close(wrong);os.close(fd)
+
+        # Two independent inspections retain two distinct originals, with
+        # explicit per-file and parent sync evidence and cumulative size.
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            actual_sync=os.fsync;syncs=[]
+            def synced(fd):
+                info_fd=os.fstat(fd);syncs.append((info_fd.st_dev,info_fd.st_ino,info_fd.st_mode))
+                return actual_sync(fd)
+            try:
+                with patch.object(m.subprocess,'check_output',return_value=info), \
+                     patch.object(m.os,'fsync',side_effect=synced), \
+                     patch.object(m.os,'unlink',side_effect=AssertionError('held success must not unlink')), \
+                     patch.object(m.os,'rmdir',side_effect=AssertionError('held success must not rmdir')):
+                    receipts=[m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                              for _ in range(2)]
+                self.assertNotEqual(receipts[0]['directory'],receipts[1]['directory'])
+                retained=[check_retained(item,scratch,elf()) for item in receipts]
+                self.assertEqual(sum(item['bytes'] for item in receipts),2*len(elf()))
+                self.assertEqual(sum(path.stat().st_size for path in retained),2*len(elf()))
+                synced_identities={(dev,ino) for dev,ino,_ in syncs}
+                for path in retained:
+                    self.assertIn((path.stat().st_dev,path.stat().st_ino),synced_identities)
+                    self.assertIn((path.parent.stat().st_dev,path.parent.stat().st_ino),synced_identities)
+                self.assertIn((os.fstat(caller).st_dev,os.fstat(caller).st_ino),synced_identities)
+                os.fstat(caller)
+            finally:os.close(caller)
+
+        # A post-Go directory or parent fsync failure keeps the original
+        # first error and partial, with no name deletion or retry.
+        for phase in ('directory','parent'):
+            with self.subTest(retained_sync_failure=phase),tempfile.TemporaryDirectory() as directory:
+                scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                actual_sync=os.fsync;go_calls=[];failures=[]
+                def observed_go(*args,**kwargs):go_calls.append(1);return info
+                def interrupted_sync(fd):
+                    item=os.fstat(fd);parent=os.fstat(caller)
+                    is_parent=(item.st_dev,item.st_ino)==(parent.st_dev,parent.st_ino)
+                    if go_calls and stat.S_ISDIR(item.st_mode) and is_parent==(phase=='parent'):
+                        failures.append(phase);raise OSError('original '+phase+' fsync failure')
+                    return actual_sync(fd)
+                try:
+                    with patch.object(m.subprocess,'check_output',side_effect=observed_go), \
+                         patch.object(m.os,'fsync',side_effect=interrupted_sync), \
+                         patch.object(m.os,'unlink',side_effect=AssertionError('partial must not unlink')), \
+                         patch.object(m.os,'rmdir',side_effect=AssertionError('partial must not rmdir')):
+                        with self.assertRaisesRegex(OSError,'original '+phase+' fsync failure'):
+                            m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                    self.assertEqual(go_calls,[1]);self.assertEqual(failures,[phase])
+                    originals=list(scratch.glob('ynx-client-inspect-*/original-client'))
+                    self.assertEqual(len(originals),1);self.assertEqual(originals[0].read_bytes(),elf());os.fstat(caller)
+                finally:os.close(caller)
 
         # Use the real local Go executable and a real inherited file FD. The
         # input is the public host Go tool itself, not a client binary; this
@@ -572,14 +803,17 @@ class Controls(unittest.TestCase):
                 self.assertEqual(argv[:3],['go','version','-m'])
                 reader=int(argv[3].rsplit('/',1)[1]);self.assertEqual(kwargs.get('pass_fds'),(reader,))
                 self.assertEqual(fcntl.fcntl(reader,fcntl.F_GETFL)&os.O_ACCMODE,os.O_RDONLY)
-                result=real_check_output(argv,**kwargs);calls.append((argv,result));return result
+                original_stat=os.fstat(reader)
+                result=real_check_output(argv,**kwargs)
+                calls.append((argv,result,(original_stat.st_dev,original_stat.st_ino)))
+                return result
             try:
                 with patch.object(m,'elf_valid'),patch.object(m,'info_valid'), \
                      patch.object(m.subprocess,'check_output',side_effect=actual_go),patch.dict(os.environ,{'GOTOOLCHAIN':'local'}):
-                    m.inspect_embedded(original_go,declared,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                    receipt=m.inspect_embedded(original_go,declared,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
                 self.assertEqual(len(calls),1)
                 self.assertEqual(calls[0][1].partition(b'\n')[2],declared.partition(b'\n')[2])
-                self.assertEqual(list(scratch.iterdir()),[]);os.fstat(caller)
+                check_retained(receipt,scratch,original_go,calls[0][2]);os.fstat(caller)
             finally:os.close(caller)
 
         # The held reader and directory entry must still identify the same

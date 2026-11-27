@@ -106,10 +106,74 @@ class Controls(unittest.TestCase):
         return (str(self.source), str(self.signed), self.binding, str(self.root/'capsule'),
                 self.cap_sha, raw(self.contract), str(self.scratch), str(self.root/'supply'))
 
+    def assert_inspection_scratch(self, result, scratch=None):
+        """Read back each PUBLIC retained file; bytes are logical, not disk use."""
+        scratch = self.scratch if scratch is None else Path(scratch)
+        record = result['inspectionScratch']
+        self.assertEqual(set(record), {'version', 'state', 'entries', 'logicalBytes', 'physicalResourceQualification'})
+        self.assertEqual(record['version'], 'YNX-PQ-BUSINESS-INSPECTION-SCRATCH/v1')
+        self.assertEqual(record['state'], 'RETAINED_UNQUALIFIED')
+        self.assertEqual(record['physicalResourceQualification'], 'NOT_SUPPLIED')
+        entries = record['entries']
+        self.assertIs(type(entries), list)
+        self.assertEqual(len(entries), 2)
+        original = (self.root/'capsule'/'client'/b.CLIENT).read_bytes()
+        paths = set()
+        for entry in entries:
+            self.assertEqual(set(entry), {'path', 'bytes', 'sha256', 'fileFsyncReturned',
+                                          'directoryFsyncReturned', 'parentFsyncReturned',
+                                          'initialDirectoryIdentity', 'exclusiveParent',
+                                          'physicalResourceQualification', 'nameDeletion'})
+            relative = entry['path']
+            self.assertIs(type(relative), str)
+            self.assertRegex(relative, r'^business-v2-inspect-[0-9a-f]{32}/ynx-client-inspect-[0-9a-f]{32}/original-client$')
+            self.assertNotIn(relative, paths)
+            paths.add(relative)
+            path = scratch/relative
+            for directory in (path.parent.parent, path.parent):
+                info = directory.lstat()
+                self.assertTrue(stat.S_ISDIR(info.st_mode))
+                self.assertEqual(stat.S_IMODE(info.st_mode), 0o700)
+            info = path.lstat()
+            self.assertTrue(stat.S_ISREG(info.st_mode))
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+            self.assertEqual(info.st_nlink, 1)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(entry['bytes'], len(original))
+            self.assertEqual(entry['sha256'], core.sha(original))
+            for field in ('fileFsyncReturned', 'directoryFsyncReturned', 'parentFsyncReturned'):
+                self.assertIs(entry[field], True)
+            self.assertEqual(entry['initialDirectoryIdentity'], 'UNKNOWN')
+            self.assertEqual(entry['exclusiveParent'], 'NOT_SUPPLIED')
+            self.assertEqual(entry['physicalResourceQualification'], 'NOT_SUPPLIED')
+            self.assertEqual(entry['nameDeletion'], 'NOT_ATTEMPTED')
+        self.assertIs(type(record['logicalBytes']), int)
+        self.assertEqual(record['logicalBytes'], 2*len(original))
+        self.assertLessEqual(record['logicalBytes'], 2*core.MAX_MEMBER)
+        return paths
+
+    def assert_same_business_result(self, left, right, left_scratch=None, right_scratch=None):
+        left_paths = self.assert_inspection_scratch(left, left_scratch)
+        right_paths = self.assert_inspection_scratch(right, right_scratch)
+        self.assertTrue(left_paths.isdisjoint(right_paths))
+        self.assertEqual({k:v for k,v in left.items() if k != 'inspectionScratch'},
+                         {k:v for k,v in right.items() if k != 'inspectionScratch'})
+
+    def assert_retention_notes(self, error, count):
+        prefix = 'original retained inspection relative path: '
+        paths = [note[len(prefix):] for note in getattr(error, '__notes__', ()) if note.startswith(prefix)]
+        self.assertEqual(len(paths), count)
+        self.assertEqual(len(set(paths)), count)
+        original = (self.root/'capsule'/'client'/b.CLIENT).read_bytes()
+        for relative in paths:
+            self.assertRegex(relative, r'^business-v2-inspect-[0-9a-f]{32}/ynx-client-inspect-[0-9a-f]{32}/original-client$')
+            self.assertEqual((self.scratch/relative).read_bytes(), original)
+        return paths
+
     def test_original_capsule_and_same_run_eleven_leaf_round_trip(self):
         result = b.seal(*self.args())
         reread = b.inspect(*self.args(), result['sourceSHA256'])
-        self.assertEqual(result, reread)
+        self.assert_same_business_result(result, reread)
         self.assertEqual(result['leafCount'], 11)
         self.assertEqual(result['clientSecurityQualification'], 'NOT_SUPPLIED')
         self.assertEqual(result['normalRunCompletion'], 'NOT_SUPPLIED')
@@ -202,7 +266,8 @@ class Controls(unittest.TestCase):
             if name == 'build/business-manifest.json': raise OSError('injected fsync failure')
             return original(tree, name, data, executable)
         with patch.object(b.DataTree, 'write', failure):
-            with self.assertRaisesRegex(OSError, 'injected fsync failure'): b.seal(*self.args())
+            with self.assertRaisesRegex(OSError, 'injected fsync failure') as first_failure: b.seal(*self.args())
+        self.assert_retention_notes(first_failure.exception, 1)
         self.assertTrue((self.root/'supply').is_dir())
         self.assertFalse((self.root/'supply/SOURCE.json').exists())
         with self.assertRaisesRegex(ValueError, 'fresh output required'): b.seal(*self.args())
@@ -309,6 +374,74 @@ class Controls(unittest.TestCase):
         self.assertEqual(len(fd_calls), 1)
         self.assertTrue(fd_calls[0].is_dir())
         self.assertFalse((self.root/'held-fd-failure-output').exists())
+
+        # The callee already returned a well-shaped receipt, but the
+        # business reader fails before independently checking the file.
+        # Preserve the reported relative path without claiming verification.
+        business_read_failure = OSError('original business client read failure')
+        original_tree_read = b.SourceTree.read
+        failed_reads = []
+        def fail_business_client_read(tree, relative, *args, **kwargs):
+            if tree.path.name == 'client' and tree.path.parent.name.startswith('business-v2-inspect-') and relative == 'SOURCE.json':
+                failed_reads.append(tree.path)
+                raise business_read_failure
+            return original_tree_read(tree, relative, *args, **kwargs)
+        attempt = list(self.args()); attempt[-1] = str(self.root/'business-client-read-failure-output')
+        with patch.object(b.SourceTree, 'read', new=fail_business_client_read):
+            with self.assertRaises(OSError) as reported_failure:
+                b.seal(*attempt)
+        self.assertIs(reported_failure.exception, business_read_failure)
+        self.assertEqual(len(failed_reads), 1)
+        prefix = 'reported retained inspection relative path (verification UNKNOWN): '
+        reported = [note[len(prefix):] for note in getattr(business_read_failure, '__notes__', ()) if note.startswith(prefix)]
+        self.assertEqual(len(reported), 1)
+        self.assertRegex(reported[0], r'^business-v2-inspect-[0-9a-f]{32}/ynx-client-inspect-[0-9a-f]{32}/original-client$')
+        self.assertEqual((self.scratch/reported[0]).read_bytes(), (self.root/'capsule'/'client'/b.CLIENT).read_bytes())
+        self.assertFalse(any(note.startswith('original retained inspection relative path: ') for note in business_read_failure.__notes__))
+        self.assertFalse(Path(attempt[-1]).exists())
+
+        # A later independent read failure keeps the earlier held original's
+        # relative name in the original exception; it never invents success.
+        original_read = b.originals
+        later_failure = OSError('original second read failed')
+        read_calls = []
+        def fail_second(*args, **kwargs):
+            read_calls.append(1)
+            if len(read_calls) == 2: raise later_failure
+            return original_read(*args, **kwargs)
+        attempt = list(self.args()); attempt[-1] = str(self.root/'second-read-failure-output')
+        with patch.object(b, 'originals', side_effect=fail_second):
+            with self.assertRaises(OSError) as second_failure: b.seal(*attempt)
+        self.assertIs(second_failure.exception, later_failure)
+        self.assertEqual(len(read_calls), 2)
+        self.assert_retention_notes(second_failure.exception, 1)
+        self.assertTrue(Path(attempt[-1]).is_dir())
+
+        # A callee receipt is DATA, not authority. The original held file and
+        # all closed-schema fields must agree before creating a final supply.
+        for fault in ('sha256', 'bytes', 'sync', 'directory', 'identity', 'extra'):
+            with self.subTest(forged_retention=fault):
+                calls = []
+                def forged_retention(*args, **kwargs):
+                    result = original_inspect(*args, **kwargs)
+                    calls.append(Path(args[3]))
+                    value = copy.deepcopy(result)
+                    receipt = value['inspectionRetention']
+                    if fault == 'sha256': receipt['sha256'] = '0'*64
+                    elif fault == 'bytes': receipt['bytes'] += 1
+                    elif fault == 'sync': receipt['directoryFsyncReturned'] = False
+                    elif fault == 'directory': receipt['directory'] = '../outside'
+                    elif fault == 'identity': receipt['initialDirectoryIdentity'] = 'CONFIRMED'
+                    else: receipt['extra'] = True
+                    return value
+                attempt = list(self.args()); attempt[-1] = str(self.root/('forged-retention-'+fault))
+                with patch.object(capsule, 'inspect', side_effect=forged_retention):
+                    with self.assertRaises((ValueError, OSError)):
+                        b.seal(*attempt)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].is_dir())
+                self.assertTrue(list(calls[0].glob('ynx-client-inspect-*/original-client')))
+                self.assertFalse(Path(attempt[-1]).exists())
 
         # Fail after the original callee has provided the real verified
         # client FD. The business duplicate must be closed exactly once,
@@ -602,6 +735,23 @@ class Controls(unittest.TestCase):
             for spy in spies:
                 spy.assert_not_called()
 
+        # The caller must own the retention collector before originals can
+        # create anything. The Python runtime refusal above remains earlier.
+        with ExitStack() as stack:
+            spies = [stack.enter_context(patch.object(b, 'source_tree', side_effect=AssertionError('source_tree'))),
+                     stack.enter_context(patch.object(capsule, 'private_dir', side_effect=AssertionError('private_dir')))]
+            for name in ('open', 'dup', 'fstat', 'stat', 'read', 'write', 'mkdir', 'fsync'):
+                spies.append(stack.enter_context(patch.object(b.os, name, side_effect=AssertionError(name))))
+            for name in ('resolve', 'lstat'):
+                spies.append(stack.enter_context(patch.object(Path, name, side_effect=AssertionError(name))))
+            for invalid in (None, {}, (), False):
+                with self.subTest(invalid_retention_collector=invalid), self.assertRaisesRegex(ValueError, 'retention collector'):
+                    b.originals(*args[:-1], _retention=invalid)
+                with self.subTest(invalid_internal_retention_collector=invalid), self.assertRaisesRegex(ValueError, 'retention collector'):
+                    b._originals(*args[:-1], source_tree, source_tree, None, _retention=invalid)
+            for spy in spies:
+                spy.assert_not_called()
+
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         protocol_fd = os.open(self.source, flags)
         signed_fd = os.open(self.signed, flags)
@@ -653,7 +803,7 @@ class Controls(unittest.TestCase):
                 inspected = b.inspect(*self.args(), result['sourceSHA256'],
                                       protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
                                       scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
-            self.assertEqual(result, inspected)
+            self.assert_same_business_result(result, inspected)
             self.assertEqual(len(reads.call_args_list), 4)
             self.assertEqual(len(observed_temp), 4)
             self.assertEqual(len(set(observed_temp)), 4)
@@ -665,8 +815,17 @@ class Controls(unittest.TestCase):
                 self.assertEqual(names.count('SOURCE.json'), 2)
                 self.assertEqual(len(names), 4)
             for call in reads.call_args_list:
-                self.assertEqual(call.kwargs, {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd,
-                                               'scratch_parent_fd': scratch_fd})
+                self.assertEqual({k:v for k,v in call.kwargs.items() if k != '_retention'},
+                                 {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd,
+                                  'scratch_parent_fd': scratch_fd})
+                self.assertIs(type(call.kwargs['_retention']), list)
+            seal_retention = reads.call_args_list[0].kwargs['_retention']
+            inspect_retention = reads.call_args_list[2].kwargs['_retention']
+            self.assertIs(seal_retention, reads.call_args_list[1].kwargs['_retention'])
+            self.assertIs(inspect_retention, reads.call_args_list[3].kwargs['_retention'])
+            self.assertIsNot(seal_retention, inspect_retention)
+            self.assertEqual(seal_retention, result['inspectionScratch']['entries'])
+            self.assertEqual(inspect_retention, inspected['inspectionScratch']['entries'])
             self.assertTrue(os.fstat(protocol_fd).st_ino)
             self.assertTrue(os.fstat(signed_fd).st_ino)
             self.assertTrue(os.fstat(scratch_fd).st_ino)
@@ -751,7 +910,7 @@ finally:
                                     'inspect-trace.json', inherited)
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
             self.assertEqual(events, [[protocol_fd, signed_fd, scratch_fd], [protocol_fd, signed_fd, scratch_fd]])
-            self.assertEqual(json.loads(inspected.stdout), record)
+            self.assert_same_business_result(record, json.loads(inspected.stdout))
             self.assertTrue(os.fstat(protocol_fd).st_ino)
             self.assertTrue(os.fstat(signed_fd).st_ino)
             self.assertTrue(os.fstat(scratch_fd).st_ino)

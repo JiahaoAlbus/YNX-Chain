@@ -8,6 +8,7 @@ same-UID custody across actions; it cannot grant an operation or release right.
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -176,6 +177,75 @@ def _read_verified_at(directory_fd,name,maximum):
         return raw
 
 
+def _inspection_retention(value,client_pin):
+    """Validate local retained DATA without claiming durable or exclusive custody."""
+    fields={'version','directory','file','bytes','sha256','fileFsyncReturned',
+            'directoryFsyncReturned','parentFsyncReturned','initialDirectoryIdentity',
+            'exclusiveParent','physicalResourceQualification','nameDeletion'}
+    core.need(type(value) is dict and set(value)==fields and
+              value['version']=='YNX-FRESH-CLIENT-INSPECTION-RETAINED/v1' and
+              type(value['directory']) is str and
+              re.fullmatch(r'ynx-client-inspect-[0-9a-f]{32}',value['directory']) is not None and
+              value['file']=='original-client' and type(value['bytes']) is int and
+              0 < value['bytes'] <= core.MAX_MEMBER and type(value['sha256']) is str and
+              re.fullmatch('[0-9a-f]{64}',value['sha256']) is not None and
+              {'bytes':value['bytes'],'sha256':value['sha256']}==client_pin and
+              value['fileFsyncReturned'] is True and value['directoryFsyncReturned'] is True and
+              value['parentFsyncReturned'] is True and value['initialDirectoryIdentity']=='UNKNOWN' and
+              value['exclusiveParent']=='NOT_SUPPLIED' and value['physicalResourceQualification']=='NOT_SUPPLIED' and
+              value['nameDeletion']=='NOT_ATTEMPTED','original inspection retention differs')
+    return dict(value)
+
+
+def _check_inspection_retained(parent,retention):
+    """Stream-check the retained original under its held scratch parent."""
+    parent.check()
+    name=retention['directory']; leaf=retention['file']
+    with core._acquire_owned_fd(lambda:os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent.fd)) as directory:
+        before=os.fstat(directory)
+        dkey=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid)
+        def check_directory():
+            parent.check()
+            core.need(stat.S_ISDIR(before.st_mode) and before.st_uid==os.geteuid() and
+                      stat.S_IMODE(before.st_mode)==0o700 and before.st_dev==os.fstat(parent.fd).st_dev and
+                      dkey(before)==dkey(os.fstat(directory))==
+                      dkey(os.stat(name,dir_fd=parent.fd,follow_symlinks=False))==
+                      dkey((parent.path/name).lstat()),'original retained inspection directory changed')
+        check_directory()
+        with _owned_verified_leaf(directory,leaf) as fd:
+            file_before=os.fstat(fd)
+            fkey=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+            core.need(stat.S_ISREG(file_before.st_mode) and file_before.st_uid==os.geteuid() and
+                      stat.S_IMODE(file_before.st_mode)==0o600 and file_before.st_nlink==1 and
+                      file_before.st_dev==before.st_dev and file_before.st_size==retention['bytes'] and
+                      fkey(file_before)==fkey(os.stat(leaf,dir_fd=directory,follow_symlinks=False)),
+                      'original retained inspection file differs')
+            digest=hashlib.sha256();length=0
+            while True:
+                chunk=os.read(fd,min(65536,retention['bytes']+1-length))
+                if not chunk:break
+                length+=len(chunk);core.need(length<=retention['bytes'],'original retained inspection file grew')
+                digest.update(chunk)
+            core.need(length==retention['bytes'] and digest.hexdigest()==retention['sha256'] and
+                      fkey(file_before)==fkey(os.fstat(fd))==
+                      fkey(os.stat(leaf,dir_fd=directory,follow_symlinks=False)),
+                      'original retained inspection file changed')
+        check_directory()
+
+
+@contextlib.contextmanager
+def _retention_notes(retained):
+    try:
+        yield
+    except BaseException as error:
+        if retained:
+            receipt,verified=retained[0]
+            prefix=('original retained inspection relative path: ' if verified else
+                    'reported inspection retention relative path (verification UNKNOWN): ')
+            core.note_original(error,prefix,receipt['directory']+'/'+receipt['file'])
+        raise
+
+
 def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_parent_fd=None,verified_parent_fd=None,_retain_verified=None):
     root=private_dir(capsule);scratch=private_dir(scratch);verified_output=Path(verified_output)
     core.need(verified_output.is_absolute() and verified_output != root and root not in verified_output.parents and scratch != root and root not in scratch.parents,'original capsule cannot contain output or scratch')
@@ -183,7 +253,8 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
     core.need(_retain_verified is None or (scratch_parent_fd is not None and callable(_retain_verified)),
               'original verified client FD receiver requires both parent FDs')
     core.need(re.fullmatch('[0-9a-f]{64}',manifest_sha) is not None,'independent capsule SHA required')
-    with contextlib.ExitStack() as stack:
+    known_retention=[]
+    with _retention_notes(known_retention),contextlib.ExitStack() as stack:
         held_scratch=held_parent=None;retained=[]
         if scratch_parent_fd is not None:
             held_scratch=stack.enter_context(core.borrow_private_dir(scratch,scratch_parent_fd))
@@ -208,10 +279,15 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
         args=(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,verified_output)
         if held_scratch is None:
             result=core.consume(*args)
+            core.need('inspectionRetention' not in result,'legacy inspection retention differs')
         else:
             held_scratch.check();held_parent.check()
             result=core.consume(*args,scratch_parent_fd=held_scratch.fd,verified_parent_fd=held_parent.fd,_retain_verified=retain)
             core.need(len(retained)==1,'original verified client FD not retained')
+            retention=_inspection_retention(result.get('inspectionRetention'),manifest['files']['client/ynx-consensus-perf-client'])
+            known_retention.append((retention,False))
+            _check_inspection_retained(held_scratch,retention)
+            known_retention[0]=(retention,True)
         def check_verified():
             if held_parent is None:return
             held_scratch.check();held_parent.check()
@@ -228,7 +304,9 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
             check_verified()
         core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
         check_verified()
-        return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+        response=dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+        if held_scratch is not None:response['inspectionRetention']=retention
+        return response
 
 
 def main():

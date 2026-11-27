@@ -305,6 +305,20 @@ def metadata(run, jobs, artifact, binding):
 
 
 def _inspect_embedded_held(binary, declared, version, scratch_parent, supplied_fd):
+    need(type(binary) is bytes and 0 < len(binary) <= MAX_MEMBER,
+         'immutable retained inspection input exceeds bound')
+    known = []
+    try:
+        return _inspect_embedded_held_inner(binary, declared, version, scratch_parent, supplied_fd, known)
+    except BaseException as error:
+        if known:
+            note_original(error, 'original inspection scratch retained or status UNKNOWN under scratch at ', known[0])
+        else:
+            note_original(error, 'original inspection scratch location or creation UNKNOWN')
+        raise
+
+
+def _inspect_embedded_held_inner(binary, declared, version, scratch_parent, supplied_fd, known):
     parent = Path(scratch_parent)
     with borrow_private_dir(parent, supplied_fd) as held:
         name = 'ynx-client-inspect-' + secrets.token_hex(16)
@@ -313,6 +327,7 @@ def _inspect_embedded_held(binary, declared, version, scratch_parent, supplied_f
         try:
             held.check()
             os.mkdir(name, 0o700, dir_fd=held.fd)
+            known.append(name)
             with _acquire_owned_fd(lambda: os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                                                    dir_fd=held.fd)) as directory_fd:
                 initial = os.fstat(directory_fd)
@@ -384,15 +399,23 @@ def _inspect_embedded_held(binary, declared, version, scratch_parent, supplied_f
                     need(original == identity(os.fstat(fd)) ==
                          identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
                          'binary changed during inspection')
-                # Conditional unlink by inode is unavailable: the check/unlink
-                # gap, mkdir/open gap and same-UID custody remain UNKNOWN.
+                # Conditional unlink by inode is unavailable. Retain the
+                # original inspection DATA instead of deleting a name that may
+                # have been replaced. This changes the successful scratch
+                # contract and does not establish first-open or issuer custody.
                 check_directory()
                 need(original == identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
-                     'binary changed before cleanup')
-                os.unlink('original-client', dir_fd=directory_fd)
+                     'binary changed before retention')
+                os.fsync(directory_fd)
+                os.fsync(held.fd)
                 check_directory()
-                os.rmdir(name, dir_fd=held.fd)
-                held.check()
+                need(original == identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
+                     'binary changed during retention')
+                return dict(version='YNX-FRESH-CLIENT-INSPECTION-RETAINED/v1', directory=name,
+                            file='original-client', bytes=len(binary), sha256=sha(binary),
+                            fileFsyncReturned=True, directoryFsyncReturned=True, parentFsyncReturned=True,
+                            initialDirectoryIdentity='UNKNOWN', exclusiveParent='NOT_SUPPLIED',
+                            physicalResourceQualification='NOT_SUPPLIED', nameDeletion='NOT_ATTEMPTED')
         except BaseException as error:
             note_original(error, 'original private inspection data retained or cleanup UNKNOWN at ', directory)
             raise
@@ -572,11 +595,32 @@ def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_outp
     # Both borrowed originals are checked before any Go inspection or output
     # creation. They may be the same caller FD, but each duplicate is owned and
     # closed independently. Neither establishes a trusted issuer.
-    with borrow_private_dir(scratch_parent, scratch_parent_fd) as scratch, \
-         borrow_private_dir(target.parent, verified_parent_fd) as verified:
-        scratch.check(); verified.check()
-        return _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
-                        scratch.fd, verified.fd, _retain_verified)
+    result = None
+    try:
+        with borrow_private_dir(scratch_parent, scratch_parent_fd) as scratch, \
+             borrow_private_dir(target.parent, verified_parent_fd) as verified:
+            scratch.check(); verified.check()
+            result = _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
+                              scratch.fd, verified.fd, _retain_verified)
+            return result
+    except BaseException as error:
+        if type(result) is dict:
+            _note_retention_location(error, result.get('inspectionRetention'))
+        else:
+            note_original(error, 'original inspection DATA return or cleanup status UNKNOWN')
+        raise
+
+
+def _note_retention_location(error, retention):
+    try:
+        need(type(retention) is dict and type(retention.get('directory')) is str and
+             re.fullmatch(r'ynx-client-inspect-[0-9a-f]{32}', retention['directory']) is not None and
+             retention.get('file') == 'original-client', 'original retention location differs')
+        location = retention['directory'] + '/' + retention['file']
+    except BaseException:
+        note_original(error, 'original inspection DATA location UNKNOWN')
+    else:
+        note_original(error, 'original inspection DATA retained under scratch at ', location)
 
 
 def _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
@@ -613,13 +657,21 @@ def _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_out
     if scratch_parent_fd is None:
         inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent)
         output = write_verified(verified_output,raw)
+        retention = None
     else:
-        inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent,
-                         scratch_parent_fd=scratch_parent_fd)
-        output = write_verified(verified_output,raw,verified_parent_fd=verified_parent_fd,
-                                _retain_verified=retain_verified)
-    return {'version':VERSION,'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False,
-            'authorityGranted':False,'verifiedOutput':output,'archive':pin(archive),'files':{n:pin(raw[n]) for n in sorted(raw)}}
+        retention = inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent,
+                                     scratch_parent_fd=scratch_parent_fd)
+        try:
+            output = write_verified(verified_output,raw,verified_parent_fd=verified_parent_fd,
+                                    _retain_verified=retain_verified)
+        except BaseException as error:
+            _note_retention_location(error, retention)
+            raise
+    result = {'version':VERSION,'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False,
+              'authorityGranted':False,'verifiedOutput':output,'archive':pin(archive),'files':{n:pin(raw[n]) for n in sorted(raw)}}
+    if retention is not None:
+        result['inspectionRetention'] = retention
+    return result
 
 
 def produce(checkout, output, source_commit, source_tree, run_id, attempt, producer_job_id, *, _after_producer_files=None):

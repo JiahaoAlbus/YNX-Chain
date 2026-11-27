@@ -133,7 +133,10 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
             inspected = invoke('inspect', inspect_op, inspect_fds,
                                supply=supply, source_sha=sealed_data['sourceSHA256'])
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
-            self.assertEqual(json.loads(inspected.stdout), sealed_data)
+            inspected_data = json.loads(inspected.stdout)
+            # Random scratch names differ; compare the stable original DATA
+            # and independently read each of the two retained originals.
+            fixture.assert_same_business_result(sealed_data, inspected_data, seal_scratch, inspect_scratch)
             self.assertEqual((supply / 'SOURCE.json').read_bytes(), source_raw)
             self.assertEqual((supply / 'build/business-manifest.json').read_bytes(), manifest_raw)
             trace = (root / 'fake-tools.trace').read_text().splitlines()
