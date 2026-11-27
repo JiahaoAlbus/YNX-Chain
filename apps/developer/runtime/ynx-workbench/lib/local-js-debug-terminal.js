@@ -1,6 +1,6 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
-const { beginInputTracking, confirmTrackedInput, endInputTracking } = require('./task-terminal-attachment');
+const { beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
 // for this owned terminal, but use its existing wait-on-exit close interaction.
@@ -108,7 +108,7 @@ class LocalJsDebugTerminalContribution {
     // Closing the backend shell preserves the widget and its output evidence.
     if (this.closedTerminals.has(terminal)) return this.closedTerminals.get(terminal);
     if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0) {
-      const closed = Promise.resolve().then(() => terminal.shellTerminalServer.close(terminal.terminalId));
+      const closed = closeOwnedTerminal(terminal, terminal.shellTerminalServer, terminal.terminalId);
       this.closedTerminals.set(terminal, closed);
       await closed;
     }

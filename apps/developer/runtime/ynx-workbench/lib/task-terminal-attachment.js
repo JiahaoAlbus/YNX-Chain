@@ -1,5 +1,13 @@
 const installed = new WeakSet();
 const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new WeakMap();
+const ownedCloses = new WeakMap();
+function closeOwnedTerminal(widget, server, id) {
+  if (!Number.isSafeInteger(id) || id < 0) return Promise.resolve();
+  let attempts = ownedCloses.get(widget);
+  if (!attempts) { attempts = new Map(); ownedCloses.set(widget, attempts); }
+  if (!attempts.has(id)) attempts.set(id, Promise.resolve().then(() => server.close(id)));
+  return attempts.get(id);
+}
 function beginInputTracking(widget, current = () => true) {
   if (!patchedSend.has(widget.sendText) || widget.options?.isPseudoTerminal) return undefined;
   if (activeInput.has(widget)) throw Error('Original terminal input is already being tracked.');
@@ -121,7 +129,7 @@ function installOn(prototype, timeoutMs = 10000) {
           // An attachment to an existing process is not ownership of that
           // process. Only this start's freshly created shell can be closed.
           if ((typeof args[0] !== 'number' || args[0] !== id) && Number.isSafeInteger(id) && id >= 0) {
-            try { await server.close(id); } catch (cleanup) { cleanupFailures.push(cleanup); }
+            try { await closeOwnedTerminal(widget, server, id); } catch (cleanup) { cleanupFailures.push(cleanup); }
           }
         } finally {
           clearTimeout(timer); disposeListener?.dispose();
@@ -169,4 +177,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking };
+module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal };

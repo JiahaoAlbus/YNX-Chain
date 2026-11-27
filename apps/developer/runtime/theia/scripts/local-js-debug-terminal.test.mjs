@@ -126,6 +126,22 @@ test('ending a session releases a queued launch without creating a terminal',asy
  assert.match((await second).message,/has ended/);assert.equal(created,1);
  connect({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}});assert.match((await first).message,/unavailable|has ended/);assert.equal(writes,0);contribution.onStop();
 });
+test('connection failure and debug cleanup share one original shell close',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment');
+ const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl'),{Deferred}=r('@theia/core/lib/common/promise-util');
+ for(const fail of [false,true]){
+  const {manager,contribution}=fixture(),value=session();let closes=0;const failure=Error('original shell close unknown');
+  class Widget{}Widget.prototype.start=TerminalWidgetImpl.prototype.start;installOn(Widget.prototype,10);
+  const terminal=new Widget();Object.assign(terminal,{options:{},kind:'debug',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){this.waitForConnection=new Deferred();},
+   shellTerminalServer:{async close(){closes++;if(fail)throw failure;},async onAttachAttempted(){}},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}}});
+  Object.defineProperty(terminal,'terminalId',{get(){return this._terminalId;}});
+  value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+  await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>{
+   if(fail){assert.ok(error instanceof AggregateError);assert.equal(error.errors[1],failure);assert.ok(error.cause instanceof AggregateError);}
+   else assert.match(error.message,/timed out/);return true;
+  });assert.equal(closes,1);contribution.onStop();
+ }
+});
 test('owned JavaScript launch refuses an untracked terminal before dispatching a command',async()=>{
  const {manager,contribution}=fixture(),value=session();let commands=0,closes=0;
  const terminal={terminalId:456,sendText(){},start:async()=>{},executeCommand:async()=>{commands++;},shellTerminalServer:{async close(){closes++;}}};
