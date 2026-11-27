@@ -22,6 +22,18 @@ test('close flush waits for a draft operation appended while an earlier one is p
  releaseFirst();await started;await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);
  releaseSecond();await closing;assert.equal(closed,true);
 });
+test('closing before any editor opens waits for original draft restoration',async()=>{
+ let ready,listed;const gate=new Promise(resolve=>ready=resolve),actions=[];
+ const contribution=new DraftRecoveryContribution({all:[],onCreated(){}},{async list(){listed=true;actions.push('list');return {status:'ready',entries:[]};}},{warn(){}},{reachedState:()=>gate});
+ contribution.onStart();let finished=false;const closing=contribution.flush().then(()=>finished=true);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(finished,false);assert.equal(listed,undefined);
+ ready();await closing;assert.equal(finished,true);assert.deepEqual(actions,['list']);
+});
+test('closing with no editors preserves a failed original restoration result',async()=>{
+ const failure=Error('original draft recovery unavailable');
+ const contribution=new DraftRecoveryContribution({all:[],onCreated(){}},{async list(){throw failure;}},{warn(){}},{async reachedState(){}});
+ contribution.onStart();await assert.rejects(contribution.flush(),error=>error===failure);
+});
 test('a dirty editor cannot overwrite an original draft while startup restoration is pending',async()=>{
  let markReady;const ready=new Promise(resolve=>markReady=resolve),actions=[],source='file:///project/main.cpp';
  const document={dirty:true,version:2,getText:()=> 'new edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};

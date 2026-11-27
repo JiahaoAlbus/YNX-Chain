@@ -63,6 +63,10 @@ class DraftRecoveryContribution {
     });
   }
   async flush() {
+    // The original archive can still be restoring before any editor exists.
+    // A close barrier must not treat that empty tracking set as a completed
+    // or successful restoration.
+    if (this.restoration) await this.whenRestored();
     for (;;) {
       const generation = this.changeGeneration;
       for (const [uri, record] of this.tracked) {
