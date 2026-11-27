@@ -42,7 +42,7 @@ class DraftRecoveryContribution {
   }
   removeClean(uri) {
     if (this.cleanRemovals.get(uri)?.state === 'pending') return;
-    const removal = { state: 'pending' }; this.cleanRemovals.set(uri, removal);
+    const removal = { state: 'pending' }; this.cleanRemovals.set(uri, removal); let prewriteConflict = false;
     const queued = this.enqueue(uri, async () => {
       const current = this.tracked.get(uri);
       if (current?.document.dirty) {
@@ -52,17 +52,28 @@ class DraftRecoveryContribution {
       }
       const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
       try {
+        // A reopened editor can contain different work from an unsaved
+        // closed capture. A save of that other text is not permission to
+        // discard the original capture.
+        if (predecessors.length) {
+          let currentText;
+          try { if (current) currentText = current.document.getText(); }
+          catch (error) { prewriteConflict = true; throw error; }
+          if (!current || predecessors.some(entry => entry.text !== currentText)) {
+            prewriteConflict = true; throw Error('An earlier closed draft differs and needs review.');
+          }
+        }
         await this.service.remove(uri);
         if (!this.tracked.get(uri)?.document.dirty) this.forgetDetached(uri, predecessors);
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
       }
       catch (error) {
         if (this.cleanRemovals.get(uri) === removal) {
-          if (isRetryableError(error)) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
+          if (prewriteConflict || isRetryableError(error)) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
         }
         throw error;
       }
-    });
+    }, () => prewriteConflict);
     // A previous UNKNOWN can stop the queued task before it executes. Do not
     // turn that blocked request into a retryable removal.
     void queued.then(() => { if (this.cleanRemovals.get(uri) === removal && removal.state === 'pending') this.cleanRemovals.delete(uri); });
@@ -85,6 +96,7 @@ class DraftRecoveryContribution {
         const originalBaseline = record.baseline, original = await originalBaseline;
         if (original.failed) { prewriteFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw original.error; }
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])].filter(value => value === entry || value.state === 'retry');
+        if (predecessors.some(value => value.text !== text)) { prewriteFailed = true; throw Error('Earlier closed drafts differ and need review.'); }
         await this.service.upsert({ uri, text, baseHash: original.hash });
         this.forgetDetached(uri, predecessors); entry.state = 'done';
       } catch (error) {
@@ -137,6 +149,7 @@ class DraftRecoveryContribution {
       if (baseline.failed) { baselineFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw baseline.error; }
       if (document.dirty && document.version === version) {
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
+        if (predecessors.some(entry => entry.text !== text)) { baselineFailed = true; throw Error('An earlier closed draft differs and needs review.'); }
         await this.service.upsert({ uri, text, baseHash: baseline.hash });
         if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
       }
@@ -160,9 +173,10 @@ class DraftRecoveryContribution {
       }
       for (const [uri, entries] of this.detachedCheckpoints) if (!this.tracked.has(uri)) {
         const captured = [...entries];
-        // All were confirmed prewrite failures: persist the latest capture
-        // first so a crash cannot leave an older capture as the newest draft.
-        if (captured.length && captured.every(entry => entry.state === 'retry')) this.checkpointDetached(uri, captured[captured.length - 1]);
+        if (captured.length && captured.every(entry => entry.state === 'retry')) {
+          if (captured.some(entry => entry.text !== captured[0].text)) this.enqueue(uri, () => { throw Error('Earlier closed drafts differ and need review.'); }, () => true);
+          else this.checkpointDetached(uri, captured[captured.length - 1]);
+        }
       }
       const pending = this.serial;
       await pending;
