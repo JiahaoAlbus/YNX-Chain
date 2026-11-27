@@ -108,12 +108,13 @@ class DraftRecoveryContribution {
         let text, captureFailed = false, captureError;
         try { text = record.document.getText(); } catch (error) { captureFailed = true; captureError = error; }
         const baseline = record.baseline;
+        let baselineFailed = false;
         this.enqueue(uri, async () => {
           if (captureFailed) throw captureError;
           const original = await baseline;
-          if (original.failed) throw original.error;
+          if (original.failed) { baselineFailed = true; throw original.error; }
           await this.service.upsert({ uri, text, baseHash: original.hash });
-        });
+        }, () => captureFailed || baselineFailed);
       }
       clearTimeout(record.timer); record.content.dispose(); record.dirty.dispose(); this.tracked.delete(uri);
       // The framework reverts after an explicit Don't Save. Reload/disconnect

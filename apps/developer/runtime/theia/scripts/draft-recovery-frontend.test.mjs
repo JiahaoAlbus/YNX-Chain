@@ -156,6 +156,26 @@ test('a failed disposed-editor checkpoint blocks close flush and retains the ori
  const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return {hash:null};},async upsert(){throw failure;}}, {warn(){}},{});
  contribution.track(widget);dispose();await assert.rejects(contribution.flush(),error=>error===failure);
 });
+test('a disposed editor prewrite read failure clears after a reopened document is edited and saved',async()=>{
+ const failure=Error('temporary disposed editor read failed'),actions=[];let closeFirst,dirtyChanged,fail=false;
+ const firstDocument={dirty:true,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){closeFirst=fn;}};
+ const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});contribution.track(first);fail=true;closeFirst();await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
+ const secondDocument={dirty:false,version:2,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(){}};editors.all=[second];contribution.track(second);secondDocument.dirty=true;dirtyChanged();secondDocument.dirty=false;dirtyChanged();
+ await contribution.flush();assert.deepEqual(actions,['remove']);
+});
+test('a disposed editor read failure cannot clear an earlier unknown draft write',async()=>{
+ const unknown=Error('original draft write unknown'),later=Error('later disposed editor read failed'),actions=[];let closeFirst,dirtyChanged,fail=false;
+ const firstDocument={dirty:true,version:1,getText(){if(fail)throw later;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){closeFirst=fn;}};
+ const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async remove(){actions.push('remove');}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});contribution.track(first);contribution.enqueue(uri,async()=>{throw unknown;});await contribution.serial;fail=true;closeFirst();await contribution.serial;
+ const secondDocument={dirty:false,version:2,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(){}};editors.all=[second];contribution.track(second);secondDocument.dirty=true;dirtyChanged();secondDocument.dirty=false;dirtyChanged();
+ await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,[]);
+});
 test('synchronous editor read failure is retained by checkpoint and close barrier',async()=>{
  const failure=Error('original editor read failed'),warnings=[];let fail=false,writes=0;
  const document={dirty:false,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
