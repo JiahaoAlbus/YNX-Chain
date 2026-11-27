@@ -322,7 +322,7 @@ function waitForSignal(start,signal) {
 }
 function executeGoTask(api,task,operation) {
   return new Promise((resolve,reject)=>{
-   let done=false,execution,dispatched=false,terminationRequested=false,startListener;
+   let done=false,execution,dispatched=false,terminationRequested=false,terminationPending=false,observedEnd=false,observedCode,startListener;
    const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
    const ownedExecution={task,terminate:()=>terminateOwned()};
    const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
@@ -341,12 +341,21 @@ function executeGoTask(api,task,operation) {
    };
    function terminateOwned(){
     if(!execution || terminationRequested)return;
-    terminationRequested=true;
-    try {Promise.resolve(execution.terminate()).catch(error=>finish(error,undefined,true));}
-    catch(error){finish(error,undefined,true);}
+    terminationRequested=true;terminationPending=true;
+    const succeeded=()=>{terminationPending=false;if(observedEnd)finish(undefined,observedCode);};
+    const failed=error=>{
+     terminationPending=false;
+     if(!observedEnd){finish(error,undefined,true);return;}
+     if(!Object.hasOwn(operation,'failure'))operation.failure=error;
+     if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}return;}
+     done=true;cleanup();reject(error);
+    };
+    try {const outcome=execution.terminate();if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else succeeded();}
+    catch(error){failed(error);}
    }
-   const processEnd=api.tasks.onDidEndTaskProcess(event=>{if(matches(event))finish(undefined,event.exitCode);});
-   const taskEnd=api.tasks.onDidEndTask(event=>{if(matches(event))finish(undefined,undefined);});
+   const markEnd=code=>{if(observedEnd)return;observedEnd=true;observedCode=code;if(!terminationPending)finish(undefined,code);};
+   const processEnd=api.tasks.onDidEndTaskProcess(event=>{if(matches(event))markEnd(event.exitCode);});
+   const taskEnd=api.tasks.onDidEndTask(event=>{if(matches(event))markEnd(undefined);});
    // The framework start event can precede the executeTask RPC reply. Retain
    // this exact handle even if that reply fails; it is not proof of no process.
    startListener=api.tasks.onDidStartTask?.(event=>{

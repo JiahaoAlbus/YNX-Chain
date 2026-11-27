@@ -247,6 +247,22 @@ test('lost Go launch reply before start retains the exact real task until its en
 });
 test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});
+test('late Go cancellation rejection keeps even a falsy original error after task end',async()=>{
+ for(const cause of [undefined,null,false,0,'']){
+  let rejectStop;const f=fixture(async()=>({terminate(){return new Promise((_,reject)=>{rejectStop=reject;});}}));
+  let settled=false;const result=executeGoTask(f.api,f.task,f.operation).then(value=>(settled=true,{value}),error=>(settled=true,{error}));
+  await new Promise(resolve=>setImmediate(resolve));f.operation.execution.terminate();f.end(143);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+  rejectStop(cause);const outcome=await result;assert.equal(Object.hasOwn(outcome,'error'),true);assert.equal(outcome.error,cause);assert.equal(Object.hasOwn(f.operation,'failure'),true);assert.equal(f.operation.failure,cause);assert.equal(f.listeners.size,0);
+ }
+});
+test('late Go cleanup failure preserves the original lost launch cause after task end',async()=>{
+ const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set(),launch=Error('original launch lost'),stop=Error('original stop lost');let start,rejectStop,released=0;
+ operation.onCleanup=()=>released++;
+ const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>(ends.add(fn),{dispose:()=>ends.delete(fn)}),onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate:()=>new Promise((_,reject)=>{rejectStop=reject;})}});throw launch;}}};
+ await assert.rejects(executeGoTask(api,task,operation),error=>error===launch);assert.equal(operation.cleanupPending,true);
+ for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,true);rejectStop(stop);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(operation.failure,launch);assert.equal(operation.cleanupFailure,stop);assert.equal(operation.cleanupPending,false);assert.equal(released,1);assert.equal(ends.size,0);
+});
 
 test('repeated package task enumeration retains unique execution IDs and uses reusable task panels',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-panel-')));
