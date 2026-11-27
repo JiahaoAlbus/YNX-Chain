@@ -7,7 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 // replayed while the channel is unavailable.
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let socket, cursor = 0, attached = false, ended, closed = false, acknowledged = false, ackRequested = false, buffer = '', retry, attempts = 0, warned = false, dimensions;
+  let socket, cursor = 0, attached = false, ended, closed = false, acknowledged = false, ackRequested = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '';
   const write = text => output.fire(text), send = value => { if (socket && !socket.destroyed) socket.write(JSON.stringify(value) + '\n'); };
   const unavailable = () => { if (!closed && !warned) { warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n'); } };
   const reconnect = () => {
@@ -32,24 +32,32 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         if (frame.op === 'attached' && !attached) { attached = true; attempts = 0; warned = false; if (dimensions) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
         else if (frame.op === 'gap' && attached && Number.isSafeInteger(frame.droppedBytes) && frame.droppedBytes > 0) { cursor += frame.droppedBytes; decoder.end(); write('\r\n[Earlier terminal output is unavailable.]\r\n'); }
         else if (frame.op === 'output' && attached && frame.offset === cursor && typeof frame.data === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(frame.data)) { const bytes = Buffer.from(frame.data, 'base64'); cursor += bytes.length; write(decoder.write(bytes)); }
-        else if (frame.op === 'exit' && attached && !ended) { ended = frame; write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
+        else if (frame.op === 'exit' && attached && !ended) { ended = frame; pendingHigh = ''; write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
         else if (frame.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
         else if (frame.op === 'error') { write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else { socket.destroy(); return; }
       }
     });
     socket.on('close', () => {
-      attached = false;
+      attached = false; pendingHigh = '';
       reconnect();
     });
   }
   const pty = {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { connect(); if (dimensions) this.setDimensions(dimensions); },
-    handleInput(data) { if (attached && !ended && typeof data === 'string') { for (let index = 0; index < data.length;) { let end = Math.min(index + 4096, data.length); if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--; send({ op: 'input', data: data.slice(index, end) }); index = end; } } else if (!ended) unavailable(); },
+    handleInput(data) {
+      if (attached && !ended && typeof data === 'string') {
+        data = pendingHigh + data; pendingHigh = '';
+        // A terminal input event can end halfway through a Unicode character.
+        // Keep only that code unit while this exact connection remains live.
+        if (data.length && /[\uD800-\uDBFF]/.test(data[data.length - 1])) { pendingHigh = data.slice(-1); data = data.slice(0, -1); }
+        for (let index = 0; index < data.length;) { let end = Math.min(index + 4096, data.length); if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--; send({ op: 'input', data: data.slice(index, end) }); index = end; }
+      } else if (!ended) unavailable();
+    },
     setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && value.columns <= 1000 && Number.isInteger(value?.rows) && value.rows >= 1 && value.rows <= 1000) { dimensions = value; if (attached) send({ op: 'resize', cols: value.columns, rows: value.rows }); } },
     close() {
-      closed = true; clearTimeout(retry);
+      closed = true; pendingHigh = ''; clearTimeout(retry);
       if (attached && !ackRequested) send({ op: 'detach' }); socket?.end();
       options.onClose?.();
       output.dispose(); closedEvent.dispose();

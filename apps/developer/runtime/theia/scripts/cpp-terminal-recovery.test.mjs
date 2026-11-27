@@ -25,18 +25,29 @@ test('closing an unavailable recovery view cancels its pending reconnect', async
  const view=createRecoveredTerminal(vscode,{terminalLocation(){lookups++;throw Error('original unavailable');}},{});
  assert.equal(lookups,1);view.pty.close();await new Promise(resolve=>setTimeout(resolve,350));assert.equal(lookups,1);
 });
+test('a partial Unicode input is not replayed across recovery connections', { timeout: 5000 }, async t => {
+ const base=await mkdtemp('/private/tmp/ynxpty-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0,first;const inputs=[];
+ const server=createServer(client=>{const number=++connections;if(number===1)first=client;client.setEncoding('utf8');let buffer='';client.on('data',data=>{buffer+=data;let at;while((at=buffer.indexOf('\n'))>=0){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){const marker=Buffer.from('CONNECTION'+number);client.write(JSON.stringify({op:'attached'})+'\n'+JSON.stringify({op:'output',offset:frame.cursor,data:marker.toString('base64')})+'\n');}else if(frame.op==='input')inputs.push(frame.data);}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>{text+=value;});return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>text.includes('CONNECTION1'));view.pty.handleInput('\uD83D');first.destroy();
+ await waitFor(()=>text.includes('CONNECTION2'));view.pty.handleInput('\uDE00\n');await waitFor(()=>inputs.length>0);
+ assert.deepEqual(inputs,['\uDE00\n']);
+});
 test('recovered terminal reconnects, accepts input, and retains output until explicit acknowledgement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-client-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
  const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'abcdef12-'));
  t.after(async()=>{await rm(ipc,{recursive:true,force:true});await rm(base,{recursive:true,force:true});});
  const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socket=join(ipc,socketName);
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);
- const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',`process.stdout.write('READY\\n');process.stdin.on('data',v=>{if(v.toString().includes('go'))process.stdout.write('WORK\\n');if(v.toString().includes('done')){process.stdout.write('FINISHED\\n');process.exit(0)}});`],cwd:workspace,env:process.env,request,token,socket,onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>journal.terminalAcknowledged(request)});
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',`process.stdout.write('READY\\n');process.stdin.on('data',v=>{if(v.toString().includes('go'))process.stdout.write('WORK\\n');if(v.toString().includes('😀'))process.stdout.write('UNICODE_OK\\n');if(v.toString().includes('done')){process.stdout.write('FINISHED\\n');process.exit(0)}});`],cwd:workspace,env:process.env,request,token,socket,onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>journal.terminalAcknowledged(request)});
  await owner.start();let output='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(text=>{output+=text;});return{show(){pty.open({columns:80,rows:24});}};}}};
  try{
   const control=journal.listTerminals()[0],first=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY'));first.pty.handleInput('go\n');await waitFor(()=>output.includes('WORK'));
   first.pty.close();await waitFor(()=>!owner.attached);assert.equal(journal.listTerminals().length,1);
-  output='';const second=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY')&&output.includes('WORK'));second.pty.handleInput('done\n');await waitFor(()=>second.ended);
+  output='';const second=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY')&&output.includes('WORK'));second.pty.handleInput('\uD83D');second.pty.handleInput('\uDE00\n');await waitFor(()=>output.includes('UNICODE_OK'));second.pty.handleInput('done\n');await waitFor(()=>second.ended);
   assert.match(output,/FINISHED/);assert.equal(journal.listTerminals().length,1);assert.equal(second.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);second.pty.close();journal.assertClear();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });
