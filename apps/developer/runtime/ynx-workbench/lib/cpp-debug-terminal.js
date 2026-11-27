@@ -30,22 +30,29 @@ class CppDebugTerminalContribution {
     this.initialize();
     const record = { workspace, ended: false, preparing: true }; this.records.set(id, record);
     const current = () => !this.stopped && !record.ended && this.records.get(id) === record;
+    const ensureProject = async () => {
+      if (!current()) throw Error('C/C++ terminal request ended');
+      const context = await this.context.getContext();
+      if (!current()) throw Error('C/C++ terminal request ended');
+      if (context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
+    };
     let preparationFailed = false, preparationError;
     try {
       const context = await this.context.getContext();
-      if (!current() || context.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
+      if (!current() || context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
       record.terminal = await this.terminals.newTerminal({ title: 'C/C++ Debug', cwd: new this.URI(workspace).withScheme('file'), shellPath: '/usr/bin/tail', shellArgs: ['-f', '/dev/null'], env: { YNX_CPP_DEBUG_TERMINAL: id }, kind: 'debug', useServerTitle: false });
       this.retainOutput(record.terminal);
       record.closeListener = record.terminal.onTerminalDidClose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       record.disposeListener = record.terminal.onDidDispose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
-      if (!current()) throw Error('C/C++ terminal request ended');
+      await ensureProject();
       beginOwnedTerminalStart(record.terminal);
       await record.terminal.start();
-      if (!current()) throw Error('C/C++ terminal request ended');
+      await ensureProject();
       const info = await this.context.getCppTerminalDevice(record.terminal.terminalId, id, workspace);
       if (!current() || !/^\/dev\/ttys[0-9]+$/.test(info?.device || '')) throw Error('C/C++ terminal request ended');
+      await ensureProject();
       await this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } });
-      if (!current()) throw Error('C/C++ terminal request ended');
+      await ensureProject();
       return info;
     } catch (error) { record.ended = true; preparationFailed = true; preparationError = error; throw error; }
     finally {

@@ -41,9 +41,27 @@ test('pending terminal creation cancellation closes eventual PTY without opening
   // No start ran, so no backend process exists to close.
   assert.deepEqual(h.counts(),{close:0,opens:0}); assert.equal(h.contribution.records.size,0);
 });
+test('project switch during C++ terminal creation cannot start the old project holder',async()=>{
+ const h=setup();let release,entered,workspace='/project',starts=0,disposed=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ h.context.getContext=async()=>({mode:'local',workspace});h.terminals.newTerminal=async()=>{entered();await gate;return h.terminal;};
+ h.terminal.start=async()=>{starts++;};h.terminal.dispose=()=>{disposed++;};
+ const pending=h.contribution.prepare(id,'/project');await started;workspace='/other';release();
+ await assert.rejects(pending,/project changed/);assert.equal(starts,0);assert.equal(disposed,1);assert.equal(h.counts().opens,0);
+});
+test('project switch during C++ PTY startup or device lookup closes the original holder',async()=>{
+ for(const phase of ['start','device']){
+  const h=setup();let release,entered,workspace='/project';const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+  h.context.getContext=async()=>({mode:'local',workspace});
+  h.terminal.start=async function(){this.terminalId=2;if(phase==='start'){entered();await gate;}};
+  h.context.getCppTerminalDevice=async()=>{if(phase==='device'){entered();await gate;}return{device:'/dev/ttys001'};};
+  const pending=h.contribution.prepare(id,'/project');await started;workspace='/other';release();
+  await assert.rejects(pending,/project changed/);assert.deepEqual(h.counts(),{close:1,opens:0});
+ }
+});
 test('cancellation during PTY start closes its eventual backend process exactly once', async () => {
-  const h=setup(); let resolve; h.terminal.start = () => new Promise(r => resolve=()=>{ h.terminal.terminalId=2;r(); });
-  const preparing = h.contribution.prepare(id,'/project'); await Promise.resolve(); await Promise.resolve();
+  const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminal.start = () => new Promise(r => {resolve=()=>{ h.terminal.terminalId=2;r(); };entered();});
+  const preparing = h.contribution.prepare(id,'/project'); await started;
   await h.contribution.release(id); resolve(); await assert.rejects(preparing,/ended/);
   assert.deepEqual(h.counts(),{close:1,opens:0}); assert.equal(h.contribution.records.size,0);
 });
@@ -79,7 +97,7 @@ test('failed terminal preparation and uncertain cleanup retain both original cau
 });
 
 test('duplicate concurrent requests cannot create a second terminal while context is pending', async () => {
- const h=setup();let resolve;h.context.getContext=()=>new Promise(r=>resolve=r);const first=h.contribution.prepare(id,'/project');await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/);resolve({mode:'local',workspace:'/project'});await first;assert.equal(h.counts().opens,1);await h.contribution.release(id);
+ const h=setup();let resolve,firstContext=true;h.context.getContext=()=>{if(firstContext){firstContext=false;return new Promise(r=>resolve=r);}return Promise.resolve({mode:'local',workspace:'/project'});};const first=h.contribution.prepare(id,'/project');await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/);resolve({mode:'local',workspace:'/project'});await first;assert.equal(h.counts().opens,1);await h.contribution.release(id);
 });
 
 test('closing before session creation retains an ended owner and stops the late debugger', async () => {
