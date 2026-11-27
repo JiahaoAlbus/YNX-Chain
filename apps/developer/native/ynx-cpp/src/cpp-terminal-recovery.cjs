@@ -10,13 +10,18 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   let socket, cursor = 0, attached = false, ended, closed = false, acknowledged = false, ackRequested = false, buffer = '', retry, attempts = 0, warned = false, dimensions;
   const write = text => output.fire(text), send = value => { if (socket && !socket.destroyed) socket.write(JSON.stringify(value) + '\n'); };
   const unavailable = () => { if (!closed && !warned) { warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n'); } };
+  const reconnect = () => {
+    if (closed || acknowledged) return;
+    if (!ended && attempts++ < 120) { retry = setTimeout(connect, 250); retry.unref?.(); }
+    else unavailable();
+  };
   function connect() {
     if (closed) return;
     let path;
     try {
       path = journal.terminalLocation(control.ipc, control.socketName);
       const stat = fs.lstatSync(path); if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw Error('Original terminal socket changed.');
-    } catch { unavailable(); return; }
+    } catch { unavailable(); reconnect(); return; }
     socket = (options.connect || net.createConnection)(path); socket.setEncoding('utf8'); buffer = ''; attached = false;
     socket.on('error', () => {});
     socket.on('connect', () => send({ op: 'attach', request: control.request, token: control.token, cursor }));
@@ -35,9 +40,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     });
     socket.on('close', () => {
       attached = false;
-      if (closed || acknowledged) return;
-      if (!ended && attempts++ < 120) { retry = setTimeout(connect, 250); retry.unref?.(); }
-      else unavailable();
+      reconnect();
     });
   }
   const pty = {
