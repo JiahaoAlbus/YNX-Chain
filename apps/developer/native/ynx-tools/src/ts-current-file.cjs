@@ -36,6 +36,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     pending?.cancelSave?.();
     if (pending?.execution) pending.execution.terminate();
     if (pending?.session) void stop(pending);
+    if (unresolved?.unresolvedPhase === 'debug' && unresolved.session) void stop(unresolved);
   }
   function saveDocument(document, request, validate) {
     return new Promise((resolve, reject) => {
@@ -62,14 +63,14 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event.execution.task.definition.ynxTsRequest === value.token);
     if (job) {
       job.taskEnded = true; job.finish(undefined);
-      if (job === unresolved) remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
+      if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
     }
   });
   const debugEnded = api.debug.onDidTerminateDebugSession(session => {
     const token = session.configuration.ynxTsRequest, job = sessions.get(token);
     if (job && !job.ended) {
       job.ended = true;
-      remove(job).then(() => { sessions.delete(token); releaseListeners(); }, error => { job.cleanupError = error; });
+      remove(job).then(() => { sessions.delete(token); if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
     }
   });
   const debugStarted = api.debug.onDidStartDebugSession(session => {
@@ -89,7 +90,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     releaseListeners();
   } });
   function start(noDebug = false) {
-    if (unresolved) return Promise.reject(Error('The original TypeScript compile start is unresolved. Wait for its original task to end.', { cause: unresolved.startError }));
+    if (unresolved) return Promise.reject(Error(`The original TypeScript ${unresolved.unresolvedPhase} start is unresolved. Wait for its original task or session to end.`, { cause: unresolved.startError }));
     if (pending) return Promise.resolve(false);
     activeRuns++;
     const running = run(noDebug);
@@ -168,7 +169,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       catch (error) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.
-        if (!job.taskEnded) { job.startError = error; unresolved = job; }
+        if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; }
         throw error;
       }
       if (generation !== epoch || disposed) job.execution.terminate();
@@ -185,8 +186,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
         outFiles: [path.join(output, '**/*.js'), path.join(output, '**/*.mjs'), path.join(output, '**/*.cjs')],
         autoAttachChildProcesses: false, noDebug, ynxTsRequest: job.token,
       }, { noDebug }); } catch (error) {
-        if (job.session) await stop(job);
-        else sessions.delete(job.token);
+        if (!job.ended) { job.startError = error; job.unresolvedPhase = 'debug'; unresolved = job; }
+        if (job.session && !job.ended) {
+          try { await stop(job); } catch (cleanup) { throw new AggregateError([error, cleanup], 'TypeScript debug start and original session stop failed.', { cause: error }); }
+        }
         throw error;
       }
       if (!started) { sessions.delete(job.token); throw Error('TypeScript launch failed or was cancelled. Retry from the source file.'); }

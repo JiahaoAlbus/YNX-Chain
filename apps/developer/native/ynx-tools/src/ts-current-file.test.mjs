@@ -195,13 +195,32 @@ test('file switch during compilation prevents execution even after successful co
   f.api.window.activeTextEditor = undefined; f.handlers.process({ execution: task, exitCode: 0 });
   await assert.rejects(running, /active project or file changed/); assert.equal(f.calls.length, 1);
 }));
-test('debugger start rejection removes generated output and allows a retry', () => lifecycle(async f => {
-  f.api.debug.startDebugging = async () => { throw Error('adapter unavailable'); };
+test('confirmed debugger refusal removes generated output and allows a retry', () => lifecycle(async f => {
+  f.api.debug.startDebugging = async () => false;
   const running = f.runner.start(), task = await f.waitTask();
   const [root, file, output] = task.task.execution.args.slice(1); compile(ts, root, file, output);
   f.handlers.process({ execution: task, exitCode: 0 });
-  await assert.rejects(running, /adapter unavailable/); await assert.rejects(fs.access(output));
+  await assert.rejects(running, /launch failed/); await assert.rejects(fs.access(output));
   f.document.save = async () => false; assert.equal(await f.runner.start(), false);
+}));
+test('lost debugger start reply retains original output until its late session ends', () => lifecycle(async f => {
+ const lost=Error('debug start reply lost');let configuration;
+ f.api.debug.startDebugging=async(_,config)=>{configuration=config;throw lost;};
+ const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
+ f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,error=>error===lost);await fs.access(output);
+ await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);
+ f.emit('end',{execution:task});await fs.access(output);await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);
+ const session={configuration};f.emit('start',session);await fs.access(output);f.emit('debugEnd',session);
+ await waitUntil(async()=>{try{await fs.access(output);return false;}catch{return true;}});f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+}));
+test('lost debug start and failed owned stop retain both errors and original artifacts', () => lifecycle(async f => {
+ const lost=Error('debug reply lost'),stopError=Error('original stop unknown');let owned,stops=0;
+ f.api.debug.startDebugging=async(_,configuration)=>{owned={configuration};f.emit('start',owned);throw lost;};
+ f.api.debug.stopDebugging=async session=>{assert.equal(session,owned);stops++;throw stopError;};
+ const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
+ f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,error=>error.cause===lost&&error.errors?.[0]===lost&&error.errors?.[1]===stopError);
+ await fs.access(output);await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);assert.equal(stops,1);
+ f.emit('debugEnd',owned);await waitUntil(()=>outputGone(output));
 }));
 test('cancellation during debugger startup stops only the owned late session', () => lifecycle(async f => {
   let ready;
