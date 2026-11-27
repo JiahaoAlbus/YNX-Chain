@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -42,8 +42,14 @@ test('real macOS flock spans the original transaction across independent backend
   finally { if(holder.exitCode===null && holder.signalCode===null){holder.kill('SIGKILL');await holderExit;} }
   await store.upsert({uri:'untitled:third',text:'third',baseHash:null});
   assert.deepEqual((await reopened.list()).entries.map(entry=>entry.text).sort(),['first','second','third']);
-  const dir=join(profile,'ynx-draft-recovery-v1'),pending=join(dir,'.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
-  await writeFile(pending,'interrupted original');const before=await readFile(pending);
+  const dir=join(profile,'ynx-draft-recovery-v1');
+  const interruptedCode=`const fs=require('node:fs/promises'),open=fs.open;fs.open=async(...args)=>{const file=await open(...args);if(String(args[0]).includes('/.pending-')){const sync=file.sync.bind(file);file.sync=async()=>{await sync();process.send('persisted-pending');await new Promise(()=>{});}}return file;};const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)}).upsert({uri:'untitled:interrupted',text:'retained',baseHash:null}).catch(e=>{process.send(String(e));process.exitCode=1});`;
+  const interrupted=spawn(process.execPath,['-e',interruptedCode,storePath,leasePath,workspace,profile,helper],{stdio:['ignore','ignore','inherit','ipc']});
+  const interruptedExit=new Promise(resolve=>interrupted.once('exit',resolve));
+  try { assert.equal(await new Promise(resolve=>interrupted.once('message',resolve)),'persisted-pending');interrupted.kill('SIGKILL');await interruptedExit; }
+  finally { if(interrupted.exitCode===null && interrupted.signalCode===null){interrupted.kill('SIGKILL');await interruptedExit;} }
+  const pendingNames=(await readdir(dir)).filter(name=>name.startsWith('.pending-'));assert.equal(pendingNames.length,1);
+  const pending=join(dir,pendingNames[0]),before=await readFile(pending);assert.equal(JSON.parse(before).data.entries.at(-1).text,'retained');
   await assert.rejects(store.upsert({uri:'untitled:fourth',text:'fourth',baseHash:null}),{code:'RECOVERY_DAMAGED'});
   assert.deepEqual(await readFile(pending),before);
  } finally { if(child.exitCode===null && child.signalCode===null){child.kill('SIGKILL');await exited;} }
