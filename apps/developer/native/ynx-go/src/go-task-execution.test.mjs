@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
-function fixture(execute){const listeners=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,end:code=>{for(const f of listeners)f({execution:original||{task},exitCode:code});},listeners};}
+function fixture(execute){const listeners=new Set(),starts=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidStartTask:fn=>(starts.add(fn),{dispose:()=>starts.delete(fn)}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,start:()=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of starts)f({execution:original});},end:code=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of listeners)f({execution:original,exitCode:code});},listeners};}
 test('first-use Go uses native admission without granting or launching in the old sandbox',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-native-first-use-')));
  try {
@@ -234,7 +234,7 @@ test('native Go selection rejects absent bridge, supplied paths and unverified r
  await assert.rejects(selectNativeGoToolchain(target),/verified selection/);assert.equal(calls,1);
 });
 test('cancel before queued launch never starts a task',async()=>{let calls=0;const f=fixture(()=>{calls++;});const pending=executeGoTask(f.api,f.task,f.operation);f.operation.cancelled=true;assert.equal(await pending,undefined);assert.equal(calls,0);assert.equal(f.listeners.size,0);});
-test('missing or rejected execution retains the original owner until its end',async()=>{for(const execute of [async()=>undefined,async()=>{throw Error('launch failed')}]){const f=fixture(execute);let released=0;f.operation.onCleanup=()=>released++;await assert.rejects(executeGoTask(f.api,f.task,f.operation),/execution|launch failed/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);assert.equal(released,1);}});
+test('missing or rejected execution retains the original owner until its end is bound',async()=>{for(const execute of [async()=>undefined,async()=>{throw Error('launch failed')}]){const f=fixture(execute);let released=0;f.operation.onCleanup=()=>released++;await assert.rejects(executeGoTask(f.api,f.task,f.operation),/execution|launch failed/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,true);f.start();assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);assert.equal(released,1);}});
 test('lost Go launch reply before start retains the exact real task until its end',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,terminations=0,released=0;
@@ -263,6 +263,33 @@ test('Go task ignores a second execution with identical metadata after original 
  const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
  await ext.$onDidStartTask({id:81,task:dto},81);ext.$onDidEndTaskProcess(9,81);ext.$onDidEndTask(81);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  ext.$onDidEndTaskProcess(0,82);ext.$onDidEndTask(82);assert.equal(await pending,0);
+});
+test('Go task does not accept an unbound early end from another same-metadata execution',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution,URI}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},{uri:URI.file('/private/tmp/project'),name:'project',index:0},'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ ext.$onDidStartTaskProcess(111,{id:81,task:dto});ext.$onDidEndTaskProcess(9,81);ext.$onDidEndTask(81);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ await ext.$onDidStartTask({id:82,task:dto},82);reply({id:82,task:dto});await new Promise(resolve=>setImmediate(resolve));ext.$onDidEndTaskProcess(0,82);ext.$onDidEndTask(82);assert.equal(await pending,0);
+});
+test('Go accepts a pre-reply end only after the reply binds the same execution',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},2,'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ ext.$onDidStartTaskProcess(111,{id:84,task:dto});ext.$onDidEndTaskProcess(0,84);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ reply({id:84,task:dto});assert.equal(await pending,0);ext.$onDidEndTask(84);
+});
+test('Go retains an unbound early end when Theia recreates the task handle',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},2,'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ ext.$onDidStartTaskProcess(111,{id:85,task:dto});ext.$onDidEndTaskProcess(0,85);ext.$onDidEndTask(85);reply({id:85,task:dto});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ ext.$onDidEndTask(85);assert.equal(await pending,undefined);
 });
 test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;return Promise.resolve();}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});

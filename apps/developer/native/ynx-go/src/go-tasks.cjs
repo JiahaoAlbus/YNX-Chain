@@ -325,6 +325,9 @@ function executeGoTask(api,task,operation) {
    let done=false,execution,dispatched=false,terminationRequested=false,terminationPending=false,observedEnd=false,observedCode,startListener;
    const scopeKey=scope=>scope?.uri ? JSON.stringify([scope.uri.scheme,scope.uri.fsPath]) : scope;
    const original={runId:task.definition.runId,stage:task.definition.stage,type:task.definition.type,target:task.definition.target,source:task.source,scope:scopeKey(task.scope)};
+   // Metadata alone cannot bind an early end to this dispatch. Retain only a
+   // bounded set until the actual start/reply yields the identical handle.
+   const earlyEnds=new Map();
    const matches=event=>{
     const candidate=event?.execution?.task,definition=candidate?.definition;
     return (!execution || event.execution===execution) && definition?.runId===original.runId && definition.stage===original.stage && definition.type===original.type &&
@@ -360,19 +363,21 @@ function executeGoTask(api,task,operation) {
     catch(error){failed(error);}
    }
    const markEnd=code=>{if(observedEnd)return;observedEnd=true;observedCode=code;if(!terminationPending)finish(undefined,code);};
-   const processEnd=api.tasks.onDidEndTaskProcess(event=>{if(matches(event))markEnd(event.exitCode);});
-   const taskEnd=api.tasks.onDidEndTask(event=>{if(matches(event))markEnd(undefined);});
+   const acceptEnd=(event,code)=>{if(!matches(event))return;if(execution){markEnd(code);return;}if(!earlyEnds.has(event.execution) && earlyEnds.size<128)earlyEnds.set(event.execution,code);};
+   const processEnd=api.tasks.onDidEndTaskProcess(event=>acceptEnd(event,event.exitCode));
+   const taskEnd=api.tasks.onDidEndTask(event=>acceptEnd(event,undefined));
    // The framework start event can precede the executeTask RPC reply. Retain
    // this exact handle even if that reply fails; it is not proof of no process.
    startListener=api.tasks.onDidStartTask?.(event=>{
     if(done && !operation.cleanupPending || !matches(event) || typeof event.execution.terminate!=='function')return;
     execution ||= event.execution;operation.execution=ownedExecution;
+    if(earlyEnds.has(execution)){markEnd(earlyEnds.get(execution));return;}
     if(operation.cancelled || operation.cleanupPending)terminateOwned();
    });
    Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();dispatched=true;return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
-    execution ||= value;operation.execution=ownedExecution;if(operation.cancelled)terminateOwned();
+    execution ||= value;operation.execution=ownedExecution;if(earlyEnds.has(execution)){markEnd(earlyEnds.get(execution));return;}if(operation.cancelled)terminateOwned();
    }).catch(error=>finish(error,undefined,true));
   });
  }
