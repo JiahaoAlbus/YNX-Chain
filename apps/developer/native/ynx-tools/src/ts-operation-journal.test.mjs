@@ -38,19 +38,24 @@ test('original process exit proof persists across independent readers without cl
  f.journal.recordObservedExit(id,owner.capability,code,signal);const recovered=read();assert.equal(recovered.state,'exited');assert.equal(recovered.intent.request,id);assert.equal(recovered.end.code,7);await fs.access(f.output);
  assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal));
 }));
-test('real compiler owner records its child exit after its creating host exits', { timeout: 15000, skip:posixOnly },()=>fixture(async f=>{
+test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:posixOnly },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
  for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));
  await fs.symlink(typescript,path.join(runtime,'typescript'),'dir');
  const owner=path.join(src,'ts-operation-owner.cjs');
- const hostScript="const {spawn}=require('node:child_process');const c=spawn(process.execPath,[process.argv[1],process.argv[2]],{env:{...process.env,...JSON.parse(process.argv[3])},stdio:'ignore'});c.unref();process.stdout.write(String(c.pid));";
- const host=spawn(process.execPath,['-e',hostScript,owner,id,JSON.stringify(f.env)],{stdio:['ignore','pipe','pipe']});let stdout='',stderr='';host.stdout.on('data',x=>stdout+=x);host.stderr.on('data',x=>stderr+=x);
- const [hostCode]=await once(host,'close');assert.equal(hostCode,0,stderr);assert.ok(Number(stdout)>1);
- let state;for(let i=0;i<300;i++){state=f.journal.read();if(state.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,20));}
- assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);
- const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
+ const hostScript="const {spawn}=require('node:child_process');const c=spawn(process.execPath,[process.argv[1],process.argv[2]],{env:{...process.env,...JSON.parse(process.argv[3])},stdio:'ignore'});c.unref();process.stdout.write(String(c.pid));setInterval(()=>{},1000);";
+ const host=spawn(process.execPath,['-e',hostScript,owner,id,JSON.stringify(f.env)],{stdio:['ignore','pipe','pipe']});
+ try {
+  const [message]=await once(host.stdout,'data');assert.ok(Number(message.toString())>1);
+  const ownerFile=path.join(f.profile,'ynx-ts-operations-v1','active','owner.json');let claimed=false;
+  for(let i=0;i<300;i++){try{await fs.access(ownerFile);claimed=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}
+  assert.equal(claimed,true);assert.equal(f.journal.read().state,'unknown');const hostExit=once(host,'exit');host.kill('SIGKILL');await hostExit;
+  let state;for(let i=0;i<300;i++){state=f.journal.read();if(state.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,20));}
+  assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);
+  const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
+ } finally {if(host.exitCode===null&&host.signalCode===null){const exited=once(host,'exit');host.kill('SIGKILL');await exited;}}
 }));
 test('a killed original owner leaves UNKNOWN and cannot be claimed or completed again',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
