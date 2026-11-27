@@ -16,3 +16,31 @@ test('cold unknown status never sends input or fabricates an acknowledgement',as
 test('closing a recovered terminal does not send input still waiting in its queue',async()=>{
  const request=randomUUID(),calls=[];let release;const hold=new Promise(resolve=>release=resolve),channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input'){await hold;return{op:'control-accepted',request};}throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('first');await waitFor(()=>calls.some(frame=>frame.op==='input'));view.pty.handleInput('second');view.pty.close();release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);
 });
+test('unknown input outcome prevents queued and later input from being sent',async()=>{
+ const request=randomUUID(),calls=[],failure=Error('original input reply lost');let rejectInput;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input')return new Promise((_,reject)=>{rejectInput=reject;});throw Error('unexpected');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try {
+  await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));
+  view.pty.handleInput('first');await waitFor(()=>typeof rejectInput==='function');view.pty.handleInput('second');rejectInput(failure);
+  await waitFor(()=>viewUi.text().includes('outcome is unknown'));await new Promise(resolve=>setTimeout(resolve,40));view.pty.handleInput('third');await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);
+ } finally {view.pty.close();}
+});
+test('lost acknowledgement is never resent or concurrently duplicated',async()=>{
+ const request=randomUUID(),calls=[];let rejectAck;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,unknown:false,outputUnavailable:false,code:0};if(frame.op==='ack')return new Promise((_,reject)=>{rejectAck=reject;});throw Error('unexpected');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try {
+  await waitFor(()=>view.ended);const first=view.acknowledge();await waitFor(()=>typeof rejectAck==='function');const second=view.acknowledge();rejectAck(Error('original acknowledgement lost'));
+  assert.equal(await first,false);const outcome=await Promise.race([second,new Promise(resolve=>setTimeout(()=>resolve('pending'),100))]);assert.equal(outcome,false);assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
+ } finally {view.pty.close();}
+});
+test('a Unicode character split across input events is sent intact',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};return{op:'control-accepted',request};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {
+  await waitFor(()=>calls.some(frame=>frame.op==='resize'));view.pty.handleInput('\uD83D');view.pty.handleInput('\uDE00\n');await waitFor(()=>calls.some(frame=>frame.op==='input'));
+  assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['😀\n']);
+ } finally {view.pty.close();}
+});
