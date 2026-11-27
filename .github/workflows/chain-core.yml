@@ -220,6 +220,44 @@ jobs:
                   raise RuntimeError('IDE fee test did not uniquely run and pass: ' + name)
           PY
 
+      - name: Verify Wallet native account read compatibility
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestGatewayWalletLegacyAccountAlias$' ./internal/bftgateway > "$RUNNER_TEMP/ynx-wallet-account-compat.jsonl"; then
+            cat "$RUNNER_TEMP/ynx-wallet-account-compat.jsonl"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ynx-wallet-account-compat.jsonl"
+          python3 -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          package = 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway'
+          name = 'TestGatewayWalletLegacyAccountAlias'
+          children = {name + '/' + child for child in ('ynx1_wrapped_for_wallet', 'hex_retains_original_bare_response', 'bad_checksum_rejected_before_query', 'noncanonical_alias_case_rejected_before_query', 'wrong_upstream_account_rejected', 'wallet_integer_fields_must_be_present_and_safe', 'wallet_integer_safe_upper_bound', 'wallet_account_address_must_use_one_exact_field', 'hex_retains_original_large_integer_handling', 'missing_remains_an_upstream_refusal', 'other_application_errors_are_not_account_absence')}
+          integer_parent = name + '/wallet_integer_fields_must_be_present_and_safe'
+          address_parent = name + '/wallet_account_address_must_use_one_exact_field'
+          children |= {integer_parent + '/' + case for case in ('missing_balance', 'null_balance', 'negative_balance', 'unsafe_balance', 'missing_nonce', 'null_nonce', 'negative_nonce', 'unsafe_nonce', 'duplicate_balance', 'duplicate_nonce', 'duplicate_address', 'case-folded_duplicate_balance', 'case-folded_duplicate_nonce')}
+          children |= {address_parent + '/' + case for case in ('missing', 'null', 'case-folded_alias', 'case-folded_duplicate')}
+          events = [json.loads(line) for line in (Path(os.environ['RUNNER_TEMP']) / 'ynx-wallet-account-compat.jsonl').read_text().splitlines()]
+          if any(e.get('Action') in ('fail', 'skip', 'build-fail') or ('Package' in e and e['Package'] != package) for e in events):
+              raise RuntimeError('Wallet account compatibility failed, skipped or changed package')
+          boundaries = [(i, e.get('Action')) for i, e in enumerate(events) if e.get('Package') == package and not e.get('Test') and e.get('Action') in ('start', 'pass')]
+          found = [(i, e.get('Action')) for i, e in enumerate(events) if e.get('Test') == name and e.get('Action') in ('run', 'pass', 'fail', 'skip')]
+          if len(boundaries) != 2 or [a for _, a in boundaries] != ['start', 'pass'] or len(found) != 2 or [a for _, a in found] != ['run', 'pass'] or not boundaries[0][0] < found[0][0] < found[1][0] < boundaries[1][0]:
+              raise RuntimeError('Wallet account compatibility did not uniquely run and pass')
+          if {e['Test'] for e in events if e.get('Test')} != children | {name}:
+              raise RuntimeError('Wallet account compatibility test set differs')
+          for child in children:
+              observed = [(i, e.get('Action')) for i, e in enumerate(events) if e.get('Test') == child and e.get('Action') in ('run', 'pass', 'fail', 'skip')]
+              if len(observed) != 2 or [a for _, a in observed] != ['run', 'pass'] or not found[0][0] < observed[0][0] < observed[1][0] < found[1][0]:
+                  raise RuntimeError('Wallet account compatibility case did not uniquely run and pass: ' + child)
+              parent = child.rsplit('/', 1)[0]
+              parent_events = found if parent == name else [(i, e.get('Action')) for i, e in enumerate(events) if e.get('Test') == parent and e.get('Action') in ('run', 'pass')]
+              if len(parent_events) != 2 or not parent_events[0][0] < observed[0][0] < observed[1][0] < parent_events[1][0]:
+                  raise RuntimeError('Wallet account compatibility case outside its parent: ' + child)
+          PY
+
   contract-tooling-scope:
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ynx-pq-perf-integration'
     runs-on: ubuntu-24.04

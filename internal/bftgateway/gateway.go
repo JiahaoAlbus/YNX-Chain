@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/buildinfo"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
@@ -1653,8 +1654,69 @@ func (g *Gateway) handleAIAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": records, "truthfulStatus": "cometbft-abci-backed-append-only-audit"})
 }
 
+// walletAccountJSON checks the original numeric fields before Go's decoder can
+// silently substitute zero for missing fields or accept case-folded aliases.
+// A successful result is an RPC observation, not a trusted account proof.
+func walletAccountJSON(payload []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	token, err := d.Token()
+	if err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for d.More() {
+		token, err = d.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || seen[name] {
+			return false
+		}
+		seen[name] = true
+		var raw json.RawMessage
+		if d.Decode(&raw) != nil {
+			return false
+		}
+		for _, required := range []string{"address", "balance", "nonce"} {
+			if strings.EqualFold(name, required) && name != required {
+				return false
+			}
+		}
+		switch name {
+		case "address":
+			var address string
+			if json.Unmarshal(raw, &address) != nil || !consensus.IsNativeAddress(address) {
+				return false
+			}
+		case "balance", "nonce":
+			value, err := strconv.ParseUint(string(raw), 10, 64)
+			if err != nil || value > (1<<53)-1 || strconv.FormatUint(value, 10) != string(raw) {
+				return false
+			}
+		}
+	}
+	if token, err = d.Token(); err != nil || token != json.Delim('}') {
+		return false
+	}
+	var trailing any
+	return d.Decode(&trailing) == io.EOF && seen["address"] && seen["balance"] && seen["nonce"]
+}
+
 func (g *Gateway) handleAccount(w http.ResponseWriter, r *http.Request) {
-	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
+	requested := r.PathValue("address")
+	address := strings.ToLower(strings.TrimSpace(requested))
+	bech32 := strings.HasPrefix(requested, "ynx1")
+	if bech32 {
+		decoded, err := accountaddress.Decode(requested)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical lowercase account address is required"})
+			return
+		}
+		canonical, err := accountaddress.Encode(decoded)
+		if err != nil || canonical != requested {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical lowercase account address is required"})
+			return
+		}
+		address = decoded
+	}
 	if !consensus.IsNativeAddress(address) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical lowercase account address is required"})
 		return
@@ -1666,6 +1728,14 @@ func (g *Gateway) handleAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if upstream.Result.Response.Code != 0 {
+		if bech32 {
+			if upstream.Result.Response.Code == 1 && upstream.Result.Response.Log == "YNX account not found" {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			} else {
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI account query rejected"})
+			}
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": upstream.Result.Response.Log})
 		return
 	}
@@ -1674,9 +1744,17 @@ func (g *Gateway) handleAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid ABCI account encoding"})
 		return
 	}
+	if bech32 && !walletAccountJSON(payload) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid ABCI account response"})
+		return
+	}
 	var account chain.ConsensusAccount
 	if err := json.Unmarshal(payload, &account); err != nil || account.Address != address {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid ABCI account response"})
+		return
+	}
+	if bech32 {
+		writeJSON(w, http.StatusOK, map[string]any{"account": account})
 		return
 	}
 	writeJSON(w, http.StatusOK, account)
