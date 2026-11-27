@@ -73,7 +73,7 @@ function fixture(mode = 'local') {
 test('real native watcher and widget close retain actual Process exit0 and exit17 without repeated kill',async()=>{
  for(const code of [0,17]) {const f=fixture(),cap=await f.registry.executeCommand(COMMANDS.prepare,'one'),widget=f.create(cap);let close;
   widget.onTerminalDidClose(value=>close=value.exitStatus);
-  await f.registry.executeCommand(COMMANDS.bind,cap,widget.id);await f.registry.executeCommand(COMMANDS.finish,cap,code);
+  await f.registry.executeCommand(COMMANDS.bind,cap,widget.id);await f.registry.executeCommand(COMMANDS.activate,cap);await f.registry.executeCommand(COMMANDS.finish,cap,code);
   assert.equal(widget.isDisposed,false);assert.deepEqual(widget.exitStatus,{code,reason:2});assert.equal(close,undefined);
   widget.close();assert.equal(widget.isDisposed,true);assert.deepEqual(close,{code,reason:2});assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
  }
@@ -81,12 +81,12 @@ test('real native watcher and widget close retain actual Process exit0 and exit1
 test('two creation capabilities cannot bind old, ordinary, cross-session or repeated widgets',async()=>{
  const f=fixture(),old=f.create(undefined),a=await f.lifecycle.prepare('one'),b=await f.lifecycle.prepare('two'),ordinary=f.create(undefined),wrong=f.create(a,false),one=f.create(a),two=f.create(b);
  await assert.rejects(f.lifecycle.bind(a,old.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,ordinary.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,wrong.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,two.id),/exact creation/);
- await f.lifecycle.bind(a,one.id);await f.lifecycle.bind(b,two.id);await assert.rejects(f.lifecycle.bind(a,one.id),/exact creation/);
+ await f.lifecycle.bind(a,one.id);await f.lifecycle.bind(b,two.id);await assert.rejects(f.lifecycle.bind(a,one.id),/exact creation/);await f.lifecycle.activate(a);await f.lifecycle.activate(b);
  f.lifecycle.finish(a,0);assert.equal(two.exitStatus,undefined);assert.throws(()=>f.lifecycle.finish(a,17),/stale/);assert.throws(()=>f.lifecycle.finish(b,'0'),/invalid/);
  two.close();assert.throws(()=>f.lifecycle.finish(b,0),/stale/);assert.equal(one.isDisposed,false);one.close();ordinary.close();old.close();wrong.close();f.lifecycle.onStop();
 });
 test('finished session still admits its bound trailing exit, but closed/foreign/nonlocal session cannot prepare',async()=>{
- const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);f.sessions.delete('one');f.lifecycle.finish(cap,0);assert.equal(widget.exitStatus.code,0);
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);f.sessions.delete('one');f.lifecycle.finish(cap,0);assert.equal(widget.exitStatus.code,0);
  await assert.rejects(f.lifecycle.prepare('one'),/current local/);f.sessions.get('two').options.workspaceFolderUri='file:///private/tmp/foreign';await assert.rejects(f.lifecycle.prepare('two'),/current local/);widget.close();f.lifecycle.onStop();
  const hosted=fixture('hosted');await assert.rejects(hosted.lifecycle.prepare('one'),/current local/);hosted.lifecycle.onStop();
 });
@@ -110,6 +110,17 @@ test('concurrent Python bindings cannot both accept one original capability',asy
  const gate=new Promise(resolve=>release=resolve);f.lifecycle.context.getContext=()=>gate;
  const a=f.lifecycle.bind(cap,widget.id),b=f.lifecycle.bind(cap,widget.id);release({mode:'local',workspace:'/private/tmp/project'});
  const results=await Promise.allSettled([a,b]);assert.deepEqual(results.map(value=>value.status),['fulfilled','rejected']);assert.equal(results[0].value,true);assert.match(results[1].reason.message,/exact creation/);widget.close();f.lifecycle.onStop();
+});
+test('Python PTY cannot activate after its bound project changes',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);
+ f.lifecycle.context.getContext=async()=>({mode:'local',workspace:'/private/tmp/other'});
+ await assert.rejects(f.lifecycle.activate(cap),/project changed/);assert.equal(f.lifecycle.entries.get(cap).phase,'bound');f.lifecycle.abandon(cap);f.lifecycle.onStop();
+});
+test('one Python terminal capability cannot activate twice concurrently',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);let release;
+ const gate=new Promise(resolve=>release=resolve);f.lifecycle.context.getContext=()=>gate;
+ const a=f.lifecycle.activate(cap),b=f.lifecycle.activate(cap);release({mode:'local',workspace:'/private/tmp/project'});
+ const results=await Promise.allSettled([a,b]);assert.deepEqual(results.map(value=>value.status),['fulfilled','rejected']);assert.equal(results[0].value,true);assert.match(results[1].reason.message,/stale/);widget.close();f.lifecycle.onStop();
 });
 test('official current-file Python command may omit folder but must resolve inside the admitted project',async()=>{
  const f=fixture(),session=f.sessions.get('one');
@@ -159,6 +170,15 @@ test('rejected or cancelled Python binding never dispatches its already opened P
   const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.bind){entered();return new Promise(resolve=>release=resolve);}}});
   try{const run=await f.open();run.request();await waiting;if(action==='cancel')run.cancel();release(action==='reject'?false:true);await flushPythonCallbacks();
    assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);assert.equal(f.calls.filter(x=>x.id==='resize').length,0);assert.equal(f.calls.filter(x=>x.id===COMMANDS.abandon).length,1);
+  }finally{f.dispose();}
+ }
+});
+test('Python PTY waits for original activation and cancellation never sends terminal',async()=>{
+ for(const cancelled of [false,true]){
+  let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='77777777-7777-4777-8777-777777777777';
+  const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+  try{const run=await f.open();run.request();await waiting;assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);if(cancelled)run.cancel();release(true);await flushPythonCallbacks();
+   assert.equal(f.calls.filter(x=>x.id==='terminal').length,cancelled?0:1);assert.equal(f.calls.filter(x=>x.id==='resize').length,cancelled?0:1);if(!cancelled)run.cancel();
   }finally{f.dispose();}
  }
 });

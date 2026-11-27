@@ -63,14 +63,19 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
-        let terminalBound = false, ptyOpened = false, ptyStarted = false, pendingDimensions;
+        let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions;
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
         const startOwnedPty = () => {
-          if (disposed || terminalClosed || !terminalBound || !ptyOpened || ptyStarted) return;
-          ptyStarted = true;
-          send({ op: 'terminal', requestSeq: terminalRequest.seq });
-          if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
+          if (disposed || terminalClosed || !terminalBound || !ptyOpened || ptyActivating || ptyStarted) return;
+          ptyActivating = true;
+          void Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.activate', terminalCapability)).then(accepted => {
+            if (disposed || terminalClosed) return;
+            if (accepted !== true) throw Error('The owned Python terminal activation was not accepted');
+            ptyStarted = true;
+            send({ op: 'terminal', requestSeq: terminalRequest.seq });
+            if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
+          }).catch(fail);
         };
         let resolve, reject;
         const preparation = new Promise((ok, fail) => { resolve = ok; reject = fail; });

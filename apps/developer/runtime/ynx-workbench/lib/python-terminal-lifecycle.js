@@ -1,7 +1,7 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
-const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', finish: 'ynx.debug.terminal.finish', abandon: 'ynx.debug.terminal.abandon' });
+const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', abandon: 'ynx.debug.terminal.abandon' });
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
   const explicit = session.options?.workspaceFolderUri;
@@ -114,9 +114,21 @@ class PythonTerminalLifecycle {
       throw Error('Python terminal original project changed.');
     clearTimeout(entry.timeout); entry.phase = 'bound'; return true;
   }
+  async activate(capability) {
+    const entry = this.entries.get(capability), widget = entry?.widget;
+    const validate = () => {
+      if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
+      if (this.stopped || this.entries.get(capability) !== entry || entry?.phase !== 'bound' || !widget || widget.isDisposed ||
+          this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability) throw Error('Python terminal activation is stale.');
+    };
+    validate(); const context = await this.context.getContext(); validate();
+    if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
+      throw Error('Python terminal original project changed.');
+    entry.phase = 'running'; return true;
+  }
   finish(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
-    if (this.stopped || entry?.phase !== 'bound' || !widget || widget.isDisposed || widget.terminalId < 0 ||
+    if (this.stopped || entry?.phase !== 'running' || !widget || widget.isDisposed || widget.terminalId < 0 ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
     // The session may have just ended normally. Its established creation binding
     // survives that ordering, but cannot be reused after widget close or finish.
