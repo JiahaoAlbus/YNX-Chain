@@ -53,6 +53,140 @@ class Controls(unittest.TestCase):
             for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
             self.assertEqual(len(list((root/'capsule').iterdir())),15)
 
+            # An independently held capsule root and client directory drive
+            # both complete input readbacks. The caller's FD remains open.
+            capsule_fd=os.open(root/'capsule',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            wrong_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                original_tree_read=c._HeldCapsule.read;seen=[]
+                def track_original(tree,name,maximum,empty=False):
+                    value=original_tree_read(tree,name,maximum,empty);seen.append(name);return value
+                original_read=c.read
+                def no_capsule_path(path,*args,**kwargs):
+                    path=Path(path)
+                    self.assertNotIn(root/'capsule',path.parents,'held input must not reopen capsule leaves by path')
+                    return original_read(path,*args,**kwargs)
+                with patch.object(c._HeldCapsule,'read',new=track_original), \
+                     patch.object(c,'read',side_effect=no_capsule_path), \
+                     patch.object(core.subprocess,'check_output',return_value=info) as checked_go:
+                    bound=c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'fd-verified'),
+                                    capsule_root_fd=capsule_fd)
+                self.assertEqual(bound['manifestSHA256'],sealed['manifestSHA256']);self.assertEqual(checked_go.call_count,1)
+                self.assertEqual(len(seen),34);self.assertEqual(seen.count('CAPSULE.json'),2)
+                for name in core.MEMBERS:self.assertEqual(seen.count('client/'+name),2)
+                os.fstat(capsule_fd)
+                with patch.object(core.subprocess,'check_output') as no_go:
+                    with self.assertRaises((ValueError,RuntimeError,OSError)):
+                        c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'wrong-capsule'),
+                                  capsule_root_fd=wrong_fd)
+                    no_go.assert_not_called();self.assertFalse((root/'wrong-capsule').exists())
+                os.fstat(capsule_fd);os.fstat(wrong_fd)
+
+                other_root=root/'other-held-root';other_root.mkdir(mode=0o700)
+                manifest=core.parse((root/'capsule'/'CAPSULE.json').read_bytes())
+                with c.held_capsule(root/'capsule',capsule_fd) as original_tree:
+                    with self.assertRaisesRegex(ValueError,'held capsule root differs'):
+                        c.verify_files(other_root,manifest,_held=original_tree)
+                os.fstat(capsule_fd)
+
+                # Child and leaf may not cross the held parent's device. These
+                # are synthetic stat observations, not a mount isolation claim.
+                class OtherDevice:
+                    def __init__(self,original):self.original=original
+                    def __getattr__(self,name):
+                        return self.original.st_dev+1 if name=='st_dev' else getattr(self.original,name)
+                for role in ('client','leaf'):
+                    with self.subTest(cross_device=role):
+                        original_open,original_fstat,original_stat=os.open,os.fstat,os.stat;watched=[]
+                        def track_device_open(path,*args,**kwargs):
+                            fd=original_open(path,*args,**kwargs)
+                            if kwargs.get('dir_fd') is not None and path==('client' if role=='client' else 'run.stdout'):
+                                watched.append(fd)
+                            return fd
+                        def changed_fstat(fd):
+                            info=original_fstat(fd)
+                            return OtherDevice(info) if watched and fd==watched[-1] else info
+                        def changed_stat(path,*args,**kwargs):
+                            info=original_stat(path,*args,**kwargs)
+                            return OtherDevice(info) if role=='leaf' and path=='run.stdout' and kwargs.get('dir_fd') is not None else info
+                        with patch.object(c.os,'open',side_effect=track_device_open), \
+                             patch.object(c.os,'fstat',side_effect=changed_fstat), \
+                             patch.object(c.os,'stat',side_effect=changed_stat), \
+                             patch.object(core.subprocess,'check_output') as no_go:
+                            with self.assertRaises((ValueError,RuntimeError,OSError)):
+                                c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),
+                                          str(root/('other-device-'+role)),capsule_root_fd=capsule_fd)
+                            no_go.assert_not_called();self.assertFalse((root/('other-device-'+role)).exists())
+                        self.assertTrue(watched);os.fstat(capsule_fd)
+
+                # Replacing either the visible root or its held client after
+                # the first read must be rejected before Go or output creation.
+                for role in ('root','client'):
+                    with self.subTest(replaced_capsule_directory=role):
+                        capsule_path=root/'capsule';target=capsule_path if role=='root' else capsule_path/'client'
+                        moved=root/('saved-capsule-'+role);original_validate=c.validate_evidence;swapped=[]
+                        def replace_directory(*args):
+                            original_validate(*args)
+                            if not swapped:
+                                target.rename(moved);target.mkdir(mode=0o700);swapped.append(True)
+                        try:
+                            with patch.object(c,'validate_evidence',side_effect=replace_directory), \
+                                 patch.object(core.subprocess,'check_output') as no_go:
+                                with self.assertRaises((ValueError,RuntimeError,OSError)):
+                                    c.inspect(str(capsule_path),binding,sealed['manifestSHA256'],str(root),
+                                              str(root/('swapped-'+role)),capsule_root_fd=capsule_fd)
+                                no_go.assert_not_called();self.assertFalse((root/('swapped-'+role)).exists())
+                            self.assertTrue(swapped);self.assertEqual(list(target.iterdir()),[]);os.fstat(capsule_fd)
+                        finally:
+                            if swapped:
+                                target.rmdir();moved.rename(target)
+
+                # A replacement while a member is being read is rejected by
+                # fstat/openat comparison; the held original remains intact.
+                original_open,original_os_read=os.open,os.read;watched=[];swapped=[]
+                original_leaf=root/'capsule'/'run.stdout';saved_leaf=root/'saved-run.stdout'
+                def track_open(path,*args,**kwargs):
+                    result=original_open(path,*args,**kwargs)
+                    if path=='run.stdout' and kwargs.get('dir_fd') is not None:watched.append(result)
+                    return result
+                def replace_during_read(handle,size):
+                    if watched and handle==watched[-1] and not swapped:
+                        data=original_leaf.read_bytes();original_leaf.rename(saved_leaf)
+                        put(original_leaf,data);swapped.append(True)
+                    return original_os_read(handle,size)
+                try:
+                    with patch.object(c.os,'open',side_effect=track_open),patch.object(c.os,'read',side_effect=replace_during_read), \
+                         patch.object(core.subprocess,'check_output') as no_go:
+                        with self.assertRaises((ValueError,RuntimeError,OSError)):
+                            c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'swapped-leaf'),
+                                      capsule_root_fd=capsule_fd)
+                        no_go.assert_not_called();self.assertFalse((root/'swapped-leaf').exists())
+                    self.assertTrue(swapped);os.fstat(capsule_fd)
+                finally:
+                    if swapped:
+                        original_leaf.unlink();saved_leaf.rename(original_leaf)
+
+                # An input read failure wins over a later close error on the
+                # duplicate root FD. The caller-owned FD is never closed.
+                real_dup,real_close=os.dup,os.close;duplicates=[];closed=[];first=OSError('original held capsule read failure')
+                def tracked_dup(handle):
+                    duplicate=real_dup(handle)
+                    if handle==capsule_fd:duplicates.append(duplicate)
+                    return duplicate
+                def failed_close(handle):
+                    real_close(handle)
+                    if handle in duplicates:closed.append(handle);raise OSError('original held capsule close failure')
+                with patch.object(c.os,'dup',side_effect=tracked_dup),patch.object(c.os,'close',side_effect=failed_close), \
+                     patch.object(c._HeldCapsule,'read',side_effect=first),patch.object(core.subprocess,'check_output') as no_go:
+                    with self.assertRaises(OSError) as caught:
+                        c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'close-fault'),
+                                  capsule_root_fd=capsule_fd)
+                    self.assertIs(caught.exception,first);no_go.assert_not_called()
+                self.assertEqual(duplicates,closed);self.assertEqual(len(closed),1)
+                self.assertTrue(any('original held capsule close failure' in note for note in getattr(first,'__notes__',())))
+                self.assertFalse((root/'close-fault').exists());os.fstat(capsule_fd)
+            finally:os.close(wrong_fd);os.close(capsule_fd)
+
             # The normal inspect path borrows the caller's held scratch and
             # verified-output parent. Both roles may legitimately refer to
             # the same directory; inspect must not close the caller's FD.
@@ -224,6 +358,39 @@ class Controls(unittest.TestCase):
                         p=root/'capsule'/'run.stdout';p.unlink();p.symlink_to(root/'client'/'SOURCE.json')
                     with self.assertRaises(Exception):c.inspect(str(root/'capsule'),binding,sha,str(root),str(root/'verified'))
                     self.assertFalse((root/'verified').exists())
+
+        # The FD-bound input path applies the same no-link and closed-set
+        # checks, including entries added between the two inventories.
+        for mode in ('hardlink','symlink','late-root','late-client'):
+            with self.subTest(held_capsule_fault=mode),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+                with patch.object(core.subprocess,'check_output',return_value=info):
+                    sealed=c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+                capsule=root/'capsule';leaf=capsule/'run.stdout'
+                if mode in ('hardlink','symlink'):
+                    external=root/'foreign-run';put(external,leaf.read_bytes());leaf.unlink()
+                    if mode=='hardlink':os.link(external,leaf)
+                    else:leaf.symlink_to(external)
+                caller=os.open(capsule,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                counts=[];original_inventory=c._HeldCapsule.inventory
+                def add_late(tree):
+                    counts.append(True)
+                    if len(counts)==2:
+                        put((capsule if mode=='late-root' else capsule/'client')/'late-extra',b'late public DATA')
+                    return original_inventory(tree)
+                try:
+                    with patch.object(c._HeldCapsule,'inventory',new=add_late), \
+                         patch.object(core.subprocess,'check_output',return_value=info) as go:
+                        with self.assertRaises((ValueError,RuntimeError,OSError)):
+                            c.inspect(str(capsule),binding,sealed['manifestSHA256'],str(root),str(root/'fd-output'),
+                                      capsule_root_fd=caller)
+                    os.fstat(caller)
+                    if mode in ('hardlink','symlink'):
+                        go.assert_not_called();self.assertFalse((root/'fd-output').exists())
+                    else:
+                        self.assertEqual(go.call_count,1);self.assertTrue((root/'fd-output').is_dir())
+                        self.assertEqual(len(counts),2)
+                finally:os.close(caller)
     def test_seal_missing_duplicate_or_invalid_transport_and_client(self):
         for mode in ('missing','duplicate','failed','badpin','client','existing','mode','hardlink','truncated','redacted','cleanup'):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
@@ -266,9 +433,49 @@ class Controls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
             with patch.object(core.subprocess,'check_output',side_effect=RuntimeError('original go failure')):
-                with self.assertRaisesRegex(RuntimeError,'original go failure'):c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+                with self.assertRaisesRegex(RuntimeError,'original go failure') as failure:c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+            self.assertIn('partial capsule retained or creation UNKNOWN at '+str(root/'capsule'),failure.exception.__notes__)
             self.assertTrue((root/'capsule').is_dir());self.assertFalse((root/'capsule'/'CAPSULE.json').exists())
             with self.assertRaises(ValueError):c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+
+        # The actual seal failure path must retain its first exception even
+        # when annotation raises, silently drops the note, or cannot format a
+        # path.  Creation/parent-sync faults leave a partial or UNKNOWN, never
+        # a retry or an assertion that mkdir completed.
+        class RaisingNote(OSError):
+            def add_note(self,note):raise RuntimeError('injected annotation failure')
+        class SilentNote(OSError):
+            def add_note(self,note):pass
+        for mode in ('raise-note','silent-note','format','after-mkdir','parent-sync'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();binding,evidence,client,_=prepare(root);output=root/'capsule'
+                kind=RaisingNote if mode in ('raise-note','after-mkdir') else SilentNote if mode in ('silent-note','parent-sync') else OSError
+                first=kind('original '+mode+' failure');mkdir_calls=[];sync_calls=[]
+                original_mkdir,original_sync=Path.mkdir,c.synced
+                def mkdir(path,*args,**kwargs):
+                    if path==output:
+                        mkdir_calls.append(path)
+                        result=original_mkdir(path,*args,**kwargs)
+                        if mode=='after-mkdir':raise first
+                        return result
+                    return original_mkdir(path,*args,**kwargs)
+                def sync(path):
+                    sync_calls.append(path)
+                    if mode=='parent-sync' and path==root:raise first
+                    return original_sync(path)
+                def fail_consume(*args,**kwargs):raise first
+                def fail_detail(value):
+                    if isinstance(value,Path) and value==output:raise RuntimeError('injected path formatting failure')
+                    return str(value)
+                with patch.object(Path,'mkdir',new=mkdir),patch.object(c,'synced',side_effect=sync), \
+                     patch.object(core,'consume',side_effect=fail_consume),patch.object(core,'str',new=fail_detail,create=True):
+                    with self.assertRaises(kind) as caught:
+                        c.seal(binding,evidence,client,str(output),str(root))
+                self.assertIs(caught.exception,first);self.assertEqual(mkdir_calls,[output])
+                self.assertTrue(output.is_dir());self.assertFalse((output/'CAPSULE.json').exists())
+                if mode=='after-mkdir':self.assertEqual(sync_calls,[])
+                if mode=='parent-sync':self.assertEqual(sync_calls,[root])
+                self.assertEqual(first.__dict__.get('ynxCleanupNoteStatus'),'UNKNOWN')
 
     def test_outputs_never_enter_original_sources_or_capsule(self):
         with tempfile.TemporaryDirectory() as temp:

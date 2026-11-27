@@ -352,21 +352,56 @@ def root_fd_pair(protocol_root_fd, signed_root_fd):
         need(fd is None or (type(fd) is int and fd >= 0), 'original root FD required')
 
 
+def validate_capsule_fd(capsule_root_fd):
+    need(capsule_root_fd is None or (type(capsule_root_fd) is int and capsule_root_fd >= 0),
+         'original capsule root FD required')
+
+
+def check_capsule_root(capsule_root, capsule_root_fd):
+    """Check the caller's root before reading any other originals; authority is unknown."""
+    validate_capsule_fd(capsule_root_fd)
+    if capsule_root_fd is not None:
+        path = capsule.private_dir(capsule_root)
+        held = os.fstat(capsule_root_fd)
+        need(directory_identity(held) == directory_identity(path.lstat()),
+             'original capsule root changed')
+
+
+@contextlib.contextmanager
+def optional_capsule_root(capsule_root, capsule_root_fd):
+    """Borrow the original capsule root without asserting its issuer."""
+    validate_capsule_fd(capsule_root_fd)
+    if capsule_root_fd is None:
+        yield None
+        return
+    original = os.fstat(capsule_root_fd)
+    with source_tree(capsule.private_dir(capsule_root), capsule_root_fd) as held:
+        def check_original():
+            need(directory_identity(original) == directory_identity(held.initial) ==
+                 directory_identity(os.fstat(capsule_root_fd)), 'original capsule root FD changed')
+        check_original()
+        yield held
+        check_original()
+
+
 def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-              *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, _retention=None):
+              *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None,
+              capsule_root_fd=None, _retention=None):
     require_runtime()
     need(type(_retention) is list, 'original retention collector required')
     # The optional FD entry binds inputs to roots held by the original caller.
     # Legacy path callers acquire roots here; that acquisition is not proof of
     # external custody, and does not enable the disabled resource guard.
     root_fd_pair(protocol_root_fd, signed_root_fd)
+    check_capsule_root(capsule_root, capsule_root_fd)
     with source_tree(protocol_root, protocol_root_fd) as protocol_tree, source_tree(signed_root, signed_root_fd) as signed_tree:
         return _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha,
-                          contract_raw, scratch, protocol_tree, signed_tree, scratch_parent_fd, _retention)
+                          contract_raw, scratch, protocol_tree, signed_tree, scratch_parent_fd, _retention,
+                          capsule_root_fd=capsule_root_fd)
 
 
 def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-               protocol_tree, signed_tree, scratch_parent_fd, _retention=None):
+               protocol_tree, signed_tree, scratch_parent_fd, _retention=None, *, capsule_root_fd=None):
     require_runtime()
     need(type(_retention) is list, 'original retention collector required')
     protocol_root = Path(protocol_root)
@@ -467,9 +502,12 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
             def retain_client(fd):
                 need(not retained_client, 'original scratch client FD repeated')
                 retained_client.append(acquire_owned_fd(stack, lambda: os.dup(fd)))
+            capsule_fds = dict(scratch_parent_fd=temp_fd, verified_parent_fd=temp_fd,
+                               _retain_verified=retain_client)
+            if capsule_root_fd is not None:
+                capsule_fds['capsule_root_fd'] = capsule_root_fd
             result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'),
-                                     scratch_parent_fd=temp_fd, verified_parent_fd=temp_fd,
-                                     _retain_verified=retain_client)
+                                     **capsule_fds)
             receipt = result.get('inspectionRetention')
             need(type(receipt) is dict, 'reported original inspection retention required')
             receipt = capsule._inspection_retention(receipt, {'bytes': receipt.get('bytes'), 'sha256': receipt.get('sha256')})
@@ -623,10 +661,12 @@ def validate(root, source_pin, c, files, binding_raw, capsule_sha, *, tree=None)
 
 
 def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, output,
-         *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
+         *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None,
+         capsule_root_fd=None):
     require_runtime()
     root_fd_pair(protocol_root_fd, signed_root_fd)
     root_fd_pair(scratch_parent_fd, output_parent_fd)
+    validate_capsule_fd(capsule_root_fd)
     output = Path(output); parent = capsule.private_dir(output.parent)
     need(output.is_absolute() and output.parent / output.name == output and not output.exists() and not output.is_symlink(),
          'fresh output required')
@@ -635,10 +675,12 @@ def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, con
          'output must be separate from original inputs and scratch')
     retention = []
     with _retention_notes(retention), source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
-         source_tree(parent, output_parent_fd) as held_parent:
+         source_tree(parent, output_parent_fd) as held_parent, optional_capsule_root(capsule_root, capsule_root_fd) as held_capsule:
         root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
                         scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd,
                         _retention=retention)
+        if held_capsule is not None:
+            root_fds['capsule_root_fd'] = held_capsule.fd
         c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
         manifest_raw, source_raw = expected(c, files, binding_raw, capsule_sha)
         try:
@@ -662,20 +704,24 @@ def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, con
 
 
 def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, supply, source_pin,
-            *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
+            *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None,
+            capsule_root_fd=None):
     require_runtime()
     root_fd_pair(protocol_root_fd, signed_root_fd)
     root_fd_pair(scratch_parent_fd, output_parent_fd)
+    validate_capsule_fd(capsule_root_fd)
     root = capsule.private_dir(supply)
     roots = [Path(x).resolve(strict=True) for x in (protocol_root, signed_root, capsule_root, scratch)]
     need(all(root != other and other not in root.parents and root not in other.parents for other in roots),
          'supply must be separate from original inputs and scratch')
     retention = []
     with _retention_notes(retention), source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
-         source_tree(capsule.private_dir(root.parent), output_parent_fd) as held_parent:
+         source_tree(capsule.private_dir(root.parent), output_parent_fd) as held_parent, optional_capsule_root(capsule_root, capsule_root_fd) as held_capsule:
         root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
                         scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd,
                         _retention=retention)
+        if held_capsule is not None:
+            root_fds['capsule_root_fd'] = held_capsule.fd
         c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
         with data_tree(root, parent_fd=held_parent.fd) as tree:
             result = validate(supply, source_pin, c, files, binding_raw, capsule_sha, tree=tree)
@@ -700,18 +746,22 @@ def main():
     parser.add_argument('--signed-root-fd', type=int)
     parser.add_argument('--scratch-parent-fd', type=int)
     parser.add_argument('--output-parent-fd', type=int)
+    parser.add_argument('--capsule-root-fd', type=int)
     a = parser.parse_args()
     root_fd_pair(a.protocol_root_fd, a.signed_root_fd)
     root_fd_pair(a.scratch_parent_fd, a.output_parent_fd)
+    validate_capsule_fd(a.capsule_root_fd)
     binding, contract_raw = capsule.read(a.binding, 1 << 20), capsule.read(a.contract, 1 << 20)
     args = (a.protocol_root, a.signed_root, binding, a.capsule, a.capsule_sha256, contract_raw, a.scratch_parent, a.output)
     if a.mode == 'seal':
         need(a.source_sha256 is None, 'seal cannot take an output pin')
         result = seal(*args, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd,
-                      scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd)
+                      scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd,
+                      capsule_root_fd=a.capsule_root_fd)
     else:
         result = inspect(*args, a.source_sha256, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd,
-                         scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd)
+                         scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd,
+                         capsule_root_fd=a.capsule_root_fd)
     print(json.dumps(result, sort_keys=True))
 
 

@@ -88,9 +88,9 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
             scratch.mkdir(mode=0o700)
             return op, private, scratch
 
-        def open_four(stack, scratch, output_parent):
+        def open_five(stack, scratch, output_parent):
             result = []
-            for directory in (source, signed, scratch, output_parent):
+            for directory in (source, signed, scratch, output_parent, root/'capsule'):
                 fd = os.open(directory, flags)
                 stack.callback(os.close, fd)
                 result.append(fd)
@@ -102,9 +102,9 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
                 capsule=str(root / 'capsule'), capsule_sha256=fixture.cap_sha,
                 contract=str(contract), supply=None if supply is None else str(supply), source_sha256=source_sha)
             command = guard.fixed_invocation(args, source, op, fds)
-            names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd')
+            names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd', '--capsule-root-fd')
             self.assertEqual([int(command[command.index(name) + 1]) for name in names], list(fds))
-            # Execute the exact fixed argv and preserve those same four real
+            # Execute the exact fixed argv and preserve those same five real
             # FDs. There is no guard monitor, driver receipt or scheduler.
             result = subprocess.run(command, env=env, pass_fds=fds, capture_output=True, text=True, timeout=15)
             for fd in fds:
@@ -113,7 +113,7 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
 
         with contextlib.ExitStack() as stack:
             seal_op, seal_parent, seal_scratch = operation('seal-operation')
-            seal_fds = open_four(stack, seal_scratch, seal_parent)
+            seal_fds = open_five(stack, seal_scratch, seal_parent)
             sealed = invoke('seal', seal_op, seal_fds)
             self.assertEqual(sealed.returncode, 0, sealed.stderr)
             sealed_data = json.loads(sealed.stdout)
@@ -129,7 +129,7 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
                 self.assertEqual(fixture_module.core.pin((supply / name).read_bytes()), pin)
 
             inspect_op, _, inspect_scratch = operation('inspect-operation')
-            inspect_fds = open_four(stack, inspect_scratch, seal_parent)
+            inspect_fds = open_five(stack, inspect_scratch, seal_parent)
             inspected = invoke('inspect', inspect_op, inspect_fds,
                                supply=supply, source_sha=sealed_data['sourceSHA256'])
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
@@ -143,15 +143,28 @@ sys.stdout.buffer.write(bytes.fromhex(c['goInfoHex']))
             self.assertGreaterEqual(trace.count('git'), 4)
             self.assertEqual(trace.count('go'), 4)  # two original readbacks per mode
 
-            with self.assertRaisesRegex(RuntimeError, 'four original business directory FDs'):
-                guard.fixed_invocation(None, source, seal_op, seal_fds[:2])
-            wrong = (inspect_fds[0], inspect_fds[1], inspect_fds[3], inspect_fds[2])
+            with self.assertRaisesRegex(RuntimeError, 'five original business directory FDs'):
+                guard.fixed_invocation(None, source, seal_op, seal_fds[:4])
+            wrong = (inspect_fds[0], inspect_fds[1], inspect_fds[3], inspect_fds[2], inspect_fds[4])
             refused = invoke('inspect', inspect_op, wrong,
                              supply=supply, source_sha=sealed_data['sourceSHA256'])
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn('original source root changed', refused.stderr)
             self.assertEqual((supply / 'SOURCE.json').read_bytes(), source_raw)
             self.assertEqual((supply / 'build/business-manifest.json').read_bytes(), manifest_raw)
+            wrong_capsule = (inspect_fds[0], inspect_fds[1], inspect_fds[2], inspect_fds[3], inspect_fds[0])
+            with self.assertRaisesRegex(RuntimeError, 'five original business directory FDs'):
+                guard.fixed_invocation(None, source, inspect_op, wrong_capsule)
+            foreign_capsule = root/'foreign-capsule'; foreign_capsule.mkdir(mode=0o700)
+            foreign_fd = os.open(foreign_capsule, flags); stack.callback(os.close, foreign_fd)
+            wrong_capsule = (*inspect_fds[:4], foreign_fd)
+            before = set(inspect_scratch.iterdir())
+            refused = invoke('inspect', inspect_op, wrong_capsule,
+                             supply=supply, source_sha=sealed_data['sourceSHA256'])
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(set(inspect_scratch.iterdir()), before)
+            self.assertEqual(list(foreign_capsule.iterdir()), [])
+            self.assertEqual((supply / 'SOURCE.json').read_bytes(), source_raw)
 
 
 if __name__ == '__main__':

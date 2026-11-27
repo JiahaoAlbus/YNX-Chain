@@ -120,9 +120,9 @@ def _root_fds_pair(root_fds):
 
 
 def _business_fds(fds):
-    require(type(fds) is tuple and len(fds) == 4 and
-            all(type(fd) is int and fd >= 0 for fd in fds) and len(set(fds)) == 4,
-            'four original business directory FDs required')
+    require(type(fds) is tuple and len(fds) == 5 and
+            all(type(fd) is int and fd >= 0 for fd in fds) and len(set(fds)) == 5,
+            'five original business directory FDs required')
     for fd in fds:
         require(stat.S_ISDIR(os.fstat(fd).st_mode), 'original business FD must be a directory')
 
@@ -236,7 +236,8 @@ def fixed_invocation(args, source, operation, root_fds):
                '--capsule-sha256', args.capsule_sha256, '--contract', str(args.contract),
                '--scratch-parent', str(operation / '.private/scratch'),
                '--protocol-root-fd', str(root_fds[0]), '--signed-root-fd', str(root_fds[1]),
-               '--scratch-parent-fd', str(root_fds[2]), '--output-parent-fd', str(root_fds[3])]
+               '--scratch-parent-fd', str(root_fds[2]), '--output-parent-fd', str(root_fds[3]),
+               '--capsule-root-fd', str(root_fds[4])]
     if args.mode == 'seal':
         command += ['--output', str(operation / '.private/supply')]
     else:
@@ -852,18 +853,21 @@ def run(args):
     require(sys.version_info >= (3, 11), 'Python 3.11 or newer required')
     supplied_roots = (getattr(args, 'protocol_root_fd', None), getattr(args, 'signed_root_fd', None))
     _root_fds_pair(supplied_roots)
+    capsule_root_fd = getattr(args, 'capsule_root_fd', None)
     operation_parent_fd = getattr(args, 'operation_parent_fd', None)
     supply_parent_fd = getattr(args, 'supply_parent_fd', None)
+    require(type(capsule_root_fd) is int and capsule_root_fd >= 0 and capsule_root_fd not in supplied_roots,
+            'original capsule root FD required')
     require(type(operation_parent_fd) is int and operation_parent_fd >= 0 and
-            operation_parent_fd not in supplied_roots, 'original operation parent FD required')
+            operation_parent_fd not in (*supplied_roots, capsule_root_fd), 'original operation parent FD required')
     if args.mode == 'inspect':
         require(type(supply_parent_fd) is int and supply_parent_fd >= 0 and
-                supply_parent_fd not in (*supplied_roots, operation_parent_fd),
+                supply_parent_fd not in (*supplied_roots, capsule_root_fd, operation_parent_fd),
                 'original supply parent FD required')
     else:
         require(args.mode == 'seal' and supply_parent_fd is None, 'seal cannot take supply parent FD')
     root_handles = []
-    states = {'protocol': 'NOT_ATTEMPTED', 'signed': 'NOT_ATTEMPTED',
+    states = {'protocol': 'NOT_ATTEMPTED', 'signed': 'NOT_ATTEMPTED', 'capsule': 'NOT_ATTEMPTED',
               'operationParent': 'NOT_ATTEMPTED', 'operation': 'NOT_ATTEMPTED',
               'private': 'NOT_ATTEMPTED', 'scratch': 'NOT_ATTEMPTED'}
     if args.mode == 'inspect':
@@ -872,6 +876,7 @@ def run(args):
     try:
         roots = [('protocol', Path(args.source), supplied_roots[0]),
                  ('signed', Path(args.signed_root), supplied_roots[1]),
+                 ('capsule', Path(args.capsule), capsule_root_fd),
                  ('operationParent', Path(args.operation).parent, operation_parent_fd)]
         if args.mode == 'inspect':
             roots.append(('supplyParent', Path(args.supply).parent, supply_parent_fd))
@@ -881,6 +886,9 @@ def run(args):
             fd = _open_root(path, borrowed)
             root_handles.append((name, fd))
             states[name] = 'CAPTURED'
+            if name == 'capsule':
+                require(stat.S_IMODE(os.fstat(fd).st_mode) == 0o700,
+                        'original capsule root must be private')
         record = _run_bound(args, root_handles, states)
     except BaseException as error:
         unknown = [name for name, state in states.items() if state == 'UNKNOWN']
@@ -904,6 +912,7 @@ def _run_bound(args, root_handles, states):
     def check_roots():
         _check_root(source, by_name('protocol'))
         _check_root(Path(args.signed_root), by_name('signed'))
+        _check_root(Path(args.capsule), by_name('capsule'))
         _check_root(temp, by_name('operationParent'))
         if args.mode == 'inspect':
             _check_root(Path(args.supply).parent, by_name('supplyParent'))
@@ -958,7 +967,7 @@ def _run_bound(args, root_handles, states):
             _check_root(operation / '.private/scratch', scratch_fd)
         check_directories()
         inherited_roots = (by_name('protocol'), by_name('signed'), scratch_fd,
-                           private_fd if args.mode == 'seal' else by_name('supplyParent'))
+                           private_fd if args.mode == 'seal' else by_name('supplyParent'), by_name('capsule'))
         _business_fds(inherited_roots)
         record = supervise_pending(window, fixed_invocation(args, source, operation, inherited_roots),
                                    lab.CAPS['newBytes'], load_monitor(source).BusinessMonitor,
@@ -990,7 +999,8 @@ def _run_bound(args, root_handles, states):
     record.update(sourceCommit=args.source_commit, sourceTree=tree, sourceRunId=os.environ.get('GITHUB_RUN_ID'),
                   sourceRunAttempt=os.environ.get('GITHUB_RUN_ATTEMPT'),
                   operationPath=str(operation), operationCreated=True if operation_created else None if operation_attempted else False,
-                  rootFDCustody='NOT_SUPPLIED', outputFDCustody='NOT_SUPPLIED',
+                  rootFDCustody='NOT_SUPPLIED', capsuleFDCustody='NOT_SUPPLIED',
+                  capsuleFirstCapture='UNKNOWN', outputFDCustody='NOT_SUPPLIED',
                   derivedDirectoryFirstOpen='UNKNOWN',
                   storageRoots=[str(p) for p in getattr(window, 'storage_roots', [])], caps=lab.CAPS)
     # Neither a successful mkdir return nor a path lstat proves the original
@@ -1007,6 +1017,7 @@ def main():
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--supply'); parser.add_argument('--source-sha256')
     parser.add_argument('--protocol-root-fd', type=int); parser.add_argument('--signed-root-fd', type=int)
+    parser.add_argument('--capsule-root-fd', type=int)
     parser.add_argument('--operation-parent-fd', type=int); parser.add_argument('--supply-parent-fd', type=int)
     args = parser.parse_args()
     def interrupted(signum, _frame):

@@ -106,8 +106,8 @@ def seal(binding_raw,evidence_root,client_dir,output,scratch):
     output=Path(output);parent=private_dir(output.parent)
     core.need(output.is_absolute() and str(output)==os.path.abspath(str(output)) and not output.exists() and not output.is_symlink(),'fresh capsule required')
     core.need(all(output != source and source not in output.parents and scratch != source and source not in scratch.parents for source in (evidence_root,client_dir)), 'original source custody cannot contain new output or scratch')
-    output.mkdir(mode=0o700);synced(parent);original_output=output.lstat();original_parent=parent.lstat()
     try:
+        output.mkdir(mode=0o700);synced(parent);original_output=output.lstat();original_parent=parent.lstat()
         result=core.consume(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,str(output/'client'))
         for name,raw in original.items():core.need(read(output/'client'/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536)==raw,'original verified client differs')
         leaves={'binding.json':binding_raw}
@@ -124,21 +124,103 @@ def seal(binding_raw,evidence_root,client_dir,output,scratch):
                   (parent.lstat().st_dev,parent.lstat().st_ino)==(original_parent.st_dev,original_parent.st_ino), 'original inputs or capsule directory changed')
         return dict(version=VERSION,manifestSHA256=core.sha(raw),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
     except BaseException as error:
-        error.add_note('partial capsule retained at '+str(output));raise
+        core.note_original(error,'partial capsule retained or creation UNKNOWN at ',output);raise
 
 
-def verify_files(root,manifest):
-    root=private_dir(root);client=private_dir(root/'client')
+def verify_files(root,manifest,*,_held=None):
+    root=private_dir(root)
+    if _held is not None:core.need(_held.root==root,'original held capsule root differs')
+    client=private_dir(root/'client') if _held is None else root/'client'
     expected={'binding.json'}|{r+'.'+k for r in ROLES for k in ('stdout','stderr','result')}|{'client/'+n for n in core.MEMBERS}
     core.need(type(manifest) is dict and set(manifest)=={'version','binding','files','archive','originalRunStatus',*core.qualification_unknown(),'sourceOnly','executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality'} and manifest['version']==VERSION and manifest['originalRunStatus']=='captured-in-progress' and all(manifest[k]==v for k,v in core.qualification_unknown().items()) and manifest['sourceOnly'] is True and all(manifest[k] is False for k in ('executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality')),'capsule scope differs')
-    core.need(type(manifest['files']) is dict and set(manifest['files'])==expected and {p.name for p in root.iterdir()}=={n for n in expected if '/' not in n}|{'client','CAPSULE.json'} and {p.name for p in client.iterdir()}==core.MEMBERS,'capsule closed file set differs')
+    root_names,client_names=({p.name for p in root.iterdir()},{p.name for p in client.iterdir()}) if _held is None else _held.inventory()
+    core.need(type(manifest['files']) is dict and set(manifest['files'])==expected and root_names=={n for n in expected if '/' not in n}|{'client','CAPSULE.json'} and client_names==core.MEMBERS,'capsule closed file set differs')
     result={}
     for name,pin in manifest['files'].items():
-        raw=read(root/name,core.MAX_ZIP if name=='archive.stdout' else core.MAX_MEMBER if name=='client/ynx-consensus-perf-client' else 1<<20,name.endswith('.stderr'))
+        maximum=core.MAX_ZIP if name=='archive.stdout' else core.MAX_MEMBER if name=='client/ynx-consensus-perf-client' else 1<<20
+        raw=read(root/name,maximum,name.endswith('.stderr')) if _held is None else _held.read(name,maximum,name.endswith('.stderr'))
         core.need(type(pin) is dict and set(pin)=={'bytes','sha256'} and type(pin['bytes']) is int and pin['bytes']>=0 and
                   type(pin['sha256']) is str and re.fullmatch('[0-9a-f]{64}',pin['sha256']) is not None and
                   pin==core.pin(raw),'capsule original pin differs: '+name);result[name]=raw
     return result
+
+
+class _HeldCapsule:
+    """Bind capsule reads to held directory FDs, without granting issuer authority."""
+    def __init__(self,root,held,client_fd):
+        self.root,self.held,self.client_fd=root,held,client_fd
+        self.client_before=os.fstat(client_fd)
+        self.check()
+
+    def check(self):
+        self.held.check()
+        info=os.fstat(self.client_fd)
+        key=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid)
+        core.need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.geteuid() and
+                  stat.S_IMODE(info.st_mode)==0o700 and info.st_dev==os.fstat(self.held.fd).st_dev and
+                  key(self.client_before)==key(info)==
+                  key(os.stat('client',dir_fd=self.held.fd,follow_symlinks=False))==
+                  key((self.root/'client').lstat()),'original capsule client directory changed')
+        self.held.check()
+
+    def inventory(self):
+        self.check()
+        root_names=set(os.listdir(self.held.fd));client_names=set(os.listdir(self.client_fd))
+        self.check()
+        return root_names,client_names
+
+    def read(self,name,maximum,empty=False):
+        self.check()
+        if name.startswith('client/'):
+            leaf=name[len('client/'):];directory_fd=self.client_fd
+            core.need(leaf in core.MEMBERS,'original capsule client member required')
+        else:
+            leaf=name;directory_fd=self.held.fd
+            core.need(leaf in {'CAPSULE.json','binding.json'}|{r+'.'+k for r in ROLES for k in ('stdout','stderr','result')},
+                      'original capsule member required')
+        with _owned_capsule_leaf(directory_fd,leaf) as fd:
+            before=os.fstat(fd)
+            key=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+            core.need(stat.S_ISREG(before.st_mode) and before.st_uid==os.geteuid() and
+                      stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and
+                      before.st_dev==os.fstat(directory_fd).st_dev and
+                      (empty or before.st_size>0) and before.st_size<=maximum and
+                      key(before)==key(os.stat(leaf,dir_fd=directory_fd,follow_symlinks=False)),
+                      'private original capsule file required')
+            chunks=[];length=0
+            while True:
+                part=os.read(fd,min(65536,maximum+1-length))
+                if not part:break
+                length+=len(part);core.need(length<=maximum,'original capsule exceeds bound');chunks.append(part)
+            raw=b''.join(chunks)
+            core.need(len(raw)==before.st_size and key(before)==key(os.fstat(fd))==
+                      key(os.stat(leaf,dir_fd=directory_fd,follow_symlinks=False)),
+                      'original capsule file changed during read')
+        self.check()
+        return raw
+
+
+@contextlib.contextmanager
+def _owned_capsule_leaf(directory_fd,name):
+    registered=False
+    try:
+        fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory_fd)
+        with core.owned_fd(fd) as owned:
+            registered=True
+            yield owned
+    except BaseException as error:
+        if not registered:core.note_original(error,'original capsule leaf FD acquisition or registration UNKNOWN')
+        raise
+
+
+@contextlib.contextmanager
+def held_capsule(root,supplied_fd):
+    root=Path(root)
+    with core.borrow_private_dir(root,supplied_fd) as held, \
+         core._acquire_owned_fd(lambda:os.open('client',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=held.fd)) as client_fd:
+        tree=_HeldCapsule(root,held,client_fd)
+        yield tree
+        tree.check()
 
 
 @contextlib.contextmanager
@@ -246,7 +328,7 @@ def _retention_notes(retained):
         raise
 
 
-def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_parent_fd=None,verified_parent_fd=None,_retain_verified=None):
+def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_parent_fd=None,verified_parent_fd=None,capsule_root_fd=None,_retain_verified=None):
     root=private_dir(capsule);scratch=private_dir(scratch);verified_output=Path(verified_output)
     core.need(verified_output.is_absolute() and verified_output != root and root not in verified_output.parents and scratch != root and root not in scratch.parents,'original capsule cannot contain output or scratch')
     core.need((scratch_parent_fd is None)==(verified_parent_fd is None),'both original parent FDs required')
@@ -255,12 +337,18 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
     core.need(re.fullmatch('[0-9a-f]{64}',manifest_sha) is not None,'independent capsule SHA required')
     known_retention=[]
     with _retention_notes(known_retention),contextlib.ExitStack() as stack:
-        held_scratch=held_parent=None;retained=[]
+        held_scratch=held_parent=held_input=None;retained=[]
         if scratch_parent_fd is not None:
             held_scratch=stack.enter_context(core.borrow_private_dir(scratch,scratch_parent_fd))
             held_parent=stack.enter_context(core.borrow_private_dir(verified_output.parent,verified_parent_fd))
-        raw=read(root/'CAPSULE.json',1<<20);core.need(core.sha(raw)==manifest_sha,'independent capsule SHA differs')
-        manifest=core.parse(raw);files=verify_files(root,manifest);binding=core.parse(binding_raw)
+        if capsule_root_fd is not None:
+            held_input=stack.enter_context(held_capsule(root,capsule_root_fd))
+        def read_manifest():
+            return read(root/'CAPSULE.json',1<<20) if held_input is None else held_input.read('CAPSULE.json',1<<20)
+        def read_files(manifest):
+            return verify_files(root,manifest) if held_input is None else verify_files(root,manifest,_held=held_input)
+        raw=read_manifest();core.need(core.sha(raw)==manifest_sha,'independent capsule SHA differs')
+        manifest=core.parse(raw);files=read_files(manifest);binding=core.parse(binding_raw)
         core.need(files['binding.json']==binding_raw and manifest['binding']==binding,'direct needs binding differs')
         entries={role:{k:files[role+'.'+k] for k in ('stdout','stderr','result')} for role in ROLES}
         for role in ROLES:validate_evidence(role,entries[role],binding)
@@ -277,6 +365,7 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
                 if not registered:core.note_original(error,'original verified client FD acquisition UNKNOWN')
                 raise
         args=(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,verified_output)
+        if held_input is not None:held_input.check()
         if held_scratch is None:
             result=core.consume(*args)
             core.need('inspectionRetention' not in result,'legacy inspection retention differs')
@@ -288,6 +377,7 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
             known_retention.append((retention,False))
             _check_inspection_retained(held_scratch,retention)
             known_retention[0]=(retention,True)
+        if held_input is not None:held_input.check()
         def check_verified():
             if held_parent is None:return
             held_scratch.check();held_parent.check()
@@ -302,7 +392,7 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
             observed=read(verified_output/name,maximum) if held_parent is None else _read_verified_at(retained[0][0],name,maximum)
             core.need(result['files'][name]==manifest['files']['client/'+name] and observed==files['client/'+name], 'capsule verified client differs')
             check_verified()
-        core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
+        core.need(result['archive']==manifest['archive'] and read_files(manifest)==files and read_manifest()==raw,'original capsule changed during inspection')
         check_verified()
         response=dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
         if held_scratch is not None:response['inspectionRetention']=retention
@@ -312,10 +402,10 @@ def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_p
 def main():
     p=argparse.ArgumentParser();sub=p.add_subparsers(dest='mode',required=True)
     s=sub.add_parser('seal');s.add_argument('--binding',required=True);s.add_argument('--evidence-root',required=True);s.add_argument('--client-dir',required=True);s.add_argument('--output',required=True);s.add_argument('--scratch-parent',required=True)
-    i=sub.add_parser('inspect');i.add_argument('--capsule',required=True);i.add_argument('--binding',required=True);i.add_argument('--manifest-sha256',required=True);i.add_argument('--scratch-parent',required=True);i.add_argument('--verified-output',required=True)
+    i=sub.add_parser('inspect');i.add_argument('--capsule',required=True);i.add_argument('--binding',required=True);i.add_argument('--manifest-sha256',required=True);i.add_argument('--scratch-parent',required=True);i.add_argument('--verified-output',required=True);i.add_argument('--capsule-root-fd',type=int)
     a=p.parse_args();binding=read(a.binding,1<<20)
     if a.mode=='seal':result=seal(binding,a.evidence_root,a.client_dir,a.output,a.scratch_parent)
-    else:result=inspect(a.capsule,binding,a.manifest_sha256,a.scratch_parent,a.verified_output)
+    else:result=inspect(a.capsule,binding,a.manifest_sha256,a.scratch_parent,a.verified_output,capsule_root_fd=a.capsule_root_fd)
     print(json.dumps(result,sort_keys=True))
 
 if __name__=='__main__':main()

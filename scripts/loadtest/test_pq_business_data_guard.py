@@ -66,6 +66,8 @@ class Controls(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        self.capsule = self.root/'capsule'; self.capsule.mkdir(mode=0o700)
+        self.capsule_fd = self.borrowed_fd(self.capsule)
         self.window = FakeWindow(self.root)
         self.command = [sys.executable, '-c', 'print("SYNTHETIC ONLY")']
 
@@ -176,7 +178,8 @@ class Controls(unittest.TestCase):
         args = SimpleNamespace(mode='seal', source=str(protocol), signed_root=str(signed), source_commit='a'*40,
                                operation=str(self.root/'operation'),
                                protocol_root_fd=signed_fd, signed_root_fd=protocol_fd,
-                               operation_parent_fd=self.borrowed_fd(self.root))
+                               operation_parent_fd=self.borrowed_fd(self.root),
+                               capsule=str(self.capsule), capsule_root_fd=self.capsule_fd)
         with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
              mock.patch.dict(os.environ, env), mock.patch.object(guard, 'checked_inputs') as checked, \
              mock.patch.object(guard, 'exact_source') as git, mock.patch.object(guard, 'load_intake') as importer:
@@ -213,6 +216,44 @@ class Controls(unittest.TestCase):
         for fd in (protocol_fd, signed_fd, operation_parent, wrong_operation, supply_fd, wrong_supply):
             self.assertTrue(stat.S_ISDIR(os.fstat(fd).st_mode))
         args.mode = 'seal'; args.operation_parent_fd = operation_parent; args.supply_parent_fd = None
+        for bad, expected in ((None, 'capsule'), (protocol_fd, 'capsule'), (signed_fd, 'capsule'),
+                              (operation_parent, 'operation parent FD'), (self.borrowed_fd(protocol), 'root FD identity differs')):
+            with self.subTest(capsule_fd=bad), mock.patch.object(guard.sys, 'platform', 'linux'), \
+                 mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), mock.patch.dict(os.environ, env), \
+                 mock.patch.object(guard, 'checked_inputs') as checked, \
+                 mock.patch.object(guard, 'exact_source') as git, mock.patch.object(guard, 'load_intake') as importer:
+                args.capsule_root_fd = bad
+                with self.assertRaisesRegex(RuntimeError, expected): guard.run(args)
+                checked.assert_not_called(); git.assert_not_called(); importer.assert_not_called()
+        args.capsule_root_fd = self.capsule_fd
+        args.mode = 'seal'; args.operation_parent_fd = operation_parent; args.supply_parent_fd = None
+        # The duplicate must be retired on the private-mode rejection without
+        # taking ownership of the caller's original directory handle.
+        duplicated, closed = [], []
+        real_dup, real_close = os.dup, os.close
+        def track_dup(fd):
+            result = real_dup(fd)
+            if fd == self.capsule_fd:
+                duplicated.append(result)
+            return result
+        def track_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+        os.chmod(self.capsule, 0o755)
+        try:
+            with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
+                 mock.patch.dict(os.environ, env), mock.patch.object(guard.os, 'dup', side_effect=track_dup), \
+                 mock.patch.object(guard.os, 'close', side_effect=track_close), \
+                 mock.patch.object(guard, 'checked_inputs') as checked, \
+                 mock.patch.object(guard, 'exact_source') as git, mock.patch.object(guard, 'load_intake') as importer:
+                with self.assertRaisesRegex(RuntimeError, 'capsule root must be private'):
+                    guard.run(args)
+                checked.assert_not_called(); git.assert_not_called(); importer.assert_not_called()
+            self.assertEqual(len(duplicated), 1)
+            self.assertEqual(closed.count(duplicated[0]), 1)
+            self.assertTrue(stat.S_ISDIR(os.fstat(self.capsule_fd).st_mode))
+        finally:
+            os.chmod(self.capsule, 0o700)
         moved = self.root/'original-protocol'
         def replace_during_git(*_):
             protocol.rename(moved); protocol.mkdir(mode=0o700)
@@ -231,12 +272,30 @@ class Controls(unittest.TestCase):
         finally:
             if moved.exists():
                 protocol.rmdir(); moved.rename(protocol)
+        # The capsule root is checked again after path-based Git, before import.
+        moved_capsule = self.root/'original-capsule'
+        def replace_capsule_during_git(*_):
+            self.capsule.rename(moved_capsule); self.capsule.mkdir(mode=0o700)
+            return 'b'*40
+        try:
+            with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
+                 mock.patch.dict(os.environ, env), \
+                 mock.patch.object(guard, 'checked_inputs', return_value=(protocol, self.root, [self.root])), \
+                 mock.patch.object(guard, 'exact_source', side_effect=replace_capsule_during_git) as git, \
+                 mock.patch.object(guard, 'load_intake') as importer:
+                with self.assertRaisesRegex(RuntimeError, 'root FD identity differs'):
+                    guard.run(args)
+                git.assert_called_once(); importer.assert_not_called()
+            self.assertTrue(stat.S_ISDIR(os.fstat(self.capsule_fd).st_mode))
+        finally:
+            if moved_capsule.exists():
+                self.capsule.rmdir(); moved_capsule.rename(self.capsule)
 
     def test_fixed_argv_never_executes_client(self):
         args = SimpleNamespace(mode='seal', signed_root='/job/signed', binding='/job/binding', capsule='/job/capsule',
                                capsule_sha256='a'*64, contract='/job/contract')
-        first, second, scratch, output = (self.borrowed_fd(self.root) for _ in range(4))
-        command = guard.fixed_invocation(args, Path('/checkout'), Path('/job/operation'), (first, second, scratch, output))
+        first, second, scratch, output, capsule = (self.borrowed_fd(self.root) for _ in range(5))
+        command = guard.fixed_invocation(args, Path('/checkout'), Path('/job/operation'), (first, second, scratch, output, capsule))
         self.assertEqual(command[:4], [sys.executable, '-B', '/checkout/scripts/verify/pq_fresh_business_data_v2.py', 'seal'])
         self.assertNotIn('/job/capsule/client/ynx-consensus-perf-client', command)
         self.assertIn('/job/operation/.private/supply', command)
@@ -244,7 +303,8 @@ class Controls(unittest.TestCase):
         self.assertEqual(command[command.index('--signed-root-fd') + 1], str(second))
         self.assertEqual(command[command.index('--scratch-parent-fd') + 1], str(scratch))
         self.assertEqual(command[command.index('--output-parent-fd') + 1], str(output))
-        for bad in ((), (first,), (first, second), (first, second, scratch, scratch)):
+        self.assertEqual(command[command.index('--capsule-root-fd') + 1], str(capsule))
+        for bad in ((), (first,), (first, second), (first, second, scratch, output), (first, second, scratch, output, output)):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 guard.fixed_invocation(args, Path('/checkout'), Path('/job/operation'), bad)
 
@@ -383,7 +443,8 @@ class Controls(unittest.TestCase):
                 protocol_fd, signed_fd = self.root_pair(source, root)
                 args = SimpleNamespace(mode='seal', source=str(source), signed_root=str(root), source_commit='a'*40, operation=str(operation),
                                        protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-                                       operation_parent_fd=self.borrowed_fd(root))
+                                       operation_parent_fd=self.borrowed_fd(root), capsule=str(self.capsule),
+                                       capsule_root_fd=self.capsule_fd)
                 env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', GITHUB_RUN_ATTEMPT='1',
                            GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40, GITHUB_RUN_ID='123')
                 with ExitStack() as stack:
@@ -428,7 +489,8 @@ class Controls(unittest.TestCase):
                 protocol_fd, signed_fd = self.root_pair(source, root)
                 args = SimpleNamespace(mode='seal', source=str(source), signed_root=str(root), source_commit='a'*40, operation=str(operation),
                                        protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-                                       operation_parent_fd=self.borrowed_fd(root))
+                                       operation_parent_fd=self.borrowed_fd(root), capsule=str(self.capsule),
+                                       capsule_root_fd=self.capsule_fd)
                 env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', GITHUB_RUN_ATTEMPT='1',
                            GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40, GITHUB_RUN_ID='123')
                 original_mkdir = os.mkdir
@@ -523,6 +585,8 @@ class PendingLaunchControls(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         (self.root / 'public').mkdir()
+        self.capsule = self.root/'capsule'; self.capsule.mkdir(mode=0o700)
+        self.capsule_fd = self.borrowed_fd(self.capsule)
         self.window = FakeWindow(self.root)
         self.window.work = self.window.source = self.root
         self.window.env = dict(os.environ)
@@ -571,7 +635,7 @@ class PendingLaunchControls(unittest.TestCase):
         self.assertEqual(state['popenConstructionGap'], 'NOT_SUPPLIED')
 
     def test_real_small_child_inherits_both_directory_fds(self):
-        paths = [self.root/name for name in ('protocol', 'signed', 'scratch', 'output')]
+        paths = [self.root/name for name in ('protocol', 'signed', 'scratch', 'output', 'capsule-child')]
         for path in paths: path.mkdir(mode=0o700)
         fds = tuple(self.borrowed_fd(path) for path in paths)
         owner = self.make_owner(subprocess.Popen)
@@ -582,7 +646,7 @@ class PendingLaunchControls(unittest.TestCase):
                    '(os.stat(p[i+1]).st_dev,os.stat(p[i+1]).st_ino) for i in range(0,len(p),2))',
                    *[item for fd, path in zip(fds, paths) for item in (str(fd), str(path))]]
         with self.assertRaises(RuntimeError):
-            owner.launch('business-data', command, thread_safe=True, pass_fds=fds[:2])
+            owner.launch('business-data', command, thread_safe=True, pass_fds=fds[:4])
         process = owner.launch('business-data', command, thread_safe=True, pass_fds=fds)
         self.assertEqual(owner.wait(), 0); self.assertFalse(owner.stop())
         self.assertEqual(process.returncode, 0)
@@ -1029,10 +1093,10 @@ class PendingLaunchControls(unittest.TestCase):
         output_parent = operation / '.private'
         protocol_fd, signed_fd = self.root_pair(source, signed)
         args = SimpleNamespace(mode='seal', source=str(source), source_commit='a'*40, signed_root=str(signed),
-            operation=str(operation), binding='/public/binding', capsule='/public/capsule',
+            operation=str(operation), binding='/public/binding', capsule=str(self.capsule),
             capsule_sha256='b'*64, contract='/public/contract',
             protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-            operation_parent_fd=self.borrowed_fd(self.root))
+            operation_parent_fd=self.borrowed_fd(self.root), capsule_root_fd=self.capsule_fd)
         captured = []
         fake_guard = SimpleNamespace(proc_inventory=lambda: ({}, []), memory_available=lambda: 10)
         def create_window(src, work, **kwargs):
@@ -1052,8 +1116,8 @@ class PendingLaunchControls(unittest.TestCase):
                 return self.owner.launch(name, command, thread_safe=True, pass_fds=pass_fds)
             @staticmethod
             def assert_pair(command, pair):
-                names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd')
-                assert len(pair) == 4 and len(set(pair)) == 4
+                names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd', '--capsule-root-fd')
+                assert len(pair) == 5 and len(set(pair)) == 5
                 assert all(command[command.index(name) + 1] == str(fd) for name, fd in zip(names, pair))
             def check(self): return None
             def close(self, *, timeout):
@@ -1062,8 +1126,8 @@ class PendingLaunchControls(unittest.TestCase):
         original_owner = guard.PendingDirectChild
         def make_owner(window, limit, **kwargs):
             def synthetic_command(command, cpus, cap):
-                names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd')
-                paths = (source, signed, operation/'.private/scratch', output_parent)
+                names = ('--protocol-root-fd', '--signed-root-fd', '--scratch-parent-fd', '--output-parent-fd', '--capsule-root-fd')
+                paths = (source, signed, operation/'.private/scratch', output_parent, self.capsule)
                 args = [item for name, path in zip(names, paths)
                         for item in (command[command.index(name) + 1], str(path))]
                 return [sys.executable, '-c',
@@ -1096,16 +1160,19 @@ class PendingLaunchControls(unittest.TestCase):
                 stack.enter_context(mock.patch.object(guard.ctypes, 'CDLL', return_value=SimpleNamespace(prctl=prctl)))
                 return guard.run(args)
         result = execute()
-        self.assertEqual(len(captured), 4)
+        self.assertEqual(len(captured), 5)
         self.assertEqual(result['processReceipts'][0]['rawReturnCode'], 0)
         self.assertEqual(result['firstCause'], guard.NOT_SUPPLIED)
         self.assertFalse(result['cleanupComplete']); self.assertFalse(result['executionAuthorized'])
         self.assertTrue(all(state == 'CLOSED' for state in result['rootFDStates'].values()))
-        self.assertTrue({'protocol', 'signed', 'operationParent', 'operation', 'private', 'scratch'}
+        self.assertTrue({'protocol', 'signed', 'capsule', 'operationParent', 'operation', 'private', 'scratch'}
                         <= result['rootFDStates'].keys())
         self.assertEqual(result['rootFDCustody'], 'NOT_SUPPLIED')
+        self.assertEqual(result['capsuleFDCustody'], 'NOT_SUPPLIED')
+        self.assertEqual(result['capsuleFirstCapture'], 'UNKNOWN')
         self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
         self.assertTrue(stat.S_ISDIR(os.fstat(signed_fd).st_mode))
+        self.assertTrue(stat.S_ISDIR(os.fstat(self.capsule_fd).st_mode))
         self.assertTrue(stat.S_ISDIR(os.fstat(args.operation_parent_fd).st_mode))
         for fd in captured:
             with self.assertRaises(OSError): os.fstat(fd)
@@ -1113,7 +1180,7 @@ class PendingLaunchControls(unittest.TestCase):
         # The downstream callback stands in for the completed child and only
         # replaces test directories; post-return checks must record replacement
         # without erasing an earlier observed child failure.
-        for target_name in ('scratch', 'private', 'supplyParent'):
+        for target_name in ('scratch', 'private', 'supplyParent', 'capsule'):
             for previous in ('original child failure', guard.NOT_SUPPLIED):
                 with self.subTest(target=target_name, previous=previous):
                     operation = self.root/('post-' + target_name + ('-failed' if previous != guard.NOT_SUPPLIED else '-unknown'))
@@ -1129,7 +1196,8 @@ class PendingLaunchControls(unittest.TestCase):
                     else:
                         args.mode = 'seal'; args.supply_parent_fd = None
                         output_parent = operation/'.private'
-                        target = operation/'.private/scratch' if target_name == 'scratch' else output_parent
+                        target = (operation/'.private/scratch' if target_name == 'scratch' else
+                                  self.capsule if target_name == 'capsule' else output_parent)
                     original = target.with_name(target.name + '-original')
                     def replace_after_child(_window, command, _limit, _monitor, fds):
                         SyntheticMonitor.assert_pair(command, fds)
@@ -1149,11 +1217,13 @@ class PendingLaunchControls(unittest.TestCase):
                     self.assertEqual((target/'replacement-marker').read_bytes(), b'replacement')
                     self.assertFalse(replaced['executionAuthorized'])
                     self.assertEqual(replaced['outputFDCustody'], 'NOT_SUPPLIED')
+                    if target_name == 'capsule':
+                        (target/'replacement-marker').unlink(); target.rmdir(); original.rename(target)
 
         # The guard owns the passed duplicate/derived FD, while the caller's
         # original stays borrowed. An ambiguous close is not repeated even if
         # the synthetic underlying close completed before its error surfaced.
-        for target_name in ('scratch', 'private', 'supplyParent'):
+        for target_name in ('scratch', 'private', 'supplyParent', 'capsule'):
             with self.subTest(close=target_name):
                 operation = self.root/('close-' + target_name)
                 args.operation = str(operation)
@@ -1171,7 +1241,7 @@ class PendingLaunchControls(unittest.TestCase):
                 real_close = os.close
                 def child_failure(_window, command, _limit, _monitor, fds):
                     SyntheticMonitor.assert_pair(command, fds)
-                    target_fd.append(fds[2 if target_name == 'scratch' else 3])
+                    target_fd.append(fds[2 if target_name == 'scratch' else 4 if target_name == 'capsule' else 3])
                     return dict(firstCause='original child failure', cleanupDebt=[], cleanupComplete=True, **guard.FLAGS)
                 def ambiguous_close(fd):
                     if target_fd and fd == target_fd[0]:
@@ -1188,6 +1258,8 @@ class PendingLaunchControls(unittest.TestCase):
                 self.assertTrue(stat.S_ISDIR(os.fstat(args.operation_parent_fd).st_mode))
                 if target_name == 'supplyParent':
                     self.assertTrue(stat.S_ISDIR(os.fstat(args.supply_parent_fd).st_mode))
+                if target_name == 'capsule':
+                    self.assertTrue(stat.S_ISDIR(os.fstat(self.capsule_fd).st_mode))
 
         # Inspect receives its original existing supply parent rather than the
         # seal operation's private output directory.  Both are real held FDs;
@@ -1199,7 +1271,7 @@ class PendingLaunchControls(unittest.TestCase):
         args.mode = 'inspect'; args.operation = str(operation); args.supply = str(supply)
         args.source_sha256 = 'd'*64; args.supply_parent_fd = self.borrowed_fd(output_parent)
         result = execute()
-        self.assertEqual(len(captured), 4)
+        self.assertEqual(len(captured), 5)
         self.assertEqual(result['processReceipts'][0]['rawReturnCode'], 0)
         self.assertTrue(all(state == 'CLOSED' for state in result['rootFDStates'].values()))
         self.assertIn('supplyParent', result['rootFDStates'])
@@ -1215,7 +1287,8 @@ class PendingLaunchControls(unittest.TestCase):
         protocol_fd, signed_fd = self.root_pair(source, signed)
         args = SimpleNamespace(mode='seal', source=str(source), source_commit='a'*40, operation=str(operation), signed_root=str(signed),
                                protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-                               operation_parent_fd=self.borrowed_fd(self.root))
+                               operation_parent_fd=self.borrowed_fd(self.root), capsule=str(self.capsule),
+                               capsule_root_fd=self.capsule_fd)
         window = FakeWindow(self.root); window.env = {}; window.storage_roots = [self.root]
         fake_guard = SimpleNamespace(proc_inventory=lambda: ({}, []), memory_available=lambda: 10)
         lab = SimpleNamespace(CAPS={'cpus': 2, 'newBytes': 1024}, guard=fake_guard,
@@ -1250,6 +1323,39 @@ class PendingLaunchControls(unittest.TestCase):
         finally:
             for fd in acquired: os.close(fd)  # synthetic injected handle only
 
+        # A capsule acquisition interruption does not transfer or guess the
+        # returned handle. Already captured duplicates close once; borrowed
+        # caller FDs remain open, and the unknown synthetic handle is retained.
+        real_open_root = guard._open_root
+        captured_known, capsule_unknown = [], []
+        def interrupted_capsule(path, supplied_fd):
+            if path == self.capsule:
+                capsule_unknown.append(os.open(path, os.O_RDONLY))
+                raise InterruptedError('original capsule acquisition interrupted')
+            fd = real_open_root(path, supplied_fd)
+            captured_known.append(fd)
+            return fd
+        try:
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(guard.sys, 'platform', 'linux'))
+                stack.enter_context(mock.patch.object(guard, 'LIVE_EXECUTION_READY', True))
+                stack.enter_context(mock.patch.dict(os.environ, env))
+                stack.enter_context(mock.patch.object(guard, '_open_root', side_effect=interrupted_capsule))
+                git = stack.enter_context(mock.patch.object(guard, 'exact_source'))
+                with self.assertRaisesRegex(InterruptedError, 'original capsule acquisition interrupted') as caught:
+                    guard.run(args)
+                git.assert_not_called()
+            self.assertTrue(any('original root FD acquisition UNKNOWN: capsule' in note
+                                for note in caught.exception.__notes__))
+            self.assertEqual(len(capsule_unknown), 1)
+            self.assertTrue(stat.S_ISDIR(os.fstat(capsule_unknown[0]).st_mode))
+            for fd in captured_known:
+                with self.assertRaises(OSError): os.fstat(fd)
+            for fd in (protocol_fd, signed_fd, self.capsule_fd, args.operation_parent_fd):
+                self.assertTrue(stat.S_ISDIR(os.fstat(fd).st_mode))
+        finally:
+            for fd in capsule_unknown: os.close(fd)  # only this synthetic injection
+
         # Actual CLI result must retain the original interrupted acquisition
         # and the separately failing close of the previously acquired dup.
         real_open_root, real_close = guard._open_root, os.close
@@ -1266,9 +1372,9 @@ class PendingLaunchControls(unittest.TestCase):
                 raise OSError('original protocol close failure')
         argv = ['guard', 'seal', '--source', str(source), '--source-commit', 'a'*40,
                 '--operation', str(operation), '--signed-root', str(signed), '--binding', '/public/binding',
-                '--capsule', '/public/capsule', '--capsule-sha256', 'b'*64, '--contract', '/public/contract',
+                '--capsule', str(self.capsule), '--capsule-sha256', 'b'*64, '--contract', '/public/contract',
                 '--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd),
-                '--operation-parent-fd', str(args.operation_parent_fd)]
+                '--operation-parent-fd', str(args.operation_parent_fd), '--capsule-root-fd', str(self.capsule_fd)]
         output = io.StringIO()
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(guard.sys, 'platform', 'linux'))

@@ -757,9 +757,11 @@ class Controls(unittest.TestCase):
         signed_fd = os.open(self.signed, flags)
         scratch_fd = os.open(self.scratch, flags)
         output_fd = os.open(self.root, flags)
+        capsule_fd = os.open(self.root/'capsule', flags)
         try:
             actual_inspect = capsule.inspect
             observed_temp = []
+            observed_capsules = []
             observed_clients = {}
             client_reads = []
             real_read = b.SourceTree.read
@@ -780,6 +782,10 @@ class Controls(unittest.TestCase):
                 before = os.fstat(scratch_parent)
                 path = Path(pos[3]).lstat()
                 self.assertEqual((before.st_dev, before.st_ino), (path.st_dev, path.st_ino))
+                capsule_held = kw['capsule_root_fd']
+                held_info, caller_info = os.fstat(capsule_held), os.fstat(capsule_fd)
+                self.assertEqual((held_info.st_dev, held_info.st_ino), (caller_info.st_dev, caller_info.st_ino))
+                observed_capsules.append(capsule_held)
                 receiver = kw['_retain_verified']
                 def trace_client(fd):
                     client = Path(pos[4])
@@ -793,20 +799,28 @@ class Controls(unittest.TestCase):
                 result = actual_inspect(*pos, **kw)
                 after = os.fstat(scratch_parent)
                 self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
+                self.assertEqual((held_info.st_dev, held_info.st_ino),
+                                 (os.fstat(capsule_held).st_dev, os.fstat(capsule_held).st_ino))
                 observed_temp.append((before.st_dev, before.st_ino))
                 return result
             with patch.object(b.SourceTree, 'read', new=trace_read), \
                  patch.object(capsule, 'inspect', side_effect=trace_inspect), \
                  patch.object(b, 'originals', wraps=b.originals) as reads:
                 result = b.seal(*self.args(), protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-                                scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
+                                scratch_parent_fd=scratch_fd, output_parent_fd=output_fd,
+                                capsule_root_fd=capsule_fd)
                 inspected = b.inspect(*self.args(), result['sourceSHA256'],
                                       protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
-                                      scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
+                                      scratch_parent_fd=scratch_fd, output_parent_fd=output_fd,
+                                      capsule_root_fd=capsule_fd)
             self.assert_same_business_result(result, inspected)
             self.assertEqual(len(reads.call_args_list), 4)
             self.assertEqual(len(observed_temp), 4)
             self.assertEqual(len(set(observed_temp)), 4)
+            self.assertEqual(len(observed_capsules), 4)
+            self.assertEqual(observed_capsules[0], observed_capsules[1])
+            self.assertEqual(observed_capsules[2], observed_capsules[3])
+            self.assertTrue(all(fd != capsule_fd for fd in observed_capsules))
             self.assertEqual(len(observed_clients), 4)
             self.assertEqual(len(client_reads), 16)
             for client in observed_clients:
@@ -815,9 +829,10 @@ class Controls(unittest.TestCase):
                 self.assertEqual(names.count('SOURCE.json'), 2)
                 self.assertEqual(len(names), 4)
             for call in reads.call_args_list:
-                self.assertEqual({k:v for k,v in call.kwargs.items() if k != '_retention'},
+                self.assertEqual({k:v for k,v in call.kwargs.items() if k not in ('_retention', 'capsule_root_fd')},
                                  {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd,
                                   'scratch_parent_fd': scratch_fd})
+                self.assertIn(call.kwargs['capsule_root_fd'], observed_capsules)
                 self.assertIs(type(call.kwargs['_retention']), list)
             seal_retention = reads.call_args_list[0].kwargs['_retention']
             inspect_retention = reads.call_args_list[2].kwargs['_retention']
@@ -830,6 +845,7 @@ class Controls(unittest.TestCase):
             self.assertTrue(os.fstat(signed_fd).st_ino)
             self.assertTrue(os.fstat(scratch_fd).st_ino)
             self.assertTrue(os.fstat(output_fd).st_ino)
+            self.assertTrue(os.fstat(capsule_fd).st_ino)
             for supplied in ({'protocol_root_fd': protocol_fd}, {'signed_root_fd': signed_fd},
                              {'protocol_root_fd': -1, 'signed_root_fd': signed_fd},
                              {'protocol_root_fd': True, 'signed_root_fd': signed_fd},
@@ -838,7 +854,100 @@ class Controls(unittest.TestCase):
                     b.inspect(*self.args(), result['sourceSHA256'], **supplied)
             with self.assertRaisesRegex(ValueError, 'root changed'):
                 b.inspect(*self.args(), result['sourceSHA256'], scratch_parent_fd=output_fd, output_parent_fd=scratch_fd)
+            for invalid in (-1, True, 'not-an-fd'):
+                with self.subTest(invalid_capsule_fd=invalid), self.assertRaisesRegex(ValueError, 'capsule root FD'):
+                    b.inspect(*self.args(), result['sourceSHA256'], capsule_root_fd=invalid)
+            with self.assertRaisesRegex(ValueError, 'root changed'):
+                b.inspect(*self.args(), result['sourceSHA256'], capsule_root_fd=protocol_fd)
+            self.assertTrue(os.fstat(capsule_fd).st_ino)
+
+            # The direct entry must reject an unrelated capsule root before
+            # opening the other source trees or invoking Git.
+            with patch.object(b, 'source_tree', side_effect=AssertionError('unexpected source tree')) as trees, \
+                 patch.object(b, 'git', side_effect=AssertionError('unexpected Git')) as git:
+                with self.assertRaisesRegex(ValueError, 'capsule root changed'):
+                    b.originals(*self.args()[:-1], capsule_root_fd=protocol_fd, _retention=[])
+                trees.assert_not_called()
+                git.assert_not_called()
+            self.assertTrue(os.fstat(protocol_fd).st_ino)
+
+            # Replacing the capsule path between the two original reads must
+            # reject the second pass and leave the foreign directory untouched.
+            original_capsule = self.root/'capsule'
+            moved_capsule = self.root/'original-capsule-held'
+            replacement_args = list(self.args()); replacement_args[-1] = str(self.root/'replacement-supply')
+            real_originals = b.originals
+            original_calls = []
+            def replace_capsule_on_second(*pos, **kw):
+                original_calls.append(kw['capsule_root_fd'])
+                if len(original_calls) == 2:
+                    original_capsule.rename(moved_capsule)
+                    original_capsule.mkdir(mode=0o700)
+                return real_originals(*pos, **kw)
+            try:
+                with patch.object(b, 'originals', side_effect=replace_capsule_on_second):
+                    with self.assertRaisesRegex((ValueError, OSError), 'root changed|directory FD differs') as changed:
+                        b.seal(*replacement_args, capsule_root_fd=capsule_fd)
+                self.assertEqual(len(original_calls), 2)
+                self.assertEqual(original_calls[0], original_calls[1])
+                self.assertEqual(list(original_capsule.iterdir()), [])
+                self.assertTrue((self.root/'replacement-supply').is_dir())
+            finally:
+                if moved_capsule.exists():
+                    original_capsule.rmdir()
+                    moved_capsule.rename(original_capsule)
+            self.assert_retention_notes(changed.exception, 1)
+            self.assertTrue(os.fstat(capsule_fd).st_ino)
+
+            # Close the borrowed duplicate once after both successful reads;
+            # a close acknowledgement failure remains the first cause.
+            close_args = list(self.args()); close_args[-1] = str(self.root/'close-failure-supply')
+            captured, closed = [], []
+            original_close = os.close
+            close_error = OSError('original capsule root close failure')
+            def capture_held(*pos, **kw):
+                if not captured:
+                    captured.append(kw['capsule_root_fd'])
+                return real_originals(*pos, **kw)
+            def fail_original_close(fd):
+                if captured and fd == captured[0] and not closed:
+                    closed.append(fd)
+                    original_close(fd)
+                    raise close_error
+                return original_close(fd)
+            with patch.object(b, 'originals', side_effect=capture_held), patch.object(os, 'close', side_effect=fail_original_close):
+                with self.assertRaises(OSError) as close_failed:
+                    b.seal(*close_args, capsule_root_fd=capsule_fd)
+            self.assertIs(close_failed.exception, close_error)
+            self.assertEqual(closed, captured)
+            self.assert_retention_notes(close_failed.exception, 2)
+            self.assertTrue((self.root/'close-failure-supply').is_dir())
+            self.assertTrue(os.fstat(capsule_fd).st_ino)
+
+            # The held duplicate stays bound to the original capsule, but a
+            # caller rebinding its numeric FD before return remains a failure.
+            rebound_args = list(self.args()); rebound_args[-1] = str(self.root/'rebound-supply')
+            saved_capsule_fd = os.dup(capsule_fd)
+            rebound_calls = []
+            def rebind_caller_on_second(*pos, **kw):
+                rebound_calls.append(kw['capsule_root_fd'])
+                if len(rebound_calls) == 2:
+                    os.dup2(protocol_fd, capsule_fd)
+                return real_originals(*pos, **kw)
+            try:
+                with patch.object(b, 'originals', side_effect=rebind_caller_on_second):
+                    with self.assertRaisesRegex(ValueError, 'original capsule root FD changed') as rebound:
+                        b.seal(*rebound_args, capsule_root_fd=capsule_fd)
+                self.assertEqual(len(rebound_calls), 2)
+                self.assertEqual(rebound_calls[0], rebound_calls[1])
+                self.assertTrue((self.root/'rebound-supply').is_dir())
+            finally:
+                os.dup2(saved_capsule_fd, capsule_fd)
+                os.close(saved_capsule_fd)
+            self.assert_retention_notes(rebound.exception, 2)
+            self.assertEqual(os.fstat(capsule_fd).st_ino, (self.root/'capsule').stat().st_ino)
         finally:
+            os.close(capsule_fd)
             os.close(output_fd)
             os.close(scratch_fd)
             os.close(signed_fd)
@@ -852,6 +961,7 @@ class Controls(unittest.TestCase):
         signed_fd = os.open(self.signed, flags)
         scratch_fd = os.open(self.scratch, flags)
         output_fd = os.open(self.root, flags)
+        capsule_fd = os.open(self.root/'capsule', flags)
         binding = self.root/'binding.json'; put(binding, self.binding)
         contract = self.root/'contract.json'; put(contract, raw(self.contract))
         config = self.root/'public-child-fixture.json'
@@ -877,7 +987,11 @@ b.git = synthetic_git
 core.subprocess.check_output = lambda *args, **kwargs: bytes.fromhex(fixture['goInfoHex'])
 original = b.originals
 def traced(*args, **kwargs):
-    events.append([kwargs.get('protocol_root_fd'), kwargs.get('signed_root_fd'), kwargs.get('scratch_parent_fd')])
+    capsule_fd = kwargs.get('capsule_root_fd')
+    if capsule_fd is not None:
+        import os
+        os.fstat(capsule_fd)
+    events.append([kwargs.get('protocol_root_fd'), kwargs.get('signed_root_fd'), kwargs.get('scratch_parent_fd'), capsule_fd])
     return original(*args, **kwargs)
 b.originals = traced
 sys.argv = [b.__file__] + sys.argv[4:]
@@ -891,8 +1005,9 @@ finally:
                 '--capsule-sha256', self.cap_sha, '--contract', str(contract),
                 '--scratch-parent', str(self.scratch), '--output', str(self.root/'child-supply')]
         pair = ['--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd),
-                '--scratch-parent-fd', str(scratch_fd), '--output-parent-fd', str(output_fd)]
-        inherited = (protocol_fd, signed_fd, scratch_fd, output_fd)
+                '--scratch-parent-fd', str(scratch_fd), '--output-parent-fd', str(output_fd),
+                '--capsule-root-fd', str(capsule_fd)]
+        inherited = (protocol_fd, signed_fd, scratch_fd, output_fd, capsule_fd)
         def run(mode, arguments, trace_name, pass_fds):
             trace = self.root/trace_name
             result = subprocess.run([sys.executable, '-B', '-c', runner, str(Path(b.__file__).resolve().parent),
@@ -902,19 +1017,26 @@ finally:
         try:
             sealed, events = run('seal', base+pair, 'seal-trace.json', inherited)
             self.assertEqual(sealed.returncode, 0, sealed.stderr)
-            self.assertEqual(events, [[protocol_fd, signed_fd, scratch_fd], [protocol_fd, signed_fd, scratch_fd]])
+            self.assertEqual([e[:3] for e in events], [[protocol_fd, signed_fd, scratch_fd]] * 2)
+            self.assertEqual(events[0][3], events[1][3])
+            self.assertIs(type(events[0][3]), int)
+            self.assertNotEqual(events[0][3], capsule_fd)
             record = json.loads(sealed.stdout)
             self.assertEqual(record['leafCount'], 11)
             self.assertFalse(record['executionAuthorized'])
             inspected, events = run('inspect', base+pair+['--source-sha256', record['sourceSHA256']],
                                     'inspect-trace.json', inherited)
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
-            self.assertEqual(events, [[protocol_fd, signed_fd, scratch_fd], [protocol_fd, signed_fd, scratch_fd]])
+            self.assertEqual([e[:3] for e in events], [[protocol_fd, signed_fd, scratch_fd]] * 2)
+            self.assertEqual(events[0][3], events[1][3])
+            self.assertIs(type(events[0][3]), int)
+            self.assertNotEqual(events[0][3], capsule_fd)
             self.assert_same_business_result(record, json.loads(inspected.stdout))
             self.assertTrue(os.fstat(protocol_fd).st_ino)
             self.assertTrue(os.fstat(signed_fd).st_ino)
             self.assertTrue(os.fstat(scratch_fd).st_ino)
             self.assertTrue(os.fstat(output_fd).st_ino)
+            self.assertTrue(os.fstat(capsule_fd).st_ino)
             for mode in ('missing-protocol', 'missing-signed', 'swapped', 'missing-scratch', 'missing-output', 'swapped-parents'):
                 with self.subTest(mode=mode):
                     if mode == 'missing-protocol': option = ['--signed-root-fd', str(signed_fd)]
@@ -930,6 +1052,7 @@ finally:
                     self.assertIn('root changed' if wrong_pair else 'supplied together', failed.stderr)
                     self.assertEqual(len(events), 1 if mode == 'swapped' else 0)
         finally:
+            os.close(capsule_fd)
             os.close(output_fd)
             os.close(scratch_fd)
             os.close(signed_fd)
