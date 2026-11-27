@@ -18,7 +18,7 @@ function setup(autoInitialize = true) {
 }
 test('workbench startup installs original C++ session lifecycle exactly once',async()=>{
  const h=setup(false),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(sessionId){terminated.push(sessionId);}};
- h.contribution.onStart();h.contribution.onStart();await h.contribution.prepare(id,'/project');
+ h.contribution.initialize();h.contribution.initialize();await h.contribution.prepare(id,'/project');
  const session={id:'original-startup-session',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){callback();}};
  h.created.fire(session);assert.equal(h.contribution.records.get(id).session,session);await h.contribution.release(id);
  assert.deepEqual(terminated,['original-startup-session']);assert.equal(h.counts().close,1);await h.contribution.onStop();

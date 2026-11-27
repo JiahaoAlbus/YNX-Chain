@@ -8,7 +8,7 @@ function session(configuration=config(),folder='file:///project'){const value=ne
 function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project'})},manager);contribution.initialize();return{manager,contribution};}
 test('workbench startup subscribes to the real debug session manager exactly once',()=>{
  const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode:'local',workspace:'/project'})},manager),value=session(),original=value.runInTerminal;
- contribution.onStart();contribution.onStart();manager.onDidCreateDebugSessionEmitter.fire(value);
+ contribution.initialize();contribution.initialize();manager.onDidCreateDebugSessionEmitter.fire(value);
  assert.notEqual(value.runInTerminal,original);assert.equal(contribution.records.size,1);manager.onDidDestroyDebugSessionEmitter.fire(value);assert.equal(value.runInTerminal,original);contribution.onStop();
 });
 test('unknown original JavaScript terminal close is not dispatched again',async()=>{
