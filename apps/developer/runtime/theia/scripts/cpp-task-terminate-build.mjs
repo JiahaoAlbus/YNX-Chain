@@ -14,12 +14,7 @@ export function transformCppTaskTerminate(source) {
         if (request === undefined) { this.taskService.kill(id); return; }
         if (typeof request !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request))
             return Promise.reject(Error('Invalid original C/C++ task identity.'));
-        return this.taskService.getRunningTasks().then(tasks => {
-            const matches = tasks.filter(task => task.taskId === id && task.config?.__ynxExecutionRequest === request &&
-                (task.config?.__ynxCppSupervision === 1 || task.config?.__ynxCppCustomWitness === 1));
-            if (matches.length !== 1) throw Error('Original C/C++ task identity is unavailable.');
-            return this.taskService.taskServer.kill(id);
-        });
+        return this.taskService.taskServer.killOriginal(id, request);
     }`);
 }
 export function cppTaskTerminatePlugin() {

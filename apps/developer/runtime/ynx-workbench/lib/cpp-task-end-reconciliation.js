@@ -12,6 +12,18 @@ function install(prototype, options = {}) {
   const original = prototype.fireTaskExitedEvent, originalRun = prototype.run, env = options.env || process.env;
   const root = env.YNX_WORKSPACE_MODE === 'local' ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
   const journal = createCppTaskIntent(env), sessions = new WeakMap();
+  prototype.killOriginal = async function (id, request) {
+    if (!Number.isSafeInteger(id) || id < 0 || typeof request !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request))
+      throw Error('Original C/C++ task identity is unavailable.');
+    const task = this.taskManager?.get?.(id), config = task?.options?.config;
+    let scope;
+    try { scope = typeof config?._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
+    if (typeof root !== 'string' || scope !== root || config?.__ynxExecutionRequest !== request ||
+        config.__ynxCppSupervision !== 1 && config.__ynxCppCustomWitness !== 1 || typeof task.kill !== 'function')
+      throw Error('Original C/C++ task identity is unavailable.');
+    // Capture and invoke the exact current task without an intervening await.
+    return task.kill();
+  };
   function state(server, request) {
     let requests = sessions.get(server); if (!requests) { requests = new Map(); sessions.set(server, requests); }
     let entry = requests.get(request); if (!entry) { entry = { pending: 0, ended: new Set(), launched: new Set(), failed: false }; requests.set(request, entry); }

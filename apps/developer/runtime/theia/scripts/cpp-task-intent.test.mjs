@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const modulePath = require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { createCppTaskIntent } = require(modulePath);
 async function fixture(t) {
- const base = await mkdtemp(join(tmpdir(), 'ynx-cpp-intent-')), workspace = join(base,'workspace'), profile = join(base,'profile'), projectId = randomUUID();
+ const base = await realpath(await mkdtemp(join(tmpdir(), 'ynx-cpp-intent-'))), workspace = join(base,'workspace'), profile = join(base,'profile'), projectId = randomUUID();
  await mkdir(workspace,{mode:0o700}); await mkdir(profile,{mode:0o700});
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
  t.after(()=>rm(base,{recursive:true,force:true}));
