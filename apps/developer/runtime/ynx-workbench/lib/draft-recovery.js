@@ -44,17 +44,17 @@ class DraftRecoveryContribution {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
     if (!uri || !['file', 'untitled'].includes(new URI(uri).scheme)) return;
     if (this.tracked.has(uri)) { this.watchClose(widget, uri, this.tracked.get(uri)); return; }
-    const readBaseline = () => {
-      try { return Promise.resolve(this.service.getBaseline(uri, document.getText())).catch(error => ({ failed: true, error })); }
+    const readBaseline = (snapshot, hasSnapshot = false) => {
+      try { return Promise.resolve(this.service.getBaseline(uri, hasSnapshot ? snapshot : document.getText())).catch(error => ({ failed: true, error })); }
       catch (error) { return Promise.resolve({ failed: true, error }); }
     };
-    const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline() };
+    const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline(), readBaseline, retryBaseline: false };
     this.tracked.set(uri, record);
     const schedule = () => {
       this.changeGeneration++;
       clearTimeout(record.timer);
       if (!document.dirty) {
-        record.baseline = readBaseline();
+        record.baseline = readBaseline(); record.retryBaseline = false;
         if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
       } else { record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200); }
     };
@@ -69,8 +69,12 @@ class DraftRecoveryContribution {
     catch (error) { this.enqueue(uri, () => { throw error; }, () => true); return; }
     let baselineFailed = false;
     this.enqueue(uri, async () => {
-      const baseline = await record.baseline;
-      if (baseline.failed) { baselineFailed = true; throw baseline.error; }
+      // Retrying a read is safe only after the mutation guard above. The
+      // backend returns a null baseline if this captured text differs from
+      // disk, preserving conflict-copy recovery instead of claiming a match.
+      if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
+      const originalBaseline = record.baseline, baseline = await originalBaseline;
+      if (baseline.failed) { baselineFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw baseline.error; }
       if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
     }, () => baselineFailed);
   }
@@ -107,12 +111,12 @@ class DraftRecoveryContribution {
       if (record.document.dirty) {
         let text, captureFailed = false, captureError;
         try { text = record.document.getText(); } catch (error) { captureFailed = true; captureError = error; }
-        const baseline = record.baseline;
         let baselineFailed = false;
         this.enqueue(uri, async () => {
           if (captureFailed) throw captureError;
-          const original = await baseline;
-          if (original.failed) { baselineFailed = true; throw original.error; }
+          if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
+          const originalBaseline = record.baseline, original = await originalBaseline;
+          if (original.failed) { baselineFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw original.error; }
           await this.service.upsert({ uri, text, baseHash: original.hash });
         }, () => captureFailed || baselineFailed);
       }

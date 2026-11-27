@@ -199,6 +199,42 @@ test('a prewrite baseline failure clears after the user saves the document',asyn
  const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(fail)throw failure;return Promise.resolve({hash:null});},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
 });
+test('a transient baseline read failure can retry and back up the still-dirty document',async()=>{
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),root=await mkdtemp(join(tmpdir(),'ynx-baseline-retry-'));
+ try{
+  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.cpp');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved original');
+  const uri=require('node:url').pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile}),failure=Error('temporary baseline read failed');let reads=0;
+  const document={dirty:true,version:1,getText:()=> 'unsaved edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+  const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+  const service={getBaseline(...args){if(++reads===1)return Promise.reject(failure);return store.getBaseline(...args);},upsert:entry=>store.upsert(entry)};
+  const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(){}},{});contribution.track(widget);
+  await assert.rejects(contribution.flush(),error=>error===failure);await contribution.flush();assert.equal(reads,2);
+  assert.equal(await readFile(file,'utf8'),'saved original');assert.deepEqual((await store.list()).entries.map(entry=>({text:entry.text,baseHash:entry.baseHash})),[{text:'unsaved edit',baseHash:null}]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('a disposed dirty editor retries only its read-only baseline before its original checkpoint',async()=>{
+ const failure=Error('temporary baseline read failed'),writes=[];let reads=0,close;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){close=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(++reads===1)return Promise.reject(failure);return Promise.resolve({hash:null});},async upsert(entry){writes.push(entry.text);}},{warn(){}},{});
+ contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);close();await contribution.serial;await contribution.flush();assert.equal(reads,2);assert.deepEqual(writes,['unsaved']);
+});
+test('an unknown checkpoint after baseline recovery cannot trigger another read or write',async()=>{
+ const failure=Error('temporary baseline read failed'),unknown=Error('original checkpoint unknown');let reads=0,writes=0;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(++reads===1)return Promise.reject(failure);return Promise.resolve({hash:null});},async upsert(){writes++;throw unknown;}},{warn(){}},{});
+ contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);await assert.rejects(contribution.flush(),error=>error===unknown);
+ await assert.rejects(contribution.flush(),error=>error===unknown);assert.equal(reads,2);assert.equal(writes,1);
+});
+test('a late failed baseline cannot replace the baseline from a completed save',async()=>{
+ let rejectBaseline,dirtyChanged,reads=0;const failure=Error('old baseline failed'),writes=[],hash='a'.repeat(64);
+ const old=new Promise((_,reject)=>rejectBaseline=reject),document={dirty:true,version:1,getText:()=> 'text',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){return ++reads===1?old:Promise.resolve({hash});},async upsert(entry){writes.push(entry.baseHash);},async remove(){}},{warn(){}},{});
+ contribution.track(widget);const first=contribution.flush().catch(()=>{});document.dirty=false;dirtyChanged();rejectBaseline(failure);await first;await contribution.serial;
+ document.dirty=true;document.version++;dirtyChanged();await contribution.flush();assert.equal(reads,2);assert.deepEqual(writes,[hash]);
+});
 test('a transient prewrite editor read failure can checkpoint the original dirty document',async()=>{
  const failure=Error('temporary read failed'),writes=[];let fail=false;
  const document={dirty:true,version:1,getText(){if(fail)throw failure;return 'unsaved';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
