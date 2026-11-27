@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createRequire, registerHooks } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import vm from 'node:vm';
+import { cppCustomTaskFetchPlugin, transformCustomTaskFetch } from './cpp-custom-task-fetch-build.mjs';
+import { cppTaskTerminatePlugin, transformCppTaskTerminate } from './cpp-task-terminate-build.mjs';
+await import('./python-terminal-test-fixture.mjs');
+window.location = { href: 'http://127.0.0.1:43119' }; globalThis.UIEvent = class {};
+registerHooks({ load(url, context, next) { return url.endsWith('.css') ? { format: 'module', source: 'export default {};', shortCircuit: true } : next(url, context); } });
+const require = createRequire(import.meta.url); require('reflect-metadata');
+const { Task, ProcessExecution } = require('@theia/plugin-ext/lib/plugin/types-impl');
+const source = await readFile(new URL('../../../native/ynx-cpp/src/cpp-run.cjs', import.meta.url), 'utf8');
+const start = source.indexOf('async function executeAndWait('), end = source.indexOf('\nfunction terminalLaunchConfiguration(', start);
+assert.ok(start >= 0 && end > start);
+const executeAndWait = vm.runInNewContext('(' + source.slice(start, end) + ')', { randomUUID });
+function emitter() { const listeners = new Set(); return { event: fn => (listeners.add(fn), { dispose: () => listeners.delete(fn) }), fire: () => { for (const fn of listeners) fn(); } }; }
+async function compiled(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'ynx-cpp-terminate-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const host = require.resolve('@theia/plugin-ext/lib/plugin/tasks/tasks'), main = require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main');
+  assert.throws(() => transformCustomTaskFetch(require('node:fs').readFileSync(host, 'utf8') + '\n'), /source changed/);
+  assert.throws(() => transformCppTaskTerminate(require('node:fs').readFileSync(main, 'utf8') + '\n'), /source changed/);
+  const external = { name: 'retained-dependencies', setup(build) { build.onResolve({ filter: /.*/ }, args => args.importer ? { path: createRequire(args.importer).resolve(args.path), external: true } : undefined); } };
+  for (const [input, output, plugin] of [[host, 'host.cjs', cppCustomTaskFetchPlugin()], [main, 'main.cjs', cppTaskTerminatePlugin()]])
+    await require('esbuild').build({ entryPoints: [input], bundle: true, platform: 'node', format: 'cjs', outfile: join(dir, output), logLevel: 'silent', plugins: [plugin, external] });
+  return { Host: require(join(dir, 'host.cjs')).TasksExtImpl, Main: require(join(dir, 'main.cjs')).TasksMainImpl };
+}
+test('compiled C++ termination preserves a late rejected original acknowledgement', async t => {
+  const { Host, Main } = await compiled(t); let rejectKill, request, notices = 0, kills = 0, settled = false;
+  const failure = Error('original backend termination failed'), kill = new Promise((_, reject) => { rejectKill = reject; });
+  const service = { getRunningTasks: async () => [{ taskId: 91, config: { __ynxExecutionRequest: request, __ynxCppSupervision: 1 } }], taskServer: { kill(id) { assert.equal(id, 91); kills++; return kill; } } };
+  const main = { taskService: service }, cancelled = emitter(), token = { isCancellationRequested: false, onCancellationRequested: cancelled.event };
+  let ext; const proxy = { async $executeTask(dto) { request = dto.__ynxExecutionRequest; await ext.$onDidStartTask({ id: 91, task: dto }, 91); return { id: 91, task: dto }; }, $terminateTask: (...args) => Main.prototype.$terminateTask.call(main, ...args) };
+  ext = new Host({ getProxy: () => proxy }, {});
+  const task = new Task({ type: 'process' }, 2, 'build', 'Workspace', new ProcessExecution('/usr/bin/true'), []);
+  const pending = executeAndWait({ Task, ProcessExecution, tasks: ext }, task, token, (error, id, phase) => { assert.equal(error, failure); assert.equal(id, request); assert.equal(phase, 'cancellation'); notices++; }).then(value => (settled = true, { value }), error => (settled = true, { error }));
+  await new Promise(resolve => setImmediate(resolve)); token.isCancellationRequested = true; cancelled.fire();
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(kills, 1); ext.$onDidEndTask(91);
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  rejectKill(failure); assert.equal((await pending).error, failure); assert.equal(notices, 1); assert.equal(kills, 1);
+});
+test('lost launch and termination replies retain both original outcomes until reconciliation', async t => {
+  const { Host, Main } = await compiled(t); let rejectKill, request, settled = false; const notices = [];
+  const launchFailure = Error('original launch reply lost'), stopFailure = Error('original stop reply lost');
+  const kill = new Promise((_, reject) => { rejectKill = reject; });
+  const main = { taskService: { getRunningTasks: async () => [{ taskId: 92, config: { __ynxExecutionRequest: request, __ynxCppSupervision: 1 } }], taskServer: { kill: () => kill } } };
+  const cancelled = emitter(), token = { isCancellationRequested: false, onCancellationRequested: cancelled.event }; let ext;
+  ext = new Host({ getProxy: () => ({ async $executeTask(dto) { request = dto.__ynxExecutionRequest; await ext.$onDidStartTask({ id: 92, task: dto }, 92); throw launchFailure; }, $terminateTask: (...args) => Main.prototype.$terminateTask.call(main, ...args) }) }, {});
+  const task = new Task({ type: 'process' }, 2, 'build', 'Workspace', new ProcessExecution('/usr/bin/true'), []);
+  const pending = executeAndWait({ Task, ProcessExecution, tasks: ext }, task, token, (error, id, phase) => notices.push({ error, id, phase })).then(value => (settled = true, { value }), error => (settled = true, { error }));
+  await new Promise(resolve => setImmediate(resolve)); token.isCancellationRequested = true; cancelled.fire();
+  await new Promise(resolve => setImmediate(resolve)); ext.$onDidEndTask(92); await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  rejectKill(stopFailure); assert.equal((await pending).error, launchFailure); assert.deepEqual(notices.map(n => n.error), [launchFailure, stopFailure]); assert.ok(notices.every(n => n.id === request));
+});
+test('compiled termination rejects a mismatched task and leaves ordinary tasks on the original path', async t => {
+  const { Host, Main } = await compiled(t), request = randomUUID(); let kills = 0, ordinary = 0;
+  const main = { taskService: { getRunningTasks: async () => [{ taskId: 7, config: { __ynxExecutionRequest: randomUUID(), __ynxCppSupervision: 1 } }], taskServer: { kill() { kills++; } }, kill(id) { assert.equal(id, 7); ordinary++; } } };
+  await assert.rejects(Main.prototype.$terminateTask.call(main, 7, request), /identity is unavailable/); assert.equal(kills, 0);
+  assert.equal(Main.prototype.$terminateTask.call(main, 7), undefined); assert.equal(ordinary, 1);
+  const calls = [], host = new Host({ getProxy: () => ({ $terminateTask: (...args) => { calls.push(args); return Promise.resolve(); } }) }, {});
+  const execution = host.getTaskExecution({ id: 8, task: { type: 'process', executionType: 'process', command: '/usr/bin/true', args: [], label: 'normal', source: 'fixture', scope: 2 } });
+  assert.equal(execution.terminate(), undefined); assert.deepEqual(calls, [[8]]);
+});
+test('compiled termination reaches the real task server and original child', async t => {
+  const { Main } = await compiled(t), { TaskServerImpl } = require('@theia/task/lib/node/task-server'), { TaskManager } = require('@theia/task/lib/node/task-manager'), { ProcessTask } = require('@theia/task/lib/node/process/process-task');
+  const request = randomUUID(), logger = { debug() {}, info() {}, warn() {}, error() {} }, manager = new TaskManager(logger), server = new TaskServerImpl();
+  server.logger = logger; server.taskManager = manager; let finish, child;
+  const ended = new Promise(resolve => { finish = resolve; });
+  server.clients = [{ onTaskCreated() {}, onDidStartTaskProcess() {}, onDidEndTaskProcess() {}, onTaskExit() { finish(); } }];
+  server.runnerRegistry = { getRunner: () => ({ run: async config => {
+    child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: ['ignore', 'pipe', 'pipe'] }); const listeners = new Set();
+    const taskProcess = { id: 73, pid: child.pid, outputStream: child.stdout, onClose: fn => (listeners.add(fn), { dispose() { listeners.delete(fn); } }), kill: () => child.kill('SIGTERM') };
+    const task = new ProcessTask(manager, logger, { process: taskProcess, config, command: 'node', context: 'test', label: 'build' });
+    child.on('close', (code, signal) => { for (const fn of [...listeners]) fn({ code, signal }); }); return task;
+  } }) };
+  try {
+    const info = await server.run({ type: 'process', executionType: 'process', label: 'build', __ynxExecutionRequest: request, __ynxCppSupervision: 1 }, 'test');
+    const main = { taskService: { getRunningTasks: () => server.getTasks('test'), taskServer: server } };
+    await Main.prototype.$terminateTask.call(main, info.taskId, request); await ended;
+    assert.equal(child.signalCode, 'SIGTERM'); assert.equal(manager.tasks.size, 0);
+  } finally { if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); server.dispose(); }
+});

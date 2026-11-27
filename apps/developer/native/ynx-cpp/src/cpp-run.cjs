@@ -100,7 +100,7 @@ function prepareOriginal(scope, request, taskIntent) {
 async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeDispatch, atDispatch, onFailure, customWitness, onUndispatched, verifyAdmission) {
   const request = randomUUID();
   const supervised = !!(vscode.ProcessExecution && task.execution instanceof vscode.ProcessExecution || vscode.ShellExecution && task.execution instanceof vscode.ShellExecution);
-  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, terminationError, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart, customCompleted = false, customResult;
+  let execution, observedStart, dispatched = false, executionAdmitted = false, settled = false, terminationRequested = false, terminationError, terminationOutcome, resolveResult, rejectResult, resolveObservedEnd, resolveObservedStart, customCompleted = false, customResult;
   const witnessed = customWitness?.(task.execution, request, code => { customCompleted = true; customResult = code; if (executionAdmitted && !settled) { settled = true; resolveResult(code); } });
   const trackedTask = new vscode.Task({ ...task.definition, __ynxExecutionRequest: request, ...(supervised ? { __ynxCppSupervision: 1 } : {}), ...(witnessed ? { __ynxCppCustomWitness: 1 } : {}) }, task.scope, task.name, task.source, witnessed || task.execution,
     task.hasProblemMatchers === false ? undefined : task.problemMatchers);
@@ -121,12 +121,15 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
   const terminateOnce = target => {
     if (!target || terminationRequested || settled || endedEarly.has(target)) return;
     terminationRequested = true;
-    try { target.terminate(); }
-    catch (error) {
+    const failed = error => {
       terminationError = error;
       try { Promise.resolve(onUnknown?.(error, request, 'cancellation')).catch(() => {}); } catch {}
       try { Promise.resolve(onFailure?.(error, request)).catch(() => {}); } catch {}
-    }
+    };
+    try {
+      const outcome = target.terminate();
+      if (outcome && typeof outcome.then === 'function') terminationOutcome = Promise.resolve(outcome).catch(failed);
+    } catch (error) { failed(error); }
   };
   const started = vscode.tasks.onDidStartTask?.(event => {
     if (!observedStart && event.execution?.task?.definition?.__ynxExecutionRequest === request) {
@@ -190,6 +193,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     if (completed || customCompleted) { settled = true; resolveResult(completed && early.has(completed) ? early.get(completed) : customResult); }
     else if (token.isCancellationRequested) terminateOnce(execution);
     const value = await result;
+    if (terminationOutcome) await terminationOutcome;
     if (terminationError) throw terminationError;
     return value;
   } catch (error) {
@@ -204,6 +208,7 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
         if (!endedEarly.has(observedStart)) await observedEnd;
       }
     } else if (observedStart && !endedEarly.has(observedStart)) await observedEnd;
+    if (terminationOutcome) await terminationOutcome;
     rejectResult(error); await result.catch(() => {}); throw error;
   }
   finally { end.dispose(); terminal.dispose(); cancel.dispose(); started?.dispose(); }

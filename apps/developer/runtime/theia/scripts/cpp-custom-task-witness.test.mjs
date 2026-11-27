@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -15,7 +15,7 @@ const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent
 const {witnessCustomExecution}=require('../../../native/ynx-cpp/src/cpp-custom-task-witness.cjs');
 const runSource=await readFile(new URL('../../../native/ynx-cpp/src/cpp-run.cjs',import.meta.url),'utf8'),runStart=runSource.indexOf('async function executeAndWait('),runEnd=runSource.indexOf('\nfunction terminalLaunchConfiguration(',runStart);assert.ok(runStart>=0&&runEnd>runStart);const executeAndWait=vm.runInNewContext('('+runSource.slice(runStart,runEnd)+')',{randomUUID});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of [...listeners])fn(value);}};}
-async function fixture(t){const base=await mkdtemp(join(tmpdir(),'ynx-cpp-custom-witness-')),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});t.after(()=>rm(base,{recursive:true,force:true}));const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};return{base,workspace,profile,env,journal:createCppTaskIntent(env)};}
+async function fixture(t){const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-custom-witness-'))),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});t.after(()=>rm(base,{recursive:true,force:true}));const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};return{base,workspace,profile,env,journal:createCppTaskIntent(env)};}
 
 test('the original custom terminal records its close after the real Theia task backend dies', {timeout:30000},async t=>{
  const f=await fixture(t),request=randomUUID(),closed=emitter();f.journal.prepare(request);let calls=0,attached=0,dto;
