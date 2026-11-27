@@ -2220,7 +2220,7 @@ def assert_workflow_contract(raw, relocation_source=None):
     fresh_controls = ("          python3 -B - <<'PY'\n"
         "          import sys, unittest\n"
         "          sys.path.insert(0, 'scripts/verify')\n"
-        "          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8)):\n"
+        "          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8), ('test_pq_fresh_business_data_v2.py', 10)):\n"
         "              suite = unittest.defaultTestLoader.discover('scripts/verify', pattern=name)\n"
         "              if suite.countTestCases() != expected:\n"
         "                  raise RuntimeError('exact fresh client test inventory required')\n"
@@ -4074,6 +4074,8 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             ("          python3 -B -m unittest discover -s scripts/ops -p 'test_prepare_testnet_assets.py' -v\n", "          # test_prepare_testnet_assets.py deliberately omitted\n"),
             ("('test_pq_fresh_client_same_run.py', 20)", "('test_pq_fresh_client_same_run.py', 0)"),
             ("('test_pq_fresh_client_data_v2.py', 8)", "('test_pq_fresh_client_data_v2.py', 0)"),
+            ("('test_pq_fresh_business_data_v2.py', 10)", "('test_pq_fresh_business_data_v2.py', 0)"),
+            (", ('test_pq_fresh_business_data_v2.py', 10)", ""),
             ("or result.skipped or result.expectedFailures or result.unexpectedSuccesses", "or result.expectedFailures or result.unexpectedSuccesses"),
             ("raise RuntimeError('every fresh client control must actually pass without skip')", "pass  # ignore fresh client failures"),
             ("timeout 45s python3 -B scripts/ops/test_verify_original_native_copy_once.py", "timeout 90s python3 -B scripts/ops/test_verify_original_native_copy_once.py"),
