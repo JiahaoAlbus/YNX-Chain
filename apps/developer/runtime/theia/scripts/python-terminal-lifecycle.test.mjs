@@ -221,6 +221,20 @@ test('a partial Python input transport failure closes without replaying earlier 
   assert.equal(writes,2);assert.equal(run.socket.destroyed,true);assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data.length),[65536,1]);
  }finally{f.dispose();}
 });
+test('Python input on a closed transport ends the original session instead of disappearing',async()=>{
+ let pty;const cap='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(value=>events.push(value));run.request();await flushPythonCallbacks();
+  run.socket.destroyed=true;pty.handleInput('must not disappear');await flushPythonCallbacks();
+  assert.equal(f.calls.filter(x=>x.id==='input').length,0);assert.ok(events.some(value=>value.event==='output'&&/transport.*closed/i.test(value.body.output)));assert.ok(events.some(value=>value.event==='terminated'));
+ }finally{f.dispose();}
+});
+test('a Python activation completing on a closed transport cannot appear to start',async()=>{
+ let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='ffffffff-ffff-4fff-8fff-ffffffffffff';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+ try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(value=>events.push(value));run.request();await waiting;run.socket.destroyed=true;release(true);await flushPythonCallbacks();
+  assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);assert.ok(events.some(value=>value.event==='output'&&/transport.*closed/i.test(value.body.output)));assert.ok(events.some(value=>value.event==='terminated'));
+ }finally{f.dispose();}
+});
 test('cancelled or oversized pending Python input is never dispatched',async()=>{
  for(const mode of ['cancel','overflow']){
   let release,entered,pty;const waiting=new Promise(resolve=>entered=resolve),cap='99999999-9999-4999-8999-999999999999';

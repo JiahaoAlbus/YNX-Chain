@@ -80,6 +80,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           void Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.activate', terminalCapability)).then(accepted => {
             if (disposed || terminalClosed) return;
             if (accepted !== true) throw Error('The owned Python terminal activation was not accepted');
+            if (socket.destroyed) throw Error('Python debug transport closed before terminal activation');
             ptyStarted = true;
             send({ op: 'terminal', requestSeq: terminalRequest.seq });
             if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
@@ -170,6 +171,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
                     handleInput(data) {
                       if (disposed || terminalClosed || terminalExited) return;
+                      if (socket.destroyed) { fail(Error('Python debug transport closed before terminal input')); return; }
                       if (typeof data !== 'string' || Buffer.byteLength(data) > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
                       if (ptyStarted) { try { sendTerminalInput(data); } catch (error) { fail(error); } return; }
                       if (!data) return;
@@ -177,7 +179,13 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                       if (pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its pending bound')); return; }
                       pendingInput.push(data); pendingInputBytes += bytes;
                     },
-                    setDimensions(dimensions) { pendingDimensions = dimensions; if (ptyStarted && !terminalExited) send({ op: 'resize', ...dimensions }); },
+                    setDimensions(dimensions) {
+                      pendingDimensions = dimensions;
+                      if (ptyStarted && !terminalExited && !disposed && !terminalClosed) {
+                        if (socket.destroyed) { fail(Error('Python debug transport closed before terminal resize')); return; }
+                        try { send({ op: 'resize', ...dimensions }); } catch (error) { fail(error); }
+                      }
+                    },
                   } });
                   if (disposed) return;
                   const terminalId = await terminal.id.promise;
