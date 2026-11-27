@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -48,6 +49,96 @@ class Controls(unittest.TestCase):
             self.assertEqual(go.call_count,2);self.assertFalse(result['authorityGranted']);self.assertFalse(result['runtimeExecuted']);self.assertFalse(result['nodeStarted']);self.assertEqual(result['originalRunStatus'],'captured-in-progress');self.assertEqual(result['normalRunCompletion'],'NOT_SUPPLIED')
             for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
             self.assertEqual(len(list((root/'capsule').iterdir())),15)
+
+            # The normal inspect path borrows the caller's held scratch and
+            # verified-output parent. Both roles may legitimately refer to
+            # the same directory; inspect must not close the caller's FD.
+            fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                retained=[]
+                def observe_original_client(child_fd):
+                    retained.append((child_fd,os.fstat(child_fd)))
+                    self.assertTrue(stat.S_ISDIR(retained[-1][1].st_mode))
+                    self.assertEqual(os.stat('SOURCE.json',dir_fd=child_fd,follow_symlinks=False).st_size,
+                                     (client/'SOURCE.json').stat().st_size)
+                with patch.object(core.subprocess,'check_output',return_value=info) as held_go:
+                    held=c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'held-verified'),
+                                   scratch_parent_fd=fd,verified_parent_fd=fd,_retain_verified=observe_original_client)
+                self.assertEqual(held_go.call_count,1);self.assertEqual(held['manifestSHA256'],sealed['manifestSHA256'])
+                self.assertEqual(len(retained),1)
+                self.assertEqual((retained[0][1].st_dev,retained[0][1].st_ino),
+                                 ((root/'held-verified').stat().st_dev,(root/'held-verified').stat().st_ino))
+                with self.assertRaises(OSError):os.fstat(retained[0][0])
+                self.assertFalse(held['authorityGranted']);os.fstat(fd)
+                for name in core.MEMBERS:self.assertEqual((root/'held-verified'/name).read_bytes(),(client/name).read_bytes())
+
+                observed=[];first=RuntimeError('original verified FD receiver failure')
+                def reject_original_client(child_fd):
+                    observed.append(child_fd);os.fstat(child_fd);raise first
+                with patch.object(core.subprocess,'check_output',return_value=info):
+                    with self.assertRaises(RuntimeError) as failure:
+                        c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'receiver-failed'),
+                                  scratch_parent_fd=fd,verified_parent_fd=fd,_retain_verified=reject_original_client)
+                self.assertIs(failure.exception,first);self.assertEqual(len(observed),1)
+                self.assertTrue((root/'receiver-failed').is_dir());os.fstat(fd)
+                with self.assertRaises(OSError):os.fstat(observed[0])
+
+                # If open returns an original verified leaf but interruption
+                # prevents FD registration, preserve the handle as UNKNOWN;
+                # known borrowed duplicates still close exactly once.
+                real_open,real_close=os.open,os.close
+                original_read=c._read_verified_at;inside=[False];unknown=[];unknown_at=[];closed=[];received=[]
+                first=InterruptedError('original verified leaf FD registration interrupted')
+                def marked_read(*args):
+                    inside[0]=True
+                    try:return original_read(*args)
+                    finally:inside[0]=False
+                def interrupted_open(path,*args,**kwargs):
+                    opened=real_open(path,*args,**kwargs)
+                    if inside[0] and path in core.MEMBERS and kwargs.get('dir_fd') is not None:
+                        unknown.append(opened);unknown_at.append(len(closed));raise first
+                    return opened
+                def tracked_close(handle):
+                    closed.append(handle);real_close(handle)
+                try:
+                    with patch.object(c,'_read_verified_at',side_effect=marked_read), \
+                         patch.object(c.os,'open',side_effect=interrupted_open), \
+                         patch.object(c.os,'close',side_effect=tracked_close), \
+                         patch.object(core.subprocess,'check_output',return_value=info):
+                        with self.assertRaises(InterruptedError) as failure:
+                            c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'read-interrupted'),
+                                      scratch_parent_fd=fd,verified_parent_fd=fd,_retain_verified=lambda child:received.append(child))
+                    self.assertIs(failure.exception,first)
+                    self.assertTrue(any('UNKNOWN' in note for note in getattr(first,'__notes__',())))
+                    self.assertEqual(len(unknown),1);self.assertNotIn(unknown[0],closed[unknown_at[0]:])
+                    self.assertEqual(len(received),1);self.assertEqual(closed[unknown_at[0]:].count(received[0]),1)
+                    self.assertTrue((root/'read-interrupted').is_dir());os.fstat(fd);os.fstat(unknown[0])
+                finally:
+                    for handle in unknown:real_close(handle)  # the synthetic injection retained this exact FD
+
+                foreign=root/'foreign';foreign.mkdir(mode=0o700)
+                other=os.open(foreign,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    for role in ('scratch','verified'):
+                        with self.subTest(wrong_parent=role),patch.object(core.subprocess,'check_output') as no_go:
+                            kwargs=dict(scratch_parent_fd=other if role=='scratch' else fd,
+                                        verified_parent_fd=other if role=='verified' else fd)
+                            with self.assertRaises((ValueError,RuntimeError,OSError)):
+                                c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/('wrong-'+role)),**kwargs)
+                            no_go.assert_not_called();self.assertFalse((root/('wrong-'+role)).exists())
+                            self.assertEqual(list(foreign.iterdir()),[]);os.fstat(fd);os.fstat(other)
+                finally:os.close(other)
+                file_fd=os.open(root/'capsule'/'CAPSULE.json',os.O_RDONLY|os.O_NOFOLLOW)
+                try:
+                    for role in ('scratch','verified'):
+                        with self.subTest(non_directory=role),patch.object(core.subprocess,'check_output') as no_go:
+                            kwargs=dict(scratch_parent_fd=file_fd if role=='scratch' else fd,
+                                        verified_parent_fd=file_fd if role=='verified' else fd)
+                            with self.assertRaises((ValueError,RuntimeError,OSError)):
+                                c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/('file-'+role)),**kwargs)
+                            no_go.assert_not_called();self.assertFalse((root/('file-'+role)).exists());os.fstat(file_fd)
+                finally:os.close(file_fd)
+            finally:os.close(fd)
 
             # The actual inspect → capsule.read → shared owned_fd path keeps
             # its original read failure when close and annotation both fail.

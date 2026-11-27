@@ -460,12 +460,18 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
                      os.stat(temp_name, dir_fd=scratch_tree.fd, follow_symlinks=False)),
                  'original scratch directory changed or crossed device')
             os.fsync(scratch_tree.fd)
-            result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'))
+            retained_client = []
+            def retain_client(fd):
+                need(not retained_client, 'original scratch client FD repeated')
+                retained_client.append(acquire_owned_fd(stack, lambda: os.dup(fd)))
+            result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'),
+                                     scratch_parent_fd=temp_fd, verified_parent_fd=temp_fd,
+                                     _retain_verified=retain_client)
             scratch_tree.check(); temp_tree.check()
             need(result['normalRunCompletion'] == 'NOT_SUPPLIED' and result['executionAuthorized'] is False,
                  'capsule scope differs')
-            client_fd = acquire_owned_fd(stack, lambda: os.open(
-                'client', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=temp_fd))
+            need(len(retained_client) == 1, 'original scratch client FD not retained')
+            client_fd = retained_client[0]
             client_tree = SourceTree(temp / 'client', client_fd)
             need(stat.S_IMODE(client_tree.initial.st_mode) == 0o700 and
                  client_tree.initial.st_dev == temp_tree.initial.st_dev and

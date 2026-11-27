@@ -7,6 +7,7 @@ Inspection revalidates independently pinned contents, not the original inode or
 same-UID custody across actions; it cannot grant an operation or release right.
 """
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -139,20 +140,95 @@ def verify_files(root,manifest):
     return result
 
 
-def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output):
+@contextlib.contextmanager
+def _owned_verified_leaf(directory_fd,name):
+    registered=False
+    try:
+        fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory_fd)
+        with core.owned_fd(fd) as owned:
+            registered=True
+            yield owned
+    except BaseException as error:
+        if not registered:core.note_original(error,'original verified leaf FD acquisition or registration UNKNOWN')
+        raise
+
+
+def _read_verified_at(directory_fd,name,maximum):
+    """Read a verified leaf from the retained original directory FD."""
+    core.need(name in core.MEMBERS,'original verified client name required')
+    with _owned_verified_leaf(directory_fd,name) as fd:
+        before=os.fstat(fd)
+        key=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+        core.need(stat.S_ISREG(before.st_mode) and before.st_uid==os.geteuid() and
+                  stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and
+                  0 < before.st_size <= maximum and
+                  key(before)==key(os.stat(name,dir_fd=directory_fd,follow_symlinks=False)),
+                  'original verified client file differs')
+        chunks=[];length=0
+        while True:
+            chunk=os.read(fd,min(65536,maximum+1-length))
+            if not chunk:break
+            length+=len(chunk);core.need(length<=maximum,'original verified client exceeds bound');chunks.append(chunk)
+        raw=b''.join(chunks)
+        core.need(len(raw)==before.st_size and key(before)==key(os.fstat(fd))==
+                  key(os.stat(name,dir_fd=directory_fd,follow_symlinks=False)),
+                  'original verified client changed during read')
+        return raw
+
+
+def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output,*,scratch_parent_fd=None,verified_parent_fd=None,_retain_verified=None):
     root=private_dir(capsule);scratch=private_dir(scratch);verified_output=Path(verified_output)
     core.need(verified_output.is_absolute() and verified_output != root and root not in verified_output.parents and scratch != root and root not in scratch.parents,'original capsule cannot contain output or scratch')
+    core.need((scratch_parent_fd is None)==(verified_parent_fd is None),'both original parent FDs required')
+    core.need(_retain_verified is None or (scratch_parent_fd is not None and callable(_retain_verified)),
+              'original verified client FD receiver requires both parent FDs')
     core.need(re.fullmatch('[0-9a-f]{64}',manifest_sha) is not None,'independent capsule SHA required')
-    raw=read(root/'CAPSULE.json',1<<20);core.need(core.sha(raw)==manifest_sha,'independent capsule SHA differs')
-    manifest=core.parse(raw);files=verify_files(root,manifest);binding=core.parse(binding_raw)
-    core.need(files['binding.json']==binding_raw and manifest['binding']==binding,'direct needs binding differs')
-    entries={role:{k:files[role+'.'+k] for k in ('stdout','stderr','result')} for role in ROLES}
-    for role in ROLES:validate_evidence(role,entries[role],binding)
-    result=core.consume(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,verified_output)
-    for name in core.MEMBERS:
-        core.need(result['files'][name]==manifest['files']['client/'+name] and read(Path(verified_output)/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536)==files['client/'+name], 'capsule verified client differs')
-    core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
-    return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+    with contextlib.ExitStack() as stack:
+        held_scratch=held_parent=None;retained=[]
+        if scratch_parent_fd is not None:
+            held_scratch=stack.enter_context(core.borrow_private_dir(scratch,scratch_parent_fd))
+            held_parent=stack.enter_context(core.borrow_private_dir(verified_output.parent,verified_parent_fd))
+        raw=read(root/'CAPSULE.json',1<<20);core.need(core.sha(raw)==manifest_sha,'independent capsule SHA differs')
+        manifest=core.parse(raw);files=verify_files(root,manifest);binding=core.parse(binding_raw)
+        core.need(files['binding.json']==binding_raw and manifest['binding']==binding,'direct needs binding differs')
+        entries={role:{k:files[role+'.'+k] for k in ('stdout','stderr','result')} for role in ROLES}
+        for role in ROLES:validate_evidence(role,entries[role],binding)
+        def retain(fd):
+            core.need(not retained,'original verified client FD repeated')
+            registered=False
+            try:
+                duplicate=os.dup(fd)
+                stack.enter_context(core.owned_fd(duplicate))
+                registered=True
+                retained.append((duplicate,os.fstat(duplicate)))
+                if _retain_verified is not None:_retain_verified(duplicate)
+            except BaseException as error:
+                if not registered:core.note_original(error,'original verified client FD acquisition UNKNOWN')
+                raise
+        args=(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,verified_output)
+        if held_scratch is None:
+            result=core.consume(*args)
+        else:
+            held_scratch.check();held_parent.check()
+            result=core.consume(*args,scratch_parent_fd=held_scratch.fd,verified_parent_fd=held_parent.fd,_retain_verified=retain)
+            core.need(len(retained)==1,'original verified client FD not retained')
+        def check_verified():
+            if held_parent is None:return
+            held_scratch.check();held_parent.check()
+            fd,before=retained[0];now=os.fstat(fd)
+            path=os.stat(verified_output.name,dir_fd=held_parent.fd,follow_symlinks=False)
+            key=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid)
+            core.need(stat.S_ISDIR(now.st_mode) and now.st_uid==os.geteuid() and stat.S_IMODE(now.st_mode)==0o700 and
+                      key(before)==key(now)==key(path)==key(verified_output.lstat()),'original verified client directory changed')
+        check_verified()
+        for name in core.MEMBERS:
+            maximum=core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536
+            observed=read(verified_output/name,maximum) if held_parent is None else _read_verified_at(retained[0][0],name,maximum)
+            core.need(result['files'][name]==manifest['files']['client/'+name] and observed==files['client/'+name], 'capsule verified client differs')
+            check_verified()
+        core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
+        check_verified()
+        return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',**core.qualification_unknown(),sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
 
 
 def main():

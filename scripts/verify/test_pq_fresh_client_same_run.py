@@ -62,6 +62,60 @@ class Controls(unittest.TestCase):
             link=root/'alias';link.symlink_to(target,target_is_directory=True)
             with self.assertRaises(FileExistsError):m.write_verified(str(link),originals)
 
+            # A caller-held parent remains open; a foreign directory FD must
+            # be refused before the held output is created.
+            parent_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            foreign=root/'foreign';foreign.mkdir(mode=0o700)
+            foreign_fd=os.open(foreign,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                held=root/'held-out'
+                self.assertEqual(m.write_verified(str(held),originals,verified_parent_fd=parent_fd),str(held))
+                for name,raw in originals.items():self.assertEqual((held/name).read_bytes(),raw)
+                with self.assertRaises(FileExistsError):m.write_verified(str(held),originals,verified_parent_fd=parent_fd)
+                with self.assertRaises((ValueError,RuntimeError,OSError)):
+                    m.write_verified(str(foreign/'..'/'noncanonical'),originals,verified_parent_fd=parent_fd)
+                self.assertFalse((root/'noncanonical').exists())
+                with self.assertRaises((ValueError,RuntimeError,OSError)):
+                    m.write_verified(str(root/'wrong-out'),originals,verified_parent_fd=foreign_fd)
+                self.assertFalse((root/'wrong-out').exists());self.assertEqual(list(foreign.iterdir()),[])
+                os.fstat(parent_fd);os.fstat(foreign_fd)
+
+                # Synthetic different-device metadata for the newly-created
+                # child isolates the explicit parent/child same-device check.
+                real_stat,real_fstat=os.stat,os.fstat;device_target=root/'device-out'
+                def changed_device(info):
+                    row=list(info);row[stat.ST_DEV]=info.st_dev+1;return os.stat_result(row)
+                def fstat_device(handle):
+                    info=real_fstat(handle)
+                    try:child=real_stat(device_target,follow_symlinks=False)
+                    except FileNotFoundError:return info
+                    return changed_device(info) if (info.st_dev,info.st_ino)==(child.st_dev,child.st_ino) else info
+                def stat_device(path,*args,**kwargs):
+                    info=real_stat(path,*args,**kwargs)
+                    return changed_device(info) if path=='device-out' and kwargs.get('dir_fd') is not None else info
+                with patch.object(m.os,'fstat',side_effect=fstat_device),patch.object(m.os,'stat',side_effect=stat_device):
+                    with self.assertRaises((ValueError,RuntimeError,OSError)):
+                        m.write_verified(str(device_target),originals,verified_parent_fd=parent_fd)
+                self.assertTrue(device_target.is_dir());self.assertEqual(list(device_target.iterdir()),[]);os.fstat(parent_fd)
+            finally:
+                os.close(foreign_fd);os.close(parent_fd)
+
+            # Once a parent is renamed and a foreign directory appears at the
+            # old pathname, the remaining writes must not enter that path.
+            parent=root/'swappable';parent.mkdir(mode=0o700)
+            parent_fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            moved=root/'original-parent'
+            def replace_parent(name,fd,directory):
+                if name=='SOURCE.json':
+                    parent.rename(moved);parent.mkdir(mode=0o700)
+            try:
+                with self.assertRaises((ValueError,RuntimeError,OSError)):
+                    m.write_verified(str(parent/'output'),originals,verified_parent_fd=parent_fd,_after_file=replace_parent)
+                self.assertEqual(list(parent.iterdir()),[])
+                self.assertTrue((moved/'output'/'SOURCE.json').is_file())
+                os.fstat(parent_fd)
+            finally:os.close(parent_fd)
+
     def test_verified_output_faults_retain_partial_and_first_cause(self):
         originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
         for mode in ('short','parent-sync','file-sync','dir-sync','last-parent-sync','close','replace','hardlink','late-pin'):
@@ -89,6 +143,23 @@ class Controls(unittest.TestCase):
                 if mode=='close':self.assertIn('original close failure',str(raised.exception))
                 with self.assertRaises(FileExistsError):m.write_verified(str(target),originals)
 
+        # A successful mkdir followed by interrupted first open leaves the
+        # original partial; the caller FD remains open and no retry occurs.
+        with tempfile.TemporaryDirectory() as temp:
+            parent=Path(temp).resolve();target=parent/'first-open';caller=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            real_open=os.open;attempts=[]
+            def interrupted_open(path,*args,**kwargs):
+                if path=='first-open' and kwargs.get('dir_fd') is not None:
+                    attempts.append(path);raise InterruptedError('original output child open interrupted')
+                return real_open(path,*args,**kwargs)
+            try:
+                with patch.object(m.os,'open',side_effect=interrupted_open):
+                    with self.assertRaisesRegex(InterruptedError,'original output child open interrupted'):
+                        m.write_verified(str(target),originals,verified_parent_fd=caller)
+                self.assertEqual(attempts,['first-open']);self.assertTrue(target.is_dir())
+                self.assertEqual(list(target.iterdir()),[]);os.fstat(caller)
+            finally:os.close(caller)
+
     def test_verified_output_write_failure_wins_over_close_failure(self):
         originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
         with tempfile.TemporaryDirectory() as temp:
@@ -113,6 +184,48 @@ class Controls(unittest.TestCase):
             self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
             self.assertEqual(len(closed),3);self.assertEqual(len(set(closed)),3)
             self.assertTrue(target.is_dir())
+
+        # An asynchronous interruption may occur after open/dup returned at
+        # the kernel boundary but before Python registered the returned FD.
+        # Preserve that state as UNKNOWN and never guess the handle to close.
+        for stage in ('parent','directory','writer','reader','final-reader'):
+            with self.subTest(unregistered_stage=stage),tempfile.TemporaryDirectory() as temp:
+                parent=Path(temp).resolve();target=parent/'unregistered'
+                caller=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                real_open,real_dup,real_close=os.open,os.dup,os.close
+                unknown=[];unknown_at=[];closed=[];reads=[0]
+                first=InterruptedError('original '+stage+' FD handoff interrupted')
+                def intercepted_dup(fd):
+                    result=real_dup(fd)
+                    if stage=='parent' and fd==caller:
+                        unknown.append(result);unknown_at.append(len(closed));raise first
+                    return result
+                def intercepted_open(path,flags,*args,**kwargs):
+                    result=real_open(path,flags,*args,**kwargs)
+                    relative=kwargs.get('dir_fd') is not None
+                    access=flags & os.O_ACCMODE
+                    match=(stage=='directory' and relative and path=='unregistered') or \
+                          (stage=='writer' and relative and path=='SOURCE.json' and access==os.O_WRONLY)
+                    if relative and path=='SOURCE.json' and access==os.O_RDONLY:
+                        reads[0]+=1
+                        match=match or (stage=='reader' and reads[0]==1) or (stage=='final-reader' and reads[0]==2)
+                    if match:
+                        unknown.append(result);unknown_at.append(len(closed));raise first
+                    return result
+                def tracked_close(fd):
+                    closed.append(fd);real_close(fd)
+                try:
+                    with patch.object(m.os,'dup',side_effect=intercepted_dup),patch.object(m.os,'open',side_effect=intercepted_open):
+                        with self.assertRaises(InterruptedError) as raised:
+                            m.write_verified(str(target),originals,verified_parent_fd=caller,_close=tracked_close)
+                    self.assertIs(raised.exception,first)
+                    self.assertTrue(any('UNKNOWN' in note for note in getattr(first,'__notes__',())))
+                    self.assertEqual(len(unknown),1);self.assertNotIn(unknown[0],closed[unknown_at[0]:])
+                    os.fstat(unknown[0]);os.fstat(caller)
+                    self.assertEqual(target.exists(),stage!='parent')
+                finally:
+                    for fd in unknown:real_close(fd)  # the injected test alone retained this handle
+                    real_close(caller)
     def test_official_identity_and_needs_mismatch(self):
         self.assertEqual(m.client_identity(), dict(clientCommit='491188519d038b361ce04faa80137e79a409bd0e',
             clientTree='1f1ee4d9c0fdafc258f9a64ceaa3548efcac028d',
@@ -195,6 +308,31 @@ class Controls(unittest.TestCase):
             self.assertIs(failure.exception, original)
             self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
             self.assertEqual(len(list(Path(temp).glob('ynx-client-inspect-*/original-client'))), 1)
+
+        # A close failure on the owned duplicate cannot replace a Go failure
+        # or cause the borrowed caller FD to be closed or retried.
+        with tempfile.TemporaryDirectory() as temp:
+            scratch=Path(temp).resolve();borrowed=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            original=NoteFailure('original held inspection failure');duplicates=[];closed=[]
+            real_dup,real_close=os.dup,os.close
+            def tracked_dup(fd):
+                result=real_dup(fd)
+                if fd==borrowed:duplicates.append(result)
+                return result
+            def failing_close(fd):
+                real_close(fd)
+                if fd in duplicates:closed.append(fd);raise OSError('owned parent close failed')
+            try:
+                with patch.object(m.os,'dup',side_effect=tracked_dup),patch.object(m.os,'close',side_effect=failing_close), \
+                     patch.object(m.subprocess,'check_output',side_effect=original):
+                    with self.assertRaises(NoteFailure) as failure:
+                        m.inspect_embedded(elf(),b'',m.GO_VERSION,str(scratch),scratch_parent_fd=borrowed)
+                self.assertIs(failure.exception,original)
+                self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'),'UNKNOWN')
+                self.assertTrue(duplicates);self.assertEqual(duplicates,closed)
+                self.assertEqual(len(set(closed)),len(closed));os.fstat(borrowed)
+                self.assertEqual(len(list(scratch.glob('ynx-client-inspect-*/original-client'))),1)
+            finally:real_close(borrowed)
 
     def test_producer_rejects_unsealed_build_environment_before_io(self):
         valid={**m.REQUIRED_BUILD_ENV,'GOSUMDB':'sum.golang.org'}
@@ -318,6 +456,51 @@ class Controls(unittest.TestCase):
             self.assertTrue(any('retained at' in note for note in raised.exception.__notes__))
             retained=list(scratch.iterdir());self.assertEqual(len(retained),1)
             self.assertEqual((retained[0]/'original-client').read_bytes(),elf())
+
+        # The low-level embedded inspection uses a borrowed scratch parent;
+        # Go is a fake PUBLIC fixture and never executes the input binary.
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve();scratch=root/'scratch';scratch.mkdir(mode=0o700)
+            foreign=root/'foreign';foreign.mkdir(mode=0o700)
+            fd=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            wrong=os.open(foreign,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:info=z.read('go-build-info.txt')
+            try:
+                with patch.object(m.subprocess,'check_output',return_value=info) as tool:
+                    m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
+                self.assertEqual(tool.call_count,1);self.assertEqual(list(scratch.iterdir()),[]);os.fstat(fd)
+                with patch.object(m.subprocess,'check_output') as no_go:
+                    with self.assertRaises((ValueError,RuntimeError,OSError)):
+                        m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=wrong)
+                    no_go.assert_not_called();self.assertEqual(list(foreign.iterdir()),[]);os.fstat(wrong)
+
+                moved=root/'original-scratch'
+                def replace_parent(argv,**kwargs):
+                    scratch.rename(moved);scratch.mkdir(mode=0o700)
+                    return info
+                with patch.object(m.subprocess,'check_output',side_effect=replace_parent):
+                    with self.assertRaises((ValueError,RuntimeError,OSError)):
+                        m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
+                self.assertEqual(list(scratch.iterdir()),[])
+                self.assertEqual(len(list(moved.glob('ynx-client-inspect-*/original-client'))),1)
+                os.fstat(fd)
+            finally:os.close(wrong);os.close(fd)
+
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            real_open=os.open;attempts=[]
+            def interrupted_open(path,*args,**kwargs):
+                if Path(path).name.startswith('ynx-client-inspect-') and kwargs.get('dir_fd') is not None:
+                    attempts.append(str(path));raise InterruptedError('original scratch child open interrupted')
+                return real_open(path,*args,**kwargs)
+            try:
+                with patch.object(m.os,'open',side_effect=interrupted_open),patch.object(m.subprocess,'check_output') as no_go:
+                    with self.assertRaisesRegex(InterruptedError,'original scratch child open interrupted'):
+                        m.inspect_embedded(elf(),b'',m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                self.assertEqual(len(attempts),1);no_go.assert_not_called();os.fstat(caller)
+                retained=list(scratch.glob('ynx-client-inspect-*'))
+                self.assertEqual(len(retained),1);self.assertEqual(list(retained[0].iterdir()),[])
+            finally:os.close(caller)
 
     def test_inspection_replaced_inode_even_when_bytes_match(self):
         args=fixture()

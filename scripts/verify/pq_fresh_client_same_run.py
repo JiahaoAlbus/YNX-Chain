@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import struct
 import subprocess
@@ -143,6 +144,60 @@ def owned_fd(fd, closer=None):
             note_original(error, 'additional close failure: ', close_error)
 
 
+@contextlib.contextmanager
+def _acquire_owned_fd(acquire):
+    """Do not guess an FD when acquisition or registration is interrupted."""
+    registered = False
+    try:
+        fd = acquire()
+        with owned_fd(fd) as owned:
+            registered = True
+            yield owned
+    except BaseException as error:
+        if not registered:
+            note_original(error, 'FD acquisition/registration UNKNOWN')
+        raise
+
+
+def _dir_identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid)
+
+
+class _BorrowedPrivateDir:
+    def __init__(self, path, fd, expected):
+        self.path, self.fd, self.expected = path, fd, expected
+        self.check()
+
+    def check(self):
+        info = os.fstat(self.fd)
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and
+             stat.S_IMODE(info.st_mode) == 0o700 and
+             _dir_identity(info) == self.expected == _dir_identity(self.path.lstat()),
+             'private original directory FD differs')
+
+
+@contextlib.contextmanager
+def borrow_private_dir(path, supplied_fd):
+    """Hold a borrowed directory; its issuer and first capture remain UNKNOWN."""
+    path = Path(path)
+    need(type(supplied_fd) is int and supplied_fd >= 0, 'original directory FD required')
+    need(path.is_absolute() and path.resolve(strict=True) == path, 'canonical private directory required')
+    original = os.fstat(supplied_fd)
+    registered = False
+    with contextlib.ExitStack() as stack:
+        try:
+            fd = os.dup(supplied_fd)
+            stack.enter_context(owned_fd(fd))
+            registered = True
+        except BaseException as error:
+            if not registered:
+                note_original(error, 'original directory FD acquisition or registration UNKNOWN')
+            raise
+        held = _BorrowedPrivateDir(path, fd, _dir_identity(original))
+        yield held
+        held.check()
+
+
 def bounded(path, limit, *, _close=None):
     with owned_fd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),_close) as fd:
         before = os.fstat(fd)
@@ -248,8 +303,82 @@ def metadata(run, jobs, artifact, binding):
     return name
 
 
-def inspect_embedded(binary, declared, version, scratch_parent):
+def _inspect_embedded_held(binary, declared, version, scratch_parent, supplied_fd):
+    parent = Path(scratch_parent)
+    with borrow_private_dir(parent, supplied_fd) as held:
+        name = 'ynx-client-inspect-' + secrets.token_hex(16)
+        directory = parent / name
+        path = directory / 'original-client'
+        try:
+            held.check()
+            os.mkdir(name, 0o700, dir_fd=held.fd)
+            with _acquire_owned_fd(lambda: os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                                   dir_fd=held.fd)) as directory_fd:
+                initial = os.fstat(directory_fd)
+                def check_directory():
+                    held.check()
+                    need(stat.S_ISDIR(initial.st_mode) and initial.st_uid == os.geteuid() and
+                         stat.S_IMODE(initial.st_mode) == 0o700 and
+                         initial.st_dev == os.fstat(held.fd).st_dev and
+                         _dir_identity(initial) == _dir_identity(os.fstat(directory_fd)) ==
+                         _dir_identity(os.stat(name, dir_fd=held.fd, follow_symlinks=False)) ==
+                         _dir_identity(directory.lstat()), 'original inspection directory changed')
+                def identity(st):
+                    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                check_directory()
+                with _acquire_owned_fd(lambda: os.open('original-client', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                                       0o600, dir_fd=directory_fd)) as fd:
+                    os.fchmod(fd, 0o600)
+                    need(os.write(fd, binary) == len(binary), 'binary scratch short write')
+                    os.fsync(fd)
+                    original = identity(os.fstat(fd))
+                    need(original == identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)) ==
+                         identity(path.lstat()) and original[3] == 1, 'binary path identity differs')
+                    check_directory()
+                    # Go remains path-based here. Inode checks cannot prove the
+                    # path was not swapped and restored during the subprocess.
+                    observed = subprocess.check_output(['go', 'version', '-m', str(path)], stderr=subprocess.PIPE, timeout=30)
+                    info_valid(observed, version)
+                    info_valid(declared, version)
+                    need(observed.partition(b'\n')[2] == declared.partition(b'\n')[2], 'embedded and declared buildinfo differs')
+                    check_directory()
+                    with _acquire_owned_fd(lambda: os.open('original-client', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                                           dir_fd=directory_fd)) as reader:
+                        need(original == identity(os.fstat(fd)) == identity(os.fstat(reader)) ==
+                             identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)) ==
+                             identity(path.lstat()), 'binary changed during inspection')
+                        pieces, total = [], 0
+                        while True:
+                            piece = os.read(reader, min(1 << 20, len(binary) + 1 - total))
+                            if not piece:
+                                break
+                            pieces.append(piece); total += len(piece)
+                            need(total <= len(binary), 'binary changed during inspection')
+                        need(b''.join(pieces) == binary and original == identity(os.fstat(reader)) ==
+                             identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
+                             'binary changed during inspection')
+                    check_directory()
+                    need(original == identity(os.fstat(fd)) ==
+                         identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
+                         'binary changed during inspection')
+                # Conditional unlink by inode is unavailable: the check/unlink
+                # gap, mkdir/open gap and same-UID custody remain UNKNOWN.
+                check_directory()
+                need(original == identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)),
+                     'binary changed before cleanup')
+                os.unlink('original-client', dir_fd=directory_fd)
+                check_directory()
+                os.rmdir(name, dir_fd=held.fd)
+                held.check()
+        except BaseException as error:
+            note_original(error, 'original private inspection data retained or cleanup UNKNOWN at ', directory)
+            raise
+
+
+def inspect_embedded(binary, declared, version, scratch_parent, *, scratch_parent_fd=None):
     elf_valid(binary)
+    if scratch_parent_fd is not None:
+        return _inspect_embedded_held(binary, declared, version, scratch_parent, scratch_parent_fd)
     parent = Path(scratch_parent)
     need(parent.is_absolute() and parent.resolve(strict=True) == parent and parent.is_dir(), 'original private scratch parent required')
     info = parent.stat()
@@ -278,20 +407,32 @@ def inspect_embedded(binary, declared, version, scratch_parent):
     directory.rmdir()
 
 
-def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close=os.close, _after_file=None):
+def write_verified(output, originals, *, verified_parent_fd=None, _retain_verified=None,
+                   _write=os.write, _sync=os.fsync, _close=os.close, _after_file=None):
     """Retain the exact validated three DATA leaves; never remove partials."""
     target = Path(output)
     need(target.is_absolute() and str(target) == os.path.abspath(str(target)) and
          target.name not in ('', '.', '..') and target.parent.resolve(strict=True) == target.parent,
          'canonical fresh output required')
     need(set(originals) == MEMBERS, 'validated originals required')
+    need(verified_parent_fd is None or (type(verified_parent_fd) is int and verified_parent_fd >= 0),
+         'original verified parent FD required')
+    need(_retain_verified is None or callable(_retain_verified), 'original verified FD callback required')
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptors = []
     first = None
     pins = {}
-    def opened(fd):
-        descriptors.append(fd)
-        return fd
+    def acquire(open_original):
+        registered = False
+        try:
+            fd = open_original()
+            descriptors.append(fd)
+            registered = True
+            return fd
+        except BaseException as error:
+            if not registered:
+                note_original(error, 'FD acquisition/registration UNKNOWN')
+            raise
     def close(fd):
         try:
             _close(fd)
@@ -300,23 +441,27 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
     def identity(info):
         return (info.st_dev,info.st_ino,info.st_mode,info.st_uid)
     try:
-        parent = opened(os.open(target.parent, flags))
+        original_parent = os.fstat(verified_parent_fd) if verified_parent_fd is not None else None
+        parent = acquire(lambda: os.open(target.parent, flags) if verified_parent_fd is None else os.dup(verified_parent_fd))
         parent_info = os.fstat(parent)
         need(stat.S_ISDIR(parent_info.st_mode) and parent_info.st_uid == os.geteuid() and parent_info.st_mode & 0o077 == 0 and
-             identity(parent_info) == identity(target.parent.lstat()), 'private original output parent required')
+             identity(parent_info) == identity(target.parent.lstat()) and
+             (original_parent is None or identity(original_parent) == identity(parent_info)), 'private original output parent required')
         os.mkdir(target.name, 0o700, dir_fd=parent)
-        directory = opened(os.open(target.name, flags, dir_fd=parent))
+        directory = acquire(lambda: os.open(target.name, flags, dir_fd=parent))
         directory_info = os.fstat(directory)
         def check_directories():
             need(identity(parent_info) == identity(os.fstat(parent)) == identity(target.parent.lstat()) and
                  identity(directory_info) == identity(os.fstat(directory)) == identity(os.stat(target.name,dir_fd=parent,follow_symlinks=False)) and
-                 stat.S_ISDIR(directory_info.st_mode) and directory_info.st_uid == os.geteuid() and stat.S_IMODE(directory_info.st_mode) == 0o700,
+                 stat.S_ISDIR(directory_info.st_mode) and directory_info.st_uid == os.geteuid() and
+                 (original_parent is None or directory_info.st_dev == parent_info.st_dev) and
+                 stat.S_IMODE(directory_info.st_mode) == 0o700,
                  'original output directory changed')
         check_directories()
         _sync(parent)
         for name in sorted(MEMBERS):
             content = originals[name]
-            fd = opened(os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory))
+            fd = acquire(lambda: os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory))
             os.fchmod(fd,0o600)
             need(_write(fd,content) == len(content), 'verified output short write')
             _sync(fd)
@@ -326,7 +471,7 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
                 _after_file(name,fd,target)
             close(fd)
             check_directories()
-            reader = opened(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
+            reader = acquire(lambda: os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
             now = os.fstat(reader)
             path_info = os.stat(name,dir_fd=directory,follow_symlinks=False)
             key = lambda st: (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
@@ -347,7 +492,7 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
         check_directories()
         need(set(os.listdir(directory)) == MEMBERS, 'verified output member set changed')
         for name in sorted(MEMBERS):
-            reader = opened(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
+            reader = acquire(lambda: os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
             original=pins[name]
             need(original == key(os.fstat(reader)) == key(os.stat(name,dir_fd=directory,follow_symlinks=False)), 'verified final path changed')
             digest=hashlib.sha256();size=0
@@ -359,6 +504,12 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
                 digest.update(part)
             need(size == len(originals[name]) and digest.hexdigest() == sha(originals[name]) and original == key(os.fstat(reader)) == key(os.stat(name,dir_fd=directory,follow_symlinks=False)), 'verified final pin changed')
             close(reader)
+        if _retain_verified is not None:
+            check_directories()
+            # Callback borrows this FD; it must dup to retain and must not close
+            # it. It conveys no issuer authority or first-open identity proof.
+            _retain_verified(directory)
+            check_directories()
     except BaseException as error:
         first=error
     finally:
@@ -376,8 +527,31 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
     return str(target)
 
 
-def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output):
+def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output, *,
+            scratch_parent_fd=None, verified_parent_fd=None, _retain_verified=None):
     """binding must come from trusted workflow context and direct needs outputs."""
+    need((scratch_parent_fd is None) == (verified_parent_fd is None),
+         'both original scratch and verified parent FDs required')
+    if scratch_parent_fd is None:
+        need(_retain_verified is None, 'retained verified FD requires original parent FDs')
+        return _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
+                        None, None, None)
+    target = Path(verified_output)
+    need(target.is_absolute() and str(target) == os.path.abspath(str(target)) and
+         target.name not in ('', '.', '..') and target.parent.resolve(strict=True) == target.parent and
+         not target.exists() and not target.is_symlink(), 'canonical fresh output required')
+    # Both borrowed originals are checked before any Go inspection or output
+    # creation. They may be the same caller FD, but each duplicate is owned and
+    # closed independently. Neither establishes a trusted issuer.
+    with borrow_private_dir(scratch_parent, scratch_parent_fd) as scratch, \
+         borrow_private_dir(target.parent, verified_parent_fd) as verified:
+        scratch.check(); verified.check()
+        return _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
+                        scratch.fd, verified.fd, _retain_verified)
+
+
+def _consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output,
+             scratch_parent_fd, verified_parent_fd, retain_verified):
     metadata(run, jobs, artifact, binding)
     need(len(archive) == artifact['size_in_bytes'] and len(archive) <= MAX_ZIP and
          'sha256:'+sha(archive) == binding['artifactDigest'], 'archive digest differs')
@@ -407,8 +581,14 @@ def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_outp
     need(source['files'] == {n:pin(raw[n]) for n in ('ynx-consensus-perf-client','go-build-info.txt')}, 'source member pins differ')
     need(binding['producerFiles'] == {**{n:pin(raw[n]) for n in sorted(raw)}, 'clientIdentity':client_identity()}, 'direct needs producer member pins differ')
     info_valid(raw['go-build-info.txt'],source['goVersion'])
-    inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent)
-    output = write_verified(verified_output,raw)
+    if scratch_parent_fd is None:
+        inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent)
+        output = write_verified(verified_output,raw)
+    else:
+        inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent,
+                         scratch_parent_fd=scratch_parent_fd)
+        output = write_verified(verified_output,raw,verified_parent_fd=verified_parent_fd,
+                                _retain_verified=retain_verified)
     return {'version':VERSION,'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False,
             'authorityGranted':False,'verifiedOutput':output,'archive':pin(archive),'files':{n:pin(raw[n]) for n in sorted(raw)}}
 

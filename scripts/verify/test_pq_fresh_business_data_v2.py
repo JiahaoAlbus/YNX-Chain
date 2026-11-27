@@ -252,8 +252,8 @@ class Controls(unittest.TestCase):
                 self.assertTrue((directory/'client/fault').exists())
 
         original_inspect = capsule.inspect
-        def replaced_scratch(*args):
-            result = original_inspect(*args)
+        def replaced_scratch(*args, **kwargs):
+            result = original_inspect(*args, **kwargs)
             temp = Path(args[3])
             temp.rename(temp.with_name(temp.name+'-original'))
             temp.mkdir(mode=0o700)
@@ -264,6 +264,88 @@ class Controls(unittest.TestCase):
                 b.seal(*attempt)
         self.assertTrue(any('partial scratch DATA' in note for note in raised.exception.__notes__))
         self.assertFalse((self.root/'scratch-check-output').exists())
+
+        # Replace the path before the callee runs while retaining the
+        # original FD. It must not write into the replacement directory.
+        displaced = []
+        def replace_before_callee(*args, **kwargs):
+            temp = Path(args[3])
+            held_fd = kwargs['scratch_parent_fd']
+            self.assertEqual(held_fd, kwargs['verified_parent_fd'])
+            before = os.fstat(held_fd)
+            old = temp.with_name(temp.name + '-held')
+            temp.rename(old)
+            temp.mkdir(mode=0o700)
+            displaced.append((temp, old, before.st_ino))
+            return original_inspect(*args, **kwargs)
+        attempt = list(self.args()); attempt[-1] = str(self.root/'pre-callee-replacement-output')
+        with patch.object(capsule, 'inspect', side_effect=replace_before_callee):
+            with self.assertRaises((ValueError, OSError)) as raised:
+                b.seal(*attempt)
+        self.assertTrue(any('partial scratch DATA' in note for note in raised.exception.__notes__))
+        self.assertEqual(len(displaced), 1)
+        replacement_temp, original_temp, inode = displaced[0]
+        self.assertEqual(original_temp.stat().st_ino, inode)
+        self.assertEqual(list(replacement_temp.iterdir()), [])
+        self.assertTrue(original_temp.is_dir())
+        self.assertFalse((self.root/'pre-callee-replacement-output').exists())
+
+        # Original callee error remains first, with its temporary data held;
+        # no second call or fabricated output follows it.
+        fd_failure = OSError('original held-FD capsule failure')
+        fd_calls = []
+        def failed_fd_callee(*args, **kwargs):
+            fd = kwargs['scratch_parent_fd']
+            self.assertEqual(fd, kwargs['verified_parent_fd'])
+            self.assertEqual(os.fstat(fd).st_ino, Path(args[3]).stat().st_ino)
+            fd_calls.append(Path(args[3]))
+            raise fd_failure
+        attempt = list(self.args()); attempt[-1] = str(self.root/'held-fd-failure-output')
+        with patch.object(capsule, 'inspect', side_effect=failed_fd_callee):
+            with self.assertRaises(OSError) as raised:
+                b.seal(*attempt)
+        self.assertIs(raised.exception, fd_failure)
+        self.assertTrue(any('partial scratch DATA' in note for note in fd_failure.__notes__))
+        self.assertEqual(len(fd_calls), 1)
+        self.assertTrue(fd_calls[0].is_dir())
+        self.assertFalse((self.root/'held-fd-failure-output').exists())
+
+        # Fail after the original callee has provided the real verified
+        # client FD. The business duplicate must be closed exactly once,
+        # while the original error and already-created partial remain.
+        callback_failure = OSError('original verified client callback failure')
+        callback_state = []
+        real_dup = os.dup
+        def fail_after_retain(*args, **kwargs):
+            receiver = kwargs['_retain_verified']
+            def fail_receiver(client_fd):
+                actual = os.fstat(client_fd)
+                client = Path(args[4])
+                self.assertEqual((actual.st_dev, actual.st_ino),
+                                 (client.stat().st_dev, client.stat().st_ino))
+                owned = []
+                def observe_dup(fd):
+                    duplicate = real_dup(fd)
+                    if fd == client_fd: owned.append(duplicate)
+                    return duplicate
+                with patch.object(b.os, 'dup', side_effect=observe_dup):
+                    receiver(client_fd)
+                self.assertEqual(len(owned), 1)
+                callback_state.append((client, owned[0], actual.st_ino))
+                raise callback_failure
+            kwargs['_retain_verified'] = fail_receiver
+            return original_inspect(*args, **kwargs)
+        attempt = list(self.args()); attempt[-1] = str(self.root/'callback-failure-output')
+        with patch.object(capsule, 'inspect', side_effect=fail_after_retain):
+            with self.assertRaises(OSError) as raised:
+                b.seal(*attempt)
+        self.assertIs(raised.exception, callback_failure)
+        self.assertEqual(len(callback_state), 1)
+        client_path, duplicate, inode = callback_state[0]
+        self.assertEqual(client_path.stat().st_ino, inode)
+        self.assertEqual({p.name for p in client_path.iterdir()}, core.MEMBERS)
+        with self.assertRaises(OSError): os.fstat(duplicate)
+        self.assertFalse((self.root/'callback-failure-output').exists())
 
         class NoteFailure(OSError):
             def add_note(self, note): raise RuntimeError('injected note failure')
@@ -526,7 +608,46 @@ class Controls(unittest.TestCase):
         scratch_fd = os.open(self.scratch, flags)
         output_fd = os.open(self.root, flags)
         try:
-            with patch.object(b, 'originals', wraps=b.originals) as reads:
+            actual_inspect = capsule.inspect
+            observed_temp = []
+            observed_clients = {}
+            client_reads = []
+            real_read = b.SourceTree.read
+            def trace_read(tree, relative, *pos, **kw):
+                expected = observed_clients.get(str(tree.path))
+                if expected is not None and relative in core.MEMBERS:
+                    held = os.fstat(tree.fd)
+                    self.assertEqual((held.st_dev, held.st_ino), expected)
+                    client_reads.append((str(tree.path), relative))
+                return real_read(tree, relative, *pos, **kw)
+            def trace_inspect(*pos, **kw):
+                scratch_parent = kw.get('scratch_parent_fd')
+                verified_parent = kw.get('verified_parent_fd')
+                self.assertIs(type(scratch_parent), int)
+                self.assertEqual(scratch_parent, verified_parent)
+                # _originals owns this one original temporary FD. The callee
+                # borrows it twice and must not close it on return.
+                before = os.fstat(scratch_parent)
+                path = Path(pos[3]).lstat()
+                self.assertEqual((before.st_dev, before.st_ino), (path.st_dev, path.st_ino))
+                receiver = kw['_retain_verified']
+                def trace_client(fd):
+                    client = Path(pos[4])
+                    info, path_info = os.fstat(fd), client.lstat()
+                    self.assertEqual((info.st_dev, info.st_ino), (path_info.st_dev, path_info.st_ino))
+                    self.assertNotIn(str(client), observed_clients)
+                    receiver(fd)
+                    self.assertEqual((info.st_dev, info.st_ino), (os.fstat(fd).st_dev, os.fstat(fd).st_ino))
+                    observed_clients[str(client)] = (info.st_dev, info.st_ino)
+                kw['_retain_verified'] = trace_client
+                result = actual_inspect(*pos, **kw)
+                after = os.fstat(scratch_parent)
+                self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
+                observed_temp.append((before.st_dev, before.st_ino))
+                return result
+            with patch.object(b.SourceTree, 'read', new=trace_read), \
+                 patch.object(capsule, 'inspect', side_effect=trace_inspect), \
+                 patch.object(b, 'originals', wraps=b.originals) as reads:
                 result = b.seal(*self.args(), protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
                                 scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
                 inspected = b.inspect(*self.args(), result['sourceSHA256'],
@@ -534,6 +655,15 @@ class Controls(unittest.TestCase):
                                       scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
             self.assertEqual(result, inspected)
             self.assertEqual(len(reads.call_args_list), 4)
+            self.assertEqual(len(observed_temp), 4)
+            self.assertEqual(len(set(observed_temp)), 4)
+            self.assertEqual(len(observed_clients), 4)
+            self.assertEqual(len(client_reads), 16)
+            for client in observed_clients:
+                names = [name for path, name in client_reads if path == client]
+                self.assertEqual(set(names), core.MEMBERS)
+                self.assertEqual(names.count('SOURCE.json'), 2)
+                self.assertEqual(len(names), 4)
             for call in reads.call_args_list:
                 self.assertEqual(call.kwargs, {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd,
                                                'scratch_parent_fd': scratch_fd})
