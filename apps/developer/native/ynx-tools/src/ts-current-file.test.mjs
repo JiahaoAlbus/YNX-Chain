@@ -118,7 +118,7 @@ async function lifecycle(fn) {
     await fs.writeFile(file, 'console.log(42)');
     const uri = p => ({ scheme: 'file', fsPath: p });
     const document = { uri: uri(file), languageId: 'typescript', version: 1, isDirty: false, save: async () => true };
-    const folder = { uri: uri(root) }, handlers = {}, calls = [], subscriptions = [], faults = {};
+    const folder = { uri: uri(root) }, handlers = {}, calls = [], subscriptions = [], faults = {}, debugSessions = [];
     const event = key => handler => { handlers[key] = handler; return { dispose() { delete handlers[key]; } }; };
     const emit = (key, value) => handlers[key]?.(value);
     // TEST_ONLY: actual Theia stopPlugin disposes subscriptions FIFO without awaiting them.
@@ -133,7 +133,7 @@ async function lifecycle(fn) {
         calls.push(execution); return execution;
       } },
       debug: { onDidStartDebugSession: event('start'), onDidTerminateDebugSession: event('debugEnd'),
-        startDebugging: async (_, config) => { calls.push(config); handlers.start({ configuration: config }); return true; }, stopDebugging: async session => handlers.debugEnd(session) },
+        startDebugging: async (_, config) => { calls.push(config); const session={configuration:config};debugSessions.push(session);handlers.start(session);return true; }, stopDebugging: async session => handlers.debugEnd(session) },
     };
     const module = { exports: {} }, filename = require.resolve('./ts-current-file.cjs');
     vm.runInNewContext(await fs.readFile(filename, 'utf8'), { module, process, __dirname: path.dirname(filename), require: id => id === 'node:fs/promises'
@@ -145,7 +145,7 @@ async function lifecycle(fn) {
       } } : require(id) });
     const runner = module.exports.createTsCurrentFile(api, { subscriptions }, { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root });
     const waitTask = async () => { for (let i = 0; i < 100 && !calls.length; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(calls.length); return calls[0]; };
-    try { await fn({ runner, api, handlers, calls, document, waitTask, emit, dispose, faults }); }
+    try { await fn({ runner, api, handlers, calls, document, waitTask, emit, dispose, faults, debugSessions }); }
     finally { dispose(); }
   });
 }
@@ -156,9 +156,30 @@ test('compile exit zero launches one matching mapped debugger and normal end cle
   compile(ts, root, file, output);
   f.handlers.process({ execution: task, exitCode: 0 }); assert.equal(await running, true);
   const config = f.calls[1]; assert.equal(config.type, 'pwa-node'); assert.equal(config.console, 'integratedTerminal'); assert.equal(config.sourceMaps, true);
-  f.handlers.debugEnd({ configuration: config });
+  f.handlers.debugEnd(f.debugSessions[0]);
   for (let i = 0; i < 100; i++) { try { await fs.access(output); } catch { return; } await new Promise(resolve => setImmediate(resolve)); }
   assert.fail('run artifacts remained after debugger end');
+}));
+test('a different debug session with the same request cannot retire a live original output', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
+ f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);
+ let removals=0;f.faults.rm=(...args)=>{removals++;return fs.rm(...args);};
+ const owned=f.debugSessions[0],other={configuration:owned.configuration};f.emit('debugEnd',other);assert.equal(removals,0);await fs.access(output);
+ f.emit('debugEnd',owned);await waitUntil(()=>outputGone(output));
+}));
+test('shared TypeScript output survives until every observed same-request session ends', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
+ f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);
+ let removals=0;f.faults.rm=(...args)=>{removals++;return fs.rm(...args);};
+ const first=f.debugSessions[0],second={configuration:first.configuration};f.emit('start',second);f.emit('debugEnd',first);assert.equal(removals,0);await fs.access(output);
+ f.emit('debugEnd',second);await waitUntil(()=>outputGone(output));assert.equal(removals,1);
+}));
+test('disposing a TypeScript run requests each observed session stop only once', () => lifecycle(async f => {
+ const stops=[];f.api.debug.stopDebugging=async session=>{stops.push(session);};
+ const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
+ f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);
+ const first=f.debugSessions[0],second={configuration:first.configuration};f.emit('start',second);f.dispose();f.dispose();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(stops,[first,second]);f.emit('debugEnd',first);await fs.access(output);f.emit('debugEnd',second);await waitUntil(()=>outputGone(output));
 }));
 test('lost compile start reply preserves its output and original identity until task end', () => lifecycle(async f => {
  const lost=Error('original task start reply lost');let dispatches=0,original;
@@ -341,7 +362,7 @@ test('editing project notes during compilation does not invalidate the saved Typ
  const root=path.dirname(f.document.uri.fsPath),note=path.join(root,'README.md');await fs.writeFile(note,'notes');
  const readme={uri:{scheme:'file',fsPath:note},version:1,isDirty:false,save:async()=>true};f.api.workspace.textDocuments=[readme];
  const running=f.runner.start(),task=await f.waitTask();const [workspace,file,output]=task.task.execution.args.slice(1);compile(ts,workspace,file,output);
- readme.version++;readme.isDirty=true;f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);f.emit('debugEnd',{configuration:f.calls[1]});
+ readme.version++;readme.isDirty=true;f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);f.emit('debugEnd',f.debugSessions[0]);
 }));
 
 test('a project document moving during admission is never saved under its new path', () => lifecycle(async f => {

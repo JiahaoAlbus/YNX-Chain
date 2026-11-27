@@ -20,16 +20,20 @@ function createTsCurrentFile(api, context, environment = process.env) {
     return job.cleanup;
   }
   function stop(job) {
-    if (!job.session || job.ended) return Promise.resolve();
-    if (!job.stopRequested) {
-      job.stopRequested = true;
-      try { job.stop = Promise.resolve(api.debug.stopDebugging(job.session)); }
-      catch (error) { job.stop = Promise.reject(error); }
-      // Event/dispose callbacks cannot await. Keep ownership on failure, and
-      // let an awaited caller observe the original error without an unhandled rejection.
-      job.stop.catch(error => { job.stopError = error; });
-    }
-    return job.stop;
+    if (job.ended) return Promise.resolve();
+    job.stopRequested = true; job.stops ||= new Map();
+    const live = [...(job.liveSessions || [])];
+    const stopped = Promise.all(live.map(session => {
+      if (!job.stops.has(session)) {
+        let operation;
+        try { operation = Promise.resolve(api.debug.stopDebugging(session)); }
+        catch (error) { operation = Promise.reject(error); }
+        operation.catch(error => { job.stopError = error; });
+        job.stops.set(session, operation);
+      }
+      return job.stops.get(session);
+    })).then(() => undefined);
+    stopped.catch(() => {}); return stopped;
   }
   function cancel() {
     generation++;
@@ -68,7 +72,9 @@ function createTsCurrentFile(api, context, environment = process.env) {
   });
   const debugEnded = api.debug.onDidTerminateDebugSession(session => {
     const token = session.configuration.ynxTsRequest, job = sessions.get(token);
-    if (job && !job.ended) {
+    if (job && !job.ended && job.liveSessions?.has(session)) {
+      job.liveSessions.delete(session);
+      if (job.liveSessions.size) { job.session = job.liveSessions.values().next().value; return; }
       job.ended = true;
       remove(job).then(() => { sessions.delete(token); if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
     }
@@ -76,8 +82,8 @@ function createTsCurrentFile(api, context, environment = process.env) {
   const debugStarted = api.debug.onDidStartDebugSession(session => {
     const job = sessions.get(session.configuration.ynxTsRequest);
     if (job) {
-      job.session = session;
-      if (disposed || generation !== job.epoch) void stop(job);
+      job.liveSessions ||= new Set(); job.liveSessions.add(session); job.session ||= session;
+      if (disposed || generation !== job.epoch || job.stopRequested) void stop(job);
     }
   });
   listeners.push(ended, taskEnded, debugEnded, debugStarted);
