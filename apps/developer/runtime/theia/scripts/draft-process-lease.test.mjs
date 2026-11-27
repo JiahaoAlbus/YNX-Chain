@@ -42,6 +42,14 @@ test('saved draft retries after a real independent backend releases its lease',{
  const holder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));
  try{assert.equal(await new Promise((resolve,reject)=>{holder.once('message',resolve);holder.once('error',reject);}), 'locked');document.dirty=false;dirtyChanged();await recovery.serial;
   assert.equal(recovery.errors.get('untitled:Draft-Real-Lock')?.code,'RECOVERY_BUSY');holder.send('release');await exited;await recovery.flush();assert.deepEqual((await store.list()).entries,[]);
+  const secondHolder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),secondExit=new Promise(resolve=>secondHolder.once('exit',resolve));
+  try{
+   assert.equal(await new Promise((resolve,reject)=>{secondHolder.once('message',resolve);secondHolder.once('error',reject);}), 'locked');let close;
+   const secondDocument={dirty:true,version:1,getText:()=> 'captured unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+   const second={editor:{document:secondDocument},getResourceUri:()=>({toString:()=> 'untitled:Draft-Closed-Lock'}),onDispose(fn){close=fn;}};
+   recovery.editors.all=[widget,second];recovery.track(second);close();await recovery.serial;assert.equal(recovery.errors.get('untitled:Draft-Closed-Lock')?.code,'RECOVERY_BUSY');
+   secondHolder.send('release');await secondExit;await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['captured unsaved']);
+  }finally{if(secondHolder.exitCode===null&&secondHolder.signalCode===null){secondHolder.kill('SIGKILL');await secondExit;}}
  }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGKILL');await exited;}}
 });
 

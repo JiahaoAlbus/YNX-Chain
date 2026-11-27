@@ -5,7 +5,7 @@ const { isRetryableError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.changeGeneration = 0;
   }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
@@ -50,7 +50,12 @@ class DraftRecoveryContribution {
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
         return;
       }
-      try { await this.service.remove(uri); if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri); }
+      const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
+      try {
+        await this.service.remove(uri);
+        if (!this.tracked.get(uri)?.document.dirty) this.forgetDetached(uri, predecessors);
+        if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
+      }
       catch (error) {
         if (this.cleanRemovals.get(uri) === removal) {
           if (isRetryableError(error)) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
@@ -61,6 +66,36 @@ class DraftRecoveryContribution {
     // A previous UNKNOWN can stop the queued task before it executes. Do not
     // turn that blocked request into a retryable removal.
     void queued.then(() => { if (this.cleanRemovals.get(uri) === removal && removal.state === 'pending') this.cleanRemovals.delete(uri); });
+  }
+  forgetDetached(uri, entries) {
+    const current = this.detachedCheckpoints.get(uri); if (!current) return;
+    for (const entry of entries) current.delete(entry);
+    if (!current.size) this.detachedCheckpoints.delete(uri);
+  }
+  checkpointDetached(uri, entry) {
+    if (entry.state === 'pending') return;
+    entry.state = 'pending'; let prewriteFailed = false;
+    const queued = this.enqueue(uri, async () => {
+      try {
+        // A reopened editor owns the current content. Keep the old capture
+        // until that editor is safely checkpointed or explicitly saved.
+        if (this.tracked.has(uri)) { prewriteFailed = true; throw entry.hasError ? entry.error : Error('The original closed draft needs review.'); }
+        const { record, text } = entry;
+        if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
+        const originalBaseline = record.baseline, original = await originalBaseline;
+        if (original.failed) { prewriteFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw original.error; }
+        const predecessors = [...(this.detachedCheckpoints.get(uri) || [])].filter(value => value === entry || value.state === 'retry');
+        await this.service.upsert({ uri, text, baseHash: original.hash });
+        this.forgetDetached(uri, predecessors); entry.state = 'done';
+      } catch (error) {
+        entry.error = error; entry.hasError = true;
+        entry.state = prewriteFailed || isRetryableError(error) ? 'retry' : 'blocked';
+        throw error;
+      }
+    }, () => prewriteFailed);
+    void queued.then(() => {
+      if (entry.state === 'pending') { entry.state = 'blocked'; entry.hasError = this.errors.has(uri); entry.error = this.errors.get(uri); }
+    });
   }
   track(widget) {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
@@ -100,7 +135,11 @@ class DraftRecoveryContribution {
       if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
       const originalBaseline = record.baseline, baseline = await originalBaseline;
       if (baseline.failed) { baselineFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw baseline.error; }
-      if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
+      if (document.dirty && document.version === version) {
+        const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
+        await this.service.upsert({ uri, text, baseHash: baseline.hash });
+        if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
+      }
     }, () => baselineFailed);
   }
   async flush() {
@@ -118,6 +157,12 @@ class DraftRecoveryContribution {
       }
       for (const [uri, removal] of this.cleanRemovals) if (removal.state === 'retry') {
         if (this.tracked.get(uri)?.document.dirty) this.cleanRemovals.delete(uri); else this.removeClean(uri);
+      }
+      for (const [uri, entries] of this.detachedCheckpoints) if (!this.tracked.has(uri)) {
+        const captured = [...entries];
+        // All were confirmed prewrite failures: persist the latest capture
+        // first so a crash cannot leave an older capture as the newest draft.
+        if (captured.length && captured.every(entry => entry.state === 'retry')) this.checkpointDetached(uri, captured[captured.length - 1]);
       }
       const pending = this.serial;
       await pending;
@@ -144,14 +189,11 @@ class DraftRecoveryContribution {
       if (record.document.dirty) {
         let text, captureFailed = false, captureError;
         try { text = record.document.getText(); } catch (error) { captureFailed = true; captureError = error; }
-        let baselineFailed = false;
-        this.enqueue(uri, async () => {
-          if (captureFailed) throw captureError;
-          if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
-          const originalBaseline = record.baseline, original = await originalBaseline;
-          if (original.failed) { baselineFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw original.error; }
-          await this.service.upsert({ uri, text, baseHash: original.hash });
-        }, () => captureFailed || baselineFailed);
+        if (captureFailed) this.enqueue(uri, () => { throw captureError; }, () => true);
+        else {
+          const entry = { record, text, state: 'new' }, entries = this.detachedCheckpoints.get(uri) || new Set();
+          entries.add(entry); this.detachedCheckpoints.set(uri, entries); this.checkpointDetached(uri, entry);
+        }
       }
       clearTimeout(record.timer); record.content.dispose(); record.dirty.dispose(); this.tracked.delete(uri);
       // The framework reverts after an explicit Don't Save. Reload/disconnect

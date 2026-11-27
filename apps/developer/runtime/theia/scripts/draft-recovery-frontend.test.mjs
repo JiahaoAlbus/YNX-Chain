@@ -180,6 +180,63 @@ test('disposing a dirty editor before its debounce still checkpoints its last dr
  contribution.track(widget);dispose();await contribution.serial;
  assert.equal(written.length,1);assert.equal(written[0].text,'latest unsaved');assert.equal(written[0].baseHash,'a'.repeat(64));
 });
+test('a dirty disposed editor retries its captured draft after a confirmed busy lease',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),writes=[];let close,attempt=0;
+ const document={dirty:true,version:1,getText:()=> 'original unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){close=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);if(++attempt===1)throw busy;}},{warn(){}},{});
+ contribution.track(widget);close();await contribution.serial;await contribution.flush();assert.deepEqual(writes,['original unsaved','original unsaved']);
+});
+test('a disposed editor retains an unknown checkpoint without dispatching it again',async()=>{
+ const unknown=Error('original checkpoint unknown');let close,writes=0;
+ const document={dirty:true,version:1,getText:()=> 'original unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){close=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){writes++;throw unknown;}},{warn(){}},{});
+ contribution.track(widget);close();await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.equal(writes,1);
+});
+test('a reopened dirty editor supersedes a busy disposed snapshot without replaying old text',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),writes=[];let close,attempt=0;
+ const firstDocument={dirty:true,version:1,getText:()=> 'old unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){close=fn;}};
+ const editors={all:[first]},contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);if(++attempt===1)throw busy;}},{warn(){}},{});
+ contribution.track(first);close();await contribution.serial;
+ const secondDocument={dirty:true,version:2,getText:()=> 'new unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(){}};editors.all=[second];contribution.track(second);await contribution.flush();await contribution.flush();assert.deepEqual(writes,['old unsaved','new unsaved','new unsaved']);
+});
+test('multiple busy disposed snapshots retry only the newest captured text',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),writes=[];let locked=true,close;
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors={all:[]};
+ const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);if(locked)throw busy;}},{warn(){}},{});
+ for(const text of ['first','second']){const document={dirty:true,version:1,getText:()=>text,onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+  const widget={editor:{document},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[widget];contribution.track(widget);close();await contribution.serial;}
+ locked=false;await contribution.flush();assert.deepEqual(writes,['first','second','second']);assert.equal(contribution.detachedCheckpoints.has(uri),false);
+});
+test('an unknown disposed checkpoint retains later captured text without replay',async()=>{
+ const unknown=Error('original checkpoint unknown'),writes=[];let close;
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors={all:[]};
+ const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);throw unknown;}},{warn(){}},{});
+ for(const text of ['first','second']){const document={dirty:true,version:1,getText:()=>text,onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+  const widget={editor:{document},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[widget];contribution.track(widget);close();await contribution.serial;}
+ await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(writes,['first']);assert.deepEqual([...contribution.detachedCheckpoints.get(uri)].map(entry=>entry.text),['first','second']);
+});
+test('a late unknown disposed checkpoint retains a newer capture without dispatching it',async()=>{
+ const unknown=Error('original checkpoint unknown'),writes=[];let close,reject,entered;const gate=new Promise((_,bad)=>reject=bad),started=new Promise(resolve=>entered=resolve);
+ const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors={all:[]};
+ const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);entered();await gate;}},{warn(){}},{});
+ for(const text of ['first','second']){const document={dirty:true,version:1,getText:()=>text,onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+  const widget={editor:{document},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[widget];contribution.track(widget);close();if(text==='first')await started;}
+ reject(unknown);await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(writes,['first']);assert.deepEqual([...contribution.detachedCheckpoints.get(uri)].map(entry=>entry.text),['first','second']);
+});
+test('a late successful clean removal cannot erase a newer disposed capture',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let close,dirtyChanged,release,entered,attempts=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors={all:[]};
+ const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);if(++attempts===1)throw busy;},async remove(){actions.push('remove');entered();await gate;}},{warn(){}},{});
+ const firstDocument={dirty:true,version:1,getText:()=> 'old',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[first];contribution.track(first);close();await contribution.serial;
+ const secondDocument={dirty:true,version:2,text:'saved',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[second];contribution.track(second);secondDocument.dirty=false;dirtyChanged();await started;
+ secondDocument.dirty=true;secondDocument.version++;secondDocument.text='new unsaved';dirtyChanged();close();release();await contribution.serial;await contribution.flush();assert.deepEqual(actions,['old','remove','new unsaved']);
+});
 test('a failed disposed-editor checkpoint blocks close flush and retains the original failure',async()=>{
  let dispose;const failure=Error('original checkpoint unknown'),document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){dispose=fn;}};
