@@ -20,6 +20,30 @@ test('a lost prepare acknowledgement stays unknown and is not abandoned or repla
  let dispatches=0,abandons=0,unknown=0,prepares=0;const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
  await assert.rejects(executeAndWait({Task,tasks:ext},task,token,()=>{unknown++;},undefined,undefined,async()=>{prepares++;throw Error('reply lost');},undefined,undefined,async()=>{abandons++;}),/admission is unknown/);assert.deepEqual({prepares,dispatches,abandons,unknown},{prepares:1,dispatches:0,abandons:0,unknown:1});
 });
+test('a synchronous partial journal write reports UNKNOWN for the original request without dispatch',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+ const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
+ const helperStart=source.indexOf('function prepareOriginal(');assert.ok(helperStart>=0);
+ const prepareOriginal=vm.runInNewContext('('+source.slice(helperStart,source.indexOf('\n// Subscribe before executeTask',helperStart))+')');
+ const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ynx-cpp-prepare-'))),root=path.join(base,'workspace'),profile=path.join(base,'profile'),id=randomUUID();
+ fs.mkdirSync(root,{mode:0o700});fs.mkdirSync(profile,{mode:0o700});fs.writeFileSync(path.join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:id}),{mode:0o600});
+ const journal=createCppTaskIntent({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:id,THEIA_CONFIG_DIR:profile});
+ const original=fs.writeFileSync,failure=Error('original journal write failure');let request,notice,dispatches=0;
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ try {
+  fs.writeFileSync=function(file,data,...args){const result=original.call(this,file,data,...args);if(typeof data==='string'&&data.includes(request))throw failure;return result;};
+  await assert.rejects(executeAndWait({Task,tasks:ext},task,{isCancellationRequested:false,onCancellationRequested:cancelled.event},(error,id)=>{notice={error,id};},id=>{request=id;},undefined,id=>prepareOriginal({restoration:{assertCurrent(){}}},id,journal)),error=>error.cause===failure&&/admission is unknown/.test(error.message));
+  assert.equal(notice.id,request);assert.equal(notice.error,failure);assert.equal(dispatches,0);
+  assert.throws(()=>journal.assertClear(),/unresolved/);assert.equal(JSON.parse(fs.readFileSync(path.join(profile,'ynx-cpp-task-intent-v1','active','intent.json'),'utf8')).request,request);
+ } finally {fs.writeFileSync=original;fs.rmSync(base,{recursive:true,force:true});}
+});
+test('project validation failure before journal preparation is not marked UNKNOWN',async()=>{
+ const helperStart=source.indexOf('function prepareOriginal('),prepareOriginal=vm.runInNewContext('('+source.slice(helperStart,source.indexOf('\n// Subscribe before executeTask',helperStart))+')');
+ const failure=Error('project is no longer current');let prepares=0,unknown=0,dispatches=0;
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ await assert.rejects(executeAndWait({Task,tasks:ext},task,{isCancellationRequested:false,onCancellationRequested:cancelled.event},()=>{unknown++;},undefined,undefined,id=>prepareOriginal({restoration:{assertCurrent(){throw failure;}}},id,{prepare(){prepares++;}})),error=>error===failure);
+ assert.equal(prepares,0);assert.equal(unknown,0);assert.equal(dispatches,0);
+});
 for(const change of ['cancel','project'])test('lost abandonment acknowledgement retains the original '+change+' and UNKNOWN identity',async()=>{
  let release,entered,request,notified,dispatches=0,abandons=0;const primary=Error('project changed'),lost=Error('original abandon reply lost');
  const admitted=new Promise(resolve=>release=resolve),ready=new Promise(resolve=>entered=resolve);
