@@ -86,7 +86,7 @@ async function requestFixture() {
   }} };
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
- return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
+ return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
 
 test('Go Project Test first configuration continues once with its notice open and uses the offline task terminal',{timeout:2000},async()=>{
@@ -234,7 +234,17 @@ test('native Go selection rejects absent bridge, supplied paths and unverified r
  await assert.rejects(selectNativeGoToolchain(target),/verified selection/);assert.equal(calls,1);
 });
 test('cancel before queued launch never starts a task',async()=>{let calls=0;const f=fixture(()=>{calls++;});const pending=executeGoTask(f.api,f.task,f.operation);f.operation.cancelled=true;assert.equal(await pending,undefined);assert.equal(calls,0);assert.equal(f.listeners.size,0);});
-test('missing or rejected execution settles instead of keeping Running',async()=>{for(const execute of [async()=>undefined,async()=>{throw Error('launch failed')}]){const f=fixture(execute);await assert.rejects(executeGoTask(f.api,f.task,f.operation),/execution|launch failed/);assert.equal(f.listeners.size,0);}});
+test('missing or rejected execution retains the original owner until its end',async()=>{for(const execute of [async()=>undefined,async()=>{throw Error('launch failed')}]){const f=fixture(execute);let released=0;f.operation.onCleanup=()=>released++;await assert.rejects(executeGoTask(f.api,f.task,f.operation),/execution|launch failed/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);assert.equal(released,1);}});
+test('lost Go launch reply before start retains the exact real task until its end',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,terminations=0,released=0;
+ const failure=Error('original Go launch reply lost'),ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){terminations++;}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build'},2,'Go build','YNX Go',new ProcessExecution('/usr/bin/true'),[]),operation={cancelled:false,onCleanup(){released++;}};
+ await assert.rejects(executeGoTask({tasks:ext},task,operation),error=>error===failure);assert.equal(operation.cleanupPending,true);assert.equal(released,0);
+ await ext.$onDidStartTask({id:81,task:{...dto,runId:'9f0b00c1-aabb-4a11-9abc-000000000000'}},81);ext.$onDidEndTask(81);assert.equal(operation.cleanupPending,true);assert.equal(terminations,0);
+ await ext.$onDidStartTask({id:82,task:dto},82);assert.equal(terminations,1);assert.equal(operation.cleanupPending,true);
+ ext.$onDidEndTask(82);assert.equal(operation.cleanupPending,false);assert.equal(released,1);
+});
 test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});
 
@@ -521,6 +531,15 @@ test('a started Go task with a lost reply keeps ownership, terminates once and r
   await assert.rejects(f.workflow.run(),/already running/);foreignEnd();assert.equal(f.workflow.status().running,true);
   assert.equal(f.workflow.cancel(),true);assert.equal(terminations,1);end();assert.equal(f.workflow.status().running,false);
   delete f.hooks.execute;await f.workflow.run();assert.deepEqual(f.executions,['build','build','run']);assert.equal(terminations,1);
+ }finally{await f.close();}
+});
+test('Go run blocks a second build after a lost reply until its late original task ends',{timeout:2000},async()=>{
+ const f=await requestFixture();try {
+  const failure=Error('original build reply lost');let original,end,terminations=0;
+  f.hooks.execute=async(task,execution,listeners)=>{original=execution;execution.terminate=()=>{terminations++;};end=()=>{for(const fn of listeners)fn({execution,exitCode:143});};throw failure;};
+  await assert.rejects(f.workflow.run(),error=>error===failure);assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.run(),/already running/);assert.deepEqual(f.executions,['build']);
+  f.signalStart(original);assert.equal(terminations,1);assert.equal(f.workflow.status().running,true);end();assert.equal(f.workflow.status().running,false);
+  delete f.hooks.execute;await f.workflow.run();assert.deepEqual(f.executions,['build','build','run']);
  }finally{await f.close();}
 });
 test('cancellation after observed start stops once before a late reply and never revives the old request',{timeout:2000},async()=>{

@@ -322,7 +322,7 @@ function waitForSignal(start,signal) {
 }
 function executeGoTask(api,task,operation) {
   return new Promise((resolve,reject)=>{
-   let done=false,execution,terminationRequested=false,startListener;
+   let done=false,execution,dispatched=false,terminationRequested=false,startListener;
    const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
    const ownedExecution={task,terminate:()=>terminateOwned()};
    const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
@@ -336,7 +336,7 @@ function executeGoTask(api,task,operation) {
      return;
     }
     done=true;
-    if(failed && execution){operation.cleanupPending=true;reject(error);terminateOwned();return;}
+    if(failed && (execution || dispatched)){operation.cleanupPending=true;reject(error);terminateOwned();return;}
     cleanup();failed?reject(error):resolve(code);
    };
    function terminateOwned(){
@@ -350,11 +350,11 @@ function executeGoTask(api,task,operation) {
    // The framework start event can precede the executeTask RPC reply. Retain
    // this exact handle even if that reply fails; it is not proof of no process.
    startListener=api.tasks.onDidStartTask?.(event=>{
-    if(done || !matches(event) || typeof event.execution.terminate!=='function')return;
+    if(done && !operation.cleanupPending || !matches(event) || typeof event.execution.terminate!=='function')return;
     execution ||= event.execution;operation.execution=ownedExecution;
-    if(operation.cancelled)terminateOwned();
+    if(operation.cancelled || operation.cleanupPending)terminateOwned();
    });
-   Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();return api.tasks.executeTask(task);}).then(value=>{
+   Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();dispatched=true;return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
     execution ||= value;operation.execution=ownedExecution;if(operation.cancelled)terminateOwned();
