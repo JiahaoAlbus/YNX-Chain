@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,14 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { withDraftProcessLease } = require('../../ynx-workbench/lib/draft-process-lease');
 const { DraftRecoveryStore } = require('../../ynx-workbench/lib/draft-store');
+
+test('a missing helper or replaced lock cannot authorize a draft mutation',async()=>{
+ const dir=await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-invalid-')),outside=join(dir,'outside'),lock=join(dir,'.commit.lock');let calls=0;
+ await assert.rejects(withDraftProcessLease(dir,()=>{calls++;},undefined),/unavailable/);
+ await writeFile(outside,'original');await symlink(outside,lock);
+ await assert.rejects(withDraftProcessLease(dir,()=>{calls++;},'/nonexistent/helper'));
+ assert.equal(calls,0);assert.equal(await readFile(outside,'utf8'),'original');
+});
 
 test('real macOS flock spans the original transaction across independent backends and releases on process death', { skip: process.platform !== 'darwin' }, async () => {
  const root = await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-')), workspace = join(root,'workspace'), profile = join(root,'profile'), helper = join(root,'helper');
