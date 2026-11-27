@@ -15,7 +15,11 @@ async function withDraftProcessLease(directory, task, helper) {
     if (!opened.isFile() || opened.uid !== process.getuid() || opened.nlink !== 1 || (opened.mode & 0o077) ||
         !current.isFile() || current.isSymbolicLink() || current.dev !== opened.dev || current.ino !== opened.ino) throw Error('Original draft lock identity changed.');
     const result = spawnSync(helper, ['--lock-draft-fd'], { stdio: ['ignore', 'ignore', 'ignore', file.fd], timeout: 5000 });
-    if (result.status !== 0 || result.error) throw Error(result.status === 75 ? 'Original draft is in use by another process.' : 'Original draft lock could not be acquired.');
+    if (result.status !== 0 || result.error) {
+      const error = Error(result.status === 75 ? 'Original draft is in use by another process.' : 'Original draft lock could not be acquired.');
+      if (result.status === 75) error.code = 'RECOVERY_BUSY';
+      throw error;
+    }
     const locked = await fs.lstat(path);
     if (!locked.isFile() || locked.isSymbolicLink() || locked.dev !== opened.dev || locked.ino !== opened.ino || locked.nlink !== 1) throw Error('Original draft lock identity changed.');
     return await task();
