@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+const require = createRequire(import.meta.url);
+const { withDraftProcessLease } = require('../../ynx-workbench/lib/draft-process-lease');
+const { DraftRecoveryStore } = require('../../ynx-workbench/lib/draft-store');
+
+test('real macOS flock spans the original transaction across independent backends and releases on process death', { skip: process.platform !== 'darwin' }, async () => {
+ const root = await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-')), workspace = join(root,'workspace'), profile = join(root,'profile'), helper = join(root,'helper');
+ await mkdir(workspace); await mkdir(profile);
+ const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url));
+ const compiled=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});
+ assert.equal(compiled.status,0,compiled.stderr);
+ const storePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-store.js',import.meta.url)), leasePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url));
+ const childCode=`const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);const store=new DraftRecoveryStore({workspace,profile,processLease:(d,task)=>withDraftProcessLease(d,async()=>{process.send('locked');await new Promise(resolve=>process.once('message',resolve));return task()},helper)});store.upsert({uri:'untitled:first',text:'first',baseHash:null}).then(()=>{process.send('saved');process.disconnect()},e=>{process.send(String(e));process.exitCode=1;process.disconnect()});`;
+ const child=spawn(process.execPath,['-e',childCode,storePath,leasePath,workspace,profile,helper],{stdio:['ignore','ignore','inherit','ipc']});
+ const exited=new Promise(resolve=>child.once('exit',resolve));
+ try {
+  const message=await new Promise((resolve,reject)=>{child.once('message',resolve);child.once('error',reject);});assert.equal(message,'locked');
+  const store=new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)});
+  await assert.rejects(store.upsert({uri:'untitled:second',text:'second',baseHash:null}),/in use/);
+  assert.deepEqual((await store.list()).entries,[]);
+  const saved=new Promise(resolve=>child.once('message',resolve));child.send('continue');assert.equal(await saved,'saved');await exited;
+  await store.upsert({uri:'untitled:second',text:'second',baseHash:null});
+  const reopened=new DraftRecoveryStore({workspace,profile});assert.deepEqual((await reopened.list()).entries.map(entry=>entry.text).sort(),['first','second']);
+  assert.ok(await readFile(join(profile,'ynx-draft-recovery-v1','b.json')));
+  const holder=spawn(process.execPath,['-e',childCode,storePath,leasePath,workspace,profile,helper],{stdio:['ignore','ignore','inherit','ipc']});
+  const holderExit=new Promise(resolve=>holder.once('exit',resolve));
+  try { assert.equal(await new Promise(resolve=>holder.once('message',resolve)),'locked'); holder.kill('SIGKILL'); await holderExit; }
+  finally { if(holder.exitCode===null && holder.signalCode===null){holder.kill('SIGKILL');await holderExit;} }
+  await store.upsert({uri:'untitled:third',text:'third',baseHash:null});
+  assert.deepEqual((await reopened.list()).entries.map(entry=>entry.text).sort(),['first','second','third']);
+  const dir=join(profile,'ynx-draft-recovery-v1'),pending=join(dir,'.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+  await writeFile(pending,'interrupted original');const before=await readFile(pending);
+  await assert.rejects(store.upsert({uri:'untitled:fourth',text:'fourth',baseHash:null}),{code:'RECOVERY_DAMAGED'});
+  assert.deepEqual(await readFile(pending),before);
+ } finally { if(child.exitCode===null && child.signalCode===null){child.kill('SIGKILL');await exited;} }
+});

@@ -13,8 +13,8 @@ const fault = (code, message) => Object.assign(Error(message), { code });
 // Profile-local data only. The registered driver supplies these two nonsecret
 // roots; this service creates no identity, admission, subprocess or connection.
 class DraftRecoveryStore {
-  constructor({ workspace = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_WORKSPACE : process.env.YNX_CORE_WORKSPACE, profile = process.env.THEIA_CONFIG_DIR, localProjectId = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_PROJECT_ID : undefined } = {}) {
-    this.inputs = { workspace, profile, localProjectId };
+  constructor({ workspace = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_WORKSPACE : process.env.YNX_CORE_WORKSPACE, profile = process.env.THEIA_CONFIG_DIR, localProjectId = process.env.YNX_WORKSPACE_MODE === 'local' ? process.env.YNX_LOCAL_PROJECT_ID : undefined, processLease } = {}) {
+    this.inputs = { workspace, profile, localProjectId }; this.processLease = processLease;
   }
   async scope() {
     if (!this.scopePromise) this.scopePromise = (async () => {
@@ -116,7 +116,7 @@ class DraftRecoveryStore {
   }
   operation(task) {
     const key = this.inputs.profile, previous = profileOperations.get(key) || Promise.resolve();
-    const result = previous.then(() => { if (profileFailures.has(key)) throw profileFailures.get(key); return task(); }), tail = result.catch(() => {});
+    const result = previous.then(async () => { if (profileFailures.has(key)) throw profileFailures.get(key); return this.processLease ? this.processLease((await this.scope()).directory, task) : task(); }), tail = result.catch(() => {});
     profileOperations.set(key, tail);
     tail.then(() => { if (profileOperations.get(key) === tail) profileOperations.delete(key); });
     return result;

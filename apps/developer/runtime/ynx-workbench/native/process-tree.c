@@ -12,6 +12,7 @@
 #include <sys/clonefile.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <dirent.h>
 #include <limits.h>
 
@@ -90,6 +91,12 @@ static int deepest_first(const void *left, const void *right) {
   return ((const struct child_record *)right)->depth - ((const struct child_record *)left)->depth;
 }
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "--lock-draft-fd")) {
+    struct stat info;
+    if (fstat(3, &info) || !S_ISREG(info.st_mode) || info.st_uid != getuid() || info.st_nlink != 1 || (info.st_mode & 077) != 0) return 77;
+    if (flock(3, LOCK_EX | LOCK_NB)) return errno == EWOULDBLOCK ? 75 : 1;
+    return 0;
+  }
   if (argc == 4 && !strcmp(argv[1], "--clone-plugins")) return clone_plugins(argv[2], argv[3]);
   int children_only = argc == 3 && strcmp(argv[2], "--children") == 0;
   int force = argc == 3 && strcmp(argv[2], "--force") == 0;

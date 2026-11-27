@@ -97,7 +97,10 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   const aiRpc = require('./local-ai-tools-channel').rpc(require('./local-ai-tools-channel').inherited());
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-ai', () => aiRpc));
   bind(BackendApplicationContribution).toConstantValue({ onStop: () => aiRpc.close() });
-  const drafts = windowsProjectChannel ? new (require('./windows-brokered-draft-store.cjs').WindowsBrokeredDraftStore)(windowsProjectChannel) : new DraftRecoveryStore();
+  const drafts = windowsProjectChannel ? new (require('./windows-brokered-draft-store.cjs').WindowsBrokeredDraftStore)(windowsProjectChannel) : new DraftRecoveryStore({
+    processLease: process.platform === 'darwin' ? (directory, task) => require('./draft-process-lease').withDraftProcessLease(directory, task,
+      process.env.THEIA_APP_PROJECT_PATH && join(process.env.THEIA_APP_PROJECT_PATH, 'lib/backend/ynx-process-tree')) : undefined,
+  });
   const draftApi = require('./draft-recovery-rpc').createDraftApi(drafts);
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-draft-recovery', () => draftApi));
   const contextApi = processManager => Object.freeze({ getCppTerminalDevice: require('./cpp-terminal-device').createCppTerminalDevice(processManager, require('@theia/process/lib/node').TerminalProcess), getContext: () => process.env.YNX_WORKSPACE_MODE === 'local'
