@@ -10,6 +10,7 @@ async function withDraftProcessLease(directory, task, helper) {
   if (!helper) throw Error('The original draft lock helper is unavailable.');
   const path = join(directory, '.commit.lock');
   const file = await fs.open(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  let value, failed = false, originalError;
   try {
     const opened = await file.stat(), current = await fs.lstat(path);
     if (!opened.isFile() || opened.uid !== process.getuid() || opened.nlink !== 1 || (opened.mode & 0o077) ||
@@ -22,7 +23,14 @@ async function withDraftProcessLease(directory, task, helper) {
     }
     const locked = await fs.lstat(path);
     if (!locked.isFile() || locked.isSymbolicLink() || locked.dev !== opened.dev || locked.ino !== opened.ino || locked.nlink !== 1) throw Error('Original draft lock identity changed.');
-    return await task();
-  } finally { await file.close(); }
+    value = await task();
+  } catch (error) { failed = true; originalError = error; }
+  try { await file.close(); }
+  catch (closeError) {
+    if (failed) throw new AggregateError([originalError, closeError], 'Draft operation and original lease close failed.', { cause: originalError });
+    throw closeError;
+  }
+  if (failed) throw originalError;
+  return value;
 }
 module.exports = { withDraftProcessLease };

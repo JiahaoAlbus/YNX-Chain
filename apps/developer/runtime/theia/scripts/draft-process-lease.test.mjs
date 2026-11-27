@@ -16,6 +16,16 @@ test('a missing helper or replaced lock cannot authorize a draft mutation',async
  await assert.rejects(withDraftProcessLease(dir,()=>{calls++;},'/nonexistent/helper'));
  assert.equal(calls,0);assert.equal(await readFile(outside,'utf8'),'original');
 });
+test('draft mutation and lease-close failures retain both original causes',async()=>{
+ const fs=require('node:fs/promises'),originalOpen=fs.open,dir=await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-close-'));
+ const mutation=Error('original draft mutation failed'),closing=Error('original lease close unknown');
+ fs.open=async(...args)=>{const file=await originalOpen(...args),close=file.close.bind(file);file.close=async()=>{await close();throw closing;};return file;};
+ try{
+  for(const original of [mutation,undefined])await assert.rejects(withDraftProcessLease(dir,async()=>{throw original;},'/usr/bin/true'),error=>error instanceof AggregateError&&error.cause===original&&error.errors[0]===original&&error.errors[1]===closing);
+  await assert.rejects(withDraftProcessLease(dir,async()=>true,'/usr/bin/true'),error=>error===closing);
+ }
+ finally{fs.open=originalOpen;}
+});
 
 test('real macOS flock spans the original transaction across independent backends and releases on process death', { skip: process.platform !== 'darwin' }, async () => {
  const root = await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-')), workspace = join(root,'workspace'), profile = join(root,'profile'), helper = join(root,'helper');
