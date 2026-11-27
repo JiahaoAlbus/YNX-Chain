@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Same-run public client DATA. Caller must supply authenticated GitHub API responses.
+
+Does not confer release, process, transaction or network authority. The caller
+owns HTTPS/authenticated API retrieval, same-run needs binding, resource limits,
+and workflow completion qualification; this module never fetches network data.
+"""
+import argparse
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import subprocess
+import tempfile
+import zipfile
+
+CLIENT_COMMIT = '70e7e450997a0ae77dbad5a8be3682f482c6ddd8'
+CLIENT_TREE = '4866cc3924c060eb6a29939915d39b1c5c625607'
+CLIENT_CODE_TREE = '19b9fafcfbb3f434b9ff745fb785afb1d0741247'
+VERSION = 'YNX-SAME-RUN-PERF-CLIENT-DATA/v1'
+GO_VERSION = 'go version go1.26.11 linux/amd64'
+REQUIRED_BUILD_ENV = {'GOENV':'off','GOWORK':'off','GOTOOLCHAIN':'local','GOFLAGS':'',
+    'GOEXPERIMENT':'','GO111MODULE':'on','GOOS':'linux','GOARCH':'amd64','GOAMD64':'v1','CGO_ENABLED':'1','CC':'gcc'}
+EMPTY_BUILD_ENV = ('CGO_CFLAGS','CGO_CPPFLAGS','CGO_CXXFLAGS','CGO_LDFLAGS','CGO_FFLAGS',
+    'CGO_CFLAGS_ALLOW','CGO_CFLAGS_DISALLOW','CGO_CPPFLAGS_ALLOW','CGO_CPPFLAGS_DISALLOW',
+    'CGO_CXXFLAGS_ALLOW','CGO_CXXFLAGS_DISALLOW','CGO_LDFLAGS_ALLOW','CGO_LDFLAGS_DISALLOW',
+    'CGO_FFLAGS_ALLOW','CGO_FFLAGS_DISALLOW','GO_EXTLINK_ENABLED','GCCGO','GODEBUG','GOCACHEPROG',
+    'GOINSECURE','GONOSUMDB','GONOPROXY','GOPRIVATE','GCC_EXEC_PREFIX','COMPILER_PATH',
+    'LIBRARY_PATH','CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','OBJC_INCLUDE_PATH',
+    'LD_PRELOAD','LD_LIBRARY_PATH','DYLD_INSERT_LIBRARIES','DYLD_LIBRARY_PATH')
+REPO_ID = 1285041796
+REPO_NAME = 'JiahaoAlbus/YNX-Chain'
+WORKFLOW_ID = 322643672
+HEAD_BRANCH = 'codex/ynx-pq-perf-integration'
+JOB_NAME = 'Fresh performance client source DATA'
+CHECKOUT = 'Checkout exact client source'
+BUILD = 'Build original client without executing it'
+UPLOAD = 'Upload exact client DATA'
+ARTIFACT_PREFIX = 'ynx-fresh-client-data'
+MAX_ZIP = 64 << 20
+MAX_MEMBER = 128 << 20
+MEMBERS = {'SOURCE.json', 'ynx-consensus-perf-client', 'go-build-info.txt'}
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def pin(raw):
+    return {'bytes': len(raw), 'sha256': sha(raw)}
+
+
+def parse(raw):
+    def pairs(items):
+        out = {}
+        for key, value in items:
+            need(key not in out, 'duplicate JSON field')
+            out[key] = value
+        return out
+    return json.loads(raw, object_pairs_hook=pairs,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite JSON')))
+
+
+@contextlib.contextmanager
+def owned_fd(fd, closer=None):
+    error = None
+    try:
+        yield fd
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        try:
+            (closer or os.close)(fd)
+        except BaseException as close_error:
+            if error is None:
+                raise
+            error.add_note('additional close failure: '+str(close_error))
+
+
+def bounded(path, limit, *, _close=None):
+    with owned_fd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),_close) as fd:
+        before = os.fstat(fd)
+        need(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and 0 < before.st_size <= limit, 'input file bounds')
+        chunks=[];total=0
+        while True:
+            chunk=os.read(fd,min(1 << 20,limit+1-total))
+            if not chunk:break
+            total+=len(chunk);chunks.append(chunk)
+            if total > limit:break
+        raw=b''.join(chunks)
+        after = os.fstat(fd)
+        need(len(raw) == before.st_size and len(raw) <= limit and
+             (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns) ==
+             (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns), 'input changed during read')
+        return raw
+
+
+def hex40(x):
+    return isinstance(x, str) and re.fullmatch('[0-9a-f]{40}', x) is not None
+
+
+def integer(x):
+    return type(x) is int and x > 0
+
+
+def reject_boolean_api_integers(value):
+    numeric = {'id','run_id','run_attempt','run_number','workflow_id','check_suite_id',
+               'repository_id','head_repository_id','size_in_bytes','total_count',
+               'number','runner_id','runner_group_id'}
+    if type(value) is dict:
+        for key, item in value.items():
+            if key in numeric:
+                need(type(item) is not bool, 'boolean in integer API field')
+            reject_boolean_api_integers(item)
+    elif type(value) is list:
+        for item in value:
+            reject_boolean_api_integers(item)
+
+
+def info_valid(raw, go_version):
+    text = raw.decode('utf-8')
+    version = go_version.split()[2]
+    lines = text.splitlines()
+    need(len(raw) <= 65536 and lines and lines[0].endswith(': '+version), 'original Go version differs')
+    need(lines.count('\tpath\tgithub.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client') == 1, 'client Go path differs')
+    fields = {}
+    for line in lines[1:]:
+        if line.startswith('\tbuild\t'):
+            value = line[len('\tbuild\t'):]
+            need('=' in value, 'malformed build field')
+            key, val = value.split('=', 1)
+            need(key not in fields, 'duplicate build field')
+            fields[key] = val
+    expected = {'vcs.revision': CLIENT_COMMIT, 'vcs.modified': 'false', 'GOOS': 'linux',
+                'GOARCH': 'amd64', 'GOAMD64': 'v1', 'vcs': 'git', '-trimpath': 'true', '-buildmode': 'exe', '-compiler': 'gc', 'CGO_ENABLED': '1'}
+    need(all(fields.get(k) == v for k, v in expected.items()), 'original client build fields differ')
+
+
+def elf_valid(raw):
+    need(len(raw) >= 64 and raw[:7] == b'\x7fELF\x02\x01\x01' and
+         struct.unpack_from('<H', raw, 16)[0] in (2, 3) and struct.unpack_from('<H', raw, 18)[0] == 62 and
+         struct.unpack_from('<I', raw, 20)[0] == 1, 'client must be ELF64 little-endian x86_64 executable')
+
+
+def metadata(run, jobs, artifact, binding):
+    for original in (run,jobs,artifact):
+        reject_boolean_api_integers(original)
+    need(set(binding) == {'sourceCommit','sourceTree','runId','attempt','producerJobId','artifactId','artifactDigest','goVersion','producerFiles'}, 'binding shape')
+    source, tree = binding['sourceCommit'], binding['sourceTree']
+    run_id, attempt, job_id, artifact_id = (binding[x] for x in ('runId','attempt','producerJobId','artifactId'))
+    digest = binding['artifactDigest']
+    need(hex40(source) and hex40(tree) and all(integer(x) for x in (run_id, attempt, job_id, artifact_id)) and attempt == 1 and
+         isinstance(digest,str) and re.fullmatch('sha256:[0-9a-f]{64}',digest) and
+         binding['goVersion'] == GO_VERSION, 'binding values')
+    need(type(run.get('id')) is int and run.get('id') == run_id and run.get('head_sha') == source and run.get('event') == 'push' and
+         type(run.get('workflow_id')) is int and run.get('workflow_id') == WORKFLOW_ID and run.get('head_branch') == HEAD_BRANCH and
+         run.get('run_attempt') == 1 and type(run.get('run_attempt')) is int and run.get('status') == 'in_progress' and
+         run.get('path') == '.github/workflows/resource-market-ci.yml' and
+         all(type(run.get(key,{}).get('id')) is int and run[key].get('id') == REPO_ID and run[key].get('full_name') == REPO_NAME and run[key].get('fork') is False for key in ('repository','head_repository')),
+         'same-run metadata differs')
+    need(type(jobs.get('total_count')) is int and type(jobs.get('jobs')) is list and jobs['total_count'] == len(jobs['jobs']) and
+         all(integer(j.get('id')) and type(j.get('run_id')) is int and j.get('run_id') == run_id and
+             type(j.get('run_attempt')) is int and j.get('run_attempt') == attempt and j.get('head_sha') == source for j in jobs['jobs']) and
+         len({j['id'] for j in jobs['jobs']}) == len(jobs['jobs']), 'incomplete or foreign original job inventory')
+    found = [j for j in jobs['jobs'] if j.get('name') == JOB_NAME]
+    need(len(found) == 1 and type(found[0].get('id')) is int and found[0].get('id') == job_id and type(found[0].get('run_id')) is int and found[0].get('run_id') == run_id and
+         type(found[0].get('run_attempt')) is int and found[0].get('run_attempt') == 1 and found[0].get('head_sha') == source and
+         found[0].get('status') == 'completed' and found[0].get('conclusion') == 'success', 'producer job differs')
+    for name in (CHECKOUT, BUILD, UPLOAD):
+        matches = [s for s in found[0].get('steps',[]) if s.get('name') == name]
+        need(len(matches) == 1 and matches[0].get('status') == 'completed' and matches[0].get('conclusion') == 'success', 'producer step differs')
+    numbers = [next(s.get('number') for s in found[0]['steps'] if s.get('name') == name) for name in (CHECKOUT, BUILD, UPLOAD)]
+    need(all(integer(s.get('number')) for s in found[0]['steps']) and len({s['number'] for s in found[0]['steps']}) == len(found[0]['steps']) and all(integer(n) for n in numbers) and numbers == sorted(set(numbers)), 'producer step order differs')
+    name = f'{ARTIFACT_PREFIX}-{source}-{run_id}-{attempt}'
+    owner = artifact.get('workflow_run',{})
+    need(type(artifact.get('id')) is int and artifact.get('id') == artifact_id and artifact.get('name') == name and artifact.get('expired') is False and
+         artifact.get('digest') == digest and integer(artifact.get('size_in_bytes')) and artifact['size_in_bytes'] <= MAX_ZIP and
+         type(owner.get('id')) is int and owner.get('id') == run_id and owner.get('head_sha') == source and
+         type(owner.get('repository_id')) is int and owner.get('repository_id') == REPO_ID and
+         type(owner.get('head_repository_id')) is int and owner.get('head_repository_id') == REPO_ID and owner.get('head_branch') == HEAD_BRANCH, 'producer artifact differs')
+    return name
+
+
+def inspect_embedded(binary, declared, version, scratch_parent):
+    elf_valid(binary)
+    parent = Path(scratch_parent)
+    need(parent.is_absolute() and parent.resolve(strict=True) == parent and parent.is_dir(), 'original private scratch parent required')
+    info = parent.stat()
+    need(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0, 'private scratch parent required')
+    directory = Path(tempfile.mkdtemp(prefix='ynx-client-inspect-', dir=parent))
+    path = directory/'original-client'
+    try:
+        with owned_fd(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)) as fd:
+            os.fchmod(fd,0o600)
+            need(os.write(fd,binary) == len(binary), 'binary scratch short write')
+            os.fsync(fd)
+            def identity(st):
+                return (st.st_dev,st.st_ino,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            original = identity(os.fstat(fd))
+            need(original == identity(path.lstat()) and original[3] == 1, 'binary path identity differs')
+            observed = subprocess.check_output(['go','version','-m',str(path)],stderr=subprocess.PIPE,timeout=30)
+            info_valid(observed, version)
+            info_valid(declared, version)
+            need(observed.partition(b'\n')[2] == declared.partition(b'\n')[2], 'embedded and declared buildinfo differs')
+            need(original == identity(os.fstat(fd)) == identity(path.lstat()) and bounded(path,MAX_MEMBER) == binary and
+                 original == identity(path.lstat()), 'binary changed during inspection')
+    except BaseException as error:
+        error.add_note('original private inspection data retained at ' + str(directory))
+        raise
+    path.unlink()
+    directory.rmdir()
+
+
+def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close=os.close, _after_file=None):
+    """Retain the exact validated three DATA leaves; never remove partials."""
+    target = Path(output)
+    need(target.is_absolute() and str(target) == os.path.abspath(str(target)) and
+         target.name not in ('', '.', '..') and target.parent.resolve(strict=True) == target.parent,
+         'canonical fresh output required')
+    need(set(originals) == MEMBERS, 'validated originals required')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptors = []
+    first = None
+    pins = {}
+    def opened(fd):
+        descriptors.append(fd)
+        return fd
+    def close(fd):
+        try:
+            _close(fd)
+        finally:
+            descriptors.remove(fd)
+    def identity(info):
+        return (info.st_dev,info.st_ino,info.st_mode,info.st_uid)
+    try:
+        parent = opened(os.open(target.parent, flags))
+        parent_info = os.fstat(parent)
+        need(stat.S_ISDIR(parent_info.st_mode) and parent_info.st_uid == os.geteuid() and parent_info.st_mode & 0o077 == 0 and
+             identity(parent_info) == identity(target.parent.lstat()), 'private original output parent required')
+        os.mkdir(target.name, 0o700, dir_fd=parent)
+        directory = opened(os.open(target.name, flags, dir_fd=parent))
+        directory_info = os.fstat(directory)
+        def check_directories():
+            need(identity(parent_info) == identity(os.fstat(parent)) == identity(target.parent.lstat()) and
+                 identity(directory_info) == identity(os.fstat(directory)) == identity(os.stat(target.name,dir_fd=parent,follow_symlinks=False)) and
+                 stat.S_ISDIR(directory_info.st_mode) and directory_info.st_uid == os.geteuid() and stat.S_IMODE(directory_info.st_mode) == 0o700,
+                 'original output directory changed')
+        check_directories()
+        _sync(parent)
+        for name in sorted(MEMBERS):
+            content = originals[name]
+            fd = opened(os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory))
+            os.fchmod(fd,0o600)
+            need(_write(fd,content) == len(content), 'verified output short write')
+            _sync(fd)
+            before = os.fstat(fd)
+            need(stat.S_ISREG(before.st_mode) and stat.S_IMODE(before.st_mode) == 0o600 and before.st_uid == os.geteuid() and before.st_nlink == 1 and before.st_size == len(content), 'verified output file identity differs')
+            if _after_file is not None:
+                _after_file(name,fd,target)
+            close(fd)
+            check_directories()
+            reader = opened(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
+            now = os.fstat(reader)
+            path_info = os.stat(name,dir_fd=directory,follow_symlinks=False)
+            key = lambda st: (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            need(key(before) == key(now) == key(path_info), 'verified output path changed')
+            parts=[]
+            while True:
+                part=os.read(reader,1 << 20)
+                if not part:
+                    break
+                parts.append(part)
+                need(sum(map(len,parts)) <= len(content), 'verified output grew')
+            reread=b''.join(parts)
+            need(reread == content and sha(reread) == sha(content) and key(now) == key(os.fstat(reader)) == key(os.stat(name,dir_fd=directory,follow_symlinks=False)), 'verified output pin changed')
+            pins[name] = key(now)
+            close(reader)
+        _sync(directory)
+        _sync(parent)
+        check_directories()
+        need(set(os.listdir(directory)) == MEMBERS, 'verified output member set changed')
+        for name in sorted(MEMBERS):
+            reader = opened(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory))
+            original=pins[name]
+            need(original == key(os.fstat(reader)) == key(os.stat(name,dir_fd=directory,follow_symlinks=False)), 'verified final path changed')
+            digest=hashlib.sha256();size=0
+            while True:
+                part=os.read(reader,1 << 20)
+                if not part: break
+                size+=len(part)
+                need(size <= len(originals[name]), 'verified final output grew')
+                digest.update(part)
+            need(size == len(originals[name]) and digest.hexdigest() == sha(originals[name]) and original == key(os.fstat(reader)) == key(os.stat(name,dir_fd=directory,follow_symlinks=False)), 'verified final pin changed')
+            close(reader)
+    except BaseException as error:
+        first=error
+    finally:
+        for fd in reversed(descriptors):
+            try:
+                _close(fd)
+            except BaseException as error:
+                if first is None:
+                    first=error
+                else:
+                    first.add_note('additional close failure: '+str(error))
+    if first is not None:
+        first.add_note('partial original output retained at '+str(target))
+        raise first
+    return str(target)
+
+
+def consume(run, jobs, artifact, binding, archive, scratch_parent, verified_output):
+    """binding must come from trusted workflow context and direct needs outputs."""
+    metadata(run, jobs, artifact, binding)
+    need(len(archive) == artifact['size_in_bytes'] and len(archive) <= MAX_ZIP and
+         'sha256:'+sha(archive) == binding['artifactDigest'], 'archive digest differs')
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        entries = z.infolist()
+        need(len(entries) == 3 and {x.filename for x in entries} == MEMBERS, 'archive member set differs')
+        raw = {}
+        for x in entries:
+            mode = x.external_attr >> 16
+            limit = MAX_MEMBER if x.filename == 'ynx-consensus-perf-client' else 65536
+            need(x.orig_filename == x.filename and not x.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG) and not (x.flag_bits & 1) and
+                 0 < x.file_size <= limit, 'archive member shape differs')
+            raw[x.filename] = z.read(x)
+            need(len(raw[x.filename]) == x.file_size, 'archive member truncated')
+    need(len(raw['SOURCE.json']) <= 65536, 'source record too large')
+    source = parse(raw['SOURCE.json'])
+    need(set(source) == {'version','sourceCommit','sourceTree','runId','attempt','producerJobId','clientCommit','clientTree','clientCodeTree','argv','goVersion','files','sourceOnly','executionAuthorized','publicDeployment'}, 'source record shape')
+    need(source['version'] == VERSION and all(source[k] == binding[k] for k in ('sourceCommit','sourceTree','runId','attempt','producerJobId')) and
+         all(type(source[k]) is int for k in ('runId','attempt','producerJobId')) and
+         source['clientCommit'] == CLIENT_COMMIT and source['clientTree'] == CLIENT_TREE and source['clientCodeTree'] == CLIENT_CODE_TREE and
+         source['sourceOnly'] is True and source['executionAuthorized'] is False and source['publicDeployment'] is False, 'source record identity differs')
+    argv = source['argv']
+    need(type(argv) is list and len(argv) == 10 and argv[:8] == ['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o'] and
+         isinstance(argv[8],str) and Path(argv[8]).is_absolute() and Path(argv[8]).name == 'ynx-consensus-perf-client' and argv[9] == './cmd/ynx-consensus-perf-client' and
+         source['goVersion'] == binding['goVersion'], 'build declaration differs')
+    need(source['files'] == {n:pin(raw[n]) for n in ('ynx-consensus-perf-client','go-build-info.txt')}, 'source member pins differ')
+    need(binding['producerFiles'] == {n:pin(raw[n]) for n in sorted(raw)}, 'direct needs producer member pins differ')
+    info_valid(raw['go-build-info.txt'],source['goVersion'])
+    inspect_embedded(raw['ynx-consensus-perf-client'],raw['go-build-info.txt'],source['goVersion'],scratch_parent)
+    output = write_verified(verified_output,raw)
+    return {'version':VERSION,'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False,
+            'authorityGranted':False,'verifiedOutput':output,'archive':pin(archive),'files':{n:pin(raw[n]) for n in sorted(raw)}}
+
+
+def produce(checkout, output, source_commit, source_tree, run_id, attempt, producer_job_id, *, _after_producer_files=None):
+    need(hex40(source_commit) and hex40(source_tree) and all(integer(x) for x in (run_id,attempt,producer_job_id)) and attempt == 1, 'producer identity differs')
+    need(all(os.environ.get(k) == v for k,v in REQUIRED_BUILD_ENV.items()) and all(os.environ.get(k,'') == '' for k in EMPTY_BUILD_ENV) and os.environ.get('GOSUMDB') == 'sum.golang.org' and os.environ.get('CXX','') in ('','g++') and os.environ.get('AR','') in ('','ar') and os.environ.get('PKG_CONFIG','') in ('','pkg-config'), 'exact original Go build environment required')
+    root=Path(checkout).resolve(strict=True); out=Path(output)
+    need(out.is_absolute() and not out.exists() and not out.is_symlink() and out.parent.resolve(strict=True)==out.parent, 'fresh output required')
+    need(out != root and root not in out.parents, 'build output must be outside source checkout')
+    parent_info=out.parent.stat()
+    need(stat.S_ISDIR(parent_info.st_mode) and parent_info.st_uid == os.geteuid() and parent_info.st_mode & 0o077 == 0, 'private original producer parent required')
+    def dir_identity(st): return (st.st_dev,st.st_ino,st.st_mode,st.st_uid)
+    def sync_dir(path,expected):
+        with owned_fd(os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)) as fd:
+            need(dir_identity(os.fstat(fd)) == dir_identity(path.lstat()) == expected, 'producer directory changed')
+            os.fsync(fd)
+            need(dir_identity(os.fstat(fd)) == dir_identity(path.lstat()) == expected, 'producer directory changed during sync')
+    def command(*args):
+        return subprocess.check_output(args,cwd=root,stderr=subprocess.PIPE).decode().strip()
+    need(command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and
+         command('git','rev-parse','HEAD:cmd/ynx-consensus-perf-client') == CLIENT_CODE_TREE and
+         command('git','status','--porcelain','--untracked-files=all') == '' and
+         command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'client source changed')
+    version=command('go','version'); need(version == GO_VERSION,'exact Linux original Go required')
+    out.mkdir(mode=0o700)
+    out_info=out.lstat()
+    need(stat.S_ISDIR(out_info.st_mode) and stat.S_IMODE(out_info.st_mode)==0o700 and out_info.st_uid==os.geteuid(), 'private original producer directory required')
+    sync_dir(out.parent,dir_identity(parent_info))
+    target=out/'ynx-consensus-perf-client'
+    argv=['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o',str(target),'./cmd/ynx-consensus-perf-client']
+    subprocess.run(argv,cwd=root,check=True)
+    with owned_fd(os.open(target,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)) as fd:
+        need(stat.S_ISREG(os.fstat(fd).st_mode) and os.fstat(fd).st_nlink == 1, 'original build file required')
+        os.fchmod(fd,0o600)
+    binary=bounded(target, MAX_MEMBER)
+    elf_valid(binary)
+    original_info=target.stat(follow_symlinks=False)
+    info=subprocess.check_output(['go','version','-m',str(target)],cwd=root,stderr=subprocess.PIPE);info_valid(info,version)
+    need(command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'source changed during build')
+    source={'version':VERSION,'sourceCommit':source_commit,'sourceTree':source_tree,'runId':run_id,'attempt':attempt,'producerJobId':producer_job_id,'clientCommit':CLIENT_COMMIT,'clientTree':CLIENT_TREE,'clientCodeTree':CLIENT_CODE_TREE,'argv':argv,'goVersion':version,'files':{'ynx-consensus-perf-client':pin(binary),'go-build-info.txt':pin(info)},'sourceOnly':True,'executionAuthorized':False,'publicDeployment':False}
+    originals={'ynx-consensus-perf-client':binary,'go-build-info.txt':info,'SOURCE.json':(json.dumps(source,sort_keys=True,separators=(',',':'))+'\n').encode()}
+    def file_identity(st):return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    expected={'ynx-consensus-perf-client':file_identity(original_info)}
+    for name in ('go-build-info.txt','SOURCE.json'):
+        with owned_fd(os.open(out/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)) as fd:
+            os.fchmod(fd,0o600)
+            need(os.write(fd,originals[name])==len(originals[name]),'producer original short write')
+            os.fsync(fd)
+            expected[name]=file_identity(os.fstat(fd))
+    with owned_fd(os.open(target,os.O_RDONLY|os.O_NOFOLLOW)) as fd:
+        before_sync=os.fstat(fd)
+        need((before_sync.st_dev,before_sync.st_ino,before_sync.st_size,before_sync.st_mtime_ns,before_sync.st_ctime_ns) ==
+             (original_info.st_dev,original_info.st_ino,original_info.st_size,original_info.st_mtime_ns,original_info.st_ctime_ns) and before_sync.st_nlink == 1, 'binary identity changed before fsync')
+        os.fsync(fd)
+        after_sync=os.fstat(fd)
+        need((before_sync.st_dev,before_sync.st_ino,before_sync.st_size,before_sync.st_mtime_ns,before_sync.st_ctime_ns,before_sync.st_nlink) ==
+             (after_sync.st_dev,after_sync.st_ino,after_sync.st_size,after_sync.st_mtime_ns,after_sync.st_ctime_ns,after_sync.st_nlink), 'binary identity changed during fsync')
+    if _after_producer_files is not None:
+        _after_producer_files(out)
+    need(bounded(target,MAX_MEMBER)==binary and command('git','rev-parse','HEAD') == CLIENT_COMMIT and command('git','rev-parse','HEAD^{tree}') == CLIENT_TREE and command('git','status','--porcelain','--untracked-files=all') == '' and command('git','ls-files','--others','--ignored','--exclude-standard') == '', 'binary or source changed after fsync')
+    sync_dir(out,dir_identity(out_info));sync_dir(out.parent,dir_identity(parent_info))
+    need(set(os.listdir(out))==MEMBERS,'producer original member set changed')
+    for name in sorted(MEMBERS):
+        with owned_fd(os.open(out/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)) as fd:
+            st=os.fstat(fd)
+            need(file_identity(st)==expected[name]==file_identity((out/name).lstat()) and stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600 and st.st_uid==os.geteuid() and st.st_nlink==1, 'producer original file identity changed')
+            chunks=[];size=0
+            while True:
+                chunk=os.read(fd,1<<20)
+                if not chunk:break
+                size+=len(chunk);need(size<=len(originals[name]),'producer original grew');chunks.append(chunk)
+            need(b''.join(chunks)==originals[name] and file_identity(os.fstat(fd))==expected[name]==file_identity((out/name).lstat()),'producer original pin changed')
+    need(dir_identity(out.lstat())==dir_identity(out_info) and dir_identity(out.parent.lstat())==dir_identity(parent_info),'producer directory changed after readback')
+    return dict(source,producerFiles={n:pin(originals[n]) for n in sorted(MEMBERS)})
+
+
+def main():
+    p=argparse.ArgumentParser();sub=p.add_subparsers(dest='mode',required=True)
+    b=sub.add_parser('produce');b.add_argument('--checkout',required=True);b.add_argument('--output',required=True);b.add_argument('--source-commit',required=True);b.add_argument('--source-tree',required=True);b.add_argument('--run-id',type=int,required=True);b.add_argument('--attempt',type=int,required=True);b.add_argument('--producer-job-id',type=int,required=True)
+    c=sub.add_parser('consume');
+    for name in ('run','jobs','artifact','binding','archive'):c.add_argument('--'+name,required=True)
+    c.add_argument('--scratch-parent',required=True)
+    c.add_argument('--verified-output',required=True)
+    a=p.parse_args()
+    if a.mode=='produce':result=produce(a.checkout,a.output,a.source_commit,a.source_tree,a.run_id,a.attempt,a.producer_job_id)
+    else:result=consume(*(parse(bounded(getattr(a,k),1 << 20)) for k in ('run','jobs','artifact','binding')),bounded(a.archive,MAX_ZIP),a.scratch_parent,a.verified_output)
+    print(json.dumps(result,sort_keys=True))
+
+if __name__=='__main__':main()

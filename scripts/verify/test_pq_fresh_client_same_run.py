@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+import copy
+import io
+import json
+import os
+import stat
+import struct
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+import pq_fresh_client_same_run as m
+
+S='a'*40;T='b'*40;RUN=12;JOB=24;AID=31
+
+def fixture(members=None):
+    info=('client: go1.26.11\n\tpath\tgithub.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client\n\tbuild\t-trimpath=true\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tGOAMD64=v1\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision='+m.CLIENT_COMMIT+'\n\tbuild\tvcs.modified=false\n').encode()
+    binary=elf()
+    source=dict(version=m.VERSION,sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,clientCommit=m.CLIENT_COMMIT,clientTree=m.CLIENT_TREE,clientCodeTree=m.CLIENT_CODE_TREE,argv=['go','build','-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o','/private/ynx-consensus-perf-client','./cmd/ynx-consensus-perf-client'],goVersion='go version go1.26.11 linux/amd64',files={'ynx-consensus-perf-client':m.pin(binary),'go-build-info.txt':m.pin(info)},sourceOnly=True,executionAuthorized=False,publicDeployment=False)
+    files={'SOURCE.json':json.dumps(source).encode(),'ynx-consensus-perf-client':binary,'go-build-info.txt':info}
+    if members:files=members(files)
+    f=io.BytesIO()
+    with zipfile.ZipFile(f,'w') as z:
+        for name,raw in files.items():z.writestr(name,raw)
+    blob=f.getvalue();repo=dict(id=m.REPO_ID,full_name=m.REPO_NAME,fork=False)
+    run=dict(id=RUN,head_sha=S,event='push',run_attempt=1,status='in_progress',workflow_id=m.WORKFLOW_ID,head_branch=m.HEAD_BRANCH,path='.github/workflows/resource-market-ci.yml',repository=repo,head_repository=copy.deepcopy(repo))
+    steps=[dict(name=n,status='completed',conclusion='success',number=i+1) for i,n in enumerate((m.CHECKOUT,m.BUILD,m.UPLOAD))]
+    jobs=dict(total_count=1,jobs=[dict(id=JOB,name=m.JOB_NAME,run_id=RUN,run_attempt=1,head_sha=S,status='completed',conclusion='success',steps=steps)])
+    binding=dict(sourceCommit=S,sourceTree=T,runId=RUN,attempt=1,producerJobId=JOB,artifactId=AID,artifactDigest='sha256:'+m.sha(blob),goVersion='go version go1.26.11 linux/amd64',producerFiles={n:m.pin(raw) for n,raw in files.items()})
+    artifact=dict(id=AID,name=f'{m.ARTIFACT_PREFIX}-{S}-{RUN}-1',expired=False,digest=binding['artifactDigest'],size_in_bytes=len(blob),workflow_run=dict(id=RUN,head_sha=S,repository_id=m.REPO_ID,head_repository_id=m.REPO_ID,head_branch=m.HEAD_BRANCH))
+    return run,jobs,artifact,binding,blob
+
+def elf():
+    raw=bytearray(64);raw[:7]=b'\x7fELF\x02\x01\x01';struct.pack_into('<H',raw,16,2);struct.pack_into('<H',raw,18,62);struct.pack_into('<I',raw,20,1);return bytes(raw)+b'PUBLIC synthetic executable bytes'
+
+def consume(*args, observed=None):
+    with tempfile.TemporaryDirectory() as directory:
+        scratch=Path(directory).resolve()
+        with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:
+            info=z.read('go-build-info.txt')
+        if observed is None:observed=b'/independent-inspection/client: go1.26.11\n'+info.partition(b'\n')[2]
+        with patch.object(m.subprocess,'check_output',return_value=observed) as tool:
+            result=m.consume(*args,str(scratch),str(scratch/'verified'))
+            assert tool.call_count==1 and tool.call_args.args[0][:3]==['go','version','-m']
+            return result
+
+class Controls(unittest.TestCase):
+    def test_public_data_only(self):
+        result=consume(*fixture());self.assertFalse(result['authorityGranted']);self.assertFalse(result['executionAuthorized']);self.assertTrue(result['sourceOnly'])
+
+    def test_verified_originals_durable_no_replace(self):
+        originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();target=root/'out'
+            self.assertEqual(m.write_verified(str(target),originals),str(target))
+            self.assertEqual(target.stat().st_mode & 0o777,0o700)
+            for name,raw in originals.items():
+                self.assertEqual((target/name).read_bytes(),raw)
+                self.assertEqual((target/name).stat().st_mode & 0o777,0o600)
+            with self.assertRaises(FileExistsError):m.write_verified(str(target),originals)
+            link=root/'alias';link.symlink_to(target,target_is_directory=True)
+            with self.assertRaises(FileExistsError):m.write_verified(str(link),originals)
+
+    def test_verified_output_faults_retain_partial_and_first_cause(self):
+        originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
+        for mode in ('short','parent-sync','file-sync','dir-sync','last-parent-sync','close','replace','hardlink','late-pin'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();target=root/'out';n=[0];closed=[False]
+                def write(fd,data):
+                    return os.write(fd,data[:-1] if mode=='short' else data)
+                def sync(fd):
+                    n[0]+=1
+                    if n[0] == {'parent-sync':1,'file-sync':2,'dir-sync':5,'last-parent-sync':6}.get(mode):raise OSError('original sync failure')
+                    os.fsync(fd)
+                def close(fd):
+                    os.close(fd)
+                    if mode=='close' and not closed[0]:closed[0]=True;raise OSError('original close failure')
+                def after(name,fd,directory):
+                    if mode=='replace' and name=='SOURCE.json':
+                        path=directory/name;path.unlink();path.write_bytes(originals[name])
+                    if mode=='hardlink' and name=='SOURCE.json':os.link(directory/name,root/'outside-link')
+                    if mode=='late-pin' and name=='go-build-info.txt':(directory/'SOURCE.json').write_bytes(b'bad')
+                with self.assertRaises((OSError,ValueError)) as raised:
+                    m.write_verified(str(target),originals,_write=write,_sync=sync,_close=close,_after_file=after)
+                self.assertTrue(target.is_dir())
+                self.assertTrue(any('partial original output retained' in n for n in raised.exception.__notes__))
+                if mode in ('parent-sync','file-sync','dir-sync','last-parent-sync'):self.assertIn('original sync failure',str(raised.exception))
+                if mode=='close':self.assertIn('original close failure',str(raised.exception))
+                with self.assertRaises(FileExistsError):m.write_verified(str(target),originals)
+
+    def test_verified_output_write_failure_wins_over_close_failure(self):
+        originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp).resolve()/'out'
+            def bad_write(fd,data):raise OSError('original write failure')
+            def bad_close(fd):os.close(fd);raise OSError('later close failure')
+            with self.assertRaisesRegex(OSError,'original write failure') as caught:
+                m.write_verified(str(target),originals,_write=bad_write,_close=bad_close)
+            self.assertTrue(any('later close failure' in n for n in caught.exception.__notes__))
+            self.assertTrue(target.is_dir())
+    def test_official_identity_and_needs_mismatch(self):
+        for section,key,value in [(0,'id',13),(0,'status','completed'),(0,'run_attempt',2),(0,'run_attempt',True),(0,'workflow_id',True),(0,'workflow_id',99),(0,'head_branch','main'),(0,'event','workflow_dispatch'),(0,'head_sha','d'*40),(2,'id',32),(2,'expired',True),(2,'name','foreign'),(2,'digest','sha256:'+'0'*64),(3,'sourceTree','e'*40),(3,'artifactId',32),(3,'producerJobId',25),(3,'attempt',2),(3,'goVersion','go version go1.25.13 linux/amd64')]:
+            args=list(fixture());args[section][key]=value
+            with self.subTest(section=section,key=key),self.assertRaises(Exception):consume(*args)
+        for change in ('missing-source','wrong-source','wrong-binary'):
+            args=list(fixture());pins=args[3]['producerFiles']
+            if change=='missing-source':del pins['SOURCE.json']
+            if change=='wrong-source':pins['SOURCE.json']['sha256']='0'*64
+            if change=='wrong-binary':pins['ynx-consensus-perf-client']['bytes']+=1
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,'producer member pins'):
+                consume(*args)
+
+    def test_bounded_original_error_survives_close_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'empty';path.write_bytes(b'')
+            def fail_close(fd):os.close(fd);raise OSError('original close failure')
+            with self.assertRaisesRegex(ValueError,'input file bounds') as caught:
+                m.bounded(path,100,_close=fail_close)
+            self.assertTrue(any('original close failure' in note for note in caught.exception.__notes__))
+
+    def test_producer_rejects_unsealed_build_environment_before_io(self):
+        valid={**m.REQUIRED_BUILD_ENV,'GOSUMDB':'sum.golang.org'}
+        for field,value in [('GOENV','on'),('GOWORK','auto'),('GOFLAGS','-tags=evil'),('GOEXPERIMENT','foo'),('GO111MODULE','off'),('GOOS','darwin'),('GOARCH','arm64'),('GOAMD64','v3'),('CGO_ENABLED','0'),('CC','other'),('CXX','other'),('AR','other'),('PKG_CONFIG','other'),('CGO_CFLAGS','-DEVIL'),('CGO_LDFLAGS','-levil'),('GOCACHEPROG','evil'),('GONOSUMDB','*'),('GOSUMDB','off'),('CPATH','/tmp/evil'),('LD_PRELOAD','evil')]:
+            env={**valid,field:value}
+            with self.subTest(field=field),patch.dict(m.os.environ,env,clear=True),patch.object(m.subprocess,'check_output',side_effect=AssertionError('unexpected IO')):
+                with self.assertRaisesRegex(ValueError,'environment required'):m.produce('/missing','/missing/out',S,T,RUN,1,JOB)
+    def test_producer_uniqueness_and_step_failure(self):
+        for mode in ('duplicate','wrongjob','wrongsha','wrongrun','failed','skip','missing','order','incomplete','boolattempt','boolstep'):
+            args=list(fixture());jobs=args[1];job=jobs['jobs'][0]
+            if mode=='duplicate':jobs['jobs'].append(copy.deepcopy(job));jobs['total_count']=2
+            if mode=='wrongjob':job['id']+=1
+            if mode=='wrongsha':job['head_sha']='e'*40
+            if mode=='wrongrun':job['run_id']+=1
+            if mode=='failed':job['conclusion']='failure'
+            if mode=='skip':job['steps'][1]['conclusion']='skipped'
+            if mode=='missing':job['steps'].pop()
+            if mode=='order':job['steps'][0]['number']=9
+            if mode=='incomplete':jobs['total_count']=2
+            if mode=='boolattempt':job['run_attempt']=True
+            if mode=='boolstep':job['steps'][0]['number']=True
+            with self.subTest(mode=mode),self.assertRaises(Exception):consume(*args)
+    def test_nonproducer_jobs_must_belong_to_same_run_attempt_and_source(self):
+        for mode in ('valid','foreign-run','foreign-attempt','foreign-source','duplicate-id'):
+            args=list(fixture());other=copy.deepcopy(args[1]['jobs'][0]);other['name']='Other original job';other['id']=JOB+1
+            if mode=='foreign-run':other['run_id']+=1
+            if mode=='foreign-attempt':other['run_attempt']+=1
+            if mode=='foreign-source':other['head_sha']='f'*40
+            if mode=='duplicate-id':other['id']=JOB
+            args[1]['jobs'].append(other);args[1]['total_count']=2
+            with self.subTest(mode=mode):
+                if mode=='valid':self.assertFalse(consume(*args)['authorityGranted'])
+                else:
+                    with self.assertRaisesRegex(ValueError,'foreign original job inventory'):consume(*args)
+    def test_boolean_in_other_api_integer_fields_rejected(self):
+        for field in ('run_number','check_suite_id'):
+            args=list(fixture());args[0][field]=True
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,'boolean in integer'):
+                consume(*args)
+        args=list(fixture());args[1]['jobs'][0]['runner_id']=True
+        with self.assertRaisesRegex(ValueError,'boolean in integer'):consume(*args)
+    def test_archive_shape_and_buildinfo(self):
+        for mode in ('missing','extra','source','badinfo','wrongcommit','wrongtree'):
+            def change(f):
+                if mode=='missing':del f['SOURCE.json']
+                if mode=='extra':f['extra']=b'x'
+                if mode=='source':f['SOURCE.json']=b'{"version":"bad"}'
+                if mode=='badinfo':f['go-build-info.txt']=b'bad'
+                if mode in ('wrongcommit','wrongtree'):
+                    src=json.loads(f['SOURCE.json']);src['clientCommit' if mode=='wrongcommit' else 'clientTree']='f'*40;f['SOURCE.json']=json.dumps(src).encode()
+                return f
+            with self.subTest(mode=mode),self.assertRaises(Exception):consume(*fixture(change))
+    def test_archive_digest_crc_truncation_and_symlink(self):
+        args=list(fixture());args[-1]=args[-1][:-1]
+        with self.assertRaises(Exception):consume(*args)
+        args=list(fixture());raw=bytearray(args[-1]);central=raw.find(b'PK\x01\x02');self.assertGreater(central,0);flags=struct.unpack_from('<H',raw,central+8)[0];struct.pack_into('<H',raw,central+8,flags|1);args[-1]=bytes(raw);args[2]['digest']=args[3]['artifactDigest']='sha256:'+m.sha(args[-1])
+        with self.assertRaises(Exception):consume(*args)
+        args=list(fixture());raw=bytearray(args[-1]);i=raw.find(b'PUBLIC synthetic executable bytes');self.assertGreater(i,0);raw[i]^=1;args[-1]=bytes(raw);args[2]['digest']=args[3]['artifactDigest']='sha256:'+m.sha(args[-1])
+        with self.assertRaises(Exception):consume(*args)
+        args=list(fixture());data=io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(args[-1])) as original,zipfile.ZipFile(data,'w') as z:
+            for name in original.namelist():
+                info=zipfile.ZipInfo(name);info.create_system=3;info.external_attr=(stat.S_IFLNK|0o777)<<16 if name=='SOURCE.json' else (stat.S_IFREG|0o600)<<16;z.writestr(info,original.read(name))
+        args[-1]=data.getvalue();args[2]['size_in_bytes']=len(args[-1]);args[2]['digest']=args[3]['artifactDigest']='sha256:'+m.sha(args[-1])
+        with self.assertRaises(Exception):consume(*args)
+    def test_duplicate_member_rejected(self):
+        args=list(fixture());f=io.BytesIO(args[-1]);
+        with zipfile.ZipFile(f,'a') as z:z.writestr('SOURCE.json',b'{}')
+        args[-1]=f.getvalue();args[2]['size_in_bytes']=len(args[-1]);args[2]['digest']=args[3]['artifactDigest']='sha256:'+m.sha(args[-1])
+        with self.assertRaises(Exception):consume(*args)
+
+    def test_nul_suffixed_original_filename_rejected(self):
+        args=list(fixture());buf=io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(args[-1])) as original,zipfile.ZipFile(buf,'w') as z:
+            for name in original.namelist():
+                z.writestr('SOURCE.jsonXY' if name=='SOURCE.json' else name,original.read(name))
+        raw=buf.getvalue();self.assertEqual(raw.count(b'SOURCE.jsonXY'),2)
+        args[-1]=raw.replace(b'SOURCE.jsonXY',b'SOURCE.json\0x')
+        args[2]['size_in_bytes']=len(args[-1]);args[2]['digest']=args[3]['artifactDigest']='sha256:'+m.sha(args[-1])
+        with self.assertRaisesRegex(ValueError,'archive member shape differs'):consume(*args)
+
+    def test_bad_buildinfo_with_consistent_member_pin_rejected(self):
+        for old,new in ((m.CLIENT_COMMIT,'f'*40),('vcs.modified=false','vcs.modified=true'),('GOARCH=amd64','GOARCH=arm64'),('-trimpath=true','-trimpath=false'),('go1.26.11','go1.25.13'),('GOAMD64=v1','GOAMD64=v2'),('CGO_ENABLED=1','CGO_ENABLED=0'),('GOOS=linux','GOOS=linux\n\tbuild\tGOOS=linux')):
+            def changed(files):
+                files['go-build-info.txt']=files['go-build-info.txt'].replace(old.encode(),new.encode())
+                source=json.loads(files['SOURCE.json']);source['files']['go-build-info.txt']=m.pin(files['go-build-info.txt']);files['SOURCE.json']=json.dumps(source).encode();return files
+            with self.subTest(old=old),self.assertRaises(Exception):consume(*fixture(changed))
+
+    def test_old_go_consistent_across_all_inputs_is_rejected(self):
+        def old_go(files):
+            files['go-build-info.txt']=files['go-build-info.txt'].replace(b'go1.26.11',b'go1.25.13')
+            source=json.loads(files['SOURCE.json']);source['goVersion']='go version go1.25.13 linux/amd64';source['files']['go-build-info.txt']=m.pin(files['go-build-info.txt']);files['SOURCE.json']=json.dumps(source).encode();return files
+        args=list(fixture(old_go));args[3]['goVersion']='go version go1.25.13 linux/amd64'
+        with self.assertRaisesRegex(ValueError,'binding values'):consume(*args,observed=b'consistent old version')
+
+    def test_embedded_mismatch_and_pseudobinary_rejected(self):
+        args=fixture()
+        with zipfile.ZipFile(io.BytesIO(args[-1])) as z:info=z.read('go-build-info.txt')
+        with self.assertRaisesRegex(ValueError,'embedded and declared'):
+            consume(*args,observed=info+b'\tbuild\t-extra=1\n')
+        def pseudo(files):
+            files['ynx-consensus-perf-client']=b'not-an-ELF'
+            source=json.loads(files['SOURCE.json']);source['files']['ynx-consensus-perf-client']=m.pin(files['ynx-consensus-perf-client']);files['SOURCE.json']=json.dumps(source).encode();return files
+        with self.assertRaisesRegex(ValueError,'ELF64'):consume(*fixture(pseudo))
+        def wrong_arch(files):
+            raw=bytearray(files['ynx-consensus-perf-client']);struct.pack_into('<H',raw,18,183);files['ynx-consensus-perf-client']=bytes(raw)
+            source=json.loads(files['SOURCE.json']);source['files']['ynx-consensus-perf-client']=m.pin(files['ynx-consensus-perf-client']);files['SOURCE.json']=json.dumps(source).encode();return files
+        with self.assertRaisesRegex(ValueError,'ELF64'):consume(*fixture(wrong_arch))
+
+    def test_failed_go_inspection_keeps_first_cause_and_original(self):
+        args=fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve()
+            with patch.object(m.subprocess,'check_output',side_effect=RuntimeError('original go inspection failure')):
+                with self.assertRaisesRegex(RuntimeError,'original go inspection failure') as raised:
+                    m.consume(*args,str(scratch),str(scratch/'verified'))
+            self.assertTrue(any('retained at' in note for note in raised.exception.__notes__))
+            retained=list(scratch.iterdir());self.assertEqual(len(retained),1)
+            self.assertEqual((retained[0]/'original-client').read_bytes(),elf())
+
+    def test_inspection_replaced_inode_even_when_bytes_match(self):
+        args=fixture()
+        with zipfile.ZipFile(io.BytesIO(args[-1])) as z:info=z.read('go-build-info.txt')
+        with tempfile.TemporaryDirectory() as directory:
+            scratch=Path(directory).resolve()
+            def swap(argv,**kwargs):
+                path=Path(argv[3]);replacement=path.with_name('replacement');replacement.write_bytes(elf());replacement.replace(path);return info
+            with patch.object(m.subprocess,'check_output',side_effect=swap):
+                with self.assertRaisesRegex(ValueError,'binary changed during inspection'):
+                    m.consume(*args,str(scratch),str(scratch/'verified'))
+
+    def test_producer_exact_checkout_build_and_failure_preservation(self):
+        original = fixture()
+        with zipfile.ZipFile(io.BytesIO(original[-1])) as z:
+            info=z.read('go-build-info.txt')
+        with tempfile.TemporaryDirectory() as directory:
+            directory=Path(directory).resolve();root=directory/'checkout';root.mkdir();out=directory/'original-data'
+            calls=[]
+            def check_output(argv,**kwargs):
+                calls.append(argv)
+                if argv==('git','rev-parse','HEAD'):return (m.CLIENT_COMMIT+'\n').encode()
+                if argv==('git','rev-parse','HEAD^{tree}'):return (m.CLIENT_TREE+'\n').encode()
+                if argv==('git','rev-parse','HEAD:cmd/ynx-consensus-perf-client'):return (m.CLIENT_CODE_TREE+'\n').encode()
+                if argv==('git','status','--porcelain','--untracked-files=all'):return b''
+                if argv==('git','ls-files','--others','--ignored','--exclude-standard'):return b''
+                if argv==('go','version'):return b'go version go1.26.11 linux/amd64\n'
+                if list(argv[:3])==['go','version','-m']:return info
+                raise AssertionError(argv)
+            def run(argv,**kwargs):
+                calls.append(argv);self.assertEqual(argv[2:8],['-mod=readonly','-p','1','-trimpath','-buildvcs=true','-o'])
+                Path(argv[8]).write_bytes(elf())
+            with patch.dict(m.os.environ,{**m.REQUIRED_BUILD_ENV,'GOSUMDB':'sum.golang.org'},clear=True),patch.object(m.subprocess,'check_output',side_effect=check_output),patch.object(m.subprocess,'run',side_effect=run):
+                result=m.produce(str(root),str(out),S,T,RUN,1,JOB)
+                self.assertEqual(result['files']['ynx-consensus-perf-client'],m.pin(elf()))
+                self.assertEqual(set(p.name for p in out.iterdir()),m.MEMBERS)
+                self.assertEqual(result['producerFiles'],{p.name:m.pin(p.read_bytes()) for p in out.iterdir()})
+                with self.assertRaises(ValueError):m.produce(str(root),str(out),S,T,RUN,1,JOB)
+                failed=Path(directory)/'failed'
+                with patch.object(m.subprocess,'run',side_effect=RuntimeError('original build failure')):
+                    with self.assertRaisesRegex(RuntimeError,'original build failure'):m.produce(str(root),str(failed),S,T,RUN,1,JOB)
+                self.assertTrue(failed.is_dir())
+                self.assertEqual(list(failed.iterdir()),[])
+                with self.assertRaises(ValueError):m.produce(str(root),str(failed),S,T,RUN,1,JOB)
+                swapped=directory/'swapped'
+                def replacement(argv,**kwargs):
+                    if list(argv[:3])==['go','version','-m']:
+                        victim=Path(argv[3]);other=victim.with_name('replacement');other.write_bytes(elf());other.replace(victim)
+                        return info
+                    return check_output(argv,**kwargs)
+                with patch.object(m.subprocess,'check_output',side_effect=replacement):
+                    with self.assertRaisesRegex(ValueError,'identity changed before fsync'):
+                        m.produce(str(root),str(swapped),S,T,RUN,1,JOB)
+                self.assertTrue(swapped.is_dir())
+                for leaf in sorted(m.MEMBERS):
+                  for mode in ('same-size-write','replace','hardlink','mode'):
+                    tampered=directory/('tampered-'+mode+'-'+leaf)
+                    def tamper(outdir):
+                        p=outdir/leaf
+                        if mode=='same-size-write':p.write_bytes(b'x'*p.stat().st_size)
+                        if mode=='replace':
+                            old=p.read_bytes();p.unlink();p.write_bytes(old)
+                        if mode=='hardlink':os.link(p,directory/('extra-link-'+leaf))
+                        if mode=='mode':p.chmod(0o644)
+                    with self.subTest(mode=mode,leaf=leaf),self.assertRaises(ValueError):
+                        m.produce(str(root),str(tampered),S,T,RUN,1,JOB,_after_producer_files=tamper)
+                    self.assertTrue(tampered.is_dir())
+            self.assertEqual(sum(isinstance(c,list) and c[:2]==['go','build'] for c in calls),14)
+
+if __name__=='__main__':unittest.main(verbosity=2)

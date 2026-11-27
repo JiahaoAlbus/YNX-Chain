@@ -7,6 +7,7 @@ on:
       - 'codex/ynx-pq-public-upgrade'
       - 'codex/ynx-pq-perf-integration'
     paths:
+      - 'scripts/verify/pq_fresh_client*.py'
       - '.github/workflows/chain-core.yml'
       - 'scripts/ops/test_validate_integration_contract_ci.py'
       - 'scripts/verify/qualify_pq_private_synthetic_ci.py'
@@ -218,6 +219,7 @@ on:
       - 'packages/wallet-auth/native/source-parent/**'
   pull_request:
     paths:
+      - 'scripts/verify/pq_fresh_client*.py'
       - '.github/workflows/chain-core.yml'
       - 'scripts/ops/test_validate_integration_contract_ci.py'
       - 'go.mod'
@@ -1859,6 +1861,17 @@ jobs:
           python3 -B -m unittest discover -s scripts/ops -p 'test_validate_pq_observer_ci.py' -v
           python3 -B -m unittest discover -s scripts/ops -p 'test_pq_ci_stage_inputs.py' -v
           python3 -B -m unittest discover -s scripts/ops -p 'test_prepare_testnet_assets.py' -v
+          python3 -B - <<'PY'
+          import sys, unittest
+          sys.path.insert(0, 'scripts/verify')
+          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8)):
+              suite = unittest.defaultTestLoader.discover('scripts/verify', pattern=name)
+              if suite.countTestCases() != expected:
+                  raise RuntimeError('exact fresh client test inventory required')
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
+                  raise RuntimeError('every fresh client control must actually pass without skip')
+          PY
       - name: Verify pure dual-PQ protocol and account authorization
         id: pqprotocol
         if: ${{ !(inputs.consensus_remote_e2e_retained_history || inputs.consensus_fresh_paired_business) && (!cancelled() && steps.identity.outcome == 'success') }}
@@ -3710,130 +3723,7 @@ jobs:
           set -o noclobber
           timeout 120s gh api --method GET "repos/JiahaoAlbus/YNX-Chain/actions/artifacts/$YNX_FRESH_ARTIFACT_ID/zip" \
             | head -c "$YNX_FRESH_ARCHIVE_BOUND" > "$YNX_FRESH_INTAKE/original.zip"
-          python3 -B - <<'PY'
-          import hashlib, importlib.util, json, os, re, stat, subprocess, zipfile
-          from pathlib import Path
-          source = Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
-          intake = Path(os.environ['YNX_FRESH_INTAKE']).resolve(strict=True)
-          case = Path(os.environ['YNX_E2E_CASE']).resolve(strict=True)
-          build = Path(os.environ['YNX_E2E_BUILD']).resolve(strict=True)
-          gate = json.loads((Path(os.environ['RUNNER_TEMP']) / 'ynx-remote-normal-ci.json').read_bytes())
-          spec = importlib.util.spec_from_file_location('fresh_window_recipe', source / 'scripts/loadtest/pq-paired-linux-window.py')
-          guard = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(guard)
-          def require(ok, message):
-              if not ok:
-                  raise RuntimeError(message)
-          def identity(s):
-              return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_uid, s.st_gid, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-          def file_pin(path, maximum):
-              before = path.lstat()
-              require(path.resolve(strict=True) == path and stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_uid == os.getuid() and not before.st_mode & 0o022 and 0 < before.st_size <= maximum, 'protected bounded original input required')
-              h, length = hashlib.sha256(), 0
-              with path.open('rb') as reader:
-                  require(identity(os.fstat(reader.fileno())) == identity(before), 'input changed during open')
-                  for chunk in iter(lambda: reader.read(65536), b''):
-                      h.update(chunk); length += len(chunk)
-                      require(length <= maximum, 'input exceeds original bound')
-                  require(identity(os.fstat(reader.fileno())) == identity(before), 'input changed during read')
-              require(identity(path.lstat()) == identity(before) and length == before.st_size, 'input changed after read')
-              return dict(bytes=length, sha256=h.hexdigest())
-          def write(path, raw, mode=0o600):
-              with path.open('xb') as target:
-                  os.fchmod(target.fileno(), mode)
-                  target.write(raw); target.flush(); os.fsync(target.fileno())
-              return file_pin(path, len(raw))
-          def encode(value):
-              return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()
-          archive_pin = file_pin(intake / 'original.zip', 256 << 20)
-          require(archive_pin == dict(bytes=gate['artifact']['archiveBytes'], sha256=gate['artifact']['archiveSHA256']), 'official complete artifact ZIP pin differs')
-          pins = guard.consensus_business_source_pins(True)
-          names = guard.BUSINESS_BINARIES
-          catalog = {'SOURCE.json', 'build/business-manifest.json', 'client/SOURCE.json', 'client/go-build-info.txt'} | {'build/' + n for n in names} | {'source/' + leaf for leaf in pins}
-          with zipfile.ZipFile(intake / 'original.zip') as archive:
-              entries = archive.infolist()
-              require(len(entries) == len(catalog) and {entry.filename for entry in entries} == catalog
-                  and all(not entry.is_dir() and not entry.flag_bits & 1 and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG) for entry in entries), 'closed eleven-file public artifact required')
-              def small(name):
-                  require(0 < archive.getinfo(name).file_size <= 65536, 'small original metadata required')
-                  raw = archive.read(name)
-                  require(len(raw) == archive.getinfo(name).file_size, 'original metadata length changed')
-                  return raw
-              source_raw = small('SOURCE.json')
-              original = guard.unique_json(source_raw)
-              keys = 'version classification profile protocolCommit protocolTree performanceClientCommit performanceClientTree performanceClientCommandTree performanceClientProducerCommit performanceClientBuildProducerCommit performanceClientNormalRunId performanceClientArtifactId performanceClientArchiveSHA256 performanceClientSource performanceClientBuildInformation originalSignedBusinessSourceSHA256 runId runAttempt platform sourceLeaves sourceGitBlobs files locationBoundManifest relocationRequiresVerifiedOriginalSourceAndFreshNormalCallerManifest relocatedAbsoluteManifestRunnable preparedRecipeSupplied binariesExecuted nodesStarted workloadExecuted authorityGranted publicDeployment pqActivation'.split()
-              require(type(original) is dict and set(original) == set(keys)
-                  and original['version'] == 'YNX-PQ-NETWORK-FRESH-BUSINESS-SUPPLY/v1' and original['classification'] == 'data'
-                  and original['profile'] == guard.FRESH_BUSINESS_E2E_PROFILE and original['protocolCommit'] == os.environ['GITHUB_SHA']
-                  and original['runId'] == gate['normalRunId'] and original['runAttempt'] == gate['normalRunAttempt']
-                  and original['platform'] == 'linux/amd64' and original['performanceClientCommit'] == guard.FRESH_BUSINESS_CLIENT_COMMIT
-                  and original['performanceClientTree'] == guard.FRESH_BUSINESS_CLIENT_TREE
-                  and original['performanceClientCommandTree'] == '19b9fafcfbb3f434b9ff745fb785afb1d0741247'
-                  and original['performanceClientProducerCommit'] == '5eca0a866b85b82fb756ab290f346b05b9cc8f12'
-                  and original['performanceClientBuildProducerCommit'] == 'da3060e150e2bd0f5695d67a76f3b30fafd1c696'
-                  and original['performanceClientNormalRunId'] == '42358365813' and original['performanceClientArtifactId'] == '13569070487'
-                  and original['performanceClientArchiveSHA256'] == '9d91a7ff9fcffb57c08553f6f321a7b0702a38a6d00cf411718377823240a43a'
-                  and original['relocationRequiresVerifiedOriginalSourceAndFreshNormalCallerManifest'] is True
-                  and all(original[key] is False for key in ('relocatedAbsoluteManifestRunnable', 'preparedRecipeSupplied', 'binariesExecuted', 'nodesStarted', 'workloadExecuted', 'authorityGranted', 'publicDeployment', 'pqActivation')), 'original supply source or DATA boundary differs')
-              require(original['protocolTree'] == subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
-                  and original['sourceLeaves'] == {key: pin['sha256'] for key, pin in pins.items()}
-                  and set(original['sourceGitBlobs']) == set(pins) and set(original['files']) == catalog - {'SOURCE.json'}, 'same actual protocol tree and three source leaves required')
-              write(intake / 'SOURCE.json', source_raw)
-              manifest_raw = small('build/business-manifest.json')
-              require(original['locationBoundManifest'] == dict(file='build/business-manifest.json', **original['files']['build/business-manifest.json']), 'original location-bound manifest pin differs')
-              manifest = guard.unique_json(manifest_raw)
-              require(set(manifest) == {'version', 'protocolCommit', 'performanceClientCommit', 'performanceClientTree', 'sourceRoot', 'sourceLeaves', 'binaries'}
-                  and manifest['version'] == 'YNX-PQ-NETWORK-FRESH-BUSINESS-BUILD/v1' and manifest['protocolCommit'] == original['protocolCommit']
-                  and manifest['performanceClientCommit'] == guard.FRESH_BUSINESS_CLIENT_COMMIT and manifest['performanceClientTree'] == guard.FRESH_BUSINESS_CLIENT_TREE
-                  and manifest['sourceLeaves'] == original['sourceLeaves'] and set(manifest['binaries']) == set(names), 'original closed seven-field business manifest differs')
-              require(type(manifest['sourceRoot']) is str and manifest['sourceRoot'].startswith('/') and os.path.normpath(manifest['sourceRoot']) == manifest['sourceRoot'], 'original source path must remain explicit DATA')
-              for name in sorted(catalog - {'SOURCE.json'}):
-                  expected = original['files'][name]
-                  maximum = 128 << 20 if name in {'build/' + n for n in names} else 256 << 10
-                  require(type(expected) is dict and set(expected) == {'bytes', 'sha256'} and type(expected['bytes']) is int
-                      and 0 < expected['bytes'] <= maximum and type(expected['sha256']) is str and re.fullmatch('[0-9a-f]{64}', expected['sha256']) is not None
-                      and archive.getinfo(name).file_size == expected['bytes'], 'bounded public original pin differs')
-                  if name.startswith('build/') and name[6:] in names:
-                      binary = name[6:]
-                      record = manifest['binaries'][binary]
-                      require(set(record) == {'path', 'sha256', 'commit', 'bytes'} and type(record['path']) is str and record['path'].startswith('/')
-                          and Path(record['path']).name == binary and {key:record[key] for key in ('bytes', 'sha256')} == expected
-                          and record['commit'] == (guard.FRESH_BUSINESS_CLIENT_COMMIT if binary == 'ynx-consensus-perf-client' else original['protocolCommit']), 'original binary record differs')
-                      destination = build / binary
-                  else:
-                      destination = intake / 'originals' / name
-                      destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                  h, length = hashlib.sha256(), 0
-                  with archive.open(name) as reader, destination.open('xb') as target:
-                      os.fchmod(target.fileno(), 0o700 if destination.parent == build else 0o600)
-                      for chunk in iter(lambda: reader.read(65536), b''):
-                          length += len(chunk); require(length <= maximum, 'uncompressed input exceeds its bound')
-                          h.update(chunk); target.write(chunk)
-                      target.flush(); os.fsync(target.fileno())
-                  require(dict(bytes=length, sha256=h.hexdigest()) == expected and file_pin(destination, maximum) == expected, 'copied original bytes differ')
-              require(original['performanceClientSource'] == dict(bytes=708, sha256='40aff3ccf799ae084897b37a9661c3e49914f9de13cc0cca8c94c158b6469ce9')
-                  and original['performanceClientBuildInformation'] == dict(bytes=5526, sha256='25ef00fcb1241abeb208239a07e2273fd90af5cc9c7a848254631b7bd91fd603')
-                  and original['files']['client/SOURCE.json'] == original['performanceClientSource'] and original['files']['client/go-build-info.txt'] == original['performanceClientBuildInformation']
-                  and original['files']['build/ynx-consensus-perf-client'] == dict(bytes=38595797, sha256='a34a55a856e021c71565b1155b2767951e73147771841fc80f73f6e582a6edec'), 'fixed original 70e7 client differs')
-              for leaf, pin in pins.items():
-                  require(file_pin(source / leaf, 256 << 10) == original['files']['source/' + leaf]
-                      and subprocess.check_output(['git', 'rev-parse', 'HEAD:' + leaf], text=True).strip() == original['sourceGitBlobs'][leaf], 'actual current source leaf/blob differs')
-          require(file_pin(intake / 'original.zip', 256 << 20) == archive_pin, 'original artifact changed during relocation')
-          binaries = {name: dict(path=str(build / name), **original['files']['build/' + name], commit=guard.FRESH_BUSINESS_CLIENT_COMMIT if name == 'ynx-consensus-perf-client' else original['protocolCommit']) for name in names}
-          relocated = dict(version='YNX-PQ-NETWORK-FRESH-BUSINESS-BUILD/v1', protocolCommit=original['protocolCommit'], performanceClientCommit=guard.FRESH_BUSINESS_CLIENT_COMMIT, performanceClientTree=guard.FRESH_BUSINESS_CLIENT_TREE, sourceRoot=str(source), sourceLeaves=original['sourceLeaves'], binaries=binaries)
-          manifest_pin = write(build / 'business-manifest.json', encode(relocated))
-          plan = dict(profile=guard.FRESH_BUSINESS_E2E_PROFILE, caps=guard.fixed_caps(guard.FRESH_BUSINESS_E2E_PROFILE), sourceRoot=str(source), commit=original['protocolCommit'], executionAuthorized=False,
-              workingDirectory=str(source / 'internal/consensus'), sourcePins=pins, binaryPin={key:binaries['consensus.test'][key] for key in ('path', 'sha256')}, businessManifestPin=dict(path=str(build / 'business-manifest.json'), sha256=manifest_pin['sha256']),
-              command=[str(build / 'consensus.test'), '-test.run=^TestPQNetworkFourValidatorFreshPairedBusinessAndPhaseTiming$', '-test.count=1', '-test.timeout=120s', '-test.v'])
-          plan['environment'] = guard.consensus_business_environment(plan, build, True)
-          prepared_pin = write(case / 'prepared.json', encode(plan))
-          guard.validate_consensus_fresh_business_recipe(plan, case / 'prepared.json', inherited={})
-          receipt = dict(version='YNX-PQ-FRESH-RELOCATED-INPUTS/v1', classification='data', protocolCommit=original['protocolCommit'], normalRunId=gate['normalRunId'], normalRunAttempt=gate['normalRunAttempt'], artifact=gate['artifact'], originalSourcePin=file_pin(intake / 'SOURCE.json', 65536), originalManifestPin=original['files']['build/business-manifest.json'], relocatedManifestPin=manifest_pin, preparedPin=prepared_pin, sourcePins=pins, binaries=binaries, originalSourceUnchanged=True, originalArtifactUnchanged=True, nodesStarted=False, executionAuthorized=False, authorityGranted=False)
-          write(intake / 'relocation.json', encode(receipt))
-          with open(os.environ['GITHUB_ENV'], 'a') as target:
-              target.write('YNX_E2E_CASE=' + str(case) + '\nYNX_E2E_BUILD=' + str(build) + '\nYNX_PQ_FRESH_BUSINESS=true\nYNX_PQ_RETAINED_HISTORY=false\nYNX_PQ_REMOTE_RETAINED_HISTORY=false\n')
-          print('YNX_PQ_FRESH_RELOCATED_INPUTS ' + json.dumps(receipt, sort_keys=True, separators=(',', ':')))
-          PY
+          python3 -B scripts/verify/pq_fresh_client_relocation.py
       - name: Build exact bounded network binaries and recipe without starting nodes
         id: pqnetworkbuild
         if: ${{ success() && github.event_name == 'workflow_dispatch' && (inputs.consensus_e2e || inputs.consensus_e2e_retained_history || inputs.consensus_remote_e2e_retained_history) && inputs.candidate_sha == github.sha && !inputs.paired_n1 && !inputs.remote_signer_process && (!inputs.consensus_remote_e2e_retained_history || (steps.normalci.outcome == 'success' && steps.pqnetworkcontracts.outcome == 'success')) }}
@@ -4601,9 +4491,85 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  fresh-client-source:
+    name: Fresh performance client source DATA
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      producer-job-id: ${{ steps.build.outputs.producer-job-id }}
+      producer-files: ${{ steps.build.outputs.producer-files }}
+      go-version: ${{ steps.build.outputs.go-version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    env:
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      GOEXPERIMENT: ''
+      GO111MODULE: 'on'
+      GOOS: linux
+      GOARCH: amd64
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+      CC: gcc
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: 1536MiB
+    steps:
+      - name: Checkout current protocol source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout exact client source
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/ynx-fresh-client-source"
+          git -C "$RUNNER_TEMP/ynx-fresh-client-source" fetch --no-tags --depth=1 https://github.com/JiahaoAlbus/YNX-Chain.git 70e7e450997a0ae77dbad5a8be3682f482c6ddd8
+          git -C "$RUNNER_TEMP/ynx-fresh-client-source" checkout --detach FETCH_HEAD
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build original client without executing it
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          set -o noclobber
+          mkdir -m 0700 "$RUNNER_TEMP/ynx-fresh-client-producer-evidence" "$RUNNER_TEMP/ynx-fresh-client-producer-root"
+          export YNX_FRESH_CLIENT_PRIVATE_EVIDENCE="$RUNNER_TEMP/ynx-fresh-client-producer-evidence"
+          python3 -B scripts/verify/pq_fresh_client_workflow.py identify --checkout "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ynx-fresh-client-identity.json"
+          job=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["producerJobId"])' "$RUNNER_TEMP/ynx-fresh-client-identity.json")
+          tree=$(git rev-parse 'HEAD^{tree}')
+          unset GH_TOKEN
+          while IFS= read -r name; do unset "$name"; done < <(python3 -B -c 'import sys;sys.path.insert(0,"scripts/verify");import pq_fresh_client_same_run as m; print("\n".join(m.EMPTY_BUILD_ENV))')
+          python3 -B scripts/verify/pq_fresh_client_same_run.py produce --checkout "$RUNNER_TEMP/ynx-fresh-client-source" --output "$RUNNER_TEMP/ynx-fresh-client-producer-root/client" --source-commit "$GITHUB_SHA" --source-tree "$tree" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --producer-job-id "$job" > "$RUNNER_TEMP/ynx-fresh-client-produced.json"
+          python3 -B scripts/verify/pq_fresh_client_workflow.py verify --checkout "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ynx-fresh-client-source-check.json"
+          python3 -B -c 'import json,os,pathlib,sys; r=json.load(open(sys.argv[1])); p=pathlib.Path(os.environ["GITHUB_OUTPUT"]); f=p.open("a"); f.write("producer-job-id="+str(r["producerJobId"])+"\nproducer-files="+json.dumps(r["producerFiles"],sort_keys=True,separators=(",",":"))+"\ngo-version="+r["goVersion"]+"\n"); f.close()' "$RUNNER_TEMP/ynx-fresh-client-produced.json"
+      - name: Upload exact client DATA
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-fresh-client-data-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-fresh-client-producer-root/client/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve original producer API DATA
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-fresh-client-producer-api-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-fresh-client-producer-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   protocol-delivery:
-    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/ynx-pq-public-upgrade' || github.ref == 'refs/heads/codex/ynx-pq-perf-integration') && needs.focused-go.result == 'success' && needs.caddy-source.result == 'success' && needs.detached-source-checks.result == 'success' && needs.held-optional-live-source.result == 'success'
+    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/ynx-pq-public-upgrade' || github.ref == 'refs/heads/codex/ynx-pq-perf-integration') && needs.focused-go.result == 'success' && needs.caddy-source.result == 'success' && needs.detached-source-checks.result == 'success' && needs.held-optional-live-source.result == 'success' && ((github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'success') || (github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -5937,9 +5903,20 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
+          YNX_FRESH_PRODUCER_JOB: ${{ needs.fresh-client-source.outputs.producer-job-id }}
+          YNX_FRESH_PRODUCER_FILES: ${{ needs.fresh-client-source.outputs.producer-files }}
+          YNX_FRESH_ARTIFACT_ID: ${{ needs.fresh-client-source.outputs.artifact-id }}
+          YNX_FRESH_ARTIFACT_DIGEST: ${{ needs.fresh-client-source.outputs.artifact-digest }}
+          YNX_FRESH_GO_VERSION: ${{ needs.fresh-client-source.outputs.go-version }}
         run: |
           set -euo pipefail
           umask 077
+          if [[ "$GITHUB_REF" == 'refs/heads/codex/ynx-pq-perf-integration' ]]; then
+            set -o noclobber
+            mkdir -m 0700 "$RUNNER_TEMP/ynx-fresh-client-inbound" "$RUNNER_TEMP/ynx-fresh-client-api-evidence" "$RUNNER_TEMP/ynx-fresh-client-inspection"
+            export YNX_FRESH_CLIENT_PRIVATE_EVIDENCE="$RUNNER_TEMP/ynx-fresh-client-api-evidence"
+            python3 -B scripts/verify/pq_fresh_client_workflow.py receive --checkout "$GITHUB_WORKSPACE" --producer-job-id "$YNX_FRESH_PRODUCER_JOB" --artifact-id "$YNX_FRESH_ARTIFACT_ID" --artifact-digest "$YNX_FRESH_ARTIFACT_DIGEST" --go-version "$YNX_FRESH_GO_VERSION" --producer-files "$YNX_FRESH_PRODUCER_FILES" --scratch-parent "$RUNNER_TEMP/ynx-fresh-client-inspection" --verified-output "$RUNNER_TEMP/ynx-fresh-client-inbound/client" > "$RUNNER_TEMP/ynx-fresh-client-received.json"
+          else
           YNX_FRESH_CLIENT_ORIGINAL="$RUNNER_TEMP/ynx-pq-fresh-client-original"
           export YNX_FRESH_CLIENT_ORIGINAL
           mkdir -m 0700 "$YNX_FRESH_CLIENT_ORIGINAL"
@@ -6015,9 +5992,76 @@ jobs:
               if fact not in info:
                   raise RuntimeError('original client build information differs')
           PY
+          fi
+      - name: Preserve original same-run client API DATA
+        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && (steps.pqfreshclient.outcome == 'success' || steps.pqfreshclient.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-fresh-client-receiver-api-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-fresh-client-api-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Seal same-run original client DATA capsule
+        id: pqfreshv2seal
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && steps.pqfreshclient.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          YNX_FRESH_CLIENT_PRIVATE_EVIDENCE: ${{ runner.temp }}/ynx-fresh-client-api-evidence
+          YNX_FRESH_PRODUCER_JOB: ${{ needs.fresh-client-source.outputs.producer-job-id }}
+          YNX_FRESH_PRODUCER_FILES: ${{ needs.fresh-client-source.outputs.producer-files }}
+          YNX_FRESH_ARTIFACT_ID: ${{ needs.fresh-client-source.outputs.artifact-id }}
+          YNX_FRESH_ARTIFACT_DIGEST: ${{ needs.fresh-client-source.outputs.artifact-digest }}
+          YNX_FRESH_GO_VERSION: ${{ needs.fresh-client-source.outputs.go-version }}
+        run: |
+          set -euo pipefail
+          set -o noclobber
+          umask 077
+          python3 -B scripts/verify/pq_fresh_client_workflow.py binding --checkout "$GITHUB_WORKSPACE" --producer-job-id "$YNX_FRESH_PRODUCER_JOB" --artifact-id "$YNX_FRESH_ARTIFACT_ID" --artifact-digest "$YNX_FRESH_ARTIFACT_DIGEST" --go-version "$YNX_FRESH_GO_VERSION" --producer-files "$YNX_FRESH_PRODUCER_FILES" > "$RUNNER_TEMP/ynx-fresh-client-inbound/binding.json"
+          python3 -B scripts/verify/pq_fresh_client_data_v2.py seal --binding "$RUNNER_TEMP/ynx-fresh-client-inbound/binding.json" --evidence-root "$RUNNER_TEMP/ynx-fresh-client-api-evidence" --client-dir "$RUNNER_TEMP/ynx-fresh-client-inbound/client" --output "$RUNNER_TEMP/ynx-fresh-client-inbound/capsule" --scratch-parent "$RUNNER_TEMP/ynx-fresh-client-inspection" > "$RUNNER_TEMP/ynx-fresh-client-inbound/seal.json"
+          python3 -B -c 'import json,os,re,sys; r=json.load(open(sys.argv[1])); h=r["manifestSHA256"]; assert re.fullmatch("[0-9a-f]{64}",h) and r["version"]=="YNX-FRESH-CLIENT-CAPSULE-DATA/v2" and r["sourceOnly"] is True and all(r[k] is False for k in ("executionAuthorized","authorityGranted","publicDeployment","nodeStarted","runtimeExecuted","independentFinality")); f=open(os.environ["GITHUB_OUTPUT"],"a"); f.write("manifest-sha256="+h+"\n"); f.close()' "$RUNNER_TEMP/ynx-fresh-client-inbound/seal.json"
+      - name: Verify same-run client capsule DATA without running it
+        id: pqfreshv2inspect
+        if: ${{ success() && steps.pqfreshv2seal.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          YNX_FRESH_CLIENT_PRIVATE_EVIDENCE: ${{ runner.temp }}/ynx-fresh-client-api-evidence
+          YNX_FRESH_PRODUCER_JOB: ${{ needs.fresh-client-source.outputs.producer-job-id }}
+          YNX_FRESH_PRODUCER_FILES: ${{ needs.fresh-client-source.outputs.producer-files }}
+          YNX_FRESH_ARTIFACT_ID: ${{ needs.fresh-client-source.outputs.artifact-id }}
+          YNX_FRESH_ARTIFACT_DIGEST: ${{ needs.fresh-client-source.outputs.artifact-digest }}
+          YNX_FRESH_GO_VERSION: ${{ needs.fresh-client-source.outputs.go-version }}
+          YNX_FRESH_CAPSULE_SHA256: ${{ steps.pqfreshv2seal.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          set -o noclobber
+          umask 077
+          python3 -B scripts/verify/pq_fresh_client_workflow.py binding --checkout "$GITHUB_WORKSPACE" --producer-job-id "$YNX_FRESH_PRODUCER_JOB" --artifact-id "$YNX_FRESH_ARTIFACT_ID" --artifact-digest "$YNX_FRESH_ARTIFACT_DIGEST" --go-version "$YNX_FRESH_GO_VERSION" --producer-files "$YNX_FRESH_PRODUCER_FILES" > "$RUNNER_TEMP/ynx-fresh-client-inbound/binding-recheck.json"
+          python3 -B scripts/verify/pq_fresh_client_data_v2.py inspect --capsule "$RUNNER_TEMP/ynx-fresh-client-inbound/capsule" --binding "$RUNNER_TEMP/ynx-fresh-client-inbound/binding-recheck.json" --manifest-sha256 "$YNX_FRESH_CAPSULE_SHA256" --scratch-parent "$RUNNER_TEMP/ynx-fresh-client-inspection" --verified-output "$RUNNER_TEMP/ynx-fresh-client-inbound/rechecked" > "$RUNNER_TEMP/ynx-fresh-client-inbound/inspect.json"
+      - name: Retain verified same-run client capsule DATA
+        id: pqfreshv2upload
+        if: ${{ success() && steps.pqfreshv2inspect.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-fresh-client-capsule-data-v2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-fresh-client-inbound/capsule/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve failed partial same-run client capsule DATA
+        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && (steps.pqfreshv2seal.outcome == 'failure' || steps.pqfreshv2inspect.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-fresh-client-capsule-FAILED-PARTIAL-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-fresh-client-inbound/capsule/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Preserve missing original fresh business supply boundary
+        if: ${{ success() && steps.pqfreshv2upload.outcome == 'success' }}
+        run: |
+          echo 'ORIGINAL_FRESH_BUSINESS_SUPPLY_NOT_SUPPLIED: same-run client DATA is not the complete original paired-business supply' >&2
+          exit 1
       - name: Seal the independent fresh paired-business public inputs without executing them
         id: pqfreshbusinessbuild
-        if: ${{ !(inputs.consensus_remote_e2e_retained_history || inputs.consensus_fresh_paired_business) && (success() && github.event_name == 'push' && steps.pqfreshclient.outcome == 'success') }}
+        if: ${{ !(inputs.consensus_remote_e2e_retained_history || inputs.consensus_fresh_paired_business) && (success() && github.event_name == 'push' && github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && steps.pqfreshclient.outcome == 'success') }}
         timeout-minutes: 2
         env:
           YNX_SIGNED_BUSINESS_SOURCE_SHA: ${{ steps.pqsignedbusinessbuild.outputs.source-sha256 }}

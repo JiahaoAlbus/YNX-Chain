@@ -1808,7 +1808,8 @@ def assert_fresh_business_supply_workflow_contract(raw):
     need(steps.index(previous) < steps.index(receive) < steps.index(seal) < steps.index(upload))
     need("    timeout-minutes: 12\n" in job and "continue-on-error:" not in job)
     for step, dependency in ((receive, "pqsignedbusinessupload"), (seal, "pqfreshclient"), (upload, "pqfreshbusinessbuild")):
-        need(re.findall(r"(?m)^        if: (.+)$", step) == ["${{ !(inputs.consensus_remote_e2e_retained_history || inputs.consensus_fresh_paired_business) && (success() && github.event_name == 'push' && steps." + dependency + ".outcome == 'success') }}"])
+        branch = "github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && " if step is seal else ''
+        need(re.findall(r"(?m)^        if: (.+)$", step) == ["${{ !(inputs.consensus_remote_e2e_retained_history || inputs.consensus_fresh_paired_business) && (success() && github.event_name == 'push' && " + branch + "steps." + dependency + ".outcome == 'success') }}"])
         need("|| true" not in step and "continue-on-error:" not in step)
     need("        timeout-minutes: 2\n" in receive and "        timeout-minutes: 2\n" in seal)
     need("          GH_TOKEN: ${{ github.token }}\n" in receive and "timeout 90s /bin/bash -euo pipefail" in receive)
@@ -1869,7 +1870,7 @@ def assert_fresh_business_supply_workflow_contract(raw):
     need(re.findall(r"(?m)^            (.+)$", upload) == ["${{ runner.temp }}/ynx-pq-fresh-paired-business-build/" + name for name in files])
 
 
-def assert_fresh_business_execution_workflow_contract(raw):
+def assert_fresh_business_execution_workflow_contract(raw, relocation_source=None):
     """Source admission controls; these assertions never dispatch or run a node."""
     _, steps = workflow_steps(raw)
 
@@ -1898,6 +1899,11 @@ def assert_fresh_business_execution_workflow_contract(raw):
     need(re.findall(r"(?m)^        if: (.+)$", prepare) == [expected]
          and "        timeout-minutes: 3\n" in prepare and 'GH_TOKEN: ${{ github.token }}' in prepare)
     body = prepare.split("        run: |\n", 1)[1]
+    invocation = '          python3 -B scripts/verify/pq_fresh_client_relocation.py\n'
+    need(body.count(invocation) == 1)
+    if relocation_source is None:
+        relocation_source = (Path(__file__).resolve().parents[2] / 'scripts/verify/pq_fresh_client_relocation.py').read_text()
+    body += '\n' + relocation_source
     need("${{" not in body and "set -euo pipefail" in body and "set -o noclobber" in body)
     need('timeout 120s gh api --method GET "repos/JiahaoAlbus/YNX-Chain/actions/artifacts/$YNX_FRESH_ARTIFACT_ID/zip"' in body
          and 'head -c "$YNX_FRESH_ARCHIVE_BOUND"' in body)
@@ -2091,7 +2097,7 @@ def assert_cutover_caller_partition_contract(raw):
     return "".join(selected)
 
 
-def assert_workflow_contract(raw):
+def assert_workflow_contract(raw, relocation_source=None):
     assert_native_compatibility_classification_contract(raw)
     assert_browser_verification_workflow_contract(raw)
     assert_native_cabi_workflow_contract(raw)
@@ -2100,7 +2106,7 @@ def assert_workflow_contract(raw):
     assert_macos_source_register_workflow_contract(raw)
     assert_signed_business_supply_workflow_contract(raw)
     assert_fresh_business_supply_workflow_contract(raw)
-    assert_fresh_business_execution_workflow_contract(raw)
+    assert_fresh_business_execution_workflow_contract(raw, relocation_source)
     job, steps = workflow_steps(raw)
 
     def need(condition):
@@ -2211,6 +2217,18 @@ def assert_workflow_contract(raw):
     need(condition(controls[0]) == "${{ !cancelled() && steps.identity.outcome == 'success' }}")
     need("test_validate_pq_remote_normal_ci.py" in controls[0]
          and "scripts/loadtest/test_pq_paired_linux_window.py" in controls[0])
+    fresh_controls = ("          python3 -B - <<'PY'\n"
+        "          import sys, unittest\n"
+        "          sys.path.insert(0, 'scripts/verify')\n"
+        "          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8)):\n"
+        "              suite = unittest.defaultTestLoader.discover('scripts/verify', pattern=name)\n"
+        "              if suite.countTestCases() != expected:\n"
+        "                  raise RuntimeError('exact fresh client test inventory required')\n"
+        "              result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
+        "              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
+        "                  raise RuntimeError('every fresh client control must actually pass without skip')\n"
+        "          PY\n")
+    need(controls[0].count(fresh_controls) == 1 and controls[0].endswith(fresh_controls))
     # Pure source/CLI admission controls need no compiled inputs and must fail
     # before the expensive protocol group, while still executing only once.
     protocol = [step for step in steps if step.startswith(
@@ -2226,15 +2244,15 @@ def assert_workflow_contract(raw):
     mac_job, _ = workflow_steps(raw, "proof-verifier-macos")
     push_condition = ("github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/ynx-pq-public-upgrade' || "
                       "github.ref == 'refs/heads/codex/ynx-pq-perf-integration')")
-    need(re.findall(r"(?m)^    needs: (.+)$", delivery_job) == ["[focused-go, caddy-source, detached-source-checks, held-optional-live-source]"]
+    need(re.findall(r"(?m)^    needs: (.+)$", delivery_job) == ["[focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]"]
          and "    timeout-minutes: 12\n" in delivery_job)
     # One build-cache shape covers the original tests and later pinned ELFs.
     # Neither a step nor a command may silently restore the duplicate shape.
     need(re.findall(r"(?m)^      GOFLAGS: (.+)$", delivery_job) == ["'-p=1 -trimpath'"])
     need("GOFLAGS=" not in delivery_job and "          GOFLAGS:" not in delivery_job)
     need("continue-on-error:" not in delivery_job)
-    need(re.findall(r"(?m)^    if: (.+)$", delivery_job) == [push_condition
-         + " && needs.focused-go.result == 'success' && needs.caddy-source.result == 'success' && needs.detached-source-checks.result == 'success' && needs.held-optional-live-source.result == 'success'"])
+    need(re.findall(r"(?m)^    if: (.+)$", delivery_job) == ['${{ !cancelled() && ' + push_condition
+         + " && needs.focused-go.result == 'success' && needs.caddy-source.result == 'success' && needs.detached-source-checks.result == 'success' && needs.held-optional-live-source.result == 'success' && ((github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'success') || (github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'skipped')) }}"])
     # Caddy's source-only controls run independently once. Delivery consumes
     # their actual successful job result rather than replaying the old guard.
     caddy_job, caddy_steps = workflow_steps(raw, "caddy-source")
@@ -2950,17 +2968,6 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             raw.replace(prepare, prepare.replace("steps.normalci.outcome == 'success'", "true", 1), 1),
             raw.replace(prepare, prepare.replace("inputs.consensus_fresh_paired_business", "true", 1), 1),
             raw.replace(prepare, prepare.replace('timeout 120s gh api', 'timeout 180s gh api', 1), 1),
-            raw.replace(prepare, prepare.replace("archive_pin == dict(bytes=gate['artifact']['archiveBytes'], sha256=gate['artifact']['archiveSHA256'])", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("{entry.filename for entry in entries} == catalog", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("set(original) == set(keys)", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("original['runAttempt'] == gate['normalRunAttempt']", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("original['sourceLeaves'] == {key: pin['sha256'] for key, pin in pins.items()}", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("file_pin(destination, maximum) == expected", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("file_pin(intake / 'original.zip', 256 << 20) == archive_pin", "True", 1), 1),
-            raw.replace(prepare, prepare.replace("write(intake / 'SOURCE.json', source_raw)", "write(build / 'SOURCE.json', source_raw)", 1), 1),
-            raw.replace(prepare, prepare.replace("a34a55a856e021c71565b1155b2767951e73147771841fc80f73f6e582a6edec", "0" * 64, 1), 1),
-            raw.replace(prepare, prepare.replace("caps=guard.fixed_caps(guard.FRESH_BUSINESS_E2E_PROFILE)", "caps=dict(activeMs=120000)", 1), 1),
-            raw.replace(prepare, prepare.replace("guard.validate_consensus_fresh_business_recipe(plan, case / 'prepared.json', inherited={})", "pass", 1), 1),
             raw.replace(network, network.replace("--consensus-fresh-paired-business", "--consensus-signed-business", 1), 1),
             raw.replace(network, network.replace("if started > now or remaining < 150:", "if remaining < 120:", 1), 1),
             raw.replace(prepare, "", 1).replace(network, network + prepare, 1),
@@ -2970,6 +2977,23 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             self.assertNotEqual(changed, raw)
             with self.subTest(index=index), self.assertRaises(AssertionError):
                 assert_workflow_contract(changed)
+        relocation = (Path(__file__).resolve().parents[2]/'scripts/verify/pq_fresh_client_relocation.py').read_text()
+        for before, after in (
+            ("archive_pin == dict(bytes=gate['artifact']['archiveBytes'], sha256=gate['artifact']['archiveSHA256'])", 'True'),
+            ('{entry.filename for entry in entries} == catalog', 'True'),
+            ('set(original) == set(keys)', 'True'),
+            ("original['runAttempt'] == gate['normalRunAttempt']", 'True'),
+            ("original['sourceLeaves'] == {key: pin['sha256'] for key, pin in pins.items()}", 'True'),
+            ('file_pin(destination, maximum) == expected', 'True'),
+            ("file_pin(intake / 'original.zip', 256 << 20) == archive_pin", 'True'),
+            ("write(intake / 'SOURCE.json', source_raw)", "write(build / 'SOURCE.json', source_raw)"),
+            ('a34a55a856e021c71565b1155b2767951e73147771841fc80f73f6e582a6edec', '0'*64),
+            ('caps=guard.fixed_caps(guard.FRESH_BUSINESS_E2E_PROFILE)', 'caps=dict(activeMs=120000)'),
+            ("guard.validate_consensus_fresh_business_recipe(plan, case / 'prepared.json', inherited={})", 'pass'),
+        ):
+            self.assertEqual(relocation.count(before), 1, before)
+            with self.subTest(relocation=before), self.assertRaises(AssertionError):
+                assert_workflow_contract(raw, relocation.replace(before, after, 1))
 
     def test_fresh_business_supply_requires_original_client_and_closed_data_only_inputs(self):
         raw = (Path(__file__).resolve().parents[2]/".github/workflows/resource-market-ci.yml").read_text()
@@ -3916,8 +3940,8 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             raw.replace(guard, guard.replace("!cancelled() && steps.source.outcome == 'success'", "false", 1), 1),
             raw.replace(guard, guard.replace("steps.source.outcome == 'success'", "true", 1), 1),
             raw.replace(guard, guard + guard, 1),
-            raw.replace(delivery, delivery.replace("    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source]\n", "    needs: focused-go\n", 1), 1),
-            raw.replace(delivery, delivery.replace("    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source]\n", "    needs: caddy-source\n", 1), 1),
+            raw.replace(delivery, delivery.replace("    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]\n", "    needs: focused-go\n", 1), 1),
+            raw.replace(delivery, delivery.replace("    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]\n", "    needs: caddy-source\n", 1), 1),
             raw.replace(delivery, delivery.replace(" && needs.detached-source-checks.result == 'success'", "", 1), 1),
             raw.replace(delivery, delivery.replace(" && needs.held-optional-live-source.result == 'success'", "", 1), 1),
             raw.replace(delivery, delivery.replace(" && needs.focused-go.result == 'success'", "", 1), 1),
@@ -4048,6 +4072,10 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             ("scripts/loadtest/pq-paired-linux-window.py --consensus-remote-e2e-retained-history", "scripts/loadtest/pq-paired-linux-window.py --consensus-e2e"),
             ("      - name: Verify Linux window controls without starting a node\n", "      - name: Silently omitted controls\n"),
             ("          python3 -B -m unittest discover -s scripts/ops -p 'test_prepare_testnet_assets.py' -v\n", "          # test_prepare_testnet_assets.py deliberately omitted\n"),
+            ("('test_pq_fresh_client_same_run.py', 20)", "('test_pq_fresh_client_same_run.py', 0)"),
+            ("('test_pq_fresh_client_data_v2.py', 8)", "('test_pq_fresh_client_data_v2.py', 0)"),
+            ("or result.skipped or result.expectedFailures or result.unexpectedSuccesses", "or result.expectedFailures or result.unexpectedSuccesses"),
+            ("raise RuntimeError('every fresh client control must actually pass without skip')", "pass  # ignore fresh client failures"),
             ("timeout 45s python3 -B scripts/ops/test_verify_original_native_copy_once.py", "timeout 90s python3 -B scripts/ops/test_verify_original_native_copy_once.py"),
             ("test_verify_original_native_copy_once.py -v 2>&1 | tee", "test_verify_original_native_copy_once.py -v 2>&1 || true | tee"),
             ("timeout 45s python3 -B scripts/ops/test_verify_retained_migration_preservation_once.py", "timeout 90s python3 -B scripts/ops/test_verify_retained_migration_preservation_once.py"),
@@ -4201,12 +4229,15 @@ class RetainedClientPublisherWorkflowControls(unittest.TestCase):
         selected = [step for step in steps if "        id: " + identifier + "\n" in step]
         if len(selected) != 1:
             raise AssertionError("unique original workflow block required")
+        if identifier == 'pqfreshprepare':
+            call = '          python3 -B scripts/verify/pq_fresh_client_relocation.py\n'
+            if selected[0].count(call) != 1:
+                raise AssertionError('actual original relocation entry required')
+            return (Path(__file__).resolve().parents[2] / 'scripts/verify/pq_fresh_client_relocation.py').read_text()
         parts = selected[0].split("          python3 -B - <<'PY'\n")
         # The relocation step first validates gate metadata, then opens the
         # original artifact. Select its actual artifact block by the marker.
         blocks = [textwrap.dedent(p.split("          PY\n", 1)[0]) for p in parts[1:]]
-        if identifier == "pqfreshprepare":
-            blocks = [p for p in blocks if "original supply source or DATA boundary differs" in p]
         if len(blocks) != 1:
             raise AssertionError("unique original Python block required")
         return blocks[0]
@@ -5274,7 +5305,7 @@ class IndependentSourceChecksControls(unittest.TestCase):
         self.assertIn("test \"$(git rev-parse HEAD)\" = '${{ github.sha }}'", detached)
         self.assertIn('    timeout-minutes: 8\n', detached)
         self.assertNotIn('continue-on-error:', detached)
-        self.assertIn('    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source]\n', delivery)
+        self.assertIn('    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]\n', delivery)
         self.assertIn("needs.detached-source-checks.result == 'success'", delivery)
         for name in original[:3]:
             body = next(step for step in steps if step.startswith('      - name: ' + name + '\n'))
@@ -5303,7 +5334,7 @@ class IndependentSourceChecksControls(unittest.TestCase):
             raw.replace(original_step, original_step.replace("!cancelled() && steps.identity.outcome == 'success'", 'true', 1), 1),
             raw.replace(detached, detached.replace("steps.current4authinterop.outcome == 'failure'", 'false', 1), 1),
             raw.replace(" && needs.detached-source-checks.result == 'success'", '', 1),
-            raw.replace('    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source]', '    needs: [focused-go, caddy-source]', 1),
+            raw.replace('    needs: [focused-go, caddy-source, detached-source-checks, held-optional-live-source, fresh-client-source]', '    needs: [focused-go, caddy-source]', 1),
             raw.replace('  focused-go:\n    needs: [detached-source-checks, source-history-counterexamples]\n', '  focused-go:\n', 1),
         ]
         for index, changed in enumerate(mutations):
@@ -5734,6 +5765,398 @@ class SyntheticClockReceiptControls(unittest.TestCase):
         self.assertEqual(result.returncode,17)
         self.assertEqual(result.stdout.splitlines(),['YNX-COMMIT-CLOCK-TEST-JSON-BEGIN/v1','{"Action":"fail"}','YNX-COMMIT-CLOCK-TEST-JSON-END/v1'])
         self.assertEqual(result.stderr,'')
+
+class FreshClientWorkflowTransportControls(unittest.TestCase):
+    """Synthetic API-only tests; no client build, execution or network."""
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        directory = str(Path(__file__).resolve().parents[1] / 'verify')
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+        import pq_fresh_client_workflow as flow
+        import test_pq_fresh_client_same_run as fixture
+        cls.flow, cls.fixture = flow, fixture
+
+    @staticmethod
+    def assert_v2_contract(raw):
+        _,steps=workflow_steps(raw,'protocol-delivery')
+        def one(name):
+            found=[s for s in steps if s.startswith('      - name: '+name+'\n')]
+            if len(found)!=1: raise AssertionError('unique v2 DATA step required')
+            return found[0]
+        receive=one('Receive the exact normal fresh performance client without executing it')
+        evidence=one('Preserve original same-run client API DATA')
+        seal=one('Seal same-run original client DATA capsule')
+        inspect=one('Verify same-run client capsule DATA without running it')
+        upload=one('Retain verified same-run client capsule DATA')
+        partial=one('Preserve failed partial same-run client capsule DATA')
+        boundary=one('Preserve missing original fresh business supply boundary')
+        old=one('Seal the independent fresh paired-business public inputs without executing them')
+        if not (steps.index(receive)<steps.index(evidence)<steps.index(seal)<steps.index(inspect)<steps.index(upload)<steps.index(partial)<steps.index(boundary)<steps.index(old)):
+            raise AssertionError('v2 DATA step order differs')
+        for step in (receive,seal,inspect):
+            for key in ('producer-job-id','producer-files','artifact-id','artifact-digest','go-version'):
+                if '${{ needs.fresh-client-source.outputs.'+key+' }}' not in step: raise AssertionError('direct producer output missing')
+        for value in ('pq_fresh_client_workflow.py receive --checkout "$GITHUB_WORKSPACE"',
+                      '--verified-output "$RUNNER_TEMP/ynx-fresh-client-inbound/client"',
+                      "if [[ \"$GITHUB_REF\" == 'refs/heads/codex/ynx-pq-perf-integration' ]]; then",'\n          else\n'):
+            if value not in receive: raise AssertionError('same-run/legacy receiver route differs')
+        if "github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && steps.pqfreshclient.outcome == 'success'" not in seal:
+            raise AssertionError('v2 seal original receiver required')
+        for value in ('pq_fresh_client_workflow.py binding','pq_fresh_client_data_v2.py seal',
+                      '--evidence-root "$RUNNER_TEMP/ynx-fresh-client-api-evidence"',
+                      '--client-dir "$RUNNER_TEMP/ynx-fresh-client-inbound/client"',
+                      "'sourceOnly'",'YNX-FRESH-CLIENT-CAPSULE-DATA/v2'):
+            # The JSON field sourceOnly uses double quotes in the actual Python command.
+            if value == "'sourceOnly'": value='"sourceOnly"'
+            if value not in seal: raise AssertionError('v2 seal binding missing')
+        for value in ('pq_fresh_client_workflow.py binding','pq_fresh_client_data_v2.py inspect',
+                      '${{ steps.pqfreshv2seal.outputs.manifest-sha256 }}','--manifest-sha256 "$YNX_FRESH_CAPSULE_SHA256"',
+                      "steps.pqfreshv2seal.outcome == 'success'"):
+            if value not in inspect: raise AssertionError('v2 inspect independent binding missing')
+        if "steps.pqfreshv2inspect.outcome == 'success'" not in upload or '        id: pqfreshv2upload\n' not in upload or 'ynx-fresh-client-capsule-data-v2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}' not in upload:
+            raise AssertionError('v2 DATA artifact gate differs')
+        expected_partial=("      - name: Preserve failed partial same-run client capsule DATA\n"
+            "        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && (steps.pqfreshv2seal.outcome == 'failure' || steps.pqfreshv2inspect.outcome == 'failure') }}\n"
+            "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"
+            "        with:\n"
+            "          name: ynx-fresh-client-capsule-FAILED-PARTIAL-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}\n"
+            "          path: ${{ runner.temp }}/ynx-fresh-client-inbound/capsule/\n"
+            "          if-no-files-found: warn\n"
+            "          retention-days: 7\n")
+        if partial != expected_partial: raise AssertionError('failed partial cannot be presented as verified')
+        if boundary != ("      - name: Preserve missing original fresh business supply boundary\n"
+                        "        if: ${{ success() && steps.pqfreshv2upload.outcome == 'success' }}\n"
+                        "        run: |\n"
+                        "          echo 'ORIGINAL_FRESH_BUSINESS_SUPPLY_NOT_SUPPLIED: same-run client DATA is not the complete original paired-business supply' >&2\n"
+                        "          exit 1\n"):
+            raise AssertionError('missing original business supply must fail closed')
+        if "github.ref != 'refs/heads/codex/ynx-pq-perf-integration'" not in old:
+            raise AssertionError('v1 route must retain old identity')
+        _,focused=workflow_steps(raw,'focused-go')
+        prepare=next(s for s in focused if '        id: pqfreshprepare\n' in s)
+        if 'pq_fresh_client_data_v2' in prepare or 'pqfreshv2' in prepare:
+            raise AssertionError('v2 DATA cannot enter original runtime path')
+        for step in (receive,seal,inspect,upload):
+            if 'continue-on-error:' in step or '|| true' in step: raise AssertionError('v2 failures cannot be softened')
+
+    def test_v2_data_capsule_keeps_same_run_and_original_runtime_separate(self):
+        raw=(Path(__file__).resolve().parents[2]/'.github/workflows/resource-market-ci.yml').read_text()
+        self.assert_v2_contract(raw)
+        for before,after in (('needs.fresh-client-source.outputs.producer-files','needs.focused-go.outputs.inputs-artifact-id'),
+                             ('--manifest-sha256 "$YNX_FRESH_CAPSULE_SHA256"','--manifest-sha256 "$GITHUB_SHA"'),
+                             ("steps.pqfreshv2inspect.outcome == 'success'",'true'),
+                             ("steps.pqfreshv2upload.outcome == 'success'",'true'),
+                             ("ORIGINAL_FRESH_BUSINESS_SUPPLY_NOT_SUPPLIED: same-run client DATA is not the complete original paired-business supply",'OK'),
+                             ("github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && steps.pqfreshclient.outcome",'steps.pqfreshclient.outcome')):
+            changed=raw.replace(before,after,1);self.assertNotEqual(changed,raw)
+            with self.subTest(before=before),self.assertRaises(AssertionError): self.assert_v2_contract(changed)
+        boundary=next(s for s in workflow_steps(raw,'protocol-delivery')[1] if s.startswith('      - name: Preserve missing original fresh business supply boundary\n'))
+        for changed in (raw.replace(boundary,'',1),raw.replace(boundary,boundary.replace('          exit 1\n','          exit 0\n',1),1)):
+            self.assertNotEqual(changed,raw)
+            with self.assertRaises(AssertionError): self.assert_v2_contract(changed)
+        partial=next(s for s in workflow_steps(raw,'protocol-delivery')[1] if s.startswith('      - name: Preserve failed partial same-run client capsule DATA\n'))
+        for changed in (raw.replace(partial,'',1),raw.replace(partial,partial.replace('FAILED-PARTIAL','data-v2',1),1),raw.replace(partial,partial.replace('if-no-files-found: warn','if-no-files-found: error',1),1)):
+            self.assertNotEqual(changed,raw)
+            with self.assertRaises(AssertionError): self.assert_v2_contract(changed)
+
+    def test_v2_missing_business_boundary_runs_the_actual_shell(self):
+        import subprocess, textwrap
+        raw=(Path(__file__).resolve().parents[2]/'.github/workflows/resource-market-ci.yml').read_text()
+        boundary=next(s for s in workflow_steps(raw,'protocol-delivery')[1] if s.startswith('      - name: Preserve missing original fresh business supply boundary\n'))
+        program=textwrap.dedent(boundary.split('        run: |\n',1)[1])
+        result=subprocess.run(['bash','-e','-c',program],capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,1);self.assertEqual(result.stdout,'')
+        self.assertEqual(result.stderr,'ORIGINAL_FRESH_BUSINESS_SUPPLY_NOT_SUPPLIED: same-run client DATA is not the complete original paired-business supply\n')
+
+    def test_same_run_source_job_and_original_branch_gating_are_exact(self):
+        raw=(Path(__file__).resolve().parents[2]/'.github/workflows/resource-market-ci.yml').read_text()
+        job,steps=workflow_steps(raw,'fresh-client-source')
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && github.run_attempt == 1\n",job)
+        self.assertIn("          go-version: '1.26.11'\n",job)
+        for field in ("GOENV: 'off'","GOWORK: 'off'","GOTOOLCHAIN: local","GOFLAGS: ''","GOEXPERIMENT: ''",
+                      "GO111MODULE: 'on'","GOOS: linux","GOARCH: amd64","GOAMD64: v1","CGO_ENABLED: '1'","CC: gcc"):
+            self.assertIn(field,job)
+        for output in ('producer-job-id','producer-files','go-version','artifact-id','artifact-digest'):
+            self.assertIn('      '+output+': ${{ steps.',job)
+        for item in ('ref: ${{ github.sha }}','persist-credentials: false',
+                     'https://github.com/JiahaoAlbus/YNX-Chain.git 70e7e450997a0ae77dbad5a8be3682f482c6ddd8',
+                     'pq_fresh_client_workflow.py identify --checkout "$GITHUB_WORKSPACE"',
+                     'pq_fresh_client_workflow.py verify --checkout "$GITHUB_WORKSPACE"',
+                     'pq_fresh_client_same_run.py produce --checkout "$RUNNER_TEMP/ynx-fresh-client-source"',
+                     'unset GH_TOKEN',"'import sys;sys.path.insert(0,\"scripts/verify\");import pq_fresh_client_same_run as m; print(\"\\n\".join(m.EMPTY_BUILD_ENV))'",
+                     'name: ynx-fresh-client-data-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}'):
+            self.assertIn(item,job)
+        self.assertNotIn('continue-on-error:',job)
+        for name in (self.flow.core.CHECKOUT,self.flow.core.BUILD,self.flow.core.UPLOAD):
+            self.assertEqual(sum(step.startswith('      - name: '+name+'\n') for step in steps),1)
+        delivery,_=workflow_steps(raw,'protocol-delivery')
+        self.assertIn('!cancelled()',delivery)
+        self.assertIn("github.ref == 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'success'",delivery)
+        self.assertIn("github.ref != 'refs/heads/codex/ynx-pq-perf-integration' && needs.fresh-client-source.result == 'skipped'",delivery)
+        # Explicit status function prevents GitHub's implicit success() from
+        # skipping old routes when the integration-only producer is skipped.
+        for integration,result,cancelled,want in ((True,'success',False,True),(True,'failure',False,False),
+                                                   (True,'skipped',False,False),(False,'skipped',False,True),
+                                                   (False,'failure',False,False),(False,'skipped',True,False)):
+            self.assertEqual(not cancelled and ((integration and result=='success') or (not integration and result=='skipped')),want)
+
+    def test_same_run_job_rejects_missing_dependency_or_source_protection(self):
+        raw=(Path(__file__).resolve().parents[2]/'.github/workflows/resource-market-ci.yml').read_text()
+        assert_workflow_contract(raw)
+        delivery,_=workflow_steps(raw,'protocol-delivery')
+        for old,new in (("needs.fresh-client-source.result == 'success'",'true'),
+                        ("needs.fresh-client-source.result == 'skipped'",'true'),
+                        ('!cancelled()', 'true')):
+            changed=raw.replace(delivery,delivery.replace(old,new,1),1)
+            self.assertNotEqual(changed,raw)
+            with self.subTest(old=old),self.assertRaises(AssertionError): assert_workflow_contract(changed)
+
+    def test_original_job_identity_rejects_foreign_or_ambiguous_context(self):
+        flow, f = self.flow, self.fixture
+        _, jobs, _, binding, _ = f.fixture()
+        job = jobs['jobs'][0]
+        job['status'], job['conclusion'], job['runner_name'] = 'in_progress', None, 'runner-1'
+        job['steps'][1].update(status='in_progress', conclusion=None)
+        kw = dict(run_id=f.RUN, source=f.S, attempt=1, runner_name='runner-1')
+        self.assertEqual(flow.producer_identity(jobs, **kw), f.JOB)
+        for key, bad in (('run_id', f.RUN+1), ('head_sha', 'f'*40), ('runner_name', 'wrong'),
+                         ('run_attempt', 2), ('status', 'completed')):
+            changed = copy.deepcopy(jobs); changed['jobs'][0][key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                flow.producer_identity(changed, **kw)
+        changed = copy.deepcopy(jobs); changed['jobs'].append(copy.deepcopy(job)); changed['total_count'] = 2
+        with self.assertRaises(ValueError): flow.producer_identity(changed, **kw)
+        changed = copy.deepcopy(jobs); changed['total_count'] = 2
+        with self.assertRaises(ValueError): flow.producer_identity(changed, **kw)
+        changed = copy.deepcopy(jobs); changed['jobs'][0]['steps'][1]['number'] = 1
+        with self.assertRaises(ValueError): flow.producer_identity(changed, **kw)
+        changed = copy.deepcopy(jobs); other = copy.deepcopy(job)
+        other.update(id=f.JOB+1, name='other', head_sha='f'*40)
+        changed['jobs'].append(other); changed['total_count'] = 2
+        with self.assertRaises(ValueError): flow.producer_identity(changed, **kw)
+
+    def test_official_metadata_precedes_one_exact_archive_read(self):
+        flow, f = self.flow, self.fixture
+        run, jobs, artifact, binding, blob = f.fixture()
+        values = [json.dumps(x).encode() for x in (run, jobs, artifact)] + [blob]
+        calls = []
+        def fetch(path, limit):
+            calls.append((path, limit)); return values[len(calls)-1]
+        self.assertEqual(flow.read_official(binding, fetch), (run, jobs, artifact, blob))
+        self.assertEqual([x[0] for x in calls], [flow.API+'runs/12', flow.API+'runs/12/jobs?per_page=100',
+                         flow.API+'artifacts/31', flow.API+'artifacts/31/zip'])
+        artifact['id'] += 1; values[2] = json.dumps(artifact).encode(); calls.clear()
+        with self.assertRaises(ValueError): flow.read_official(binding, fetch)
+        self.assertEqual(len(calls), 3)
+
+    def test_checkout_clean_bytes_and_outside_paths(self):
+        import subprocess, tempfile
+        flow = self.flow
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp).resolve(); checkout = parent/'source'; checkout.mkdir()
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=checkout, text=True).strip()
+            git('init', '-q'); git('config', 'user.name', 'Source control')
+            git('config', 'user.email', 'source-control@invalid.example')
+            for leaf in flow.SOURCE_LEAVES:
+                target = checkout/leaf; target.parent.mkdir(parents=True, exist_ok=True); target.write_text('original\n')
+            (checkout/'.gitignore').write_text('ignored/\n')
+            git('add', '.'); git('commit', '-qm', 'pinned')
+            source, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
+            self.assertEqual(flow.verify_checkout(checkout, source), tree)
+            target = checkout/flow.SOURCE_LEAVES[1]; target.write_text('changed\n')
+            with self.assertRaises(ValueError): flow.verify_checkout(checkout, source)
+            git('checkout', '--', flow.SOURCE_LEAVES[1]); (checkout/'untracked').write_text('extra')
+            with self.assertRaises(ValueError): flow.verify_checkout(checkout, source)
+            (checkout/'untracked').unlink(); (checkout/'ignored').mkdir()
+            with self.assertRaises(ValueError): flow.outside_checkout(checkout, checkout/'ignored')
+            alias = parent/'alias'; alias.symlink_to(parent, target_is_directory=True)
+            with self.assertRaises(ValueError): flow.outside_checkout(checkout, alias)
+            flow.outside_checkout(checkout, parent)
+
+    def test_receive_cli_uses_exact_needs_and_rejects_missing_or_changed_files(self):
+        import os, subprocess, sys, tempfile
+        from unittest.mock import patch
+        flow, f = self.flow, self.fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp).resolve(); checkout=parent/'source'; checkout.mkdir()
+            def git(*args): return subprocess.check_output(['git',*args],cwd=checkout,text=True).strip()
+            git('init','-q'); git('config','user.name','Source control'); git('config','user.email','source-control@invalid.example')
+            for leaf in flow.SOURCE_LEAVES:
+                target=checkout/leaf; target.parent.mkdir(parents=True,exist_ok=True); target.write_text('original\n')
+            git('add','.'); git('commit','-qm','pinned')
+            source,tree=git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}')
+            with patch.object(f,'S',source), patch.object(f,'T',tree):
+                run,jobs,artifact,binding,blob=f.fixture()
+            responses=[json.dumps(x).encode() for x in (run,jobs,artifact)]+[blob]
+            scratch=parent/'scratch'; scratch.mkdir(mode=0o700)
+            evidence=parent/'evidence'; evidence.mkdir(mode=0o700)
+            env={'GITHUB_SHA':source,'GITHUB_RUN_ID':str(f.RUN),'GITHUB_RUN_ATTEMPT':'1',
+                 'GITHUB_EVENT_NAME':'push','GITHUB_REPOSITORY':flow.core.REPO_NAME,
+                 'GITHUB_SERVER_URL':'https://github.com','GITHUB_API_URL':'https://api.github.com',
+                 'GITHUB_REF':'refs/heads/'+flow.core.HEAD_BRANCH,'YNX_FRESH_CLIENT_PRIVATE_EVIDENCE':str(evidence)}
+            args=['workflow','receive','--checkout',str(checkout),'--producer-job-id',str(f.JOB),
+                  '--artifact-id',str(f.AID),'--artifact-digest',binding['artifactDigest'],
+                  '--go-version',binding['goVersion'],'--producer-files',json.dumps(binding['producerFiles']),
+                  '--scratch-parent',str(scratch),'--verified-output',str(parent/'verified')]
+            real_read=flow.read_official
+            def invoke(argv,extra=None):
+                calls=[]
+                def fetch(path,limit): calls.append(path); return responses[len(calls)-1]
+                with patch.dict(os.environ,{**env, **(extra or {})},clear=False), patch.object(sys,'argv',argv), \
+                     patch.object(flow,'read_official',side_effect=lambda b:real_read(b,fetch)), \
+                     patch.object(flow.core,'inspect_embedded'):
+                    flow.main()
+                return calls
+            with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(len(invoke(args)),4)
+            self.assertEqual({p.name for p in (parent/'verified').iterdir()}, flow.core.MEMBERS)
+            bindargs=args[:args.index('--scratch-parent')]; bindargs[1]='binding'
+            bindargs[bindargs.index('--artifact-digest')+1]=binding['artifactDigest'].split(':',1)[1]
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output): invoke(bindargs)
+            self.assertEqual(json.loads(output.getvalue()),binding)
+            missing=args.copy(); i=missing.index('--producer-files'); del missing[i:i+2]
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()): invoke(missing)
+            changed=args.copy(); i=changed.index('--producer-files')+1; pins=copy.deepcopy(binding['producerFiles']); pins['SOURCE.json']['sha256']='0'*64
+            changed[i]=json.dumps(pins); changed[changed.index('--verified-output')+1]=str(parent/'invalid')
+            with self.assertRaises(ValueError): invoke(changed)
+            self.assertFalse((parent/'invalid').exists())
+            for key, value in (('GITHUB_API_URL','https://untrusted.example'),('GITHUB_SERVER_URL','https://untrusted.example')):
+                with self.subTest(key=key), self.assertRaises(ValueError): invoke(args,{key:value})
+
+    def test_actual_cli_transport_and_v2_capsule_use_one_synthetic_source(self):
+        import os, subprocess, sys, tempfile
+        from unittest.mock import patch
+        flow,f=self.flow,self.fixture; source_root=Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp).resolve(); checkout=parent/'source'; checkout.mkdir()
+            def git(*args): return subprocess.check_output(['git',*args],cwd=checkout,text=True).strip()
+            git('init','-q'); git('config','user.name','Source control'); git('config','user.email','source-control@invalid.example')
+            for leaf in flow.SOURCE_LEAVES:
+                target=checkout/leaf; target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes((source_root/leaf).read_bytes())
+            git('add','.'); git('commit','-qm','same-source')
+            source,tree=git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}')
+            with patch.object(f,'S',source),patch.object(f,'T',tree): run,jobs,artifact,binding,blob=f.fixture()
+            fixture_dir=parent/'api';fixture_dir.mkdir(mode=0o700)
+            for name,value in (('run',json.dumps(run).encode()),('jobs',json.dumps(jobs).encode()),('artifact',json.dumps(artifact).encode()),('zip',blob)):
+                (fixture_dir/name).write_bytes(value)
+            import zipfile
+            with zipfile.ZipFile(io.BytesIO(blob)) as z: (fixture_dir/'info').write_bytes(z.read('go-build-info.txt'))
+            bin_dir=parent/'bin';bin_dir.mkdir();gh=bin_dir/'gh';go=bin_dir/'go'
+            gh.write_text('#!'+sys.executable+'\nimport os,sys\nfrom pathlib import Path\na=sys.argv[1:]; assert a[:5]==["api","--hostname","github.com","--method","GET"]; p=a[5]; m={"runs/12":"run","runs/12/jobs?per_page=100":"jobs","artifacts/31":"artifact","artifacts/31/zip":"zip"}; sys.stdout.buffer.write((Path(os.environ["SYNTHETIC_API"])/m[p.removeprefix("repos/JiahaoAlbus/YNX-Chain/actions/")]).read_bytes())\n');gh.chmod(0o700)
+            go.write_text('#!/bin/sh\n[ "$1" = version ] && [ "$2" = -m ] || exit 3\ncat "$SYNTHETIC_API/info"\n');go.chmod(0o700)
+            evidence=parent/'evidence';evidence.mkdir(mode=0o700); scratch=parent/'scratch';scratch.mkdir(mode=0o700)
+            inbound=parent/'inbound';inbound.mkdir(mode=0o700)
+            env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'SYNTHETIC_API':str(fixture_dir),
+                 'GH_TOKEN':'SYNTHETIC-TOKEN','GITHUB_SHA':source,'GITHUB_RUN_ID':str(f.RUN),'GITHUB_RUN_ATTEMPT':'1',
+                 'GITHUB_EVENT_NAME':'push','GITHUB_REPOSITORY':flow.core.REPO_NAME,'GITHUB_SERVER_URL':'https://github.com',
+                 'GITHUB_API_URL':'https://api.github.com','GITHUB_REF':'refs/heads/'+flow.core.HEAD_BRANCH,
+                 'YNX_FRESH_CLIENT_PRIVATE_EVIDENCE':str(evidence)}
+            py=[sys.executable,'-B']; workflow=str(checkout/'scripts/verify/pq_fresh_client_workflow.py'); capsule=str(checkout/'scripts/verify/pq_fresh_client_data_v2.py')
+            direct=['--checkout',str(checkout),'--producer-job-id',str(f.JOB),'--artifact-id',str(f.AID),
+                    '--artifact-digest',binding['artifactDigest'],'--go-version',binding['goVersion'],'--producer-files',json.dumps(binding['producerFiles'])]
+            def call(argv): return subprocess.check_output(py+argv,cwd=checkout,env=env,text=True,stderr=subprocess.PIPE,timeout=20)
+            producer_evidence=parent/'producer-evidence';producer_evidence.mkdir(mode=0o700)
+            running=copy.deepcopy(jobs);running['jobs'][0].update(status='in_progress',conclusion=None,runner_name='runner-1')
+            running['jobs'][0]['steps'][1].update(status='in_progress',conclusion=None)
+            (fixture_dir/'jobs').write_text(json.dumps(running));env['YNX_FRESH_CLIENT_PRIVATE_EVIDENCE']=str(producer_evidence);env['RUNNER_NAME']='runner-1'
+            self.assertEqual(json.loads(call([workflow,'identify','--checkout',str(checkout)]))['producerJobId'],f.JOB)
+            (fixture_dir/'jobs').write_text(json.dumps(jobs));env['YNX_FRESH_CLIENT_PRIVATE_EVIDENCE']=str(evidence)
+            got=json.loads(call([workflow,'receive',*direct,'--scratch-parent',str(scratch),'--verified-output',str(inbound/'client')]))
+            self.assertEqual(got['binding'],binding); self.assertFalse(got['authorityGranted'])
+            b1=call([workflow,'binding',*direct]).encode(); bp=inbound/'binding.json';bp.write_bytes(b1);bp.chmod(0o600)
+            result=json.loads(call([capsule,'seal','--binding',str(bp),'--evidence-root',str(evidence),'--client-dir',str(inbound/'client'),'--output',str(inbound/'capsule'),'--scratch-parent',str(scratch)]))
+            self.assertFalse(result['executionAuthorized']); self.assertEqual(result['normalRunCompletion'],'NOT_SUPPLIED')
+            b2=call([workflow,'binding',*direct]).encode(); self.assertEqual(b1,b2);bp2=inbound/'binding2.json';bp2.write_bytes(b2);bp2.chmod(0o600)
+            result2=json.loads(call([capsule,'inspect','--capsule',str(inbound/'capsule'),'--binding',str(bp2),'--manifest-sha256',result['manifestSHA256'],'--scratch-parent',str(scratch),'--verified-output',str(inbound/'rechecked')]))
+            self.assertFalse(result2['runtimeExecuted']); self.assertEqual({x.name for x in (inbound/'rechecked').iterdir()},flow.core.MEMBERS)
+
+    def test_original_evidence_fd_rejects_directory_rebind_and_keeps_first_cause(self):
+        import os, tempfile
+        from unittest.mock import patch
+        flow=self.flow
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp).resolve(); directory=parent/'owned'; directory.mkdir(mode=0o700)
+            p0,d0=parent.lstat(),directory.lstat(); directory.rename(parent/'original')
+            other=parent/'foreign'; other.mkdir(mode=0o700); directory.symlink_to(other,target_is_directory=True)
+            with self.assertRaises(OSError): flow.retain_evidence(parent,directory,p0,d0,{'stdout.bin':b'original'})
+            self.assertEqual(list(other.iterdir()),[])
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp).resolve(); directory=parent/'owned'; directory.mkdir(mode=0o700)
+            real_close=os.close
+            def close_error(fd): real_close(fd); raise OSError('controlled close')
+            with patch.object(flow.os,'write',return_value=0), patch.object(flow.os,'close',side_effect=close_error):
+                with self.assertRaises(ValueError) as original:
+                    flow.retain_evidence(parent,directory,parent.lstat(),directory.lstat(),{'stdout.bin':b'original'})
+            self.assertTrue(any('additional close failure' in x for x in original.exception.__notes__))
+
+    def test_bounded_transport_rejects_foreign_empty_and_oversize(self):
+        import os, tempfile
+        from unittest.mock import patch
+        flow = self.flow
+        with tempfile.TemporaryDirectory() as root:
+            root = str(Path(root).resolve())
+            command = Path(root) / 'gh'
+            with patch.dict(os.environ, {'PATH': root + os.pathsep + os.environ['PATH'],
+                                         'YNX_FRESH_CLIENT_PRIVATE_EVIDENCE': root, 'GH_TOKEN': 'SECRET-TOKEN'}):
+                command.write_text('#!/bin/sh\nprintf 12345\n'); command.chmod(0o700)
+                self.assertEqual(flow.fetch_once(flow.API+'runs/12', 5), b'12345')
+                receipts=list(Path(root).glob('github-read-*/result.json'))
+                self.assertEqual(len(receipts),1)
+                original=json.loads(receipts[0].read_text())
+                self.assertIsNone(original['cause']); self.assertEqual(original['exitCode'],0)
+                self.assertEqual((receipts[0].parent/'stdout.bin').read_bytes(),b'12345')
+                self.assertEqual(original['files']['stdout'],{'bytes':5,'sha256':flow.core.sha(b'12345'),'redacted':False,'observedBytes':5,'truncated':False})
+                command.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$*" "${GH_HOST-unset}" "${GH_DEBUG-unset}"\n')
+                with patch.dict(os.environ,{'GH_HOST':'untrusted.example','GH_DEBUG':'api'}):
+                    self.assertEqual(flow.fetch_once(flow.API+'runs/12', 200), b'api --hostname github.com --method GET repos/JiahaoAlbus/YNX-Chain/actions/runs/12|unset|unset')
+                with self.assertRaises(ValueError): flow.fetch_once(flow.API+'runs/12', 4)
+                with self.assertRaises(ValueError): flow.fetch_once(flow.API+'../unsafe', 5)
+                command.write_text('#!/bin/sh\nexit 0\n')
+                with self.assertRaises(ValueError): flow.fetch_once(flow.API+'runs/12', 5)
+                command.write_text('#!/bin/sh\nprintf SECRET-TOKEN >&2\nexit 17\n')
+                with self.assertRaises(ValueError) as failed: flow.fetch_once(flow.API+'runs/12', 5)
+                self.assertTrue(any('retained at ' in x for x in failed.exception.__notes__))
+                evidence = sorted(Path(root).glob('github-read-*/result.json'))
+                self.assertTrue(any(json.loads(p.read_text())['exitCode'] == 17 for p in evidence))
+                self.assertFalse(any(b'SECRET-TOKEN' in p.read_bytes() for p in Path(root).glob('github-read-*/*.bin')))
+                self.assertTrue(any(b'[REDACTED]' in p.read_bytes() for p in Path(root).glob('github-read-*/stderr.bin')))
+                command.write_text('#!/bin/sh\nexec /bin/sleep 1\n')
+                with self.assertRaises(TimeoutError): flow.fetch_once(flow.API+'runs/12', 5, timeout=0.03)
+                evidence = list(Path(root).glob('github-read-*/result.json'))
+                self.assertTrue(any(json.loads(p.read_text())['deadlineExceeded'] for p in evidence))
+                command.write_text('#!/bin/sh\nprintf bad >&2\nexit 17\n')
+                original_selector = flow.selectors.DefaultSelector
+                class CloseFailure(original_selector):
+                    def close(self):
+                        super().close()
+                        raise OSError('controlled close failure')
+                with patch.object(flow.selectors, 'DefaultSelector', CloseFailure):
+                    with self.assertRaises(ValueError): flow.fetch_once(flow.API+'runs/12', 5)
+                evidence = list(Path(root).glob('github-read-*/result.json'))
+                self.assertTrue(any(any(d['type']=='OSError' and d['action']=='selector-close' for d in json.loads(p.read_text())['cleanupDebt']) for p in evidence))
+                command.write_text('#!/bin/sh\nprintf ok\n')
+                with patch.object(flow.selectors, 'DefaultSelector', CloseFailure):
+                    with self.assertRaises(OSError): flow.fetch_once(flow.API+'runs/12', 5)
+                evidence = list(Path(root).glob('github-read-*/result.json'))
+                self.assertTrue(any(json.loads(p.read_text())['cause']['type']=='OSError' and any(d['action']=='selector-close' for d in json.loads(p.read_text())['cleanupDebt']) for p in evidence if json.loads(p.read_text())['cause'] is not None))
+                command.write_text('#!/bin/sh\nexec /usr/bin/head -c 65536 /dev/zero >&2\n')
+                with self.assertRaises(ValueError): flow.fetch_once(flow.API+'runs/12', 5)
+                receipts=[json.loads(p.read_text()) for p in Path(root).glob('github-read-*/result.json')]
+                self.assertTrue(any(r['files']['stderr']['truncated'] and r['files']['stderr']['bytes']==flow.MAX_STDERR and r['files']['stderr']['observedBytes']>flow.MAX_STDERR for r in receipts))
+                command.write_text('#!/bin/sh\nexit 17\n')
+                real_popen = flow.subprocess.Popen
+                class PollFailure:
+                    def __init__(self,*a,**kw): self.child=real_popen(*a,**kw)
+                    def __getattr__(self,name): return getattr(self.child,name)
+                    def poll(self): raise OSError('controlled poll failure')
+                with patch.object(flow.subprocess,'Popen',PollFailure):
+                    with self.assertRaises(ValueError): flow.fetch_once(flow.API+'runs/12',5)
+                receipts=[json.loads(p.read_text()) for p in Path(root).glob('github-read-*/result.json')]
+                self.assertTrue(any(r['cause'] is not None and r['cause']['type']=='ValueError' and any(d['action']=='poll' for d in r['cleanupDebt']) for r in receipts))
+
 
 if __name__ == "__main__":
     unittest.main()

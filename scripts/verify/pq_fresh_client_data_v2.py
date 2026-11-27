@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Immutable same-run client DATA capsule; never a runtime or issuer grant.
+
+Original authenticated GitHub transport and direct-needs identity are supplied by
+caller. A later dispatch must independently qualify the completed original run.
+Inspection revalidates independently pinned contents, not the original inode or
+same-UID custody across actions; it cannot grant an operation or release right.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+import pq_fresh_client_same_run as core
+
+VERSION='YNX-FRESH-CLIENT-CAPSULE-DATA/v2'
+API='repos/JiahaoAlbus/YNX-Chain/actions/'
+ROLES=('run','jobs','artifact','archive')
+
+
+def private_dir(path):
+    path=Path(path)
+    core.need(path.is_absolute() and path.resolve(strict=True)==path,'canonical original private directory required')
+    s=path.lstat()
+    core.need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o700,'private owner directory required')
+    return path
+
+
+def read(path,maximum,empty=False):
+    with core.owned_fd(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)) as fd:
+        before=os.fstat(fd); at=Path(path).lstat()
+        key=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+        core.need(stat.S_ISREG(before.st_mode) and before.st_uid==os.geteuid() and stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and (empty or before.st_size>0) and before.st_size<=maximum and key(before)==key(at),'private original file required')
+        data=[];length=0
+        while True:
+            chunk=os.read(fd,min(65536,maximum+1-length))
+            if not chunk:break
+            length+=len(chunk);core.need(length<=maximum,'private original exceeds bound');data.append(chunk)
+        raw=b''.join(data)
+        core.need(len(raw)==before.st_size and key(before)==key(os.fstat(fd))==key(Path(path).lstat()),'private original changed during read')
+        return raw
+
+
+def write(path,data):
+    with core.owned_fd(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)) as fd:
+        os.fchmod(fd,0o600);core.need(os.write(fd,data)==len(data),'capsule short write');os.fsync(fd)
+        before=os.fstat(fd)
+    core.need(read(path,max(len(data),1),True)==data and (before.st_dev,before.st_ino)==(path.lstat().st_dev,path.lstat().st_ino),'capsule write identity differs')
+
+
+def synced(path):
+    with core.owned_fd(os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)) as fd:
+        before=os.fstat(fd); p=path.lstat()
+        core.need((before.st_dev,before.st_ino)==(p.st_dev,p.st_ino),'capsule directory differs')
+        os.fsync(fd)
+        after=os.fstat(fd);p=path.lstat()
+        core.need((before.st_dev,before.st_ino)==(after.st_dev,after.st_ino)==(p.st_dev,p.st_ino),'capsule directory changed')
+
+
+def endpoints(binding):
+    r=binding['runId'];a=binding['artifactId']
+    return {'run':API+f'runs/{r}', 'jobs':API+f'runs/{r}/jobs?per_page=100',
+            'artifact':API+f'artifacts/{a}', 'archive':API+f'artifacts/{a}/zip'}
+
+
+def validate_evidence(role,entry,binding):
+    core.need(set(entry)=={'stdout','stderr','result'},'original transport files required')
+    result=core.parse(entry['result']);core.need(set(result)=={'version','endpoint','cause','exitCode','deadlineExceeded','cleanupDebt','files'} and
+        result['version']=='YNX-GITHUB-ORIGINAL-READ/v1' and result['endpoint']==endpoints(binding)[role] and result['cause'] is None and
+        type(result['exitCode']) is int and result['exitCode']==0 and result['deadlineExceeded'] is False and result['cleanupDebt']==[] and set(result['files'])=={'stdout','stderr'},'original API result differs')
+    for name in ('stdout','stderr'):
+        p=result['files'][name];b=entry[name]
+        core.need(set(p)=={'bytes','sha256','redacted','observedBytes','truncated'} and type(p['bytes']) is int and type(p['observedBytes']) is int and p['bytes']==len(b)==p['observedBytes'] and p['sha256']==core.sha(b) and p['redacted'] is False and p['truncated'] is False,'original API stream differs')
+    core.need(len(entry['stdout'])>0,'original API response missing')
+
+
+def evidence(root,binding):
+    root=private_dir(root);selected={};ep=endpoints(binding)
+    dirs=list(root.iterdir());core.need(len(dirs)==4,'exact receiver evidence inventory required')
+    for path in dirs:
+        core.need(path.name.startswith('github-read-'),'unexpected evidence path')
+        path=private_dir(path);core.need({x.name for x in path.iterdir()}=={'stdout.bin','stderr.bin','result.json'},'original transport evidence incomplete')
+        result=read(path/'result.json',1<<20);obj=core.parse(result)
+        role=next((k for k,v in ep.items() if obj.get('endpoint')==v),None)
+        core.need(role is not None,'unexpected original endpoint')
+        entry={'result':result,'stdout':read(path/'stdout.bin',core.MAX_ZIP if role=='archive' else 1<<20),'stderr':read(path/'stderr.bin',32768,True)}
+        validate_evidence(role,entry,binding)
+        core.need(role not in selected,'duplicate receive endpoint evidence')
+        selected[role]=entry
+    core.need(set(selected)==set(ROLES),'complete original API evidence required')
+    return selected
+
+
+def encode(value):return (json.dumps(value,sort_keys=True,separators=(',',':'))+'\n').encode()
+
+
+def seal(binding_raw,evidence_root,client_dir,output,scratch):
+    binding=core.parse(binding_raw);evidence_root=private_dir(evidence_root);client_dir=private_dir(client_dir);scratch=private_dir(scratch)
+    entries=evidence(evidence_root,binding)
+    core.need({p.name for p in client_dir.iterdir()}==core.MEMBERS,'original verified client is not closed')
+    original={name:read(client_dir/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536) for name in core.MEMBERS}
+    output=Path(output);parent=private_dir(output.parent)
+    core.need(output.is_absolute() and str(output)==os.path.abspath(str(output)) and not output.exists() and not output.is_symlink(),'fresh capsule required')
+    core.need(all(output != source and source not in output.parents and scratch != source and source not in scratch.parents for source in (evidence_root,client_dir)), 'original source custody cannot contain new output or scratch')
+    output.mkdir(mode=0o700);synced(parent);original_output=output.lstat();original_parent=parent.lstat()
+    try:
+        result=core.consume(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,str(output/'client'))
+        for name,raw in original.items():core.need(read(output/'client'/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536)==raw,'original verified client differs')
+        leaves={'binding.json':binding_raw}
+        for role in ROLES:
+            for k,raw in entries[role].items():leaves[role+'.'+k]=raw
+        for name,raw in leaves.items():write(output/name,raw)
+        files={n:core.pin(v) for n,v in leaves.items()}; files.update({'client/'+n:core.pin(v) for n,v in original.items()})
+        manifest=dict(version=VERSION,binding=binding,files=files,archive=result['archive'],originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+        raw=encode(manifest);write(output/'CAPSULE.json',raw);synced(output);synced(parent)
+        verify_files(output,manifest)
+        core.need(read(output/'CAPSULE.json',1<<20)==raw and evidence(evidence_root,binding)==entries and
+                  {name:read(client_dir/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536) for name in core.MEMBERS}==original and
+                  (output.lstat().st_dev,output.lstat().st_ino)==(original_output.st_dev,original_output.st_ino) and
+                  (parent.lstat().st_dev,parent.lstat().st_ino)==(original_parent.st_dev,original_parent.st_ino), 'original inputs or capsule directory changed')
+        return dict(version=VERSION,manifestSHA256=core.sha(raw),originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+    except BaseException as error:
+        error.add_note('partial capsule retained at '+str(output));raise
+
+
+def verify_files(root,manifest):
+    root=private_dir(root);client=private_dir(root/'client')
+    expected={'binding.json'}|{r+'.'+k for r in ROLES for k in ('stdout','stderr','result')}|{'client/'+n for n in core.MEMBERS}
+    core.need(type(manifest) is dict and set(manifest)=={'version','binding','files','archive','originalRunStatus','normalRunCompletion','sourceOnly','executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality'} and manifest['version']==VERSION and manifest['originalRunStatus']=='captured-in-progress' and manifest['normalRunCompletion']=='NOT_SUPPLIED' and manifest['sourceOnly'] is True and all(manifest[k] is False for k in ('executionAuthorized','authorityGranted','publicDeployment','nodeStarted','runtimeExecuted','independentFinality')),'capsule scope differs')
+    core.need(type(manifest['files']) is dict and set(manifest['files'])==expected and {p.name for p in root.iterdir()}=={n for n in expected if '/' not in n}|{'client','CAPSULE.json'} and {p.name for p in client.iterdir()}==core.MEMBERS,'capsule closed file set differs')
+    result={}
+    for name,pin in manifest['files'].items():
+        raw=read(root/name,core.MAX_ZIP if name=='archive.stdout' else core.MAX_MEMBER if name=='client/ynx-consensus-perf-client' else 1<<20,name.endswith('.stderr'))
+        core.need(type(pin) is dict and set(pin)=={'bytes','sha256'} and type(pin['bytes']) is int and pin['bytes']>=0 and
+                  type(pin['sha256']) is str and re.fullmatch('[0-9a-f]{64}',pin['sha256']) is not None and
+                  pin==core.pin(raw),'capsule original pin differs: '+name);result[name]=raw
+    return result
+
+
+def inspect(capsule,binding_raw,manifest_sha,scratch,verified_output):
+    root=private_dir(capsule);scratch=private_dir(scratch);verified_output=Path(verified_output)
+    core.need(verified_output.is_absolute() and verified_output != root and root not in verified_output.parents and scratch != root and root not in scratch.parents,'original capsule cannot contain output or scratch')
+    core.need(re.fullmatch('[0-9a-f]{64}',manifest_sha) is not None,'independent capsule SHA required')
+    raw=read(root/'CAPSULE.json',1<<20);core.need(core.sha(raw)==manifest_sha,'independent capsule SHA differs')
+    manifest=core.parse(raw);files=verify_files(root,manifest);binding=core.parse(binding_raw)
+    core.need(files['binding.json']==binding_raw and manifest['binding']==binding,'direct needs binding differs')
+    entries={role:{k:files[role+'.'+k] for k in ('stdout','stderr','result')} for role in ROLES}
+    for role in ROLES:validate_evidence(role,entries[role],binding)
+    result=core.consume(*(core.parse(entries[x]['stdout']) for x in ('run','jobs','artifact')),binding,entries['archive']['stdout'],scratch,verified_output)
+    for name in core.MEMBERS:
+        core.need(result['files'][name]==manifest['files']['client/'+name] and read(Path(verified_output)/name,core.MAX_MEMBER if name=='ynx-consensus-perf-client' else 65536)==files['client/'+name], 'capsule verified client differs')
+    core.need(result['archive']==manifest['archive'] and verify_files(root,manifest)==files and read(root/'CAPSULE.json',1<<20)==raw,'original capsule changed during inspection')
+    return dict(version=VERSION,manifestSHA256=manifest_sha,verifiedOutput=str(verified_output),originalRunStatus='captured-in-progress',normalRunCompletion='NOT_SUPPLIED',sourceOnly=True,executionAuthorized=False,authorityGranted=False,publicDeployment=False,nodeStarted=False,runtimeExecuted=False,independentFinality=False)
+
+
+def main():
+    p=argparse.ArgumentParser();sub=p.add_subparsers(dest='mode',required=True)
+    s=sub.add_parser('seal');s.add_argument('--binding',required=True);s.add_argument('--evidence-root',required=True);s.add_argument('--client-dir',required=True);s.add_argument('--output',required=True);s.add_argument('--scratch-parent',required=True)
+    i=sub.add_parser('inspect');i.add_argument('--capsule',required=True);i.add_argument('--binding',required=True);i.add_argument('--manifest-sha256',required=True);i.add_argument('--scratch-parent',required=True);i.add_argument('--verified-output',required=True)
+    a=p.parse_args();binding=read(a.binding,1<<20)
+    if a.mode=='seal':result=seal(binding,a.evidence_root,a.client_dir,a.output,a.scratch_parent)
+    else:result=inspect(a.capsule,binding,a.manifest_sha256,a.scratch_parent,a.verified_output)
+    print(json.dumps(result,sort_keys=True))
+
+if __name__=='__main__':main()

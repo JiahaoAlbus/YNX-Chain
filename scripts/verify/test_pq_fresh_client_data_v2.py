@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+import pq_fresh_client_data_v2 as c
+import pq_fresh_client_same_run as core
+import test_pq_fresh_client_same_run as old
+
+
+def raw(value):return (json.dumps(value,sort_keys=True,separators=(',',':'))+'\n').encode()
+
+def put(path,data):
+    path.write_bytes(data);path.chmod(0o600)
+
+def prepare(root, *, identify=False):
+    run,jobs,artifact,binding,archive=old.fixture()
+    binding_raw=raw(binding);evidence=root/'evidence';evidence.mkdir(mode=0o700)
+    endpoints=c.endpoints(binding)
+    items=[('run',raw(run)),('jobs',raw(jobs)),('artifact',raw(artifact)),('archive',archive)]
+    if identify:
+        prior=copy.deepcopy(jobs);prior['jobs'][0]['status']='in_progress';prior['jobs'][0]['runner_name']='synthetic-runner';prior['jobs'][0]['steps'][1].update(status='in_progress',conclusion=None);items.insert(0,('jobs',raw(prior)))
+    for number,(role,body) in enumerate(items):
+        d=evidence/f'github-read-{number}';d.mkdir(mode=0o700)
+        streams={'stdout':body,'stderr':b''}
+        result={'version':'YNX-GITHUB-ORIGINAL-READ/v1','endpoint':endpoints[role],'cause':None,'exitCode':0,'deadlineExceeded':False,'cleanupDebt':[],
+                'files':{k:{**core.pin(v),'redacted':False,'observedBytes':len(v),'truncated':False} for k,v in streams.items()}}
+        for name,data in [('stdout.bin',body),('stderr.bin',b''),('result.json',raw(result))]:put(d/name,data)
+    client=root/'client';client.mkdir(mode=0o700)
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        for name in core.MEMBERS:put(client/name,z.read(name))
+        info=z.read('go-build-info.txt')
+    return binding_raw,evidence,client,b'/inspection/original-client: go1.26.11\n'+info.partition(b'\n')[2]
+
+
+class Controls(unittest.TestCase):
+    def test_seal_inspect_original_three_bytes_and_pins(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+            with patch.object(core.subprocess,'check_output',return_value=info) as go:
+                sealed=c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+                result=c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'verified'))
+            self.assertEqual(go.call_count,2);self.assertFalse(result['authorityGranted']);self.assertFalse(result['runtimeExecuted']);self.assertFalse(result['nodeStarted']);self.assertEqual(result['originalRunStatus'],'captured-in-progress');self.assertEqual(result['normalRunCompletion'],'NOT_SUPPLIED')
+            for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
+            self.assertEqual(len(list((root/'capsule').iterdir())),15)
+    def test_inspect_wrong_manifest_binding_tamper_and_extra(self):
+        for mode in ('manifest','binding','client','raw','extra','symlink'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+                with patch.object(core.subprocess,'check_output',return_value=info):
+                    sealed=c.seal(binding,evidence,client,str(root/'capsule'),str(root));sha=sealed['manifestSHA256']
+                    if mode=='manifest':sha='0'*64
+                    if mode=='binding':binding=raw(dict(core.parse(binding),producerJobId=99))
+                    if mode=='client':put(root/'capsule'/'client'/'SOURCE.json',b'changed')
+                    if mode=='raw':put(root/'capsule'/'jobs.stdout',b'changed')
+                    if mode=='extra':put(root/'capsule'/'extra',b'changed')
+                    if mode=='symlink':
+                        p=root/'capsule'/'run.stdout';p.unlink();p.symlink_to(root/'client'/'SOURCE.json')
+                    with self.assertRaises(Exception):c.inspect(str(root/'capsule'),binding,sha,str(root),str(root/'verified'))
+                    self.assertFalse((root/'verified').exists())
+    def test_seal_missing_duplicate_or_invalid_transport_and_client(self):
+        for mode in ('missing','duplicate','failed','badpin','client','existing','mode','hardlink','truncated','redacted','cleanup'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+                if mode=='missing':(evidence/'github-read-0'/'stdout.bin').unlink()
+                if mode=='duplicate':
+                    d=evidence/'github-read-8';d.mkdir(mode=0o700)
+                    for p in (evidence/'github-read-0').iterdir():put(d/p.name,p.read_bytes())
+                if mode=='failed':
+                    p=evidence/'github-read-0'/'result.json';put(p,raw(dict(core.parse(p.read_bytes()),exitCode=1)))
+                if mode=='badpin':
+                    p=evidence/'github-read-0'/'stdout.bin';put(p,p.read_bytes()+b' ')
+                if mode=='client':put(client/'SOURCE.json',b'wrong')
+                if mode=='existing':(root/'capsule').mkdir(mode=0o700)
+                if mode=='mode':(evidence/'github-read-0'/'stdout.bin').chmod(0o644)
+                if mode=='hardlink':os.link(evidence/'github-read-0'/'stdout.bin',root/'linked')
+                if mode in ('truncated','redacted'):
+                    p=evidence/'github-read-0'/'result.json';obj=core.parse(p.read_bytes());obj['files']['stdout'][mode]=True;put(p,raw(obj))
+                if mode=='cleanup':
+                    p=evidence/'github-read-0'/'result.json';obj=core.parse(p.read_bytes());obj['cleanupDebt']=['original-close-failure'];put(p,raw(obj))
+                with patch.object(core.subprocess,'check_output',return_value=info):
+                    with self.assertRaises(Exception):c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+    def test_fifth_identify_response_is_not_discarded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root,identify=True)
+            with patch.object(core.subprocess,'check_output',return_value=info):
+                with self.assertRaisesRegex(ValueError,'exact receiver evidence inventory required'):
+                    c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+            self.assertFalse((root/'capsule').exists())
+
+    def test_empty_stderr_pin_bytes_boolean_rejected_even_with_new_manifest_sha(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+            with patch.object(core.subprocess,'check_output',return_value=info):
+                c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+                manifest=root/'capsule'/'CAPSULE.json';changed=core.parse(manifest.read_bytes());changed['files']['run.stderr']['bytes']=False;put(manifest,raw(changed))
+                with self.assertRaisesRegex(ValueError,'capsule original pin differs'):
+                    c.inspect(str(root/'capsule'),binding,core.sha(manifest.read_bytes()),str(root),str(root/'verified'))
+    def test_failure_preserves_partial_capsule_without_authority_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+            with patch.object(core.subprocess,'check_output',side_effect=RuntimeError('original go failure')):
+                with self.assertRaisesRegex(RuntimeError,'original go failure'):c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+            self.assertTrue((root/'capsule').is_dir());self.assertFalse((root/'capsule'/'CAPSULE.json').exists())
+            with self.assertRaises(ValueError):c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+
+    def test_outputs_never_enter_original_sources_or_capsule(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root)
+            with patch.object(core.subprocess,'check_output',return_value=info):
+                with self.assertRaisesRegex(ValueError,'original source custody'):c.seal(binding,evidence,client,str(client/'capsule'),str(root))
+                sealed=c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+                with self.assertRaisesRegex(ValueError,'original capsule cannot contain'):
+                    c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'capsule'/'new'))
+            self.assertFalse((client/'capsule').exists());self.assertFalse((root/'capsule'/'new').exists())
+
+    def test_source_change_during_seal_never_returns_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();binding,evidence,client,info=prepare(root);original=core.consume
+            def changed(*args,**kwargs):
+                result=original(*args,**kwargs)
+                path=evidence/'github-read-0'/'stdout.bin';put(path,path.read_bytes()+b' ')
+                return result
+            with patch.object(core.subprocess,'check_output',return_value=info),patch.object(core,'consume',side_effect=changed):
+                with self.assertRaisesRegex(ValueError,'original API stream differs'):
+                    c.seal(binding,evidence,client,str(root/'capsule'),str(root))
+            self.assertTrue((root/'capsule').is_dir())
+
+if __name__=='__main__':unittest.main(verbosity=2)
