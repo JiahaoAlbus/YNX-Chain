@@ -46,6 +46,11 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       if (!extension) throw Error('Install and enable the JavaScript Debugger extension before running this file.');
       await waitForSignal(() => { validate(); return extension.activate(); }, request.signal);
       validate();
+      const currentLocation = await assertWorkspacePath(originalFile, folderPath);
+      if (currentLocation.realWorkspace !== location.realWorkspace || currentLocation.realFile !== location.realFile ||
+          currentLocation.realWorkspace !== await realpath(workspacePath))
+        throw Error('The active project or file changed. Run the intended JavaScript file again.');
+      validate();
       const started = await vscode.debug.startDebugging(folder, {
         type: 'pwa-node', request: 'launch', name: noDebug ? 'Run JavaScript File' : 'Debug JavaScript File',
         program: originalFile, cwd: folderPath,

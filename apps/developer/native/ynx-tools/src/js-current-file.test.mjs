@@ -51,6 +51,15 @@ test('editing during asynchronous debugger activation cannot run stale disk cont
  await assert.rejects(f.run(),/changed after saving/);assert.equal(f.calls.length,0);
  f.vscode.extensions.getExtension=()=>({activate:async()=>{}});f.document.isDirty=false;assert.equal(await f.run(),true);
 }));
+test('a file redirected outside the project during debugger activation is not launched',()=>fixture(async f=>{
+ const {symlink,unlink}=await import('node:fs/promises');
+ const outside=await mkdtemp(join(tmpdir(),'ynx-js-foreign-'));
+ try {
+  const target=join(outside,'other.js');await writeFile(target,'console.log("foreign");\n');
+  f.vscode.extensions.getExtension=()=>({activate:async()=>{await unlink(f.document.uri.fsPath);await symlink(target,f.document.uri.fsPath);}});
+  await assert.rejects(f.run(),/outside this project|changed/);assert.equal(f.calls.length,0);
+ } finally {await rm(outside,{recursive:true,force:true});}
+}));
 
 for(const phase of ['save','activation'])test('disposed JavaScript runner cannot resume a late '+phase+' reply into launch',()=>fixture(async f=>{
  let enter,reply;const entered=new Promise(resolve=>enter=resolve),waiting=new Promise(resolve=>reply=resolve);
