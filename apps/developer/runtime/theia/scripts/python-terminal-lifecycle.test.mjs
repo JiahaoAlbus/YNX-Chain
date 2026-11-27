@@ -146,8 +146,8 @@ test('ordinary real terminal disposal retains upstream behavior; shutdown drops 
 async function asyncPythonAdapterFixture(options={}) {
  const helper=require('../../ynx-workbench/lib/python-terminal-creation');helper.registerCompiledCreationContract(helper.CONTRACT);
  const sockets=[],factories=new Map(),calls=[],errors=[],events=new Emitter();let sessionNumber=0;
- const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket});if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
- const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
+ const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
+ const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});options.onPty?.(input.pty);if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
  module.exports.adaptLocalDebugging(api,{YNX_WORKSPACE_MODE:'local',YNX_DEBUG_SOCKET:'/TEST_ONLY/debug.sock',YNX_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_DEBUG_PROJECT:'TEST_ONLY',YNX_LOCAL_PROJECT_ID:'TEST_ONLY'});
@@ -179,6 +179,23 @@ test('Python PTY waits for original activation and cancellation never sends term
   const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
   try{const run=await f.open();run.request();await waiting;assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);if(cancelled)run.cancel();release(true);await flushPythonCallbacks();
    assert.equal(f.calls.filter(x=>x.id==='terminal').length,cancelled?0:1);assert.equal(f.calls.filter(x=>x.id==='resize').length,cancelled?0:1);if(!cancelled)run.cancel();
+  }finally{f.dispose();}
+ }
+});
+test('Python terminal preserves typed input while original activation is pending',async()=>{
+ let release,entered,pty;const waiting=new Promise(resolve=>entered=resolve),cap='88888888-8888-4888-8888-888888888888';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+ try{const run=await f.open();run.request();await waiting;pty.handleInput('first');pty.handleInput('用户\n');assert.deepEqual(f.calls.filter(x=>x.id==='input'),[]);
+  release(true);await flushPythonCallbacks();pty.handleInput('last');assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data),['first','用户\n','last']);run.cancel();
+ }finally{f.dispose();}
+});
+test('cancelled or oversized pending Python input is never dispatched',async()=>{
+ for(const mode of ['cancel','overflow']){
+  let release,entered,pty;const waiting=new Promise(resolve=>entered=resolve),cap='99999999-9999-4999-8999-999999999999';
+  const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+  try{const run=await f.open();run.request();await waiting;pty.handleInput('retained until admission');
+   if(mode==='cancel')run.cancel();else pty.handleInput('x'.repeat(65536));release(true);await flushPythonCallbacks();
+   assert.equal(f.calls.filter(x=>x.id==='terminal'||x.id==='input').length,0);assert.equal(run.socket.destroyed,true);
   }finally{f.dispose();}
  }
 });

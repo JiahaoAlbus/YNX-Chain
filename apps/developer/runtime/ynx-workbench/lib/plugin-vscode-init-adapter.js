@@ -63,7 +63,8 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
-        let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions;
+        let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0;
+        const pendingInput = [];
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
         const startOwnedPty = () => {
@@ -75,6 +76,8 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             ptyStarted = true;
             send({ op: 'terminal', requestSeq: terminalRequest.seq });
             if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
+            for (const data of pendingInput.splice(0)) send({ op: 'input', data });
+            pendingInputBytes = 0;
           }).catch(fail);
         };
         let resolve, reject;
@@ -96,6 +99,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             return;
           }
           if (disposed) return; send({ op: 'stop' }); disposed = true;
+          pendingInput.length = 0; pendingInputBytes = 0;
           if (!graceful) testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.cancel();
           clearTimeout(timeout); clearTimeout(drainTimer); cleanup(); socket.end();
           // Result widgets are user-owned after process completion. Disposing
@@ -157,7 +161,15 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     onDidWrite: writes.event, onDidClose: exits.event,
                     open(dimensions) { ptyOpened = true; if (dimensions) pendingDimensions = dimensions; startOwnedPty(); },
                     close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
-                    handleInput(data) { if (ptyStarted && !terminalExited) send({ op: 'input', data }); },
+                    handleInput(data) {
+                      if (disposed || terminalClosed || terminalExited) return;
+                      if (typeof data !== 'string' || data.length > 65536) { fail(Error('Python terminal input exceeded its bound')); return; }
+                      if (ptyStarted) { send({ op: 'input', data }); return; }
+                      if (!data) return;
+                      const bytes = Buffer.byteLength(data);
+                      if (pendingInputBytes + bytes > 65536) { fail(Error('Python terminal input exceeded its pending bound')); return; }
+                      pendingInput.push(data); pendingInputBytes += bytes;
+                    },
                     setDimensions(dimensions) { pendingDimensions = dimensions; if (ptyStarted && !terminalExited) send({ op: 'resize', ...dimensions }); },
                   } });
                   if (disposed) return;
