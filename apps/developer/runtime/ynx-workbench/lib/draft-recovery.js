@@ -39,7 +39,10 @@ class DraftRecoveryContribution {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
     if (!uri || !['file', 'untitled'].includes(new URI(uri).scheme)) return;
     if (this.tracked.has(uri)) { this.watchClose(widget, uri, this.tracked.get(uri)); return; }
-    const readBaseline = () => this.service.getBaseline(uri, document.getText()).catch(error => ({ failed: true, error }));
+    const readBaseline = () => {
+      try { return Promise.resolve(this.service.getBaseline(uri, document.getText())).catch(error => ({ failed: true, error })); }
+      catch (error) { return Promise.resolve({ failed: true, error }); }
+    };
     const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline() };
     this.tracked.set(uri, record);
     const schedule = () => {
@@ -55,7 +58,10 @@ class DraftRecoveryContribution {
     if (document.dirty) schedule();
   }
   checkpoint(uri, record) {
-    const document = record.document, version = document.version, text = document.getText();
+    const document = record.document;
+    let version, text;
+    try { version = document.version; text = document.getText(); }
+    catch (error) { this.enqueue(uri, () => { throw error; }); return; }
     this.enqueue(uri, async () => {
       const baseline = await record.baseline;
       if (baseline.failed) throw baseline.error;

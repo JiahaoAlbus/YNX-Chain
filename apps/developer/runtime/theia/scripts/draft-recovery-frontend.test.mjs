@@ -156,6 +156,36 @@ test('a failed disposed-editor checkpoint blocks close flush and retains the ori
  const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return {hash:null};},async upsert(){throw failure;}}, {warn(){}},{});
  contribution.track(widget);dispose();await assert.rejects(contribution.flush(),error=>error===failure);
 });
+test('synchronous editor read failure is retained by checkpoint and close barrier',async()=>{
+ const failure=Error('original editor read failed'),warnings=[];let fail=false,writes=0;
+ const document={dirty:false,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){writes++;}},{warn:value=>warnings.push(value)},{});
+ contribution.track(widget);document.dirty=true;fail=true;assert.doesNotThrow(()=>contribution.checkpoint(uri,contribution.tracked.get(uri)));await contribution.serial;
+ await assert.rejects(contribution.flush(),error=>error===failure);assert.equal(writes,0);assert.equal(warnings.length,1);
+});
+test('debounced draft checkpoint reports a synchronous editor read failure',async()=>{
+ const failure=Error('original debounced read failed'),warnings=[];let changed,fail=false;
+ const document={dirty:false,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(fn){changed=fn;return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){assert.fail('failed read cannot write');}},{warn:value=>warnings.push(value)},{});
+ contribution.track(widget);document.dirty=true;fail=true;changed();await new Promise(resolve=>setTimeout(resolve,230));await contribution.serial;
+ await assert.rejects(contribution.flush(),error=>error===failure);assert.equal(warnings.length,1);
+});
+test('synchronous initial baseline read failure does not escape editor tracking',async()=>{
+ const failure=Error('original initial read failed');let baselines=0,writes=0;
+ const document={dirty:true,version:1,getText(){throw failure;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){baselines++;},async upsert(){writes++;}},{warn(){}},{});
+ assert.doesNotThrow(()=>contribution.track(widget));await assert.rejects(contribution.flush(),error=>error===failure);assert.equal(baselines,0);assert.equal(writes,0);
+});
+test('synchronous baseline service failure retains the original error and never writes',async()=>{
+ const failure=Error('original baseline service failed');let writes=0;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){throw failure;},async upsert(){writes++;}},{warn(){}},{});
+ assert.doesNotThrow(()=>contribution.track(widget));await assert.rejects(contribution.flush(),error=>error===failure);assert.equal(writes,0);
+});
 test('disposing one of two views does not checkpoint or discard the live shared model',async()=>{
  let dispose;const actions=[],document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const uri=()=>({toString:()=> 'file:///project/a.cpp'}),second={editor:{document},getResourceUri:uri,isDisposed:false};
