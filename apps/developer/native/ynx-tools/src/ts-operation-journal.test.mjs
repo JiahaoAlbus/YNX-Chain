@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+const require = createRequire(import.meta.url);
+const journalPath = require.resolve('./ts-operation-journal.cjs');
+const { createTsOperationJournal } = require(journalPath);
+const posixOnly = process.platform === 'win32' ? 'Windows requires the protected host storage owner.' : false;
+
+async function fixture(run) {
+ const base = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-journal-'))), workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
+ await fs.mkdir(workspace,{mode:0o700});await fs.mkdir(profile,{mode:0o700});
+ await fs.writeFile(path.join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+ const output=await fs.mkdtemp(path.join(workspace,'.ynx-ts-run-'));
+ const source=path.join(workspace,'hello.ts');await fs.writeFile(source,'console.log(42);');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};
+ try {await run({base,workspace,profile,output,source,env,journal:createTsOperationJournal(env)});} finally {await fs.rm(base,{recursive:true,force:true});}
+}
+test('read-only lookup distinguishes no record from an original unresolved operation',{skip:posixOnly},()=>fixture(async f=>{
+ assert.deepEqual(f.journal.read(),{state:'no_record'});await assert.rejects(fs.access(path.join(f.profile,'ynx-ts-operations-v1')));
+ const id=randomUUID(),intent=f.journal.prepare(id,f.output,f.source);assert.equal(intent.request,id);assert.equal(f.journal.read().state,'unknown');
+ assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/previous TypeScript operation/);assert.throws(()=>f.journal.recordObservedExit(randomUUID(),'f'.repeat(64),0,null),/does not match/);
+ assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
+}));
+test('original process exit proof persists across independent readers without clearing output',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);
+ assert.throws(()=>f.journal.claim(id),/EEXIST/);assert.throws(()=>f.journal.recordObservedExit(id,'f'.repeat(64),0,null),/not the original process/);
+ for(const [code,signal] of [[null,null],[0,'SIGTERM'],[256,null]])assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal),/Invalid TypeScript process exit/);
+ const script="const j=require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.read()))";
+ const read=()=>{const child=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env)],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);return JSON.parse(child.stdout);};
+ assert.equal(read().state,'unknown');
+ const child=spawn(process.execPath,['-e','process.exitCode=7'],{stdio:'ignore'});const [code,signal]=await once(child,'exit');assert.equal(code,7);assert.equal(signal,null);
+ f.journal.recordObservedExit(id,owner.capability,code,signal);const recovered=read();assert.equal(recovered.state,'exited');assert.equal(recovered.intent.request,id);assert.equal(recovered.end.code,7);await fs.access(f.output);
+ assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal));
+}));
+test('real compiler owner records its child exit after its creating host exits', { timeout: 15000, skip:posixOnly },()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);
+ const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));
+ await fs.symlink(typescript,path.join(runtime,'typescript'),'dir');
+ const owner=path.join(src,'ts-operation-owner.cjs');
+ const hostScript="const {spawn}=require('node:child_process');const c=spawn(process.execPath,[process.argv[1],process.argv[2]],{env:{...process.env,...JSON.parse(process.argv[3])},stdio:'ignore'});c.unref();process.stdout.write(String(c.pid));";
+ const host=spawn(process.execPath,['-e',hostScript,owner,id,JSON.stringify(f.env)],{stdio:['ignore','pipe','pipe']});let stdout='',stderr='';host.stdout.on('data',x=>stdout+=x);host.stderr.on('data',x=>stderr+=x);
+ const [hostCode]=await once(host,'close');assert.equal(hostCode,0,stderr);assert.ok(Number(stdout)>1);
+ let state;for(let i=0;i<300;i++){state=f.journal.read();if(state.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,20));}
+ assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);
+ const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
+}));
+test('a killed original owner leaves UNKNOWN and cannot be claimed or completed again',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);
+ const script="require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2])).claim(process.argv[3]);process.stdout.write('claimed');setInterval(()=>{},1000)";
+ const owner=spawn(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{stdio:['ignore','pipe','pipe']});
+ try {
+  let output='';owner.stdout.on('data',chunk=>output+=chunk);for(let i=0;i<100&&!output.includes('claimed');i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(output,'claimed');const exited=once(owner,'exit');owner.kill('SIGKILL');await exited;
+  assert.equal(f.journal.read().state,'unknown');assert.throws(()=>f.journal.claim(id),/EEXIST/);assert.throws(()=>f.journal.recordObservedExit(id,'f'.repeat(64),0,null),/not the original process/);await fs.access(f.output);
+ } finally {if(owner.exitCode===null&&owner.signalCode===null){const exited=once(owner,'exit');owner.kill('SIGKILL');await exited;}}
+}));
+test('partial, altered and unsafe records remain blocked without changing original data',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const active=path.join(f.profile,'ynx-ts-operations-v1','active');
+ await fs.writeFile(path.join(active,'end.json'),'{bad',{mode:0o600});assert.equal(f.journal.read().state,'unknown');
+ assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/unresolved/);assert.equal(await fs.readFile(path.join(active,'end.json'),'utf8'),'{bad');await fs.access(f.output);
+}));
+test('readback reports replacement of the original output without deleting either directory',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.equal(f.journal.read().outputState,'same');
+ const previous=f.output+'-retained';await fs.rename(f.output,previous);await fs.mkdir(f.output,{mode:0o700});
+ assert.equal(f.journal.read().outputState,'changed');assert.throws(()=>f.journal.claim(id),/changed/);await fs.access(previous);await fs.access(f.output);
+}));
+test('original project binding, output identity and private profile are required',{skip:posixOnly},()=>fixture(async f=>{
+ assert.throws(()=>createTsOperationJournal({...f.env,YNX_LOCAL_PROJECT_ID:randomUUID()}).prepare(randomUUID(),f.output,f.source),/binding/);
+ const outside=path.join(f.base,'outside');await fs.mkdir(outside);assert.throws(()=>f.journal.prepare(randomUUID(),outside,f.source),/identity/);
+ await fs.chmod(f.profile,0o755);assert.throws(()=>f.journal.read(),/Unsafe/);await fs.chmod(f.profile,0o700);
+}));

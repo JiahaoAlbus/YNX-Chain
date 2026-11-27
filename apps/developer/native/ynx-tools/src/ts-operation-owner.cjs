@@ -1,0 +1,30 @@
+'use strict';
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { createTsOperationJournal } = require('./ts-operation-journal.cjs');
+
+// The supervisor owns the actual compiler child. A missing supervisor or
+// spawn error leaves UNKNOWN; only that child's close event can record exit.
+async function main(request, env = process.env) {
+  const journal = createTsOperationJournal(env), { capability, intent } = journal.claim(request);
+  process.on('SIGHUP', () => {});
+  const child = spawn(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), intent.workspace, intent.source, intent.output], {
+    cwd: intent.workspace, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+    output.on('error', () => { input.unpipe(output); input.resume(); });
+    input.on('error', () => {});
+    input.pipe(output, { end: false });
+  }
+  return new Promise((resolve, reject) => {
+    let spawnError;
+    child.once('error', error => { spawnError = error; });
+    child.once('close', (code, signal) => {
+      if (spawnError) { reject(spawnError); return; }
+      try { journal.recordObservedExit(request, capability, code, signal); resolve({ code, signal }); }
+      catch (error) { reject(error); }
+    });
+  });
+}
+if (require.main === module) main(process.argv[2]).then(result => { process.exitCode = result.code ?? 1; }, error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { main };

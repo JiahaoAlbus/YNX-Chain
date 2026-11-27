@@ -1,0 +1,102 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const validExit = (code, signal) => (Number.isInteger(code) && code >= 0 && code <= 255 && signal === null) || (code === null && typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal));
+const fault = message => Error(`${message} Original TypeScript task data was retained.`);
+const inside = (root, child) => { const relative = path.relative(root, child); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
+
+// Only this project-bound profile is used. An absent record reports absence;
+// it is never evidence about tasks dispatched by an older runtime.
+function createTsOperationJournal(env = process.env) {
+  const root = env.YNX_LOCAL_WORKSPACE, profile = env.YNX_LOCAL_PROFILE, projectId = env.YNX_LOCAL_PROJECT_ID;
+  function privateDirectory(directory) {
+    const stat = fs.lstatSync(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || fs.realpathSync(directory) !== directory) throw fault('Unsafe TypeScript task storage.');
+    return stat;
+  }
+  function syncDirectory(directory) { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+  function privateFile(file, allowedLinks = 1) {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== allowedLinks || stat.size > 16384) throw fault('Unsafe TypeScript task record.');
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { const opened = fs.fstatSync(fd); if (opened.dev !== stat.dev || opened.ino !== stat.ino) throw fault('TypeScript task record changed.'); return JSON.parse(fs.readFileSync(fd, 'utf8')); }
+    finally { fs.closeSync(fd); }
+  }
+  function scope(create) {
+    if (typeof process.getuid !== 'function' || env.YNX_WORKSPACE_MODE !== 'local' || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.YNX_LOCAL_PROJECT_ID !== projectId || env.THEIA_CONFIG_DIR !== profile || !UUID.test(projectId || '') || !path.isAbsolute(root || '') || !path.isAbsolute(profile || '') || path.resolve(root) !== root || path.resolve(profile) !== profile || fs.realpathSync(root) !== root || fs.realpathSync(profile) !== profile || inside(root, profile) || inside(profile, root) || root === profile) throw fault('TypeScript project binding is unavailable.');
+    const workspace = fs.lstatSync(root); if (!workspace.isDirectory() || workspace.isSymbolicLink() || workspace.uid !== process.getuid()) throw fault('Unsafe TypeScript project.');
+    privateDirectory(profile);
+    const bindingPath = path.join(profile, 'ynx-local-project.json'), bindingStat = fs.lstatSync(bindingPath);
+    if (!bindingStat.isFile() || bindingStat.isSymbolicLink() || bindingStat.uid !== process.getuid() || (bindingStat.mode & 0o077) || ![1, 2].includes(bindingStat.nlink) || bindingStat.size > 16384) throw fault('Unsafe TypeScript project binding.');
+    if (bindingStat.nlink === 2) {
+      let peers = 0;
+      for (const name of fs.readdirSync(profile)) {
+        if (!/^\.binding-[a-f0-9-]{36}$/.test(name)) continue;
+        const peer = fs.lstatSync(path.join(profile, name));
+        if (peer.dev === bindingStat.dev && peer.ino === bindingStat.ino && peer.isFile() && !peer.isSymbolicLink() && peer.nlink === 2 && peer.uid === bindingStat.uid && (peer.mode & 0o777) === (bindingStat.mode & 0o777) && fs.realpathSync(path.join(profile,name)) === path.join(profile,name)) peers++;
+      }
+      if (peers !== 1) throw fault('TypeScript project binding has an unknown hardlink.');
+    }
+    const binding = privateFile(bindingPath, bindingStat.nlink);
+    if (binding.schemaVersion !== 1 || binding.workspace !== root || binding.profile !== profile || binding.projectId !== projectId) throw fault('TypeScript project binding changed.');
+    const directory = path.join(profile, 'ynx-ts-operations-v1');
+    if (create) { try { fs.mkdirSync(directory, { mode: 0o700 }); syncDirectory(profile); } catch (error) { if (error.code !== 'EEXIST') throw error; } }
+    try { privateDirectory(directory); } catch (error) { if (!create && error.code === 'ENOENT') return undefined; throw error; }
+    return directory;
+  }
+  function writeExclusive(file, value) {
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify(value)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  }
+  function matches(value) { return value?.version === 1 && value.projectId === projectId && value.workspace === root && UUID.test(value.request || ''); }
+  function read() {
+    const directory = scope(false); if (!directory) return { state: 'no_record' };
+    const active = path.join(directory, 'active');
+    try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
+    let intent;
+    try { intent = privateFile(path.join(active, 'intent.json')); }
+    catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown' }; throw error; }
+    if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode)) return { state: 'unknown' };
+    let outputState = 'changed';
+    try { const stat = fs.lstatSync(intent.output); if (stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid() && fs.realpathSync(intent.output) === intent.output && stat.dev === intent.outputDevice && stat.ino === intent.outputInode) outputState = 'same'; }
+    catch (error) { if (error.code === 'ENOENT') outputState = 'missing'; else throw error; }
+    let end, owner;
+    try { end = privateFile(path.join(active, 'end.json')); }
+    catch (error) { if (error.code === 'ENOENT') return { state: 'unknown', intent, outputState }; if (error instanceof SyntaxError) return { state: 'unknown', intent, outputState }; throw error; }
+    try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown', intent, outputState }; throw error; }
+    if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, outputState };
+    return { state: 'exited', intent, end, outputState };
+  }
+  function prepare(request, output, source) {
+    if (!UUID.test(request || '') || typeof output !== 'string' || !inside(root, output) || path.dirname(output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(output)) || fs.realpathSync(output) !== output) throw fault('Invalid TypeScript operation identity.');
+    const outputStat = fs.lstatSync(output); if (!outputStat.isDirectory() || outputStat.isSymbolicLink() || outputStat.uid !== process.getuid()) throw fault('Unsafe TypeScript output.');
+    if (typeof source !== 'string' || !inside(root, source) || fs.realpathSync(source) !== source) throw fault('Invalid TypeScript source.');
+    const sourceStat = fs.lstatSync(source); if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw fault('Unsafe TypeScript source.');
+    const directory = scope(true), active = path.join(directory, 'active');
+    try { fs.mkdirSync(active, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw fault('A previous TypeScript operation is unresolved.'); throw error; }
+    syncDirectory(directory);
+    const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino };
+    writeExclusive(path.join(active, 'intent.json'), intent); syncDirectory(active); return intent;
+  }
+  function claim(request) {
+    const result = read(); if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript owner does not match the original operation.');
+    for (const [name, dev, ino] of [[result.intent.source,result.intent.sourceDevice,result.intent.sourceInode],[result.intent.output,result.intent.outputDevice,result.intent.outputInode]]) {
+      const stat = fs.lstatSync(name); if (stat.isSymbolicLink() || fs.realpathSync(name) !== name || stat.dev !== dev || stat.ino !== ino) throw fault('Original TypeScript source or output changed.');
+    }
+    const capability = randomBytes(32).toString('hex'), active = path.join(scope(false), 'active');
+    writeExclusive(path.join(active, 'owner.json'), { request, pid: process.pid, capabilityHash: createHash('sha256').update(capability).digest('hex') }); syncDirectory(active);
+    return { capability, intent: result.intent };
+  }
+  function recordObservedExit(request, capability, code, signal) {
+    const result = read(); if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript exit does not match the original operation.');
+    if (!validExit(code, signal)) throw fault('Invalid TypeScript process exit.');
+    const directory = scope(false), active = path.join(directory, 'active');
+    const owner = privateFile(path.join(active, 'owner.json'));
+    if (owner.request !== request || owner.pid !== process.pid || !/^[a-f0-9]{64}$/.test(capability || '') || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || !timingSafeEqual(Buffer.from(createHash('sha256').update(capability).digest('hex'),'hex'),Buffer.from(owner.capabilityHash,'hex'))) throw fault('TypeScript exit owner is not the original process.');
+    writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal }); syncDirectory(active);
+  }
+  return { read, prepare, claim, recordObservedExit };
+}
+module.exports = { createTsOperationJournal };
