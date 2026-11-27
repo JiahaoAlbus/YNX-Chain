@@ -16,6 +16,7 @@ import re
 import secrets
 import stat
 import subprocess
+import sys
 
 import pq_fresh_client_data_v2 as capsule
 import pq_fresh_client_same_run as core
@@ -46,6 +47,14 @@ def need(value, message):
     core.need(value, message)
 
 
+def require_runtime():
+    # FD cleanup and partial-DATA failures preserve their first cause using
+    # BaseException.add_note, introduced in Python 3.11. Reject earlier
+    # runtimes before opening, inspecting or creating any original input.
+    if sys.version_info < (3, 11):
+        raise RuntimeError('Python 3.11 or newer required')
+
+
 def sha40(value):
     return type(value) is str and re.fullmatch('[0-9a-f]{40}', value) is not None
 
@@ -65,6 +74,7 @@ def directory_identity(s):
 
 def acquire_owned_fd(stack, acquire):
     """Register one original FD; report an interrupted handoff conservatively."""
+    require_runtime()
     registered = False
     try:
         fd = acquire()
@@ -76,7 +86,7 @@ def acquire_owned_fd(stack, acquire):
         # Python assignment or ExitStack registration is known to have worked.
         # Do not guess the FD or try to close a possibly registered handle.
         if not registered:
-            error.add_note('FD_HANDLE_OR_CLOSE_UNKNOWN: original acquisition or registration incomplete')
+            core.note_original(error, 'FD_HANDLE_OR_CLOSE_UNKNOWN: original acquisition or registration incomplete')
         raise
 
 
@@ -88,6 +98,7 @@ class SourceTree:
     """
 
     def __init__(self, path, fd):
+        require_runtime()
         self.path = Path(path)
         self.fd = fd
         self.initial = os.fstat(fd)
@@ -96,10 +107,12 @@ class SourceTree:
         self.check()
 
     def check(self):
+        require_runtime()
         need(directory_identity(self.initial) == directory_identity(os.fstat(self.fd)) ==
              directory_identity(self.path.lstat()), 'original source root changed')
 
     def read(self, relative, maximum, modes, elf=False):
+        require_runtime()
         parts = relative.split('/')
         need(parts and all(p not in ('', '.', '..') and '\x00' not in p for p in parts),
              'relative original source path required')
@@ -156,6 +169,7 @@ class SourceTree:
 @contextlib.contextmanager
 def source_tree(root, trusted_fd=None):
     """Duplicate an independently held root FD, or acquire one for legacy callers."""
+    require_runtime()
     root = Path(root)
     need(root.is_absolute() and root.resolve(strict=True) == root, 'canonical source root required')
     need(trusted_fd is None or (type(trusted_fd) is int and trusted_fd >= 0), 'original root FD required')
@@ -171,11 +185,13 @@ def source_tree(root, trusted_fd=None):
 class DataTree:
     """Hold each DATA directory; creation and issuer custody remain UNKNOWN."""
     def __init__(self, root, stack):
+        require_runtime()
         self.root = root
         self.stack = stack
         self.dirs = {'': (root.fd, root.initial, None, None)}
 
     def check(self):
+        require_runtime()
         self.root.check()
         for name, (fd, before, parent, leaf) in self.dirs.items():
             if not name:
@@ -185,6 +201,7 @@ class DataTree:
                  'original DATA directory changed')
 
     def directory(self, name, create=False):
+        require_runtime()
         parent_name, _, leaf = name.rpartition('/')
         need(leaf not in ('', '.', '..') and parent_name in self.dirs, 'original DATA directory required')
         parent = self.dirs[parent_name][0]
@@ -202,6 +219,7 @@ class DataTree:
         self.check()
 
     def write(self, name, raw, executable=False):
+        require_runtime()
         directory, _, leaf = name.rpartition('/')
         need(directory in self.dirs and leaf not in ('', '.', '..'), 'original DATA file required')
         self.check()
@@ -226,6 +244,7 @@ class DataTree:
         self.check()
 
     def sync(self):
+        require_runtime()
         for name in ('source/internal/consensus', 'source/internal', 'source', 'build', 'client', ''):
             self.check()
             os.fsync(self.dirs[name][0])
@@ -234,6 +253,7 @@ class DataTree:
 
 @contextlib.contextmanager
 def data_tree(path, create=False, parent_fd=None):
+    require_runtime()
     path = Path(path)
     parent = capsule.private_dir(path.parent)
     need(path.is_absolute() and path.name not in ('', '.', '..'), 'canonical DATA path required')
@@ -265,6 +285,7 @@ def data_tree(path, create=False, parent_fd=None):
 
 def protected(path, maximum, mode, elf=False):
     """Read a bounded original once, with no symlink and identity readback."""
+    require_runtime()
     path = Path(path)
     need(path.is_absolute() and path.resolve(strict=True) == path, 'canonical input required')
     with core.owned_fd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as fd:
@@ -290,10 +311,12 @@ def protected(path, maximum, mode, elf=False):
 
 
 def git(root, *args):
+    require_runtime()
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
 
 def source_bytes(root, leaf, blob, tree=None):
+    require_runtime()
     if tree is None:
         with source_tree(root) as opened:
             return source_bytes(root, leaf, blob, opened)
@@ -331,6 +354,7 @@ def root_fd_pair(protocol_root_fd, signed_root_fd):
 
 def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
               *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None):
+    require_runtime()
     # The optional FD entry binds inputs to roots held by the original caller.
     # Legacy path callers acquire roots here; that acquisition is not proof of
     # external custody, and does not enable the disabled resource guard.
@@ -342,6 +366,7 @@ def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha
 
 def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
                protocol_tree, signed_tree, scratch_parent_fd):
+    require_runtime()
     protocol_root = Path(protocol_root)
     need(protocol_root.is_absolute() and protocol_root.resolve(strict=True) == protocol_root, 'canonical source checkout required')
     signed_root = capsule.private_dir(signed_root)
@@ -456,7 +481,7 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
             os.fsync(temp_fd); os.fsync(scratch_tree.fd)
             client_tree.check(); temp_tree.check(); scratch_tree.check()
     except BaseException as error:
-        error.add_note('partial scratch DATA retained or creation UNKNOWN at ' + str(temp))
+        core.note_original(error, 'partial scratch DATA retained or creation UNKNOWN at ', temp)
         raise
     need(len({core.sha(files['build/' + n]) for n in (*BINARIES, CLIENT)}) == 4 and
          sum(len(files['build/' + n]) for n in (*BINARIES, CLIENT)) <= 512 << 20,
@@ -480,6 +505,7 @@ def expected(c, files, binding_raw, capsule_sha):
 
 
 def check_sealed_files(tree, originals):
+    require_runtime()
     for name in [*(f'build/{n}' for n in (*BINARIES, CLIENT)), *(f'source/{n}' for n in LEAVES),
                  'client/SOURCE.json', 'client/go-build-info.txt']:
         tree.check()
@@ -490,6 +516,7 @@ def check_sealed_files(tree, originals):
 
 
 def check_closed(tree):
+    require_runtime()
     expected_dirs = {'build', 'source', 'source/internal', 'source/internal/consensus', 'client'}
     expected_files = {'SOURCE.json', 'build/business-manifest.json',
                       *(f'build/{n}' for n in (*BINARIES, CLIENT)),
@@ -509,6 +536,7 @@ def check_closed(tree):
 
 
 def validate(root, source_pin, c, files, binding_raw, capsule_sha, *, tree=None):
+    require_runtime()
     if tree is None:
         with data_tree(capsule.private_dir(root)) as opened:
             return validate(root, source_pin, c, files, binding_raw, capsule_sha, tree=opened)
@@ -524,6 +552,7 @@ def validate(root, source_pin, c, files, binding_raw, capsule_sha, *, tree=None)
 
 def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, output,
          *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
+    require_runtime()
     root_fd_pair(protocol_root_fd, signed_root_fd)
     root_fd_pair(scratch_parent_fd, output_parent_fd)
     output = Path(output); parent = capsule.private_dir(output.parent)
@@ -552,12 +581,13 @@ def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, con
                      'original inputs changed during seal')
                 return validate(output, core.sha(source_raw), c, files2, binding_raw, capsule_sha, tree=tree)
         except BaseException as error:
-            error.add_note('partial DATA supply retained or creation UNKNOWN at ' + str(output))
+            core.note_original(error, 'partial DATA supply retained or creation UNKNOWN at ', output)
             raise
 
 
 def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, supply, source_pin,
             *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
+    require_runtime()
     root_fd_pair(protocol_root_fd, signed_root_fd)
     root_fd_pair(scratch_parent_fd, output_parent_fd)
     root = capsule.private_dir(supply)
@@ -581,6 +611,7 @@ def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, 
 
 
 def main():
+    require_runtime()
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=('seal', 'inspect'))
     for name in ('protocol-root', 'signed-root', 'binding', 'capsule', 'capsule-sha256', 'contract', 'scratch-parent', 'output'):

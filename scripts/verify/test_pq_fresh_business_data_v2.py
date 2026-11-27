@@ -265,6 +265,37 @@ class Controls(unittest.TestCase):
         self.assertTrue(any('partial scratch DATA' in note for note in raised.exception.__notes__))
         self.assertFalse((self.root/'scratch-check-output').exists())
 
+        class NoteFailure(OSError):
+            def add_note(self, note): raise RuntimeError('injected note failure')
+
+        # The original capsule inspection fails after the scratch directory
+        # exists; a second failure while annotating must not replace it.
+        scratch_failure = NoteFailure('original capsule inspection failure')
+        attempt = list(self.args()); attempt[-1] = str(self.root/'note-scratch-output')
+        before = set(self.scratch.iterdir())
+        with patch.object(capsule, 'inspect', side_effect=scratch_failure):
+            with self.assertRaises(NoteFailure) as raised:
+                b.seal(*attempt)
+        self.assertIs(raised.exception, scratch_failure)
+        self.assertEqual(scratch_failure.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+        self.assertTrue(set(self.scratch.iterdir()) - before)
+        self.assertFalse((self.root/'note-scratch-output').exists())
+
+        # The output branch retains partial bytes without inventing a
+        # successful cleanup annotation or retrying the operation.
+        output_failure = NoteFailure('original output write failure')
+        attempt = list(self.args()); attempt[-1] = str(self.root/'note-partial-output')
+        def output_fail(tree, name, data, executable=False):
+            if name == 'build/business-manifest.json': raise output_failure
+            return original(tree, name, data, executable)
+        with patch.object(b.DataTree, 'write', output_fail):
+            with self.assertRaises(NoteFailure) as raised:
+                b.seal(*attempt)
+        self.assertIs(raised.exception, output_failure)
+        self.assertEqual(output_failure.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+        self.assertTrue((self.root/'note-partial-output').is_dir())
+        self.assertFalse((self.root/'note-partial-output/SOURCE.json').exists())
+
     def test_independent_scope_fields_and_original_manifest(self):
         original = (self.signed/'build/business-manifest.json').read_bytes()
         put(self.signed/'build/business-manifest.json', b'changed')
@@ -321,6 +352,22 @@ class Controls(unittest.TestCase):
         original = self.signed/'build'/b.BINARIES[0]
         root_fd = os.open(self.signed, flags)
         try:
+            class NoteFailure(InterruptedError):
+                def add_note(self, note): raise RuntimeError('injected note failure')
+            original_failure = NoteFailure('original FD acquisition interrupted')
+            unknown = []
+            def interrupted_acquisition():
+                unknown.append(os.dup(root_fd))
+                raise original_failure
+            try:
+                with b.contextlib.ExitStack() as stack:
+                    with self.assertRaises(NoteFailure) as raised:
+                        b.acquire_owned_fd(stack, interrupted_acquisition)
+                self.assertIs(raised.exception, original_failure)
+                self.assertEqual(original_failure.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+                self.assertTrue(os.fstat(unknown[0]).st_ino)
+            finally:
+                for fd in unknown: os.close(fd)  # test-only known synthetic handle
             with b.source_tree(self.signed, root_fd) as tree:
                 self.assertEqual(tree.read('build/'+b.BINARIES[0], b.MAX_BINARY, 0o700, elf=True), original.read_bytes())
                 for path in ('../SOURCE.json', 'build/../SOURCE.json', '/SOURCE.json'):
@@ -424,6 +471,55 @@ class Controls(unittest.TestCase):
                     if changed[0]: build.rmdir(); moved.rename(build)
 
     def test_seal_and_inspect_forward_both_root_fds_on_every_original_read(self):
+        # Unsupported interpreters must reject every direct helper entry
+        # before path resolution, descriptor operations or Git launch.
+        from contextlib import ExitStack
+        args = self.args()
+        source_tree = b.SourceTree.__new__(b.SourceTree)
+        data_tree = b.DataTree.__new__(b.DataTree)
+        calls = (
+            ('main', lambda: b.main()),
+            ('seal', lambda: b.seal(*args)),
+            ('inspect', lambda: b.inspect(*args, 'a' * 64)),
+            ('originals', lambda: b.originals(*args[:-1])),
+            ('_originals', lambda: b._originals(*args[:-1], source_tree, source_tree, None)),
+            ('source_tree', lambda: b.source_tree(self.source).__enter__()),
+            ('data_tree', lambda: b.data_tree(self.root / 'supply').__enter__()),
+            ('acquire_owned_fd', lambda: b.acquire_owned_fd(None, lambda: os.open(self.source, os.O_RDONLY))),
+            ('source_init', lambda: b.SourceTree(self.source, -1)),
+            ('source_check', source_tree.check),
+            ('source_read', lambda: source_tree.read('x', 1, 0o600)),
+            ('data_init', lambda: b.DataTree(None, None)),
+            ('data_check', data_tree.check),
+            ('data_directory', lambda: data_tree.directory('client', create=True)),
+            ('data_write', lambda: data_tree.write('client/x', b'x')),
+            ('data_sync', data_tree.sync),
+            ('protected', lambda: b.protected(self.source / 'x', 1, 0o600)),
+            ('git', lambda: b.git(self.source, 'status')),
+            ('source_bytes', lambda: b.source_bytes(self.source, 'x', 'a' * 40, source_tree)),
+            ('check_sealed_files', lambda: b.check_sealed_files(data_tree, {})),
+            ('check_closed', lambda: b.check_closed(data_tree)),
+            ('validate', lambda: b.validate(None, None, None, None, None, None, tree=data_tree)),
+        )
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(b.sys, 'version_info', (3, 10)))
+            # setUp normally substitutes Git for its public fixture; restore
+            # the real wrapper for this particular refusal control.
+            stack.enter_context(patch.object(b, 'git', self.git.temp_original))
+            spies = []
+            for name in ('open', 'dup', 'fstat', 'stat', 'read', 'write', 'mkdir', 'fsync'):
+                spies.append(stack.enter_context(patch.object(b.os, name, side_effect=AssertionError(name))))
+            for name in ('resolve', 'lstat'):
+                spies.append(stack.enter_context(patch.object(Path, name, side_effect=AssertionError(name))))
+            spies.append(stack.enter_context(patch.object(b.subprocess, 'check_output', side_effect=AssertionError('Git'))))
+            spies.append(stack.enter_context(patch.object(capsule, 'private_dir', side_effect=AssertionError('private_dir'))))
+            spies.append(stack.enter_context(patch.object(capsule, 'read', side_effect=AssertionError('input read'))))
+            for name, call in calls:
+                with self.subTest(unsupported_entry=name), self.assertRaisesRegex(RuntimeError, 'Python 3.11 or newer required'):
+                    call()
+            for spy in spies:
+                spy.assert_not_called()
+
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         protocol_fd = os.open(self.source, flags)
         signed_fd = os.open(self.signed, flags)

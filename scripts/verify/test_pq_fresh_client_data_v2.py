@@ -48,6 +48,30 @@ class Controls(unittest.TestCase):
             self.assertEqual(go.call_count,2);self.assertFalse(result['authorityGranted']);self.assertFalse(result['runtimeExecuted']);self.assertFalse(result['nodeStarted']);self.assertEqual(result['originalRunStatus'],'captured-in-progress');self.assertEqual(result['normalRunCompletion'],'NOT_SUPPLIED')
             for name in core.MEMBERS:self.assertEqual((root/'verified'/name).read_bytes(),(client/name).read_bytes())
             self.assertEqual(len(list((root/'capsule').iterdir())),15)
+
+            # The actual inspect → capsule.read → shared owned_fd path keeps
+            # its original read failure when close and annotation both fail.
+            class NoteFailure(OSError):
+                def add_note(self,note):raise RuntimeError('injected note failure')
+            first=NoteFailure('original capsule read failure'); watched=[];closed=[]
+            original_open,original_read,original_close=os.open,os.read,os.close
+            def tracked_open(path,*args,**kwargs):
+                fd=original_open(path,*args,**kwargs)
+                if Path(path)==root/'capsule'/'CAPSULE.json':watched.append(fd)
+                return fd
+            def failing_read(fd,size):
+                if fd in watched:raise first
+                return original_read(fd,size)
+            def failing_close(fd):
+                original_close(fd)
+                if fd in watched:closed.append(fd);raise OSError('original capsule close failure')
+            with patch.object(c.os,'open',side_effect=tracked_open),patch.object(c.os,'read',side_effect=failing_read),patch.object(c.os,'close',side_effect=failing_close):
+                with self.assertRaises(NoteFailure) as caught:
+                    c.inspect(str(root/'capsule'),binding,sealed['manifestSHA256'],str(root),str(root/'failed-verified'))
+            self.assertIs(caught.exception,first)
+            self.assertEqual(first.__dict__.get('ynxCleanupNoteStatus'),'UNKNOWN')
+            self.assertEqual(watched,closed);self.assertEqual(len(closed),1)
+            self.assertFalse((root/'failed-verified').exists())
     def test_inspect_wrong_manifest_binding_tamper_and_extra(self):
         for mode in ('manifest','binding','client','raw','extra','symlink','oldversion','fakequalification'):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as temp:

@@ -94,6 +94,38 @@ def parse(raw):
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite JSON')))
 
 
+def note_original(error, prefix, detail=None):
+    """Preserve the first exception even if cleanup-detail reporting fails.
+
+    The marker is best effort: an exception may also refuse attribute writes.
+    In either case a failed annotation leaves cleanup reporting UNKNOWN; it
+    does not establish that a descriptor was closed or a debt was recorded.
+    """
+    incomplete = False
+    try:
+        message = prefix if detail is None else prefix + str(detail)
+    except BaseException:
+        incomplete = True
+        message = prefix + '<detail unavailable: UNKNOWN>'
+    try:
+        before = getattr(error, '__notes__', None)
+        if before is not None and type(before) is not list:
+            raise TypeError('original exception notes are not a list')
+        count = 0 if before is None else len(before)
+        error.add_note(message)
+        after = getattr(error, '__notes__', None)
+        if type(after) is not list or len(after) != count + 1 or after[-1] != message:
+            incomplete = True
+    except BaseException:
+        incomplete = True
+    if incomplete:
+        try:
+            error.__dict__['ynxCleanupNoteStatus'] = 'UNKNOWN'
+        except BaseException:
+            pass
+    return not incomplete
+
+
 @contextlib.contextmanager
 def owned_fd(fd, closer=None):
     error = None
@@ -108,7 +140,7 @@ def owned_fd(fd, closer=None):
         except BaseException as close_error:
             if error is None:
                 raise
-            error.add_note('additional close failure: '+str(close_error))
+            note_original(error, 'additional close failure: ', close_error)
 
 
 def bounded(path, limit, *, _close=None):
@@ -240,7 +272,7 @@ def inspect_embedded(binary, declared, version, scratch_parent):
             need(original == identity(os.fstat(fd)) == identity(path.lstat()) and bounded(path,MAX_MEMBER) == binary and
                  original == identity(path.lstat()), 'binary changed during inspection')
     except BaseException as error:
-        error.add_note('original private inspection data retained at ' + str(directory))
+        note_original(error, 'original private inspection data retained at ', directory)
         raise
     path.unlink()
     directory.rmdir()
@@ -337,9 +369,9 @@ def write_verified(output, originals, *, _write=os.write, _sync=os.fsync, _close
                 if first is None:
                     first=error
                 else:
-                    first.add_note('additional close failure: '+str(error))
+                    note_original(first, 'additional close failure: ', error)
     if first is not None:
-        first.add_note('partial original output retained at '+str(target))
+        note_original(first, 'partial original output retained at ', target)
         raise first
     return str(target)
 

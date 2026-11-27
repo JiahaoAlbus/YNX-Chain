@@ -99,6 +99,20 @@ class Controls(unittest.TestCase):
                 m.write_verified(str(target),originals,_write=bad_write,_close=bad_close)
             self.assertTrue(any('later close failure' in n for n in caught.exception.__notes__))
             self.assertTrue(target.is_dir())
+
+        class NoteFailure(OSError):
+            def add_note(self, note): raise RuntimeError('injected note failure')
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp).resolve()/'out'; original=NoteFailure('original write failure'); closed=[]
+            def bad_write(fd,data): raise original
+            def bad_close(fd):
+                closed.append(fd);os.close(fd);raise OSError('later close failure')
+            with self.assertRaises(NoteFailure) as caught:
+                m.write_verified(str(target),originals,_write=bad_write,_close=bad_close)
+            self.assertIs(caught.exception,original)
+            self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+            self.assertEqual(len(closed),3);self.assertEqual(len(set(closed)),3)
+            self.assertTrue(target.is_dir())
     def test_official_identity_and_needs_mismatch(self):
         self.assertEqual(m.client_identity(), dict(clientCommit='491188519d038b361ce04faa80137e79a409bd0e',
             clientTree='1f1ee4d9c0fdafc258f9a64ceaa3548efcac028d',
@@ -138,6 +152,49 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'input file bounds') as caught:
                 m.bounded(path,100,_close=fail_close)
             self.assertTrue(any('original close failure' in note for note in caught.exception.__notes__))
+
+            class NoteFailure(ValueError):
+                def add_note(self, note): raise RuntimeError('injected note failure')
+            class NoteAndMarkerFailure(NoteFailure):
+                def __getattribute__(self, name):
+                    if name == '__dict__': raise RuntimeError('injected marker failure')
+                    return super().__getattribute__(name)
+            class SilentNote(ValueError):
+                def add_note(self, note): pass
+            class UnprintableClose(OSError):
+                def __str__(self): raise RuntimeError('injected close formatting failure')
+            for kind in ('note', 'note-and-marker', 'silent-note', 'close-format', 'close-only'):
+                with self.subTest(kind=kind):
+                    fd=os.open(path,os.O_RDONLY); calls=[]
+                    original=(NoteAndMarkerFailure('original first') if kind == 'note-and-marker' else
+                              NoteFailure('original first') if kind == 'note' else
+                              SilentNote('original first') if kind == 'silent-note' else ValueError('original first'))
+                    close_error=UnprintableClose() if kind == 'close-format' else OSError('original close')
+                    def close_once(handle):
+                        calls.append(handle);os.close(handle);raise close_error
+                    with self.assertRaises(BaseException) as failure:
+                        with m.owned_fd(fd, close_once):
+                            if kind != 'close-only': raise original
+                    self.assertIs(failure.exception, close_error if kind == 'close-only' else original)
+                    self.assertEqual(calls,[fd])
+                    with self.assertRaises(OSError):os.fstat(fd)
+                    if kind not in ('close-only', 'note-and-marker'):
+                        self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+                    if kind == 'note-and-marker':
+                        with self.assertRaisesRegex(RuntimeError,'injected marker failure'):
+                            getattr(original,'__dict__')
+                    if kind == 'close-format':
+                        self.assertTrue(any('detail unavailable: UNKNOWN' in n for n in original.__notes__))
+
+            # Actual private-inspection path: a failed note must not replace
+            # the original Go-inspection failure or remove its scratch DATA.
+            original=NoteFailure('original inspection failed')
+            with patch.object(m.subprocess,'check_output',side_effect=original):
+                with self.assertRaises(NoteFailure) as failure:
+                    m.inspect_embedded(elf(), b'', m.GO_VERSION, str(Path(temp).resolve()))
+            self.assertIs(failure.exception, original)
+            self.assertEqual(original.__dict__.get('ynxCleanupNoteStatus'), 'UNKNOWN')
+            self.assertEqual(len(list(Path(temp).glob('ynx-client-inspect-*/original-client'))), 1)
 
     def test_producer_rejects_unsealed_build_environment_before_io(self):
         valid={**m.REQUIRED_BUILD_ENV,'GOSUMDB':'sum.golang.org'}
