@@ -2227,7 +2227,7 @@ def assert_workflow_contract(raw, relocation_source=None):
         "              result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
         "              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
         "                  raise RuntimeError('every fresh client control must actually pass without skip')\n"
-        "          for name, expected in (('test_pq_business_data_guard.py', 41), ('test_pq_business_monitor.py', 33)):\n"
+        "          for name, expected in (('test_pq_business_data_guard.py', 42), ('test_pq_business_monitor.py', 33), ('test_pq_business_cgroup_v2.py', 20), ('test_pq_atomic_birth_host.py', 4)):\n"
         "              suite = unittest.TestLoader().discover('scripts/loadtest', pattern=name)\n"
         "              if suite.countTestCases() != expected:\n"
         "                  raise RuntimeError('exact business guard test inventory required')\n"
@@ -4083,9 +4083,13 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             ("('test_pq_fresh_client_data_v2.py', 8)", "('test_pq_fresh_client_data_v2.py', 0)"),
             ("('test_pq_fresh_business_data_v2.py', 14)", "('test_pq_fresh_business_data_v2.py', 0)"),
             (", ('test_pq_fresh_business_data_v2.py', 14)", ""),
-            ("('test_pq_business_data_guard.py', 41)", "('test_pq_business_data_guard.py', 0)"),
+            ("('test_pq_business_data_guard.py', 42)", "('test_pq_business_data_guard.py', 0)"),
             (", ('test_pq_business_monitor.py', 33)", ""),
             ("('test_pq_business_monitor.py', 33)", "('test_pq_business_monitor.py', 0)"),
+            (", ('test_pq_business_cgroup_v2.py', 20)", ""),
+            ("('test_pq_business_cgroup_v2.py', 20)", "('test_pq_business_cgroup_v2.py', 0)"),
+            (", ('test_pq_atomic_birth_host.py', 4)", ""),
+            ("('test_pq_atomic_birth_host.py', 4)", "('test_pq_atomic_birth_host.py', 0)"),
             ("unittest.TestLoader().discover('scripts/loadtest'", "unittest.defaultTestLoader.discover('scripts/loadtest'"),
             ("raise RuntimeError('every business guard control must actually pass without skip')", "pass  # ignore guard failures"),
             ("or result.skipped or result.expectedFailures or result.unexpectedSuccesses", "or result.expectedFailures or result.unexpectedSuccesses"),

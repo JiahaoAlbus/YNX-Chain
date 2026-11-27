@@ -89,23 +89,41 @@ def _root_fds_pair(root_fds):
         require(stat.S_ISDIR(os.fstat(fd).st_mode), 'original root FD must be a directory')
 
 
-def _open_root(path):
-    """Capture a checked directory FD; this is not a trusted issuer capability."""
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def _open_root(path, supplied_fd):
+    """Duplicate the caller's directory FD; matching bytes do not grant authority."""
+    require(type(supplied_fd) is int and supplied_fd >= 0, 'original caller root FD required')
+    fd = None
+    duplication_attempted = False
     try:
+        original = os.fstat(supplied_fd)
+        duplication_attempted = True
+        fd = os.dup(supplied_fd)
         opened, current = os.fstat(fd), path.lstat()
         require(stat.S_ISDIR(opened.st_mode) and opened.st_uid == os.geteuid() and
                 not opened.st_mode & 0o022 and
                 (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_uid) ==
-                (current.st_dev, current.st_ino, current.st_mode, current.st_uid),
+                (current.st_dev, current.st_ino, current.st_mode, current.st_uid) ==
+                (original.st_dev, original.st_ino, original.st_mode, original.st_uid),
                 'original root FD identity differs')
     except BaseException as original:
-        try:
-            os.close(fd)
-        except BaseException as close_error:
-            original.add_note(_error_detail('root FD close failed', close_error))
+        if fd is None and duplication_attempted:
+            original.add_note('root FD duplication/handle status UNKNOWN')
+        elif fd is not None:
+            try:
+                os.close(fd)
+            except BaseException as close_error:
+                original.add_note(_error_detail('root FD close failed', close_error))
         raise
     return fd
+
+
+def _check_root(path, fd):
+    opened, current = os.fstat(fd), path.lstat()
+    require(stat.S_ISDIR(opened.st_mode) and opened.st_uid == os.geteuid() and
+            not opened.st_mode & 0o022 and
+            (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_uid) ==
+            (current.st_dev, current.st_ino, current.st_mode, current.st_uid),
+            'original root FD identity differs')
 
 
 def _close_root_handles(root_fds, record, inflight=None, *, names=None, states=None):
@@ -763,11 +781,49 @@ def run(args):
     # Hard gate, not an environment/config flag: sampled Window alone cannot
     # establish all Go subprocess identities or complete CPU/RSS observations.
     require(LIVE_EXECUTION_READY, NOT_SUPPLIED)
+    supplied_roots = (getattr(args, 'protocol_root_fd', None), getattr(args, 'signed_root_fd', None))
+    _root_fds_pair(supplied_roots)
+    root_handles = []
+    states = {'protocol': 'NOT_ATTEMPTED', 'signed': 'NOT_ATTEMPTED'}
+    record = None
+    try:
+        for name, path, borrowed in (('protocol', Path(args.source), supplied_roots[0]),
+                                     ('signed', Path(args.signed_root), supplied_roots[1])):
+            path = canonical(path, True)
+            states[name] = 'UNKNOWN'
+            fd = _open_root(path, borrowed)
+            root_handles.append((name, fd))
+            states[name] = 'CAPTURED'
+        record = _run_bound(args, root_handles)
+    except BaseException as error:
+        unknown = [name for name, state in states.items() if state == 'UNKNOWN']
+        if unknown:
+            error.add_note('original root FD acquisition UNKNOWN: ' + ','.join(unknown))
+        raise
+    finally:
+        _close_root_handles([fd for _, fd in root_handles], record, sys.exc_info()[1],
+                            names=[name for name, _ in root_handles], states=states)
+    record['rootFDStates'] = dict(states)
+    unknown = [name for name, state in states.items() if state == 'UNKNOWN']
+    if unknown:
+        record['cleanupDebt'].append('original root FD acquisition/close UNKNOWN: ' + ','.join(unknown))
+        record['cleanupComplete'] = False
+    return record
+
+
+def _run_bound(args, root_handles):
     source, temp, paths = checked_inputs(args)
+    def check_roots():
+        _check_root(source, root_handles[0][1])
+        _check_root(Path(args.signed_root), root_handles[1][1])
+    check_roots()
     tree = exact_source(source, args.source_commit)
+    check_roots()
     intake = load_intake(source)
+    check_roots()
     lab = intake.original_lab(source, args.source_commit)
     require(lab.check_source(source, args.source_commit)['tree'] == tree, 'original source tree differs')
+    check_roots()
     require(len(os.sched_getaffinity(0)) >= lab.CAPS['cpus'], 'original CPU affinity admission failed')
     rows, _ = lab.guard.proc_inventory()
     lab.admit(lab.guard.memory_available(), shutil.disk_usage(temp).free, lab.heavy_processes(rows))
@@ -782,8 +838,6 @@ def run(args):
     operation_created = False
     operation_attempted = False
     window_construction_started = False
-    root_handles = []
-    root_fd_states = {'protocol': 'NOT_ATTEMPTED', 'signed': 'NOT_ATTEMPTED'}
     try:
         operation_attempted = True
         operation.mkdir(mode=0o700)
@@ -798,14 +852,7 @@ def run(args):
         window.env.pop('GH_TOKEN', None); window.env.pop('GITHUB_TOKEN', None)
         window.env['RUNNER_TEMP'] = str(operation)
         (operation / '.private/scratch').mkdir(mode=0o700)
-        root_fd_states['protocol'] = 'UNKNOWN'
-        protocol_fd = _open_root(source)
-        root_handles.append(('protocol', protocol_fd))
-        root_fd_states['protocol'] = 'CAPTURED'
-        root_fd_states['signed'] = 'UNKNOWN'
-        signed_fd = _open_root(Path(args.signed_root))
-        root_handles.append(('signed', signed_fd))
-        root_fd_states['signed'] = 'CAPTURED'
+        check_roots()
         inherited_roots = tuple(fd for _, fd in root_handles)
         record = supervise_pending(window, fixed_invocation(args, source, operation, inherited_roots),
                                    lab.CAPS['newBytes'], load_monitor(source).BusinessMonitor,
@@ -823,20 +870,10 @@ def run(args):
         for note in getattr(error, '__notes__', ()):
             record['cleanupDebt'].append('original exception note: ' + str(note))
             record['cleanupComplete'] = False
-    finally:
-        # Close each captured original once, after the monitored child call.
-        # If Popen returned without a handle, a potential child may still hold
-        # its inherited copies; the operation remains UNKNOWN.
-        _close_root_handles([fd for _, fd in root_handles], record, sys.exc_info()[1],
-                            names=[name for name, _ in root_handles], states=root_fd_states)
-    unknown_roots = [name for name, state in root_fd_states.items() if state == 'UNKNOWN']
-    if unknown_roots:
-        record['cleanupDebt'].append('original root FD acquisition/close UNKNOWN: ' + ','.join(unknown_roots))
-        record['cleanupComplete'] = False
     record.update(sourceCommit=args.source_commit, sourceTree=tree, sourceRunId=os.environ.get('GITHUB_RUN_ID'),
                   sourceRunAttempt=os.environ.get('GITHUB_RUN_ATTEMPT'),
                   operationPath=str(operation), operationCreated=True if operation_created else None if operation_attempted else False,
-                  rootFDStates=dict(root_fd_states), rootFDCustody='NOT_SUPPLIED',
+                  rootFDCustody='NOT_SUPPLIED',
                   storageRoots=[str(p) for p in getattr(window, 'storage_roots', [])], caps=lab.CAPS)
     # Neither a successful mkdir return nor a path lstat proves the original
     # directory is still present. Never write a receipt under this path until
@@ -851,6 +888,7 @@ def main():
     for name in ('source', 'source-commit', 'operation', 'signed-root', 'binding', 'capsule', 'capsule-sha256', 'contract'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--supply'); parser.add_argument('--source-sha256')
+    parser.add_argument('--protocol-root-fd', type=int); parser.add_argument('--signed-root-fd', type=int)
     args = parser.parse_args()
     def interrupted(signum, _frame):
         raise InterruptedError('original signal ' + str(signum))
@@ -860,7 +898,8 @@ def main():
         result = run(args)
     except BaseException as error:
         result = dict(version='YNX-PQ-BUSINESS-DATA-GUARD/v1', firstCause=type(error).__name__ + ': ' + str(error),
-                      cleanupComplete=False, cleanupDebt=['operation start and cleanup state NOT_SUPPLIED'],
+                      cleanupComplete=False, cleanupDebt=['operation start and cleanup state NOT_SUPPLIED'] +
+                      ['original exception note: ' + str(note) for note in getattr(error, '__notes__', ())],
                       operationStatus='UNKNOWN', goChildIdentity='NOT_SUPPLIED', **FLAGS)
     print(json.dumps(result, sort_keys=True))
     return 0 if result['firstCause'] is None else 1

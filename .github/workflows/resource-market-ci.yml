@@ -1871,7 +1871,7 @@ jobs:
               result = unittest.TextTestRunner(verbosity=2).run(suite)
               if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
                   raise RuntimeError('every fresh client control must actually pass without skip')
-          for name, expected in (('test_pq_business_data_guard.py', 41), ('test_pq_business_monitor.py', 33)):
+          for name, expected in (('test_pq_business_data_guard.py', 42), ('test_pq_business_monitor.py', 33), ('test_pq_business_cgroup_v2.py', 20), ('test_pq_atomic_birth_host.py', 4)):
               suite = unittest.TestLoader().discover('scripts/loadtest', pattern=name)
               if suite.countTestCases() != expected:
                   raise RuntimeError('exact business guard test inventory required')

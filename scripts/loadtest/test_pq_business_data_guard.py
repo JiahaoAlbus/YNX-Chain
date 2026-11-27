@@ -3,6 +3,7 @@
 import importlib.util
 import builtins
 import ctypes
+import io
 from contextlib import ExitStack
 import json
 import os
@@ -64,9 +65,14 @@ class FakeWindow:
 class Controls(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.window = FakeWindow(self.root)
         self.command = [sys.executable, '-c', 'print("SYNTHETIC ONLY")']
+
+    def root_pair(self, protocol, signed):
+        pair = (os.open(protocol, os.O_RDONLY), os.open(signed, os.O_RDONLY))
+        for fd in pair: self.addCleanup(os.close, fd)
+        return pair
 
     def test_synthetic_child_scope_and_cleanup(self):
         record = guard.supervise(self.window, self.command)
@@ -138,6 +144,60 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, guard.NOT_SUPPLIED): guard.run(SimpleNamespace(source_commit='a'*40))
             access.assert_not_called()
 
+    def test_caller_root_pair_is_required_and_borrowed_not_authority(self):
+        protocol = self.root/'protocol'; protocol.mkdir(mode=0o700)
+        signed = self.root/'signed'; signed.mkdir(mode=0o700)
+        protocol_fd, signed_fd = self.root_pair(protocol, signed)
+        duplicate = guard._open_root(protocol, protocol_fd)
+        try:
+            self.assertNotEqual(duplicate, protocol_fd)
+            self.assertEqual(os.fstat(duplicate).st_ino, os.fstat(protocol_fd).st_ino)
+        finally:
+            os.close(duplicate)
+        self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
+        with self.assertRaisesRegex(RuntimeError, 'root FD identity'):
+            guard._open_root(protocol, signed_fd)
+        env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted',
+                   GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40)
+        with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
+             mock.patch.dict(os.environ, env), mock.patch.object(guard, 'checked_inputs') as access:
+            for pair in ((None, signed_fd), (protocol_fd, None), (protocol_fd, protocol_fd), (-1, signed_fd)):
+                with self.subTest(pair=pair), self.assertRaises(RuntimeError):
+                    guard.run(SimpleNamespace(source_commit='a'*40, protocol_root_fd=pair[0], signed_root_fd=pair[1]))
+            access.assert_not_called()
+        # Real borrowed handles are bound before any path-based Git/import.
+        # A later pathname replacement is detected before the next stage, but
+        # the pathname-based Git call itself remains outside FD custody.
+        args = SimpleNamespace(source=str(protocol), signed_root=str(signed), source_commit='a'*40,
+                               protocol_root_fd=signed_fd, signed_root_fd=protocol_fd)
+        with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
+             mock.patch.dict(os.environ, env), mock.patch.object(guard, 'checked_inputs') as checked, \
+             mock.patch.object(guard, 'exact_source') as git, mock.patch.object(guard, 'load_intake') as importer:
+            with self.assertRaisesRegex(RuntimeError, 'root FD identity differs'):
+                guard.run(args)
+            checked.assert_not_called(); git.assert_not_called(); importer.assert_not_called()
+        self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
+        self.assertTrue(stat.S_ISDIR(os.fstat(signed_fd).st_mode))
+        args.protocol_root_fd, args.signed_root_fd = protocol_fd, signed_fd
+        moved = self.root/'original-protocol'
+        def replace_during_git(*_):
+            protocol.rename(moved); protocol.mkdir(mode=0o700)
+            return 'b'*40
+        try:
+            with mock.patch.object(guard.sys, 'platform', 'linux'), mock.patch.object(guard, 'LIVE_EXECUTION_READY', True), \
+                 mock.patch.dict(os.environ, env), \
+                 mock.patch.object(guard, 'checked_inputs', return_value=(protocol, self.root, [self.root])), \
+                 mock.patch.object(guard, 'exact_source', side_effect=replace_during_git) as git, \
+                 mock.patch.object(guard, 'load_intake') as importer:
+                with self.assertRaisesRegex(RuntimeError, 'root FD identity differs'):
+                    guard.run(args)
+                git.assert_called_once(); importer.assert_not_called()
+            self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
+            self.assertTrue(stat.S_ISDIR(os.fstat(signed_fd).st_mode))
+        finally:
+            if moved.exists():
+                protocol.rmdir(); moved.rename(protocol)
+
     def test_fixed_argv_never_executes_client(self):
         args = SimpleNamespace(mode='seal', signed_root='/job/signed', binding='/job/binding', capsule='/job/capsule',
                                capsule_sha256='a'*64, contract='/job/contract')
@@ -197,7 +257,9 @@ class Controls(unittest.TestCase):
                 def prctl(command, *args):
                     if command == 37: ctypes.cast(args[0], ctypes.POINTER(ctypes.c_int))[0] = 1
                     return 0
-                args = SimpleNamespace(source_commit='a'*40, operation=str(operation))
+                protocol_fd, signed_fd = self.root_pair(source, root)
+                args = SimpleNamespace(source=str(source), signed_root=str(root), source_commit='a'*40, operation=str(operation),
+                                       protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
                 env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', GITHUB_RUN_ATTEMPT='1',
                            GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40, GITHUB_RUN_ID='123')
                 with ExitStack() as stack:
@@ -237,7 +299,9 @@ class Controls(unittest.TestCase):
                 def prctl(command, *args):
                     if command == 37: ctypes.cast(args[0], ctypes.POINTER(ctypes.c_int))[0] = 1
                     return 0
-                args = SimpleNamespace(source_commit='a'*40, operation=str(operation))
+                protocol_fd, signed_fd = self.root_pair(source, root)
+                args = SimpleNamespace(source=str(source), signed_root=str(root), source_commit='a'*40, operation=str(operation),
+                                       protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
                 env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', GITHUB_RUN_ATTEMPT='1',
                            GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40, GITHUB_RUN_ID='123')
                 original_mkdir = Path.mkdir
@@ -326,7 +390,7 @@ class PendingLaunchControls(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         (self.root / 'public').mkdir()
         self.window = FakeWindow(self.root)
         self.window.work = self.window.source = self.root
@@ -334,6 +398,11 @@ class PendingLaunchControls(unittest.TestCase):
         self.window.known = {}
         self.window.logs = []
         self.anchors = []
+
+    def root_pair(self, protocol, signed):
+        pair = (os.open(protocol, os.O_RDONLY), os.open(signed, os.O_RDONLY))
+        for fd in pair: self.addCleanup(os.close, fd)
+        return pair
 
     def bind(self, process):
         anchor = self.Anchor(process)
@@ -818,9 +887,11 @@ class PendingLaunchControls(unittest.TestCase):
         source = self.root / 'source'; source.mkdir(mode=0o700)
         signed = self.root / 'signed'; signed.mkdir(mode=0o700)
         operation = self.root / 'operation'
-        args = SimpleNamespace(mode='seal', source_commit='a'*40, signed_root=str(signed),
+        protocol_fd, signed_fd = self.root_pair(source, signed)
+        args = SimpleNamespace(mode='seal', source=str(source), source_commit='a'*40, signed_root=str(signed),
             operation=str(operation), binding='/public/binding', capsule='/public/capsule',
-            capsule_sha256='b'*64, contract='/public/contract')
+            capsule_sha256='b'*64, contract='/public/contract',
+            protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
         captured = []
         fake_guard = SimpleNamespace(proc_inventory=lambda: ({}, []), memory_available=lambda: 10)
         def create_window(src, work, **kwargs):
@@ -878,6 +949,8 @@ class PendingLaunchControls(unittest.TestCase):
         self.assertFalse(result['cleanupComplete']); self.assertFalse(result['executionAuthorized'])
         self.assertEqual(result['rootFDStates'], {'protocol': 'CLOSED', 'signed': 'CLOSED'})
         self.assertEqual(result['rootFDCustody'], 'NOT_SUPPLIED')
+        self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
+        self.assertTrue(stat.S_ISDIR(os.fstat(signed_fd).st_mode))
         for fd in captured:
             with self.assertRaises(OSError): os.fstat(fd)
 
@@ -885,7 +958,9 @@ class PendingLaunchControls(unittest.TestCase):
         source = self.root / 'source'; source.mkdir(mode=0o700)
         signed = self.root / 'signed'; signed.mkdir(mode=0o700)
         operation = self.root / 'operation'
-        args = SimpleNamespace(source_commit='a'*40, operation=str(operation), signed_root=str(signed))
+        protocol_fd, signed_fd = self.root_pair(source, signed)
+        args = SimpleNamespace(source=str(source), source_commit='a'*40, operation=str(operation), signed_root=str(signed),
+                               protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
         window = FakeWindow(self.root); window.env = {}; window.storage_roots = [self.root]
         fake_guard = SimpleNamespace(proc_inventory=lambda: ({}, []), memory_available=lambda: 10)
         lab = SimpleNamespace(CAPS={'cpus': 2, 'newBytes': 1024}, guard=fake_guard,
@@ -893,7 +968,7 @@ class PendingLaunchControls(unittest.TestCase):
             admit=lambda *_: None, Window=lambda *_args, **_kwargs: window)
         intake = SimpleNamespace(original_lab=lambda *_: lab, nonoverlapping_roots=lambda roots: roots)
         acquired = []
-        def interrupted_open(path):
+        def interrupted_open(path, supplied_fd):
             acquired.append(os.open(path, os.O_RDONLY))
             raise InterruptedError('original root FD acquisition interrupted')
         def prctl(option, pointer, *rest):
@@ -912,15 +987,53 @@ class PendingLaunchControls(unittest.TestCase):
                 stack.enter_context(mock.patch.object(guard, '_open_root', side_effect=interrupted_open))
                 stack.enter_context(mock.patch.object(guard.os, 'sched_getaffinity', return_value={0, 1}, create=True))
                 stack.enter_context(mock.patch.object(guard.ctypes, 'CDLL', return_value=SimpleNamespace(prctl=prctl)))
-                result = guard.run(args)
-            self.assertIn('original root FD acquisition interrupted', result['firstCause'])
-            self.assertEqual(result['rootFDStates'], {'protocol': 'UNKNOWN', 'signed': 'NOT_ATTEMPTED'})
-            self.assertEqual(result['rootFDCustody'], 'NOT_SUPPLIED')
-            self.assertFalse(result['cleanupComplete'])
-            self.assertIn('original root FD acquisition/close UNKNOWN: protocol', result['cleanupDebt'])
+                with self.assertRaisesRegex(InterruptedError, 'original root FD acquisition interrupted') as caught:
+                    guard.run(args)
+            self.assertTrue(any('original root FD acquisition UNKNOWN: protocol' in note
+                                for note in caught.exception.__notes__))
             self.assertTrue(stat.S_ISDIR(os.fstat(acquired[0]).st_mode))
         finally:
             for fd in acquired: os.close(fd)  # synthetic injected handle only
+
+        # Actual CLI result must retain the original interrupted acquisition
+        # and the separately failing close of the previously acquired dup.
+        real_open_root, real_close = guard._open_root, os.close
+        captured = []
+        def second_interrupted(path, supplied_fd):
+            if path == source:
+                duplicate = real_open_root(path, supplied_fd)
+                captured.append(duplicate)
+                return duplicate
+            raise InterruptedError('original signed acquisition interrupted')
+        def close_then_fail(fd):
+            real_close(fd)
+            if fd in captured:
+                raise OSError('original protocol close failure')
+        argv = ['guard', 'seal', '--source', str(source), '--source-commit', 'a'*40,
+                '--operation', str(operation), '--signed-root', str(signed), '--binding', '/public/binding',
+                '--capsule', '/public/capsule', '--capsule-sha256', 'b'*64, '--contract', '/public/contract',
+                '--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd)]
+        output = io.StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(guard.sys, 'platform', 'linux'))
+            stack.enter_context(mock.patch.object(guard, 'LIVE_EXECUTION_READY', True))
+            stack.enter_context(mock.patch.dict(os.environ, env))
+            stack.enter_context(mock.patch.object(guard.sys, 'argv', argv))
+            stack.enter_context(mock.patch.object(guard.sys, 'stdout', output))
+            stack.enter_context(mock.patch.object(guard.signal, 'signal'))
+            stack.enter_context(mock.patch.object(guard, '_open_root', side_effect=second_interrupted))
+            stack.enter_context(mock.patch.object(guard.os, 'close', side_effect=close_then_fail))
+            git = stack.enter_context(mock.patch.object(guard, 'exact_source'))
+            self.assertEqual(guard.main(), 1)
+            git.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertIn('original signed acquisition interrupted', result['firstCause'])
+        self.assertTrue(any('root FD acquisition UNKNOWN: signed' in debt for debt in result['cleanupDebt']))
+        self.assertTrue(any('original protocol close failure' in debt for debt in result['cleanupDebt']))
+        self.assertFalse(result['cleanupComplete'])
+        self.assertFalse(result['executionAuthorized'])
+        self.assertTrue(stat.S_ISDIR(os.fstat(protocol_fd).st_mode))
+        self.assertTrue(stat.S_ISDIR(os.fstat(signed_fd).st_mode))
 
 
 if __name__ == '__main__':

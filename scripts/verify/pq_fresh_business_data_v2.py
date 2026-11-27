@@ -13,9 +13,9 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
-import tempfile
 
 import pq_fresh_client_data_v2 as capsule
 import pq_fresh_client_same_run as core
@@ -168,6 +168,101 @@ def source_tree(root, trusted_fd=None):
         tree.check()
 
 
+class DataTree:
+    """Hold each DATA directory; creation and issuer custody remain UNKNOWN."""
+    def __init__(self, root, stack):
+        self.root = root
+        self.stack = stack
+        self.dirs = {'': (root.fd, root.initial, None, None)}
+
+    def check(self):
+        self.root.check()
+        for name, (fd, before, parent, leaf) in self.dirs.items():
+            if not name:
+                continue
+            need(directory_identity(before) == directory_identity(os.fstat(fd)) ==
+                 directory_identity(os.stat(leaf, dir_fd=parent, follow_symlinks=False)),
+                 'original DATA directory changed')
+
+    def directory(self, name, create=False):
+        parent_name, _, leaf = name.rpartition('/')
+        need(leaf not in ('', '.', '..') and parent_name in self.dirs, 'original DATA directory required')
+        parent = self.dirs[parent_name][0]
+        self.check()
+        if create:
+            os.mkdir(leaf, 0o700, dir_fd=parent)
+        fd = acquire_owned_fd(self.stack, lambda: os.open(
+            leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent))
+        before = os.fstat(fd)
+        need(stat.S_ISDIR(before.st_mode) and before.st_uid == os.geteuid() and
+             stat.S_IMODE(before.st_mode) == 0o700 and before.st_dev == self.root.initial.st_dev and
+             directory_identity(before) == directory_identity(os.stat(leaf, dir_fd=parent, follow_symlinks=False)),
+             'original DATA directory changed or crossed device')
+        self.dirs[name] = (fd, before, parent, leaf)
+        self.check()
+
+    def write(self, name, raw, executable=False):
+        directory, _, leaf = name.rpartition('/')
+        need(directory in self.dirs and leaf not in ('', '.', '..'), 'original DATA file required')
+        self.check()
+        parent = self.dirs[directory][0]
+        with contextlib.ExitStack() as stack:
+            fd = acquire_owned_fd(stack, lambda: os.open(
+                leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent))
+            os.fchmod(fd, 0o600)
+            need(os.write(fd, raw) == len(raw), 'capsule short write')
+            if executable:
+                os.fchmod(fd, 0o700)
+            os.fsync(fd)
+            info = os.fstat(fd)
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and
+                 stat.S_IMODE(info.st_mode) == (0o700 if executable else 0o600) and
+                 info.st_dev == self.root.initial.st_dev and
+                 identity(info) == identity(os.stat(leaf, dir_fd=parent, follow_symlinks=False)),
+                 'new DATA file identity differs')
+        self.check()
+        need(self.root.read(name, max(len(raw), 1), 0o700 if executable else 0o600) == raw,
+             'capsule write identity differs')
+        self.check()
+
+    def sync(self):
+        for name in ('source/internal/consensus', 'source/internal', 'source', 'build', 'client', ''):
+            self.check()
+            os.fsync(self.dirs[name][0])
+            self.check()
+
+
+@contextlib.contextmanager
+def data_tree(path, create=False, parent_fd=None):
+    path = Path(path)
+    parent = capsule.private_dir(path.parent)
+    need(path.is_absolute() and path.name not in ('', '.', '..'), 'canonical DATA path required')
+    with source_tree(parent, parent_fd) as held_parent, contextlib.ExitStack() as stack:
+        if create:
+            os.mkdir(path.name, 0o700, dir_fd=held_parent.fd)
+        fd = acquire_owned_fd(stack, lambda: os.open(
+            path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held_parent.fd))
+        root = SourceTree(path, fd)
+        need(stat.S_IMODE(root.initial.st_mode) == 0o700 and
+             root.initial.st_dev == held_parent.initial.st_dev and
+             directory_identity(root.initial) == directory_identity(
+                 os.stat(path.name, dir_fd=held_parent.fd, follow_symlinks=False)),
+             'original DATA root changed or crossed device')
+        tree = DataTree(root, stack)
+        for name in ('build', 'source', 'source/internal', 'source/internal/consensus', 'client'):
+            tree.directory(name, create=create)
+        held_parent.check()
+        os.fsync(held_parent.fd) if create else None
+        yield tree
+        tree.check()
+        held_parent.check()
+        need(directory_identity(root.initial) == directory_identity(
+            os.stat(path.name, dir_fd=held_parent.fd, follow_symlinks=False)), 'original DATA root changed')
+        if create:
+            os.fsync(held_parent.fd)
+            tree.check(); held_parent.check()
+
+
 def protected(path, maximum, mode, elf=False):
     """Read a bounded original once, with no symlink and identity readback."""
     path = Path(path)
@@ -235,18 +330,18 @@ def root_fd_pair(protocol_root_fd, signed_root_fd):
 
 
 def originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-              *, protocol_root_fd=None, signed_root_fd=None):
+              *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None):
     # The optional FD entry binds inputs to roots held by the original caller.
     # Legacy path callers acquire roots here; that acquisition is not proof of
     # external custody, and does not enable the disabled resource guard.
     root_fd_pair(protocol_root_fd, signed_root_fd)
     with source_tree(protocol_root, protocol_root_fd) as protocol_tree, source_tree(signed_root, signed_root_fd) as signed_tree:
         return _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha,
-                          contract_raw, scratch, protocol_tree, signed_tree)
+                          contract_raw, scratch, protocol_tree, signed_tree, scratch_parent_fd)
 
 
 def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch,
-               protocol_tree, signed_tree):
+               protocol_tree, signed_tree, scratch_parent_fd):
     protocol_root = Path(protocol_root)
     need(protocol_root.is_absolute() and protocol_root.resolve(strict=True) == protocol_root, 'canonical source checkout required')
     signed_root = capsule.private_dir(signed_root)
@@ -326,18 +421,43 @@ def _originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sh
             need(core.sha(raw) == FRESH_SHA, 'frozen fresh-business source differs')
         files['source/' + leaf] = raw
     # Retain all temporary results. Never retry a missing or partial original.
-    temp = Path(tempfile.mkdtemp(prefix='business-v2-inspect-', dir=scratch))
-    os.chmod(temp, 0o700)
-    result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'))
-    need(result['normalRunCompletion'] == 'NOT_SUPPLIED' and result['executionAuthorized'] is False,
-         'capsule scope differs')
-    client = temp / 'client'
-    record = core.parse(capsule.read(client / 'SOURCE.json', 65536))
-    need(all(record[k] == c[v] for k, v in (('clientCommit', 'clientCommit'), ('clientTree', 'clientTree'), ('clientForkTree', 'clientForkTree'),
-                                              ('clientCodeTree', 'clientCodeTree'))), 'client identity differs from independent contract')
-    for name in ('SOURCE.json', 'go-build-info.txt', CLIENT):
-        raw = protected(client / name, MAX_BINARY if name == CLIENT else 65536, 0o600, elf=name == CLIENT)
-        files['build/' + name if name == CLIENT else 'client/' + name] = raw
+    temp_name = 'business-v2-inspect-' + secrets.token_hex(16)
+    temp = scratch / temp_name
+    try:
+        with source_tree(scratch, scratch_parent_fd) as scratch_tree, contextlib.ExitStack() as stack:
+            os.mkdir(temp_name, 0o700, dir_fd=scratch_tree.fd)
+            temp_fd = acquire_owned_fd(stack, lambda: os.open(
+                temp_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=scratch_tree.fd))
+            temp_tree = SourceTree(temp, temp_fd)
+            need(stat.S_IMODE(temp_tree.initial.st_mode) == 0o700 and
+                 temp_tree.initial.st_dev == scratch_tree.initial.st_dev and
+                 directory_identity(temp_tree.initial) == directory_identity(
+                     os.stat(temp_name, dir_fd=scratch_tree.fd, follow_symlinks=False)),
+                 'original scratch directory changed or crossed device')
+            os.fsync(scratch_tree.fd)
+            result = capsule.inspect(capsule_root, binding_raw, capsule_sha, str(temp), str(temp / 'client'))
+            scratch_tree.check(); temp_tree.check()
+            need(result['normalRunCompletion'] == 'NOT_SUPPLIED' and result['executionAuthorized'] is False,
+                 'capsule scope differs')
+            client_fd = acquire_owned_fd(stack, lambda: os.open(
+                'client', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=temp_fd))
+            client_tree = SourceTree(temp / 'client', client_fd)
+            need(stat.S_IMODE(client_tree.initial.st_mode) == 0o700 and
+                 client_tree.initial.st_dev == temp_tree.initial.st_dev and
+                 directory_identity(client_tree.initial) == directory_identity(
+                     os.stat('client', dir_fd=temp_fd, follow_symlinks=False)), 'original scratch client changed')
+            record = core.parse(client_tree.read('SOURCE.json', 65536, 0o600))
+            need(all(record[k] == c[v] for k, v in (('clientCommit', 'clientCommit'), ('clientTree', 'clientTree'), ('clientForkTree', 'clientForkTree'),
+                                                      ('clientCodeTree', 'clientCodeTree'))), 'client identity differs from independent contract')
+            for name in ('SOURCE.json', 'go-build-info.txt', CLIENT):
+                raw = client_tree.read(name, MAX_BINARY if name == CLIENT else 65536, 0o600, elf=name == CLIENT)
+                files['build/' + name if name == CLIENT else 'client/' + name] = raw
+            client_tree.check(); temp_tree.check(); scratch_tree.check()
+            os.fsync(temp_fd); os.fsync(scratch_tree.fd)
+            client_tree.check(); temp_tree.check(); scratch_tree.check()
+    except BaseException as error:
+        error.add_note('partial scratch DATA retained or creation UNKNOWN at ' + str(temp))
+        raise
     need(len({core.sha(files['build/' + n]) for n in (*BINARIES, CLIENT)}) == 4 and
          sum(len(files['build/' + n]) for n in (*BINARIES, CLIENT)) <= 512 << 20,
          'four distinct bounded binaries required')
@@ -359,104 +479,105 @@ def expected(c, files, binding_raw, capsule_sha):
     return manifest_raw, capsule.encode(s)
 
 
-def check_sealed_files(root, originals):
+def check_sealed_files(tree, originals):
     for name in [*(f'build/{n}' for n in (*BINARIES, CLIENT)), *(f'source/{n}' for n in LEAVES),
                  'client/SOURCE.json', 'client/go-build-info.txt']:
-        actual = protected(root / name, MAX_BINARY if name.startswith('build/') else 256 << 10,
-                           0o700 if name.startswith('build/') else 0o600, name.startswith('build/'))
+        tree.check()
+        actual = tree.root.read(name, MAX_BINARY if name.startswith('build/') else 256 << 10,
+                                0o700 if name.startswith('build/') else 0o600, name.startswith('build/'))
         need(actual == originals[name], 'sealed original bytes differ')
+        tree.check()
 
 
-def check_closed(root):
+def check_closed(tree):
     expected_dirs = {'build', 'source', 'source/internal', 'source/internal/consensus', 'client'}
     expected_files = {'SOURCE.json', 'build/business-manifest.json',
                       *(f'build/{n}' for n in (*BINARIES, CLIENT)),
                       *(f'source/{n}' for n in LEAVES), 'client/SOURCE.json', 'client/go-build-info.txt'}
     dirs, files = set(), set()
-    for path in root.rglob('*'):
-        relative = str(path.relative_to(root)); s = path.lstat()
-        if stat.S_ISDIR(s.st_mode):
-            capsule.private_dir(path); dirs.add(relative)
-        else:
-            files.add(relative)
+    tree.check()
+    for parent_name, (fd, _, _, _) in tree.dirs.items():
+        for name in os.listdir(fd):
+            relative = parent_name + '/' + name if parent_name else name
+            s = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(s.st_mode):
+                dirs.add(relative)
+            else:
+                files.add(relative)
     need(dirs == expected_dirs and files == expected_files, 'eleven-leaf catalog differs')
+    tree.check()
 
 
-def validate(root, source_pin, c, files, binding_raw, capsule_sha):
-    root = capsule.private_dir(root)
+def validate(root, source_pin, c, files, binding_raw, capsule_sha, *, tree=None):
+    if tree is None:
+        with data_tree(capsule.private_dir(root)) as opened:
+            return validate(root, source_pin, c, files, binding_raw, capsule_sha, tree=opened)
     need(sha256(source_pin), 'independent supply SOURCE pin required')
-    check_closed(root)
+    check_closed(tree)
     manifest_raw, source_raw = expected(c, files, binding_raw, capsule_sha)
-    need(capsule.read(root / 'SOURCE.json', 65536) == source_raw and core.sha(source_raw) == source_pin and
-         capsule.read(root / 'build/business-manifest.json', 65536) == manifest_raw,
+    need(tree.root.read('SOURCE.json', 65536, 0o600) == source_raw and core.sha(source_raw) == source_pin and
+         tree.root.read('build/business-manifest.json', 65536, 0o600) == manifest_raw,
          'sealed original bytes or independent pin differ')
-    check_sealed_files(root, files)
+    check_sealed_files(tree, files)
     return dict(version=VERSION, sourceSHA256=source_pin, leafCount=11, **FLAGS)
 
 
 def seal(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, output,
-         *, protocol_root_fd=None, signed_root_fd=None):
+         *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
     root_fd_pair(protocol_root_fd, signed_root_fd)
-    root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd)
+    root_fd_pair(scratch_parent_fd, output_parent_fd)
     output = Path(output); parent = capsule.private_dir(output.parent)
     need(output.is_absolute() and output.parent / output.name == output and not output.exists() and not output.is_symlink(),
          'fresh output required')
     roots = [Path(x).resolve(strict=True) for x in (protocol_root, signed_root, capsule_root, scratch)]
     need(all(output != r and r not in output.parents and output not in r.parents for r in roots),
          'output must be separate from original inputs and scratch')
-    c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
-    manifest_raw, source_raw = expected(c, files, binding_raw, capsule_sha)
-    output.mkdir(mode=0o700); capsule.synced(parent)
-    try:
-        for name in ('build', 'source', 'source/internal', 'source/internal/consensus', 'client'):
-            (output / name).mkdir(mode=0o700)
-        for name, raw in files.items():
-            path = output / name
-            capsule.write(path, raw)
-            if name.startswith('build/'):
-                before = path.lstat()
-                with core.owned_fd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as fd:
-                    current = os.fstat(fd)
-                    need(identity(before) == identity(current) and stat.S_ISREG(current.st_mode) and
-                         current.st_uid == os.geteuid() and current.st_nlink == 1 and
-                         stat.S_IMODE(current.st_mode) == 0o600, 'new DATA binary identity differs')
-                    os.fchmod(fd, 0o700)
-                    os.fsync(fd)
-                    final = os.fstat(fd)
-                    need(identity(final) == identity(path.lstat()), 'new DATA binary changed after mode update')
-        capsule.write(output / 'build/business-manifest.json', manifest_raw)
-        capsule.write(output / 'SOURCE.json', source_raw)
-        for name in ('source/internal/consensus', 'source/internal', 'source', 'build', 'client', ''):
-            capsule.synced(output / name)
-        capsule.synced(parent)
-        first_pins = {name: core.pin(data) for name, data in files.items()}
-        del files, raw
-        c2, files2 = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
-        need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
-             'original inputs changed during seal')
-        return validate(output, core.sha(source_raw), c, files2, binding_raw, capsule_sha)
-    except BaseException as error:
-        error.add_note('partial DATA supply retained at ' + str(output))
-        raise
+    with source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
+         source_tree(parent, output_parent_fd) as held_parent:
+        root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
+                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd)
+        c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
+        manifest_raw, source_raw = expected(c, files, binding_raw, capsule_sha)
+        try:
+            with data_tree(output, create=True, parent_fd=held_parent.fd) as tree:
+                for name, raw in files.items():
+                    tree.write(name, raw, name.startswith('build/'))
+                tree.write('build/business-manifest.json', manifest_raw)
+                tree.write('SOURCE.json', source_raw)
+                tree.sync()
+                first_pins = {name: core.pin(data) for name, data in files.items()}
+                del files, raw
+                c2, files2 = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
+                need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
+                     'original inputs changed during seal')
+                return validate(output, core.sha(source_raw), c, files2, binding_raw, capsule_sha, tree=tree)
+        except BaseException as error:
+            error.add_note('partial DATA supply retained or creation UNKNOWN at ' + str(output))
+            raise
 
 
 def inspect(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, supply, source_pin,
-            *, protocol_root_fd=None, signed_root_fd=None):
+            *, protocol_root_fd=None, signed_root_fd=None, scratch_parent_fd=None, output_parent_fd=None):
     root_fd_pair(protocol_root_fd, signed_root_fd)
-    root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd)
+    root_fd_pair(scratch_parent_fd, output_parent_fd)
     root = capsule.private_dir(supply)
     roots = [Path(x).resolve(strict=True) for x in (protocol_root, signed_root, capsule_root, scratch)]
     need(all(root != other and other not in root.parents and root not in other.parents for other in roots),
          'supply must be separate from original inputs and scratch')
-    c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
-    result = validate(supply, source_pin, c, files, binding_raw, capsule_sha)
-    first_pins = {name: core.pin(data) for name, data in files.items()}
-    del files
-    c2, files2 = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
-    need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
-         'original inputs changed during inspection')
-    validate(supply, source_pin, c, files2, binding_raw, capsule_sha)
-    return result
+    with source_tree(capsule.private_dir(scratch), scratch_parent_fd) as held_scratch, \
+         source_tree(capsule.private_dir(root.parent), output_parent_fd) as held_parent:
+        root_fds = dict(protocol_root_fd=protocol_root_fd, signed_root_fd=signed_root_fd,
+                        scratch_parent_fd=scratch_parent_fd if scratch_parent_fd is not None else held_scratch.fd)
+        c, files = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
+        with data_tree(root, parent_fd=held_parent.fd) as tree:
+            result = validate(supply, source_pin, c, files, binding_raw, capsule_sha, tree=tree)
+            first_pins = {name: core.pin(data) for name, data in files.items()}
+            del files
+            c2, files2 = originals(protocol_root, signed_root, binding_raw, capsule_root, capsule_sha, contract_raw, scratch, **root_fds)
+            need(c2 == c and {name: core.pin(data) for name, data in files2.items()} == first_pins,
+                 'original inputs changed during inspection')
+            validate(supply, source_pin, c, files2, binding_raw, capsule_sha, tree=tree)
+            return result
 
 
 def main():
@@ -467,15 +588,20 @@ def main():
     parser.add_argument('--source-sha256')
     parser.add_argument('--protocol-root-fd', type=int)
     parser.add_argument('--signed-root-fd', type=int)
+    parser.add_argument('--scratch-parent-fd', type=int)
+    parser.add_argument('--output-parent-fd', type=int)
     a = parser.parse_args()
     root_fd_pair(a.protocol_root_fd, a.signed_root_fd)
+    root_fd_pair(a.scratch_parent_fd, a.output_parent_fd)
     binding, contract_raw = capsule.read(a.binding, 1 << 20), capsule.read(a.contract, 1 << 20)
     args = (a.protocol_root, a.signed_root, binding, a.capsule, a.capsule_sha256, contract_raw, a.scratch_parent, a.output)
     if a.mode == 'seal':
         need(a.source_sha256 is None, 'seal cannot take an output pin')
-        result = seal(*args, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd)
+        result = seal(*args, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd,
+                      scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd)
     else:
-        result = inspect(*args, a.source_sha256, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd)
+        result = inspect(*args, a.source_sha256, protocol_root_fd=a.protocol_root_fd, signed_root_fd=a.signed_root_fd,
+                         scratch_parent_fd=a.scratch_parent_fd, output_parent_fd=a.output_parent_fd)
     print(json.dumps(result, sort_keys=True))
 
 

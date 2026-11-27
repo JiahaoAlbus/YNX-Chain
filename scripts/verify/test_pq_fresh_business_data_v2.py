@@ -197,15 +197,73 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'separate'): b.seal(*args)
 
     def test_failure_keeps_partial_without_success_or_retry(self):
-        original = capsule.write
-        def failure(path, data):
-            if path.name == 'business-manifest.json': raise OSError('injected fsync failure')
-            return original(path, data)
-        with patch.object(capsule, 'write', side_effect=failure):
+        original = b.DataTree.write
+        def failure(tree, name, data, executable=False):
+            if name == 'build/business-manifest.json': raise OSError('injected fsync failure')
+            return original(tree, name, data, executable)
+        with patch.object(b.DataTree, 'write', failure):
             with self.assertRaisesRegex(OSError, 'injected fsync failure'): b.seal(*self.args())
         self.assertTrue((self.root/'supply').is_dir())
         self.assertFalse((self.root/'supply/SOURCE.json').exists())
         with self.assertRaisesRegex(ValueError, 'fresh output required'): b.seal(*self.args())
+
+        # The DATA writer holds each directory through write, readback and
+        # sync. A renamed directory must not redirect later output.
+        replacement = self.root/'held-output'
+        with b.data_tree(replacement, create=True) as held:
+            (replacement/'source').rename(replacement/'original-source')
+            (replacement/'source').mkdir(mode=0o700)
+            with self.assertRaisesRegex(ValueError, 'DATA directory changed'):
+                held.write('source/internal/consensus/example', b'x')
+            (replacement/'source').rmdir()
+            (replacement/'original-source').rename(replacement/'source')
+        self.assertFalse((replacement/'source/internal/consensus/example').exists())
+
+        real_open, real_write, real_close = os.open, os.write, os.close
+        for fault in ('short', 'close', 'short-and-close'):
+            with self.subTest(fault=fault):
+                directory = self.root/('held-'+fault)
+                with b.data_tree(directory, create=True) as held:
+                    written = []
+                    def tracked_open(path, flags, *args, **kwargs):
+                        fd = real_open(path, flags, *args, **kwargs)
+                        if path == 'fault': written.append(fd)
+                        return fd
+                    def short_write(fd, data):
+                        if fd in written and fault != 'close':
+                            return real_write(fd, data[:1])
+                        return real_write(fd, data)
+                    def failing_close(fd):
+                        real_close(fd)
+                        if fd in written and fault != 'short':
+                            raise OSError('original DATA close failure')
+                    with patch.object(b.os, 'open', side_effect=tracked_open), \
+                         patch.object(b.os, 'write', side_effect=short_write), \
+                         patch.object(b.os, 'close', side_effect=failing_close):
+                        with self.assertRaises((ValueError, OSError)) as raised:
+                            held.write('client/fault', b'partial')
+                    if fault != 'close':
+                        self.assertIn('short write', str(raised.exception))
+                    else:
+                        self.assertIn('original DATA close failure', str(raised.exception))
+                    if fault == 'short-and-close':
+                        self.assertTrue(any('original DATA close failure' in note
+                                            for note in raised.exception.__notes__))
+                self.assertTrue((directory/'client/fault').exists())
+
+        original_inspect = capsule.inspect
+        def replaced_scratch(*args):
+            result = original_inspect(*args)
+            temp = Path(args[3])
+            temp.rename(temp.with_name(temp.name+'-original'))
+            temp.mkdir(mode=0o700)
+            return result
+        attempt = list(self.args()); attempt[-1] = str(self.root/'scratch-check-output')
+        with patch.object(capsule, 'inspect', side_effect=replaced_scratch):
+            with self.assertRaisesRegex(ValueError, 'root changed') as raised:
+                b.seal(*attempt)
+        self.assertTrue(any('partial scratch DATA' in note for note in raised.exception.__notes__))
+        self.assertFalse((self.root/'scratch-check-output').exists())
 
     def test_independent_scope_fields_and_original_manifest(self):
         original = (self.signed/'build/business-manifest.json').read_bytes()
@@ -369,23 +427,35 @@ class Controls(unittest.TestCase):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         protocol_fd = os.open(self.source, flags)
         signed_fd = os.open(self.signed, flags)
+        scratch_fd = os.open(self.scratch, flags)
+        output_fd = os.open(self.root, flags)
         try:
             with patch.object(b, 'originals', wraps=b.originals) as reads:
-                result = b.seal(*self.args(), protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
+                result = b.seal(*self.args(), protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
+                                scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
                 inspected = b.inspect(*self.args(), result['sourceSHA256'],
-                                      protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
+                                      protocol_root_fd=protocol_fd, signed_root_fd=signed_fd,
+                                      scratch_parent_fd=scratch_fd, output_parent_fd=output_fd)
             self.assertEqual(result, inspected)
             self.assertEqual(len(reads.call_args_list), 4)
             for call in reads.call_args_list:
-                self.assertEqual(call.kwargs, {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd})
+                self.assertEqual(call.kwargs, {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd,
+                                               'scratch_parent_fd': scratch_fd})
             self.assertTrue(os.fstat(protocol_fd).st_ino)
             self.assertTrue(os.fstat(signed_fd).st_ino)
+            self.assertTrue(os.fstat(scratch_fd).st_ino)
+            self.assertTrue(os.fstat(output_fd).st_ino)
             for supplied in ({'protocol_root_fd': protocol_fd}, {'signed_root_fd': signed_fd},
                              {'protocol_root_fd': -1, 'signed_root_fd': signed_fd},
-                             {'protocol_root_fd': True, 'signed_root_fd': signed_fd}):
+                             {'protocol_root_fd': True, 'signed_root_fd': signed_fd},
+                             {'scratch_parent_fd': scratch_fd}, {'output_parent_fd': output_fd}):
                 with self.subTest(supplied=supplied), self.assertRaisesRegex(ValueError, 'root FD'):
                     b.inspect(*self.args(), result['sourceSHA256'], **supplied)
+            with self.assertRaisesRegex(ValueError, 'root changed'):
+                b.inspect(*self.args(), result['sourceSHA256'], scratch_parent_fd=output_fd, output_parent_fd=scratch_fd)
         finally:
+            os.close(output_fd)
+            os.close(scratch_fd)
             os.close(signed_fd)
             os.close(protocol_fd)
 
@@ -395,6 +465,8 @@ class Controls(unittest.TestCase):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         protocol_fd = os.open(self.source, flags)
         signed_fd = os.open(self.signed, flags)
+        scratch_fd = os.open(self.scratch, flags)
+        output_fd = os.open(self.root, flags)
         binding = self.root/'binding.json'; put(binding, self.binding)
         contract = self.root/'contract.json'; put(contract, raw(self.contract))
         config = self.root/'public-child-fixture.json'
@@ -420,7 +492,7 @@ b.git = synthetic_git
 core.subprocess.check_output = lambda *args, **kwargs: bytes.fromhex(fixture['goInfoHex'])
 original = b.originals
 def traced(*args, **kwargs):
-    events.append([kwargs.get('protocol_root_fd'), kwargs.get('signed_root_fd')])
+    events.append([kwargs.get('protocol_root_fd'), kwargs.get('signed_root_fd'), kwargs.get('scratch_parent_fd')])
     return original(*args, **kwargs)
 b.originals = traced
 sys.argv = [b.__file__] + sys.argv[4:]
@@ -433,7 +505,9 @@ finally:
                 '--binding', str(binding), '--capsule', str(self.root/'capsule'),
                 '--capsule-sha256', self.cap_sha, '--contract', str(contract),
                 '--scratch-parent', str(self.scratch), '--output', str(self.root/'child-supply')]
-        pair = ['--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd)]
+        pair = ['--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd),
+                '--scratch-parent-fd', str(scratch_fd), '--output-parent-fd', str(output_fd)]
+        inherited = (protocol_fd, signed_fd, scratch_fd, output_fd)
         def run(mode, arguments, trace_name, pass_fds):
             trace = self.root/trace_name
             result = subprocess.run([sys.executable, '-B', '-c', runner, str(Path(b.__file__).resolve().parent),
@@ -441,30 +515,38 @@ finally:
                                     pass_fds=pass_fds, capture_output=True, text=True, timeout=15)
             return result, json.loads(trace.read_text())
         try:
-            sealed, events = run('seal', base+pair, 'seal-trace.json', (protocol_fd, signed_fd))
+            sealed, events = run('seal', base+pair, 'seal-trace.json', inherited)
             self.assertEqual(sealed.returncode, 0, sealed.stderr)
-            self.assertEqual(events, [[protocol_fd, signed_fd], [protocol_fd, signed_fd]])
+            self.assertEqual(events, [[protocol_fd, signed_fd, scratch_fd], [protocol_fd, signed_fd, scratch_fd]])
             record = json.loads(sealed.stdout)
             self.assertEqual(record['leafCount'], 11)
             self.assertFalse(record['executionAuthorized'])
             inspected, events = run('inspect', base+pair+['--source-sha256', record['sourceSHA256']],
-                                    'inspect-trace.json', (protocol_fd, signed_fd))
+                                    'inspect-trace.json', inherited)
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
-            self.assertEqual(events, [[protocol_fd, signed_fd], [protocol_fd, signed_fd]])
+            self.assertEqual(events, [[protocol_fd, signed_fd, scratch_fd], [protocol_fd, signed_fd, scratch_fd]])
             self.assertEqual(json.loads(inspected.stdout), record)
             self.assertTrue(os.fstat(protocol_fd).st_ino)
             self.assertTrue(os.fstat(signed_fd).st_ino)
-            for mode in ('missing-protocol', 'missing-signed', 'swapped'):
+            self.assertTrue(os.fstat(scratch_fd).st_ino)
+            self.assertTrue(os.fstat(output_fd).st_ino)
+            for mode in ('missing-protocol', 'missing-signed', 'swapped', 'missing-scratch', 'missing-output', 'swapped-parents'):
                 with self.subTest(mode=mode):
                     if mode == 'missing-protocol': option = ['--signed-root-fd', str(signed_fd)]
                     elif mode == 'missing-signed': option = ['--protocol-root-fd', str(protocol_fd)]
-                    else: option = ['--protocol-root-fd', str(signed_fd), '--signed-root-fd', str(protocol_fd)]
+                    elif mode == 'swapped': option = ['--protocol-root-fd', str(signed_fd), '--signed-root-fd', str(protocol_fd)]
+                    elif mode == 'missing-scratch': option = ['--output-parent-fd', str(output_fd)]
+                    elif mode == 'missing-output': option = ['--scratch-parent-fd', str(scratch_fd)]
+                    else: option = ['--scratch-parent-fd', str(output_fd), '--output-parent-fd', str(scratch_fd)]
                     failed, events = run('inspect', base+option+['--source-sha256', record['sourceSHA256']],
-                                         'failed-'+mode+'.json', (protocol_fd, signed_fd))
+                                         'failed-'+mode+'.json', inherited)
                     self.assertNotEqual(failed.returncode, 0)
-                    self.assertIn('root changed' if mode == 'swapped' else 'supplied together', failed.stderr)
+                    wrong_pair = mode in ('swapped', 'swapped-parents')
+                    self.assertIn('root changed' if wrong_pair else 'supplied together', failed.stderr)
                     self.assertEqual(len(events), 1 if mode == 'swapped' else 0)
         finally:
+            os.close(output_fd)
+            os.close(scratch_fd)
             os.close(signed_fd)
             os.close(protocol_fd)
 
