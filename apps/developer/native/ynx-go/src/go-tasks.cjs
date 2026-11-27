@@ -323,7 +323,13 @@ function waitForSignal(start,signal) {
 function executeGoTask(api,task,operation) {
   return new Promise((resolve,reject)=>{
    let done=false,execution,dispatched=false,terminationRequested=false,terminationPending=false,observedEnd=false,observedCode,startListener;
-   const matches=event=>event?.execution?.task?.definition?.runId===task.definition.runId && event.execution.task.definition.stage===task.definition.stage;
+   const scopeKey=scope=>scope?.uri ? JSON.stringify([scope.uri.scheme,scope.uri.fsPath]) : scope;
+   const original={runId:task.definition.runId,stage:task.definition.stage,type:task.definition.type,target:task.definition.target,source:task.source,scope:scopeKey(task.scope)};
+   const matches=event=>{
+    const candidate=event?.execution?.task,definition=candidate?.definition;
+    return (!execution || event.execution===execution) && definition?.runId===original.runId && definition.stage===original.stage && definition.type===original.type &&
+      definition.target===original.target && candidate.source===original.source && scopeKey(candidate.scope)===original.scope;
+   };
    const ownedExecution={task,terminate:()=>terminateOwned()};
    const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
    const finish=(error,code,failed=false)=>{

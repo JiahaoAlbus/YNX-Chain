@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
-function fixture(execute){const listeners=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};const api={tasks:{onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:execute}};return{task,api,operation,end:code=>{for(const f of listeners)f({execution:{task},exitCode:code});},listeners};}
+function fixture(execute){const listeners=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,end:code=>{for(const f of listeners)f({execution:original||{task},exitCode:code});},listeners};}
 test('first-use Go uses native admission without granting or launching in the old sandbox',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-native-first-use-')));
  try {
@@ -245,6 +245,25 @@ test('lost Go launch reply before start retains the exact real task until its en
  await ext.$onDidStartTask({id:82,task:dto},82);assert.equal(terminations,1);assert.equal(operation.cleanupPending,true);
  ext.$onDidEndTask(82);assert.equal(operation.cleanupPending,false);assert.equal(released,1);
 });
+for(const changed of ['scope','source','target'])test('Go task ignores a same-ID event from a different '+changed,async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution,URI}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},{uri:URI.file('/private/tmp/project'),name:'project',index:0},'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ const foreign={...dto,...(changed==='scope'?{scope:'file:///private/tmp/foreign'}:changed==='source'?{source:'foreign'}:{target:'other'})};
+ await ext.$onDidStartTask({id:81,task:foreign},81);ext.$onDidEndTaskProcess(9,81);ext.$onDidEndTask(81);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ await ext.$onDidStartTask({id:82,task:dto},82);reply({id:82,task:dto});await new Promise(resolve=>setImmediate(resolve));ext.$onDidEndTaskProcess(0,82);ext.$onDidEndTask(82);assert.equal(await pending,0);
+});
+test('Go task ignores a second execution with identical metadata after original start',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution,URI}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;await ext.$onDidStartTask({id:82,task:value},82);return{id:82,task:value};}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},{uri:URI.file('/private/tmp/project'),name:'project',index:0},'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ await ext.$onDidStartTask({id:81,task:dto},81);ext.$onDidEndTaskProcess(9,81);ext.$onDidEndTask(81);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ ext.$onDidEndTaskProcess(0,82);ext.$onDidEndTask(82);assert.equal(await pending,0);
+});
 test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;return Promise.resolve();}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});
 test('legacy Go task termination without an acknowledgement stays unconfirmed',async()=>{
@@ -262,11 +281,11 @@ test('late Go cancellation rejection keeps even a falsy original error after tas
  }
 });
 test('late Go cleanup failure preserves the original lost launch cause after task end',async()=>{
- const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set(),launch=Error('original launch lost'),stop=Error('original stop lost');let start,rejectStop,released=0;
+ const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set(),launch=Error('original launch lost'),stop=Error('original stop lost');let start,rejectStop,original,released=0;
  operation.onCleanup=()=>released++;
- const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>(ends.add(fn),{dispose:()=>ends.delete(fn)}),onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate:()=>new Promise((_,reject)=>{rejectStop=reject;})}});throw launch;}}};
+ const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>(ends.add(fn),{dispose:()=>ends.delete(fn)}),onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{original={task,terminate:()=>new Promise((_,reject)=>{rejectStop=reject;})};start({execution:original});throw launch;}}};
  await assert.rejects(executeGoTask(api,task,operation),error=>error===launch);assert.equal(operation.cleanupPending,true);
- for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,true);rejectStop(stop);await new Promise(resolve=>setImmediate(resolve));
+ for(const fn of ends)fn({execution:original,exitCode:143});assert.equal(operation.cleanupPending,true);rejectStop(stop);await new Promise(resolve=>setImmediate(resolve));
  assert.equal(operation.failure,launch);assert.equal(operation.cleanupFailure,stop);assert.equal(operation.cleanupPending,false);assert.equal(released,1);assert.equal(ends.size,0);
 });
 
@@ -574,11 +593,11 @@ test('cancellation after observed start stops once before a late reply and never
  }finally{await f.close();}
 });
 test('a started task missing its reply handle retains first failure when owned termination also fails',async()=>{
- const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start,terminated=0;
- const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate(){terminated++;throw Error('cleanup refused');}}});return undefined;}}};
+ const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start,original,terminated=0;
+ const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{original={task,terminate(){terminated++;throw Error('cleanup refused');}};start({execution:original});return undefined;}}};
  await assert.rejects(executeGoTask(api,task,operation),/did not return a live execution/);
  assert.match(operation.failure.message,/did not return/);assert.equal(operation.cleanupFailure.message,'cleanup refused');assert.equal(operation.cleanupPending,true);assert.equal(terminated,1);
- operation.execution.terminate();assert.equal(terminated,1);for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,false);assert.equal(ends.size,0);
+ operation.execution.terminate();assert.equal(terminated,1);for(const fn of ends)fn({execution:original,exitCode:143});assert.equal(operation.cleanupPending,false);assert.equal(ends.size,0);
 });
 
 async function commandFixture(workflow,window,l10n) {
@@ -737,9 +756,9 @@ test('Go task rejection: falsy started failure blocks retries until its own end'
  }finally{await f.close();}}
 });
 test('Go task rejection: falsy cleanup failure cannot replace the first launch cause',async()=>{
- const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start;
- const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{start({execution:{task,terminate(){throw null;}}});throw false;}}};
- const result=await executeGoTask(api,task,operation).then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,false);assert.equal(operation.failure,false);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.equal(operation.cleanupFailure,null);assert.equal(operation.cleanupPending,true);for(const fn of ends)fn({execution:{task},exitCode:143});assert.equal(operation.cleanupPending,false);
+ const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start,original;
+ const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{original={task,terminate(){throw null;}};start({execution:original});throw false;}}};
+ const result=await executeGoTask(api,task,operation).then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,false);assert.equal(operation.failure,false);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.equal(operation.cleanupFailure,null);assert.equal(operation.cleanupPending,true);for(const fn of ends)fn({execution:original,exitCode:143});assert.equal(operation.cleanupPending,false);
 });
 for(const dirty of [true,false])test(`Go source set: newly opened source with dirty mirror ${dirty} blocks dispatch then retries`,async()=>{
  const f=await requestFixture();try{
