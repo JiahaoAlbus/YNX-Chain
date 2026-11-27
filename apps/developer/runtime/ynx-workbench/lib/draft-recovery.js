@@ -5,7 +5,7 @@ const { isRetryableError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.changeGeneration = 0;
   }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
@@ -19,7 +19,8 @@ class DraftRecoveryContribution {
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
     try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
   }
-  enqueue(uri, task) {
+  enqueue(uri, task, isPrewriteFailure = () => false) {
+    let executed = false;
     this.serial = this.serial.then(async () => {
       // No background checkpoint may replace an original snapshot until the
       // initial restoration has finished reconciling every original draft.
@@ -27,10 +28,14 @@ class DraftRecoveryContribution {
       // A failed mutating request may already have persisted. Its original
       // result must be reconciled before any later write or removal for this
       // URI; another queued callback cannot turn UNKNOWN into success.
-      if (this.errors.has(uri) && !isRetryableError(this.errors.get(uri))) throw this.errors.get(uri);
+      if (this.errors.has(uri) && !isRetryableError(this.errors.get(uri)) && !this.prewriteErrors.has(uri)) throw this.errors.get(uri);
+      executed = true;
       return task();
-    }).then(() => { this.errors.delete(uri); this.warned.delete(uri); }).catch(error => {
-      if (!this.errors.has(uri) || isRetryableError(this.errors.get(uri))) this.errors.set(uri, error);
+    }).then(() => { this.errors.delete(uri); this.prewriteErrors.delete(uri); this.warned.delete(uri); }).catch(error => {
+      if (!this.errors.has(uri) || isRetryableError(this.errors.get(uri)) || this.prewriteErrors.has(uri)) {
+        this.errors.set(uri, error);
+        if (executed && isPrewriteFailure()) this.prewriteErrors.add(uri); else this.prewriteErrors.delete(uri);
+      }
       this.warning(uri, this.errors.get(uri));
     });
     return this.serial;
@@ -61,12 +66,13 @@ class DraftRecoveryContribution {
     const document = record.document;
     let version, text;
     try { version = document.version; text = document.getText(); }
-    catch (error) { this.enqueue(uri, () => { throw error; }); return; }
+    catch (error) { this.enqueue(uri, () => { throw error; }, () => true); return; }
+    let baselineFailed = false;
     this.enqueue(uri, async () => {
       const baseline = await record.baseline;
-      if (baseline.failed) throw baseline.error;
+      if (baseline.failed) { baselineFailed = true; throw baseline.error; }
       if (document.dirty && document.version === version) await this.service.upsert({ uri, text, baseHash: baseline.hash });
-    });
+    }, () => baselineFailed);
   }
   async flush() {
     // The original archive can still be restoring before any editor exists.

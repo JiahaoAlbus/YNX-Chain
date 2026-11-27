@@ -164,6 +164,44 @@ test('synchronous editor read failure is retained by checkpoint and close barrie
  contribution.track(widget);document.dirty=true;fail=true;assert.doesNotThrow(()=>contribution.checkpoint(uri,contribution.tracked.get(uri)));await contribution.serial;
  await assert.rejects(contribution.flush(),error=>error===failure);assert.equal(writes,0);assert.equal(warnings.length,1);
 });
+test('a prewrite editor read failure clears after the user saves the document',async()=>{
+ const failure=Error('temporary editor read failed'),actions=[];let fail=false,dirtyChanged;
+ const document={dirty:true,version:1,getText(){if(fail)throw failure;return 'saved';},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});
+ contribution.track(widget);fail=true;contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
+ fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
+});
+test('a prewrite baseline failure clears after the user saves the document',async()=>{
+ const failure=Error('temporary baseline read failed'),actions=[];let fail=true,dirtyChanged;
+ const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(fail)throw failure;return Promise.resolve({hash:null});},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});
+ contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
+});
+test('a transient prewrite editor read failure can checkpoint the original dirty document',async()=>{
+ const failure=Error('temporary read failed'),writes=[];let fail=false;
+ const document={dirty:true,version:1,getText(){if(fail)throw failure;return 'unsaved';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);}},{warn(){}},{});
+ contribution.track(widget);fail=true;await assert.rejects(contribution.flush(),error=>error===failure);fail=false;await contribution.flush();assert.deepEqual(writes,['unsaved']);
+});
+test('an unknown write following a prewrite read failure remains locked after save',async()=>{
+ const readFailure=Error('temporary read failed'),unknown=Error('original draft write unknown'),actions=[];let fail=false,dirtyChanged;
+ const document={dirty:true,version:1,getText(){if(fail)throw readFailure;return 'edit';},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');throw unknown;},async remove(){actions.push('remove');}},{warn(){}},{});
+ contribution.track(widget);fail=true;await assert.rejects(contribution.flush(),error=>error===readFailure);fail=false;
+ await assert.rejects(contribution.flush(),error=>error===unknown);document.dirty=false;dirtyChanged();await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,['upsert']);
+});
+test('a later prewrite read failure cannot replace an earlier unknown draft write',async()=>{
+ const unknown=Error('original write unknown'),readFailure=Error('later read failed'),actions=[];
+ const document={dirty:false,version:1,getText(){throw readFailure;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async remove(){actions.push('remove');}},{warn(){}},{});
+ contribution.track(widget);contribution.enqueue(uri,async()=>{throw unknown;});await contribution.serial;document.dirty=true;contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;
+ contribution.enqueue(uri,async()=>actions.push('replay'));await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,[]);
+});
 test('debounced draft checkpoint reports a synchronous editor read failure',async()=>{
  const failure=Error('original debounced read failed'),warnings=[];let changed,fail=false;
  const document={dirty:false,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(fn){changed=fn;return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
