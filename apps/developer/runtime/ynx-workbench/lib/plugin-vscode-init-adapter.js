@@ -63,7 +63,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
-        let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0;
+        let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
@@ -113,7 +113,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           if (disposed) return; disposed = true;
           try { if (!socket.destroyed) socket.write(JSON.stringify({ op: 'stop' }) + '\n'); }
           catch (error) { try { console.error('Python debug stop transport:', error); } catch {} }
-          pendingInput.length = 0; pendingInputBytes = 0;
+          pendingInput.length = 0; pendingInputBytes = 0; inputHighSurrogate = '';
           if (!graceful) testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.cancel();
           clearTimeout(timeout); clearTimeout(drainTimer); cleanup(); socket.end();
           // Result widgets are user-owned after process completion. Disposing
@@ -178,12 +178,16 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     handleInput(data) {
                       if (disposed || terminalClosed || terminalExited) return;
                       if (socket.destroyed) { fail(Error('Python debug transport closed before terminal input')); return; }
-                      if (typeof data !== 'string' || Buffer.byteLength(data) > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
-                      if (ptyStarted) { try { sendTerminalInput(data); } catch (error) { fail(error); } return; }
+                      if (typeof data !== 'string') { fail(Error('Python terminal input is invalid')); return; }
                       if (!data) return;
+                      data = inputHighSurrogate + data;
                       const bytes = Buffer.byteLength(data);
-                      if (pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its pending bound')); return; }
-                      pendingInput.push(data); pendingInputBytes += bytes;
+                      if (bytes > 1048576 || !ptyStarted && pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
+                      inputHighSurrogate = /[\uD800-\uDBFF]$/.test(data) ? data.slice(-1) : '';
+                      if (inputHighSurrogate) data = data.slice(0, -1);
+                      if (!data) return;
+                      if (ptyStarted) { try { sendTerminalInput(data); } catch (error) { fail(error); } return; }
+                      pendingInput.push(data); pendingInputBytes += Buffer.byteLength(data);
                     },
                     setDimensions(dimensions) {
                       pendingDimensions = dimensions;

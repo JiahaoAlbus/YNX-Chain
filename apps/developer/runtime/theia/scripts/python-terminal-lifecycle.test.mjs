@@ -195,14 +195,27 @@ test('Python terminal forwards a large Unicode input in protocol-sized chunks',a
   const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(run.socket.destroyed,false);assert.equal(chunks.join(''),text);assert.ok(chunks.every(chunk=>chunk.length<=65536&&!/[\uD800-\uDBFF]$/.test(chunk)));run.cancel();
  }finally{f.dispose();}
 });
+test('Python input events splitting a Unicode character are joined before PTY transport',async()=>{
+ let pty;const cap='12345678-abcd-4abc-8abc-123456789abc',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();pty.handleInput('start\ud83d');pty.handleInput('\ude00end');
+  const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(chunks.join(''),'start😀end');assert.ok(chunks.every(chunk=>!/[\uD800-\uDBFF]$/.test(chunk)&&! /^[\uDC00-\uDFFF]/.test(chunk)));run.cancel();
+ }finally{f.dispose();}
+});
+test('a Unicode character split across Python activation is not corrupted',async()=>{
+ let pty,release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='12345678-abcd-4abc-8abc-23456789abcd';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+ try{const run=await f.open();run.request();await waiting;pty.handleInput('start\ud83d');release(true);await flushPythonCallbacks();pty.handleInput('\ude00end');
+  const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(chunks.join(''),'start😀end');assert.ok(chunks.every(chunk=>!/[\uD800-\uDBFF]$/.test(chunk)&&! /^[\uDC00-\uDFFF]/.test(chunk)));run.cancel();
+ }finally{f.dispose();}
+});
 test('production Python input chunks reach a real PTY and child process without Unicode loss',{skip:process.platform==='win32',timeout:30000},async()=>{
- const {createHash}=await import('node:crypto'),nodePty=require('node-pty'),payload='a'.repeat(65535)+'😀用户\n',bytes=Buffer.byteLength(payload);
+ const {createHash}=await import('node:crypto'),nodePty=require('node-pty'),payload='a'.repeat(65535)+'😀用户'+'b'.repeat(983000)+'\n',bytes=Buffer.byteLength(payload);
  const program=`import sys,tty,hashlib\ntty.setraw(0)\nsys.stdout.write('READY\\n');sys.stdout.flush()\ndata=sys.stdin.buffer.read(${bytes})\nsys.stdout.write('HASH:'+hashlib.sha256(data).hexdigest()+'\\n');sys.stdout.flush()\n`;
  const child=nodePty.spawn('/usr/bin/python3',['-u','-c',program],{name:'xterm-256color',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm-256color'}});let output='',editorPty,exited=false;
  const exit=new Promise(resolve=>child.onExit(value=>{exited=true;resolve(value);}));
  const ready=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('real PTY input timed out')),10000);child.onData(data=>{output+=data;if(output.includes('READY\n')){clearTimeout(timer);resolve();}});});
  const cap='dddddddd-dddd-4ddd-8ddd-dddddddddddd',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>editorPty=value,onWrite(message){if(message.op==='input')child.write(message.data);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
- try{await ready;const run=await f.open();run.request();await flushPythonCallbacks();editorPty.handleInput(payload);
+ try{await ready;const run=await f.open();run.request();await flushPythonCallbacks();editorPty.handleInput(payload.slice(0,65536));editorPty.handleInput(payload.slice(65536));
   const expected='HASH:'+createHash('sha256').update(payload).digest('hex');await new Promise((resolve,reject)=>{if(output.includes(expected))return resolve();const timer=setTimeout(()=>reject(Error('real PTY did not confirm original input')),10000);const subscription=child.onData(data=>{if(output.includes(expected)||data.includes(expected)){clearTimeout(timer);subscription.dispose();resolve();}});});
   assert.ok(output.includes(expected));assert.equal((await exit).exitCode,0);run.cancel();
  }finally{f.dispose();if(!exited)try{child.kill();}catch{}}
