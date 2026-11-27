@@ -20,6 +20,17 @@ const start = source.indexOf('async function executeAndWait('), end = source.ind
 assert.ok(start >= 0 && end > start);
 const executeAndWait = vm.runInNewContext('(' + source.slice(start, end) + ')', { randomUUID });
 function emitter() { const listeners = new Set(); return { event: fn => (listeners.add(fn), { dispose: () => listeners.delete(fn) }), fire: () => { for (const fn of listeners) fn(); } }; }
+test('Go backend issues distinct markers and rejects caller supplied or wrong-scope markers', async () => {
+  const { install } = require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'), seen = [], root = '/private/tmp/ynx-original-project';
+  const prototype = { fireTaskExitedEvent() {}, async run(config) { seen.push(config); return config; } };
+  install(prototype, { env: { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root } });
+  const server = Object.create(prototype), config = { type: 'ynx-go', _source: 'YNX Go', _scope: pathToFileURL(root).toString(), runId: randomUUID(), stage: 'build' };
+  const first = await server.run(config), second = await server.run(config);
+  assert.notEqual(first.__ynxGoExecution, second.__ynxGoExecution); assert.equal(Object.hasOwn(config, '__ynxGoExecution'), false);
+  await assert.rejects(server.run({ ...config, __ynxGoExecution: first.__ynxGoExecution }), /identity is unavailable/);
+  await assert.rejects(server.run({ ...config, _scope: pathToFileURL('/private/tmp/other').toString() }), /identity is unavailable/);
+  assert.equal(seen.length, 2);
+});
 async function compiled(t) {
   const dir = await mkdtemp(join(tmpdir(), 'ynx-cpp-terminate-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const host = require.resolve('@theia/plugin-ext/lib/plugin/tasks/tasks'), main = require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main');
@@ -124,6 +135,7 @@ for (const kind of ['cpp', 'go']) test('compiled '+kind+' termination reaches th
   try {
     const identity = kind === 'cpp' ? { type: 'process', __ynxExecutionRequest: request, __ynxCppSupervision: 1 } : { type: 'ynx-go', _source: 'YNX Go', runId: request, stage: 'build' };
     const info = await server.run({ ...identity, executionType: 'process', label: 'build', _scope: pathToFileURL(root).toString() }, 'test');
+    if(kind==='go')assert.match(info.config.__ynxGoExecution,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     const main = { taskService: { taskServer: server } };
     await Main.prototype.$terminateTask.call(main, info.taskId, kind === 'cpp' ? request : { kind: 'ynx-go', runId: request, stage: 'build' }); await ended;
     assert.equal(child.signalCode, 'SIGTERM'); assert.equal(manager.tasks.size, 0);

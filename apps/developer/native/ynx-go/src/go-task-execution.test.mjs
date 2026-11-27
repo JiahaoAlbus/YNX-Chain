@@ -291,6 +291,27 @@ test('Go retains an unbound early end when Theia recreates the task handle',asyn
  ext.$onDidStartTaskProcess(111,{id:85,task:dto});ext.$onDidEndTaskProcess(0,85);ext.$onDidEndTask(85);reply({id:85,task:dto});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  ext.$onDidEndTask(85);assert.equal(await pending,undefined);
 });
+test('Go binds a recreated handle to the same backend-issued execution marker',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},2,'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ const original={...dto,__ynxGoExecution:'33333333-3333-4333-8333-333333333333'};
+ ext.$onDidStartTaskProcess(111,{id:85,task:original});ext.$onDidEndTaskProcess(0,85);ext.$onDidEndTask(85);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ reply({id:85,task:original});assert.equal(await pending,0);
+});
+test('Go leaves duplicated early execution markers unconfirmed',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},2,'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeGoTask({tasks:ext},task,{cancelled:false}).then(value=>(settled=true,value));await new Promise(resolve=>setImmediate(resolve));
+ const original={...dto,__ynxGoExecution:'33333333-3333-4333-8333-333333333333'};
+ for(const id of [85,86]){ext.$onDidStartTaskProcess(111,{id,task:original});ext.$onDidEndTaskProcess(0,id);ext.$onDidEndTask(id);}
+ reply({id:87,task:original});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ ext.$onDidEndTask(87);assert.equal(await pending,undefined);
+});
 test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;return Promise.resolve();}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});
 test('legacy Go task termination without an acknowledgement stays unconfirmed',async()=>{

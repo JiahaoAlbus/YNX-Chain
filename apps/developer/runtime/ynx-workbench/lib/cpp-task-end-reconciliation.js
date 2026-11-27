@@ -1,5 +1,6 @@
 'use strict';
 const { fileURLToPath } = require('node:url');
+const { randomUUID } = require('node:crypto');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const installed = new WeakSet();
 
@@ -45,6 +46,15 @@ function install(prototype, options = {}) {
     if (journal.finish(request)) sessions.get(server)?.delete(request);
   }
   if (typeof originalRun === 'function') prototype.run = async function (config, ...args) {
+    if (config?.type === 'ynx-go' && config._source === 'YNX Go') {
+      let scope;
+      try { scope = typeof config._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
+      if (Object.hasOwn(config, '__ynxGoExecution') || typeof root !== 'string' || scope !== root ||
+          typeof config.runId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(config.runId) || !['build', 'run', 'test'].includes(config.stage))
+        throw Error('Original Go task identity is unavailable.');
+      // This is an ephemeral event correlation marker, not a durable receipt.
+      return originalRun.call(this, { ...config, __ynxGoExecution: randomUUID() }, ...args);
+    }
     const request = config?.__ynxExecutionRequest;
     if (typeof request !== 'string') return originalRun.call(this, config, ...args);
     if (config.__ynxCppSupervision === 1 || config.__ynxCppCustomWitness === 1) {
