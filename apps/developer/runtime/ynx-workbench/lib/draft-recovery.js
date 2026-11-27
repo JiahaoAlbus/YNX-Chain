@@ -84,8 +84,9 @@ class DraftRecoveryContribution {
     // or successful restoration.
     if (this.restoration) await this.whenRestored();
     for (;;) {
-      const generation = this.changeGeneration;
+      const generation = this.changeGeneration, observed = [];
       for (const [uri, record] of this.tracked) {
+        observed.push({ uri, record, dirty: record.document.dirty, version: record.document.version });
         clearTimeout(record.timer);
         if (record.document.dirty) this.checkpoint(uri, record);
         else if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
@@ -93,7 +94,11 @@ class DraftRecoveryContribution {
       const pending = this.serial;
       await pending;
       if (this.errors.size) throw this.errors.values().next().value;
-      if (generation === this.changeGeneration && pending === this.serial) return;
+      // A model can change before its notification reaches this contribution.
+      // Do not close on a stale clean/dirty decision or obsolete version.
+      const unchanged = observed.length === this.tracked.size && observed.every(({ uri, record, dirty, version }) =>
+        this.tracked.get(uri) === record && record.document.dirty === dirty && record.document.version === version);
+      if (generation === this.changeGeneration && pending === this.serial && unchanged) return;
     }
   }
   async whenRestored() {

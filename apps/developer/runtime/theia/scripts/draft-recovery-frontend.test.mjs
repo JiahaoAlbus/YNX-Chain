@@ -22,6 +22,36 @@ test('close flush waits for a draft operation appended while an earlier one is p
  releaseFirst();await started;await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);
  releaseSecond();await closing;assert.equal(closed,true);
 });
+test('close flush detects an editor becoming dirty before its delayed event',async()=>{
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),writes=[];
+ const document={dirty:false,version:1,getText:()=> 'new unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);}},{warn(){}},{});contribution.track(widget);
+ contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;const closing=contribution.flush();document.dirty=true;document.version++;release();
+ await closing;assert.deepEqual(writes,['new unsaved']);
+});
+test('close flush removes a saved draft when its clean event is delayed during baseline lookup',async()=>{
+ let release;const baseline=new Promise(resolve=>release=resolve),actions=[];
+ const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:()=>baseline,async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});contribution.track(widget);
+ const closing=contribution.flush();await Promise.resolve();document.dirty=false;release({hash:null});await closing;assert.deepEqual(actions,['remove']);
+});
+test('close flush checkpoints a newer model version even before its change event',async()=>{
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),writes=[];
+ const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);if(writes.length===1){entered();await gate;}}},{warn(){}},{});contribution.track(widget);
+ const closing=contribution.flush();await started;document.version++;document.text='second';release();await closing;assert.deepEqual(writes,['first','second']);
+});
+test('close flush includes an editor opened and edited during a pending checkpoint',async()=>{
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),writes=[];
+ const editors={all:[]},contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);}},{warn(){}},{});
+ contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;const closing=contribution.flush();
+ const document={dirty:false,version:1,getText:()=> 'new editor',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/new.cpp'}),onDispose(){}};editors.all.push(widget);contribution.track(widget);document.dirty=true;document.version++;release();
+ await closing;assert.deepEqual(writes,['new editor']);
+});
 test('closing before any editor opens waits for original draft restoration',async()=>{
  let ready,listed;const gate=new Promise(resolve=>ready=resolve),actions=[];
  const contribution=new DraftRecoveryContribution({all:[],onCreated(){}},{async list(){listed=true;actions.push('list');return {status:'ready',entries:[]};}},{warn(){}},{reachedState:()=>gate});
