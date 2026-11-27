@@ -77,8 +77,10 @@ class PythonTerminalLifecycle {
       const result = original.call(this, event);
       // Theia schedules a threads request 100 ms after a started event, but
       // leaves that timer alive when a short Python process exits meanwhile.
-      // Retire that obsolete query; live-thread and breakpoint queries remain.
-      if (record.ended || reason === 'exited' && record.active.size === 0) record.cancel();
+      // A session may already have threads when this hook is installed. Only
+      // retire the query when both the observed starts and Theia's current
+      // thread list are empty; an unavailable count is not proof of exit.
+      if (record.ended || reason === 'exited' && record.active.size === 0 && session.threadCount === 0) record.cancel();
       return result;
     };
     Object.defineProperty(session, 'handleThread', { configurable: true, writable: true, value: record.wrapper });

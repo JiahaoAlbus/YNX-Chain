@@ -382,3 +382,16 @@ test('Python coalesced thread refresh propagates synchronous failure to every wa
   assert.equal(await session.scheduleUpdateThreads(),'retried');assert.equal(calls,2);
  } finally {f.lifecycle.onStop();}
 });
+test('Python thread exit does not cancel a refresh while an existing thread remains',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),threads=new Map([[1,{}],[2,{}]]);let calls=0;
+ Object.defineProperty(session,'threadCount',{get:()=>threads.size});
+ session.handleThread=({body})=>{if(body.reason==='exited')threads.delete(body.threadId);};
+ session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{calls++;return Promise.resolve('live');};
+ f.lifecycle.installThreadLifecycle(session);
+ try {
+  const pending=session.scheduleUpdateThreads();session.handleThread({body:{reason:'exited',threadId:1}});
+  assert.equal(await pending,'live');assert.equal(calls,1);assert.equal(session.threadCount,1);
+  const obsolete=session.scheduleUpdateThreads();session.handleThread({body:{reason:'exited',threadId:2}});
+  assert.equal(await obsolete,undefined);assert.equal(calls,1);
+ } finally {f.lifecycle.onStop();}
+});
