@@ -70,13 +70,14 @@ test('owned tree cancellation waits for real close, is idempotent and preserves 
     try { assert.equal((await retry.closed).exitCode, 0); assert.match(retry.output, /Hello Go retry 42/); } finally { await retry.dispose(); }
   } finally { await fixture.dispose(); await sibling.dispose(); }
 });
-test('helper error rejects without a fake exit and can be retried', { skip: process.platform !== 'darwin' }, async () => {
+test('a helper proven not to have spawned can be retried after it is installed', { skip: process.platform !== 'darwin' }, async () => {
   const prototype = Object.create(ProcessTask.prototype); install(prototype, { mode: 'local', platform: 'darwin', applicationPath: join(root, 'missing') });
   const fixture = launch();
   try { await fixture.ready; Object.setPrototypeOf(fixture.task, prototype);
     const server = { taskManager: { get: () => fixture.task }, logger: { info() {} } };
     await assert.rejects(TaskServerImpl.prototype.kill.call(server, fixture.task.id), /cleanup failed/); assert.equal(fixture.task.process.killed, false); assert.equal(alive(fixture.child.pid), true);
-    await assert.rejects(fixture.task.kill(), /cleanup failed/);
+    mkdirSync(join(root,'missing/lib/backend'),{recursive:true});copyFileSync(join(backend,'ynx-process-tree'),join(root,'missing/lib/backend/ynx-process-tree'));
+    await fixture.task.kill();assert.equal(fixture.task.process.killed,true);assert.equal(alive(fixture.child.pid),false);
   } finally { await fixture.dispose(); }
 });
 test('nonlocal and other platforms retain Theia behavior; closed tasks never invoke a helper', async () => {
@@ -87,7 +88,17 @@ test('nonlocal and other platforms retain Theia behavior; closed tasks never inv
   await prototype.kill.call({ process: { killed: true, get pid() { throw Error('closed PID read'); } } });
 });
 
-test('helper timeout and missing close reject without ending the real task, allowing retry', { skip: process.platform !== 'darwin' }, async () => {
+test('a cancellation with an unconfirmed exit never dispatches the original helper twice', async () => {
+ for(const [name,exit,pattern] of [['no-close',0,/exit was not confirmed/],['partial-error',1,/cleanup failed/]]) {
+  const app=join(root,`unknown-cancel-${name}`),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+  writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit ${exit}\n`,{mode:0o755});
+  const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1500,helperTimeoutMs:1000});
+  const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(){return{dispose(){}};}};task.logger={error(){}};
+  const first=task.kill();await assert.rejects(first,pattern);const second=task.kill();assert.equal(second,first);await assert.rejects(second,pattern);assert.equal(readFileSync(calls,'utf8'),'x');
+ }
+});
+
+test('helper timeout and missing close retain their original unresolved cancellation', { skip: process.platform !== 'darwin' }, async () => {
   for (const [name, script, pattern] of [['hang', '#!/bin/sh\nexec /bin/sleep 10\n', /cleanup failed/], ['no-close', '#!/bin/sh\nexit 0\n', /exit was not confirmed/]]) {
     const app = join(root, name); mkdirSync(join(app, 'lib/backend'), { recursive: true });
     writeFileSync(join(app, 'lib/backend/ynx-process-tree'), script, { mode: 0o755 });

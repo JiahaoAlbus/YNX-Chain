@@ -19,6 +19,7 @@ function install(prototype, options = {}) {
     const app = options.applicationPath ?? process.env.THEIA_APP_PROJECT_PATH;
     if (!Number.isSafeInteger(pid) || pid <= 1 || !app)
       return Promise.reject(Error('Task cancellation has no live owned process or runtime path.'));
+    let failedBeforeSpawn = false;
     const operation = new Promise((resolve, reject) => {
       let closed = false, helperDone = false, settled = false, timer;
       const subscription = taskProcess.onClose(() => { closed = true; finish(); });
@@ -34,14 +35,19 @@ function install(prototype, options = {}) {
       try {
         execFile(join(app, 'lib/backend/ynx-process-tree'), [String(pid), '--force'],
           { timeout: options.helperTimeoutMs ?? 4000, maxBuffer: 65536 }, (error, stdout, stderr) => {
-            if (error) { finish(Error(`Task process cleanup failed: ${stderr.trim() || error.message}`)); return; }
+            if (error) {
+              // ENOENT from spawn proves that the helper never ran. A helper
+              // exit, timeout or lost result may follow a partial tree kill.
+              failedBeforeSpawn = error.code === 'ENOENT' && typeof error.syscall === 'string' && error.syscall.startsWith('spawn ');
+              finish(Error(`Task process cleanup failed: ${stderr.trim() || error.message}`)); return;
+            }
             helperDone = true; finish();
           });
-      } catch (error) { finish(error); }
+      } catch (error) { failedBeforeSpawn = true; finish(error); }
     });
     pending.set(this, operation);
     operation.then(() => pending.delete(this), error => {
-      pending.delete(this);
+      if (failedBeforeSpawn) pending.delete(this);
       this.logger?.error?.('Task cancellation failed; process exit is not confirmed.', error);
     });
     return operation;
