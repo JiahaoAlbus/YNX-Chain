@@ -3,12 +3,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { assertWorkspacePath } = require('./guards.cjs');
 function createTsCurrentFile(api, context, environment = process.env) {
-  let pending, generation = 0, disposed = false;
+  let pending, unresolved, generation = 0, disposed = false;
   const sessions = new Map(), failedCleanup = new Map();
   let activeRuns = 0, listenersReleased = false;
   const listeners = [];
   function releaseListeners() {
-    if (!disposed || activeRuns || pending || sessions.size || listenersReleased) return;
+    if (!disposed || activeRuns || pending || unresolved || sessions.size || listenersReleased) return;
     listenersReleased = true;
     for (const listener of listeners) listener.dispose();
   }
@@ -56,11 +56,14 @@ function createTsCurrentFile(api, context, environment = process.env) {
   }
   const ended = api.tasks.onDidEndTaskProcess(event => {
     const job = pending;
-    if (job && event.execution.task.definition.ynxTsRequest === job.token) job.finish(event.exitCode);
+    if (typeof job?.token === 'string' && event.execution.task.definition.ynxTsRequest === job.token) job.finish(event.exitCode);
   });
   const taskEnded = api.tasks.onDidEndTask(event => {
-    const job = pending;
-    if (job && event.execution.task.definition.ynxTsRequest === job.token) job.finish(undefined);
+    const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event.execution.task.definition.ynxTsRequest === value.token);
+    if (job) {
+      job.taskEnded = true; job.finish(undefined);
+      if (job === unresolved) remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
+    }
   });
   const debugEnded = api.debug.onDidTerminateDebugSession(session => {
     const token = session.configuration.ynxTsRequest, job = sessions.get(token);
@@ -86,6 +89,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     releaseListeners();
   } });
   function start(noDebug = false) {
+    if (unresolved) return Promise.reject(Error('The original TypeScript compile start is unresolved. Wait for its original task to end.', { cause: unresolved.startError }));
     if (pending) return Promise.resolve(false);
     activeRuns++;
     const running = run(noDebug);
@@ -160,7 +164,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output], { cwd: location.realWorkspace }), ['$tsc']);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
-      job.execution = await api.tasks.executeTask(task);
+      try { job.execution = await api.tasks.executeTask(task); }
+      catch (error) {
+        // An RPC rejection does not establish that the original task did not
+        // start. Keep its output and token until that exact task ends.
+        if (!job.taskEnded) { job.startError = error; unresolved = job; }
+        throw error;
+      }
       if (generation !== epoch || disposed) job.execution.terminate();
       const exit = await completion; job.execution = undefined; validate();
       if (exit !== 0) throw Error('TypeScript compilation failed or was cancelled. Check the terminal and Problems, then retry.');
@@ -191,7 +201,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       throw failure;
     } finally {
       try {
-        if (job && (!sessions.has(job.token) || job.ended) && !job.execution) await remove(job);
+        if (job && job !== unresolved && (!sessions.has(job.token) || job.ended) && !job.execution) await remove(job);
       } catch (cleanupError) {
         if (failure) failure.cleanupError = cleanupError;
         else throw cleanupError;

@@ -160,6 +160,31 @@ test('compile exit zero launches one matching mapped debugger and normal end cle
   for (let i = 0; i < 100; i++) { try { await fs.access(output); } catch { return; } await new Promise(resolve => setImmediate(resolve)); }
   assert.fail('run artifacts remained after debugger end');
 }));
+test('lost compile start reply preserves its output and original identity until task end', () => lifecycle(async f => {
+ const lost=Error('original task start reply lost');let dispatches=0,original;
+ f.api.tasks.executeTask=async task=>{dispatches++;original={task};throw lost;};
+ await assert.rejects(f.runner.start(),error=>error===lost);const output=original.task.execution.args[3];await fs.access(output);
+ await assert.rejects(f.runner.start(),/original TypeScript compile.*unresolved/i);assert.equal(dispatches,1);
+ f.emit('end',{execution:original});for(let i=0;i<100;i++){try{await fs.access(output);}catch{break;}await new Promise(resolve=>setImmediate(resolve));}
+ await assert.rejects(fs.access(output));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(dispatches,1);
+}));
+test('a compile end observed before a lost start reply permits cleanup', () => lifecycle(async f => {
+ const lost=Error('reply lost after task end');let output;
+ f.api.tasks.executeTask=async task=>{output=task.execution.args[3];f.emit('end',{execution:{task}});throw lost;};
+ await assert.rejects(f.runner.start(),error=>error===lost);await assert.rejects(fs.access(output));
+ f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+}));
+test('extension disposal keeps the original uncertain compile end listener until cleanup', () => lifecycle(async f => {
+ const lost=Error('original compile reply lost');let original;
+ f.api.tasks.executeTask=async task=>{original={task};throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);
+ const output=original.task.execution.args[3];f.dispose();assert.equal(typeof f.handlers.end,'function');await fs.access(output);
+ f.emit('end',{execution:original});await waitUntil(()=>Object.keys(f.handlers).length===0);await assert.rejects(fs.access(output));
+}));
+test('unrelated task events during the save phase do not match an absent request token', () => lifecycle(async f => {
+ let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const running=f.runner.start();
+ await waitUntil(()=>reply);const event={execution:{task:{definition:{type:'other'}}},exitCode:0};
+ assert.doesNotThrow(()=>f.emit('process',event));assert.doesNotThrow(()=>f.emit('end',event));reply(false);assert.equal(await running,false);
+}));
 test('cancel and late compile callback cannot launch a debugger or leave the run pending', () => lifecycle(async f => {
   const running = f.runner.start(), task = await f.waitTask(); f.runner.cancel();
   await assert.rejects(running, /cancelled/); assert.equal(f.calls[1], 'terminate');
