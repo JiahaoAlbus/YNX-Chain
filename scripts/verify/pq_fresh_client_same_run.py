@@ -17,6 +17,7 @@ import secrets
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -335,18 +336,40 @@ def _inspect_embedded_held(binary, declared, version, scratch_parent, supplied_f
                     need(original == identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)) ==
                          identity(path.lstat()) and original[3] == 1, 'binary path identity differs')
                     check_directory()
-                    # Go remains path-based here. Inode checks cannot prove the
-                    # path was not swapped and restored during the subprocess.
-                    observed = subprocess.check_output(['go', 'version', '-m', str(path)], stderr=subprocess.PIPE, timeout=30)
-                    info_valid(observed, version)
-                    info_valid(declared, version)
-                    need(observed.partition(b'\n')[2] == declared.partition(b'\n')[2], 'embedded and declared buildinfo differs')
-                    check_directory()
                     with _acquire_owned_fd(lambda: os.open('original-client', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                                            dir_fd=directory_fd)) as reader:
                         need(original == identity(os.fstat(fd)) == identity(os.fstat(reader)) ==
                              identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)) ==
                              identity(path.lstat()), 'binary changed during inspection')
+                        import fcntl
+                        need(fcntl.fcntl(reader, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY,
+                             'original inspection FD must be read-only')
+                        if sys.platform.startswith('linux'):
+                            alias = '/proc/self/fd/' + str(reader)
+                        elif sys.platform == 'darwin':
+                            alias = '/dev/fd/' + str(reader)
+                        else:
+                            raise ValueError('original inspection FD path unsupported')
+                        def check_alias():
+                            # Darwin's /dev/fd stat may describe devfs rather
+                            # than the open file; fstat the opened alias itself.
+                            with _acquire_owned_fd(lambda: os.open(alias, os.O_RDONLY | os.O_NONBLOCK)) as probe:
+                                need(original == identity(os.fstat(probe)), 'original inspection FD path differs')
+                        check_alias()
+                        # The Go process inherits this read-only FD. Its /proc or
+                        # /dev/fd namespace remains an external assumption; a
+                        # source-only result cannot establish issuer or process-domain custody.
+                        observed = subprocess.check_output(['go', 'version', '-m', alias], stderr=subprocess.PIPE,
+                                                           timeout=30, pass_fds=(reader,))
+                        info_valid(observed, version)
+                        info_valid(declared, version)
+                        need(observed.partition(b'\n')[2] == declared.partition(b'\n')[2], 'embedded and declared buildinfo differs')
+                        check_directory()
+                        check_alias()
+                        need(original == identity(os.fstat(fd)) == identity(os.fstat(reader)) ==
+                             identity(os.stat('original-client', dir_fd=directory_fd, follow_symlinks=False)) ==
+                             identity(path.lstat()), 'binary changed during inspection')
+                        os.lseek(reader, 0, os.SEEK_SET)
                         pieces, total = [], 0
                         while True:
                             piece = os.read(reader, min(1 << 20, len(binary) + 1 - total))
@@ -422,6 +445,7 @@ def write_verified(output, originals, *, verified_parent_fd=None, _retain_verifi
     descriptors = []
     first = None
     pins = {}
+    close_pending = False
     def acquire(open_original):
         registered = False
         try:
@@ -434,10 +458,13 @@ def write_verified(output, originals, *, verified_parent_fd=None, _retain_verifi
                 note_original(error, 'FD acquisition/registration UNKNOWN')
             raise
     def close(fd):
-        try:
-            _close(fd)
-        finally:
-            descriptors.remove(fd)
+        nonlocal close_pending
+        # Detach before attempting close. An interruption after close returns
+        # must never cause the same descriptor number to be closed again.
+        close_pending = True
+        descriptors.remove(fd)
+        _close(fd)
+        close_pending = False
     def identity(info):
         return (info.st_dev,info.st_ino,info.st_mode,info.st_uid)
     try:
@@ -511,6 +538,8 @@ def write_verified(output, originals, *, verified_parent_fd=None, _retain_verifi
             _retain_verified(directory)
             check_directories()
     except BaseException as error:
+        if close_pending:
+            note_original(error, 'original FD close acknowledgement UNKNOWN')
         first=error
     finally:
         for fd in reversed(descriptors):

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 import copy
+import fcntl
 import io
+import inspect
 import json
 import os
+import shutil
 import stat
 import struct
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -160,6 +164,35 @@ class Controls(unittest.TestCase):
                 self.assertEqual(list(target.iterdir()),[]);os.fstat(caller)
             finally:os.close(caller)
 
+        # Interrupt on the interpreter line immediately after an actual close
+        # returns and before acknowledgement; never re-close that FD number.
+        with tempfile.TemporaryDirectory() as temp:
+            parent=Path(temp).resolve();target=parent/'close-ack'
+            caller=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            source,first_line=inspect.getsourcelines(m.write_verified)
+            ack_lines=[first_line+i for i,line in enumerate(source) if line.strip()=='close_pending = False']
+            self.assertGreaterEqual(len(ack_lines),2);ack_line=ack_lines[-1]
+            closed=[];old_trace=sys.gettrace();interrupted=InterruptedError('original after-close acknowledgement interrupted')
+            def tracked_close(fd):
+                closed.append(fd);os.close(fd)
+            def trace(frame,event,arg):
+                if event=='line' and frame.f_code.co_name=='close' and frame.f_lineno==ack_line and frame.f_code.co_filename==m.__file__:
+                    sys.settrace(None)
+                    raise interrupted
+                return trace
+            try:
+                try:
+                    sys.settrace(trace)
+                    with self.assertRaises(InterruptedError) as caught:
+                        m.write_verified(str(target),originals,verified_parent_fd=caller,_close=tracked_close)
+                finally:sys.settrace(old_trace)
+                self.assertIs(caught.exception,interrupted)
+                self.assertTrue(any('close acknowledgement UNKNOWN' in note for note in getattr(interrupted,'__notes__',())))
+                self.assertEqual(len(closed),3);self.assertEqual(len(set(closed)),3)
+                with self.assertRaises(OSError):os.fstat(closed[0])
+                os.fstat(caller);self.assertEqual((target/'SOURCE.json').read_bytes(),originals['SOURCE.json'])
+            finally:os.close(caller)
+
     def test_verified_output_write_failure_wins_over_close_failure(self):
         originals={'SOURCE.json':b'source','go-build-info.txt':b'info','ynx-consensus-perf-client':elf()}
         with tempfile.TemporaryDirectory() as temp:
@@ -169,6 +202,21 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(OSError,'original write failure') as caught:
                 m.write_verified(str(target),originals,_write=bad_write,_close=bad_close)
             self.assertTrue(any('later close failure' in n for n in caught.exception.__notes__))
+            self.assertTrue(target.is_dir())
+
+        # A cleanup close which really closes and then interrupts does not
+        # replace an earlier write failure or get retried.
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp).resolve()/'out';closed=[];first=OSError('original write failure')
+            def bad_write(fd,data):raise first
+            def interrupted_close(fd):
+                closed.append(fd);os.close(fd)
+                if len(closed)==1:raise InterruptedError('original cleanup close interrupted after close')
+            with self.assertRaises(OSError) as caught:
+                m.write_verified(str(target),originals,_write=bad_write,_close=interrupted_close)
+            self.assertIs(caught.exception,first)
+            self.assertTrue(any('original cleanup close interrupted after close' in note for note in getattr(first,'__notes__',())))
+            self.assertEqual(len(closed),3);self.assertEqual(len(set(closed)),3)
             self.assertTrue(target.is_dir())
 
         class NoteFailure(OSError):
@@ -466,7 +514,22 @@ class Controls(unittest.TestCase):
             wrong=os.open(foreign,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:info=z.read('go-build-info.txt')
             try:
-                with patch.object(m.subprocess,'check_output',return_value=info) as tool:
+                def probe_held_reader(argv,**kwargs):
+                    self.assertEqual(argv[:3],['go','version','-m'])
+                    prefix='/proc/self/fd/' if sys.platform=='linux' else '/dev/fd/'
+                    self.assertTrue(argv[3].startswith(prefix))
+                    reader=int(argv[3][len(prefix):])
+                    self.assertEqual(kwargs.get('pass_fds'),(reader,))
+                    self.assertEqual(fcntl.fcntl(reader,fcntl.F_GETFL)&os.O_ACCMODE,os.O_RDONLY)
+                    original=list(scratch.glob('ynx-client-inspect-*/original-client'))
+                    self.assertEqual(len(original),1)
+                    self.assertEqual((os.fstat(reader).st_dev,os.fstat(reader).st_ino),
+                                     (original[0].stat().st_dev,original[0].stat().st_ino))
+                    # A child or inspector may advance a shared offset. The
+                    # original reader must be rewound before its own readback.
+                    self.assertEqual(os.read(reader,7),elf()[:7])
+                    return info
+                with patch.object(m.subprocess,'check_output',side_effect=probe_held_reader) as tool:
                     m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=fd)
                 self.assertEqual(tool.call_count,1);self.assertEqual(list(scratch.iterdir()),[]);os.fstat(fd)
                 with patch.object(m.subprocess,'check_output') as no_go:
@@ -485,6 +548,74 @@ class Controls(unittest.TestCase):
                 self.assertEqual(len(list(moved.glob('ynx-client-inspect-*/original-client'))),1)
                 os.fstat(fd)
             finally:os.close(wrong);os.close(fd)
+
+        # Use the real local Go executable and a real inherited file FD. The
+        # input is the public host Go tool itself, not a client binary; this
+        # control patches only client-specific ELF/build-identity validation
+        # because the host tool can be Mach-O and is not the client. Existing
+        # synthetic controls above continue to exercise those validations.
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve();scratch=root/'scratch';scratch.mkdir(mode=0o700)
+            self.assertIn(sys.platform,('darwin','linux'),'original Go FD path is not supported on this host')
+            go_executable=shutil.which('go')
+            self.assertIsNotNone(go_executable,'original Go executable is required')
+            go_path=Path(go_executable).resolve(strict=True)
+            source=root/'public-host-go';source.write_bytes(go_path.read_bytes());source.chmod(0o600)
+            self.assertEqual(stat.S_IMODE(source.stat().st_mode),0o600)
+            original_go=source.read_bytes()
+            real_check_output=m.subprocess.check_output
+            env={**os.environ,'GOTOOLCHAIN':'local'}
+            declared=real_check_output([str(go_path),'version','-m',str(source)],stderr=m.subprocess.PIPE,timeout=30,env=env)
+            self.assertIn(b'\n\tpath\tcmd/go\n',declared)
+            caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);calls=[]
+            def actual_go(argv,**kwargs):
+                self.assertEqual(argv[:3],['go','version','-m'])
+                reader=int(argv[3].rsplit('/',1)[1]);self.assertEqual(kwargs.get('pass_fds'),(reader,))
+                self.assertEqual(fcntl.fcntl(reader,fcntl.F_GETFL)&os.O_ACCMODE,os.O_RDONLY)
+                result=real_check_output(argv,**kwargs);calls.append((argv,result));return result
+            try:
+                with patch.object(m,'elf_valid'),patch.object(m,'info_valid'), \
+                     patch.object(m.subprocess,'check_output',side_effect=actual_go),patch.dict(os.environ,{'GOTOOLCHAIN':'local'}):
+                    m.inspect_embedded(original_go,declared,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                self.assertEqual(len(calls),1)
+                self.assertEqual(calls[0][1].partition(b'\n')[2],declared.partition(b'\n')[2])
+                self.assertEqual(list(scratch.iterdir()),[]);os.fstat(caller)
+            finally:os.close(caller)
+
+        # The held reader and directory entry must still identify the same
+        # bytes after Go returns; reject replacement, truncation and bad output.
+        with zipfile.ZipFile(io.BytesIO(fixture()[-1])) as z:info=z.read('go-build-info.txt')
+        for mode in ('replace','truncate','go-short','alias-wrong'):
+            with self.subTest(held_reader_fault=mode),tempfile.TemporaryDirectory() as directory:
+                root=Path(directory).resolve();scratch=root/'scratch';scratch.mkdir(mode=0o700)
+                caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                foreign=root/'foreign';foreign.write_bytes(elf())
+                real_open=os.open;alias_calls=[];go_calls=[]
+                prefix='/proc/self/fd/' if sys.platform=='linux' else '/dev/fd/'
+                def open_original(path,flags,*args,**kwargs):
+                    if mode=='alias-wrong' and str(path).startswith(prefix):
+                        alias_calls.append(str(path));return real_open(foreign,flags,*args,**kwargs)
+                    return real_open(path,flags,*args,**kwargs)
+                def inspect_original(argv,**kwargs):
+                    go_calls.append((argv,kwargs))
+                    target=next(scratch.glob('ynx-client-inspect-*/original-client'))
+                    if mode=='replace':
+                        saved=target.with_name('original-retained');target.rename(saved)
+                        target.write_bytes(elf())
+                    elif mode=='truncate':
+                        os.truncate(target,8)
+                    return b'bad truncated Go output' if mode=='go-short' else info
+                try:
+                    with patch.object(m.os,'open',side_effect=open_original), \
+                         patch.object(m.subprocess,'check_output',side_effect=inspect_original):
+                        with self.assertRaises((ValueError,RuntimeError,OSError)):
+                            m.inspect_embedded(elf(),info,m.GO_VERSION,str(scratch),scratch_parent_fd=caller)
+                    self.assertEqual(len(go_calls),0 if mode=='alias-wrong' else 1)
+                    if mode=='alias-wrong':self.assertEqual(len(alias_calls),1)
+                    self.assertEqual(len(list(scratch.glob('ynx-client-inspect-*/original-client'))),1)
+                    if mode=='replace':self.assertEqual(len(list(scratch.glob('ynx-client-inspect-*/original-retained'))),1)
+                    os.fstat(caller)
+                finally:os.close(caller)
 
         with tempfile.TemporaryDirectory() as directory:
             scratch=Path(directory).resolve();caller=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
