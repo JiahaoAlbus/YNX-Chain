@@ -5,7 +5,7 @@ const { isRetryableError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.changeGeneration = 0;
   }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
@@ -40,6 +40,28 @@ class DraftRecoveryContribution {
     });
     return this.serial;
   }
+  removeClean(uri) {
+    if (this.cleanRemovals.get(uri)?.state === 'pending') return;
+    const removal = { state: 'pending' }; this.cleanRemovals.set(uri, removal);
+    const queued = this.enqueue(uri, async () => {
+      const current = this.tracked.get(uri);
+      if (current?.document.dirty) {
+        current.hadDirty = true;
+        if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
+        return;
+      }
+      try { await this.service.remove(uri); if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri); }
+      catch (error) {
+        if (this.cleanRemovals.get(uri) === removal) {
+          if (isRetryableError(error)) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
+        }
+        throw error;
+      }
+    });
+    // A previous UNKNOWN can stop the queued task before it executes. Do not
+    // turn that blocked request into a retryable removal.
+    void queued.then(() => { if (this.cleanRemovals.get(uri) === removal && removal.state === 'pending') this.cleanRemovals.delete(uri); });
+  }
   track(widget) {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
     if (!uri || !['file', 'untitled'].includes(new URI(uri).scheme)) return;
@@ -55,8 +77,11 @@ class DraftRecoveryContribution {
       clearTimeout(record.timer);
       if (!document.dirty) {
         record.baseline = readBaseline(); record.retryBaseline = false;
-        if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
-      } else { record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200); }
+        if (record.hadDirty) { record.hadDirty = false; this.removeClean(uri); }
+      } else {
+        if (this.cleanRemovals.get(uri)?.state === 'retry') this.cleanRemovals.delete(uri);
+        record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200);
+      }
     };
     record.content = document.onContentChanged(schedule); record.dirty = document.onDirtyChanged(schedule);
     this.watchClose(widget, uri, record);
@@ -88,8 +113,11 @@ class DraftRecoveryContribution {
       for (const [uri, record] of this.tracked) {
         observed.push({ uri, record, dirty: record.document.dirty, version: record.document.version });
         clearTimeout(record.timer);
-        if (record.document.dirty) this.checkpoint(uri, record);
-        else if (record.hadDirty) { record.hadDirty = false; this.enqueue(uri, () => this.service.remove(uri)); }
+        if (record.document.dirty) { record.hadDirty = true; this.checkpoint(uri, record); }
+        else if (record.hadDirty) { record.hadDirty = false; this.removeClean(uri); }
+      }
+      for (const [uri, removal] of this.cleanRemovals) if (removal.state === 'retry') {
+        if (this.tracked.get(uri)?.document.dirty) this.cleanRemovals.delete(uri); else this.removeClean(uri);
       }
       const pending = this.serial;
       await pending;
@@ -128,7 +156,7 @@ class DraftRecoveryContribution {
       clearTimeout(record.timer); record.content.dispose(); record.dirty.dispose(); this.tracked.delete(uri);
       // The framework reverts after an explicit Don't Save. Reload/disconnect
       // of a dirty model retains its checkpoint instead of discarding it.
-      if (record.hadDirty && !record.document.dirty) this.enqueue(uri, () => this.service.remove(uri));
+      if (record.hadDirty && !record.document.dirty) this.removeClean(uri);
     });
   }
   async restore() {

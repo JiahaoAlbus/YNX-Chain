@@ -26,6 +26,24 @@ test('draft mutation and lease-close failures retain both original causes',async
  }
  finally{fs.open=originalOpen;}
 });
+test('saved draft retries after a real independent backend releases its lease',{skip:process.platform!=='darwin',timeout:30000},async()=>{
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-busy-save-')),workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');
+ await mkdir(workspace);await mkdir(profile);const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url));
+ const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const store=new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)}),vm=await import('node:vm'),rpc={exports:{}},frontend={exports:{}};let dirtyChanged;
+ vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js',import.meta.url),'utf8'),{module:rpc,require});
+ vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module:frontend,require:name=>name==='./draft-recovery-rpc'?rpc.exports:require(name),setTimeout,clearTimeout,Date});
+ const {DraftRecoveryContribution}=frontend.exports;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'untitled:Draft-Real-Lock'}),onDispose(){}};
+ const recovery=new DraftRecoveryContribution({all:[widget]},store,{warn(){}},{});recovery.track(widget);await recovery.flush();assert.equal((await store.list()).entries.length,1);
+ const leasePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url)),dir=join(profile,'ynx-draft-recovery-v1');
+ const code=`const {withDraftProcessLease}=require(process.argv[1]);withDraftProcessLease(process.argv[2],async()=>{process.send('locked');await new Promise(resolve=>process.once('message',resolve));},process.argv[3]).then(()=>process.disconnect(),e=>{console.error(e);process.exitCode=1;process.disconnect();});`;
+ const holder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));
+ try{assert.equal(await new Promise((resolve,reject)=>{holder.once('message',resolve);holder.once('error',reject);}), 'locked');document.dirty=false;dirtyChanged();await recovery.serial;
+  assert.equal(recovery.errors.get('untitled:Draft-Real-Lock')?.code,'RECOVERY_BUSY');holder.send('release');await exited;await recovery.flush();assert.deepEqual((await store.list()).entries,[]);
+ }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGKILL');await exited;}}
+});
 
 test('real macOS flock spans the original transaction across independent backends and releases on process death', { skip: process.platform !== 'darwin' }, async () => {
  const root = await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-')), workspace = join(root,'workspace'), profile = join(root,'profile'), helper = join(root,'helper');

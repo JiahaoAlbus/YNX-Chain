@@ -26,9 +26,9 @@ test('close flush detects an editor becoming dirty before its delayed event',asy
  let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),writes=[];
  const document={dirty:false,version:1,getText:()=> 'new unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);}},{warn(){}},{});contribution.track(widget);
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);},async remove(){writes.push('removed');}},{warn(){}},{});contribution.track(widget);
  contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;const closing=contribution.flush();document.dirty=true;document.version++;release();
- await closing;assert.deepEqual(writes,['new unsaved']);
+ await closing;assert.deepEqual(writes,['new unsaved']);document.dirty=false;await contribution.flush();assert.deepEqual(writes,['new unsaved','removed']);
 });
 test('close flush removes a saved draft when its clean event is delayed during baseline lookup',async()=>{
  let release;const baseline=new Promise(resolve=>release=resolve),actions=[];
@@ -381,6 +381,43 @@ test('close flush retires the original draft after a confirmed clean editor even
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
  const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),upsert:async()=>{},remove:async uri=>removed.push(uri)},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;await contribution.flush();assert.deepEqual(removed,['file:///project/a.cpp']);
+});
+test('a saved document retries draft removal after a confirmed busy lease',async()=>{
+ const busy=Object.assign(Error('original draft lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let dirtyChanged,removes=0;
+ const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;
+ await contribution.flush();assert.deepEqual(actions,['upsert','remove','remove']);
+});
+test('a closed saved editor retains its busy removal for the next close flush',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let close,removes=0;
+ const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){close=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();document.dirty=false;close();await contribution.serial;await contribution.flush();assert.deepEqual(actions,['upsert','remove','remove']);
+});
+test('an unknown draft removal is never retried by a later close flush',async()=>{
+ const unknown=Error('original removal outcome unknown');let dirtyChanged,removes=0;
+ const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){},async remove(){removes++;throw unknown;}},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.equal(removes,1);
+});
+test('an editor dirtied again does not retry an obsolete busy draft removal',async()=>{
+ const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let dirtyChanged;
+ const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async remove(){actions.push('remove');throw busy;}},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;document.dirty=true;document.version++;document.text='second';dirtyChanged();await contribution.flush();assert.deepEqual(actions,['first','remove','second']);
+});
+test('queued clean removal does not delete a draft after the editor becomes dirty again',async()=>{
+ let release,entered,dirtyChanged;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),actions=[];
+ const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async remove(){actions.push('remove');}},{warn(){}},{});
+ contribution.track(widget);await contribution.flush();contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;
+ document.dirty=false;dirtyChanged();document.dirty=true;document.version++;document.text='second';release();await contribution.serial;await contribution.flush();assert.deepEqual(actions,['first','second']);
 });
 test('unavailable empty backup archive warns the user without opening or deleting drafts',async()=>{
  const warnings=[],actions=[];
