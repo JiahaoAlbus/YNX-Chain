@@ -82,6 +82,46 @@ test('destroy while the debug terminal is opening never executes its original co
  manager.onDidDestroyDebugSessionEmitter.fire(value);release();await assert.rejects(pending,/has ended/);
  assert.equal(executed,0);assert.equal(closes,1);contribution.onStop();
 });
+test('owned JavaScript launch cannot report a shell PID when its original terminal input fails',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),failure=Error('original input commit failed');let writes=0,closes=0;
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),start:async()=>{},executeCommand:async function(){this.sendText('original command\n');},
+  waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){throw failure;}};}})},shellTerminalServer:{async close(){closes++;}}});
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error===failure);
+ await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),/unresolved input outcome/);
+ assert.equal(writes,1);assert.equal(closes,1);manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();
+});
+test('owned JavaScript launch refuses an untracked terminal before dispatching a command',async()=>{
+ const {manager,contribution}=fixture(),value=session();let commands=0,closes=0;
+ const terminal={terminalId:456,sendText(){},start:async()=>{},executeCommand:async()=>{commands++;},shellTerminalServer:{async close(){closes++;}}};
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),/tracking is unavailable/);
+ assert.equal(commands,0);assert.equal(closes,1);manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();
+});
+test('owned JavaScript launch waits for the original terminal input before returning its shell PID',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let connect,writes=0;
+ const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};Widget.prototype.executeCommand=TerminalWidgetImpl.prototype.executeCommand;installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),processInfo:Promise.resolve({}),shellCommandBuilder:{buildCommand:()=> 'original command'},resetCommandOutputMarker(){},start:async()=>{},
+  waitForConnection:{promise:new Promise(resolve=>connect=resolve)},shellTerminalServer:{async close(){}}});
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ let done=false;const run=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}).then(result=>{done=true;return result;});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(done,false);
+ connect({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}});assert.deepEqual(await run,{shellProcessId:123});assert.equal(writes,1);
+ manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();
+});
+test('ending the original session during Theia process-info lookup prevents terminal input',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),{TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
+ let release,entered,writes=0,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};Widget.prototype.executeCommand=TerminalWidgetImpl.prototype.executeCommand;installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),shellCommandBuilder:{buildCommand:()=> 'original command'},resetCommandOutputMarker(){},start:async()=>{},
+  waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
+ Object.defineProperty(terminal,'processInfo',{get(){entered();return gate;}});
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;manager.onDidDestroyDebugSessionEmitter.fire(value);release({});
+ await assert.rejects(pending,/unavailable|has ended/);assert.equal(writes,0);assert.equal(closes,1);contribution.onStop();
+});
 
 test('actual Theia deferred process/channel exit drains output and retains owned widget until explicit close',()=>{
  const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');

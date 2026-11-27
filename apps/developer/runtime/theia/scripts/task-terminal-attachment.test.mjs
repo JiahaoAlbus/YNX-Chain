@@ -157,6 +157,19 @@ test('a failed original terminal write prevents subsequent queued text on that c
  widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){writes.push(text);return this;},commit(){}};}});
  await flush();assert.deepEqual(writes,['first','new-connection']);
 });
+test('input tracking refuses to identify an ambiguous pair of writes as one original command',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget);
+ widget.sendText('one');widget.sendText('two');widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});
+ await assert.rejects(confirmTrackedInput(widget,ticket),/could not be identified/);await flush();assert.deepEqual(sent,['one','two']);endInputTracking(widget,ticket);
+});
+test('abandoned tracked input is not written when its connection resolves later',async()=>{
+ const {beginInputTracking,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget);
+ widget.sendText('original');endInputTracking(widget,ticket);
+ widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});
+ await flush();assert.deepEqual(sent,[]);
+});
 test('actual sendText negative control rejects derived promise unhandled',async()=>{
  const{spawnSync}=await import('node:child_process');
  const code=`const send=(${actualSendText.toString().replace('sendText(text)', 'function(text)')});let reject;const promise=new Promise((_r,r)=>reject=r);promise.catch(()=>{});process.once('unhandledRejection',()=>console.log('EXPECTED_UNHANDLED'));send.call({waitForConnection:{promise}},'fixture');reject(Error('failure'));setTimeout(()=>{},10);`;

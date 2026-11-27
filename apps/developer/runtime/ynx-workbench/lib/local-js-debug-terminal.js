@@ -1,5 +1,6 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
+const { beginInputTracking, confirmTrackedInput, endInputTracking } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
 // for this owned terminal, but use its existing wait-on-exit close interaction.
@@ -46,6 +47,7 @@ class LocalJsDebugTerminalContribution {
       if (context?.mode !== 'local' || typeof context.workspace !== 'string' ||
           session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString() ||
           request?.arguments?.kind !== 'integrated') return original.call(this, request);
+      if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome.');
       // A new shell receives DAP's current env at PTY creation only. Passing env
       // again to executeCommand serializes credentials into visible shell text.
       if (record.ended) throw Error('Local JavaScript terminal launch has ended');
@@ -54,18 +56,27 @@ class LocalJsDebugTerminalContribution {
       if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
       retainTerminalOutput(terminal);
       record.terminals.add(terminal);
-      let result;
+      let result, inputDispatched = false;
       try {
         await terminal.start();
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         await this.terminalServer.open(terminal);
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        await terminal.executeCommand({ cwd, args });
+        const input = beginInputTracking(terminal, () => !record.ended && !owner.stopped);
+        if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
+        let confirmed = false;
+        try {
+          inputDispatched = true;
+          await terminal.executeCommand({ cwd, args });
+          await confirmTrackedInput(terminal, input);
+          confirmed = true;
+        } finally { endInputTracking(terminal, input, confirmed); }
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         result = { processId: await terminal.processId };
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
       } catch (error) {
+        if (inputDispatched) record.inputFailed = true;
         try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
         record.terminals.delete(terminal); throw error;
       }

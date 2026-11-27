@@ -1,4 +1,21 @@
 const installed = new WeakSet();
+const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new WeakMap();
+function beginInputTracking(widget, current = () => true) {
+  if (!patchedSend.has(widget.sendText) || widget.options?.isPseudoTerminal) return undefined;
+  if (activeInput.has(widget)) throw Error('Original terminal input is already being tracked.');
+  const ticket = { sequence: lastInput.get(widget)?.sequence || 0, current }; activeInput.set(widget, ticket); return ticket;
+}
+function endInputTracking(widget, ticket, confirmed = false) {
+  if (!ticket) return;
+  ticket.cancelled = !confirmed;
+  if (activeInput.get(widget) === ticket) activeInput.delete(widget);
+}
+async function confirmTrackedInput(widget, ticket) {
+  if (!ticket) return;
+  const input = lastInput.get(widget);
+  if (!input || input.sequence !== ticket.sequence + 1) throw Error('Original terminal input could not be identified.');
+  await input.outcome;
+}
 let notify = () => {};
 function setNotification(callback) { notify = callback; }
 function installOn(prototype, timeoutMs = 10000) {
@@ -14,14 +31,19 @@ function installOn(prototype, timeoutMs = 10000) {
     try { void Promise.resolve(notify()).catch(() => {}); } catch (_) {}
   };
   const sendText = prototype.sendText;
-  if (typeof sendText === 'function') prototype.sendText = function (text) {
+  if (typeof sendText === 'function') { prototype.sendText = function (text) {
     if (this.options?.isPseudoTerminal) return sendText.call(this, text);
     const pending = this.waitForConnection, widget = this;
-    if (!pending) return;
+    const sequence = (lastInput.get(widget)?.sequence || 0) + 1;
+    const ticket = activeInput.get(widget);
+    if (!pending?.promise) {
+      const outcome = Promise.reject(Error('Terminal input connection is unavailable.'));
+      lastInput.set(widget, { sequence, outcome }); void outcome.catch(() => {}); return;
+    }
     // Keep the framework's void interface and exact single write, while
     // retaining the identity of the connection for which text was queued.
-    void pending.promise.then(connection => {
-      if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending)) return;
+    const outcome = pending.promise.then(connection => {
+      if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket && (ticket.cancelled || !ticket.current())) throw Error('Original terminal input connection is unavailable.');
       try { connection.getWriteBuffer().writeString(text).commit(); }
       catch (error) {
         // Other callbacks can already be queued on this same connection.
@@ -29,11 +51,13 @@ function installOn(prototype, timeoutMs = 10000) {
         failedConnections.add(pending);
         throw error;
       }
-    }).catch(() => {
-      failedConnections.add(pending);
+    }).catch(error => {
+      if (pending) failedConnections.add(pending);
       if (!widget.isDisposed && widget.waitForConnection === pending) reportFailure(pending);
+      throw error;
     });
-  };
+    lastInput.set(widget, { sequence, outcome }); void outcome.catch(() => {});
+  }; patchedSend.add(prototype.sendText); }
   async function guardedStart(...args) {
     if (this.options?.isPseudoTerminal) return start.apply(this, args);
     const server = this.shellTerminalServer, widget = this;
@@ -145,4 +169,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification };
+module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking };
