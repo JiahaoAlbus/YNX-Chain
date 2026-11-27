@@ -195,6 +195,12 @@ test('Python terminal forwards a large Unicode input in protocol-sized chunks',a
   const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(run.socket.destroyed,false);assert.equal(chunks.join(''),text);assert.ok(chunks.every(chunk=>chunk.length<=65536&&!/[\uD800-\uDBFF]$/.test(chunk)));run.cancel();
  }finally{f.dispose();}
 });
+test('an active Python terminal accepts input larger than the pre-activation queue limit',async()=>{
+ let pty;const cap='abcdefab-abcd-4abc-8abc-123456789abc',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();const text='a'.repeat(1048576)+'😀';pty.handleInput(text);
+  const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(run.socket.destroyed,false);assert.equal(chunks.join(''),text);assert.ok(chunks.every(chunk=>chunk.length<=65536));run.cancel();
+ }finally{f.dispose();}
+});
 test('Python input events splitting a Unicode character are joined before PTY transport',async()=>{
  let pty;const cap='12345678-abcd-4abc-8abc-123456789abc',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
  try{const run=await f.open();run.request();await flushPythonCallbacks();pty.handleInput('start\ud83d');pty.handleInput('\ude00end');
@@ -209,7 +215,7 @@ test('a Unicode character split across Python activation is not corrupted',async
  }finally{f.dispose();}
 });
 test('production Python input chunks reach a real PTY and child process without Unicode loss',{skip:process.platform==='win32',timeout:30000},async()=>{
- const {createHash}=await import('node:crypto'),nodePty=require('node-pty'),payload='a'.repeat(65535)+'😀用户'+'b'.repeat(983000)+'\n',bytes=Buffer.byteLength(payload);
+ const {createHash}=await import('node:crypto'),nodePty=require('node-pty'),payload='a'.repeat(65535)+'😀用户'+'b'.repeat(2031500)+'\n',bytes=Buffer.byteLength(payload);
  const program=`import sys,tty,hashlib\ntty.setraw(0)\nsys.stdout.write('READY\\n');sys.stdout.flush()\ndata=sys.stdin.buffer.read(${bytes})\nsys.stdout.write('HASH:'+hashlib.sha256(data).hexdigest()+'\\n');sys.stdout.flush()\n`;
  const child=nodePty.spawn('/usr/bin/python3',['-u','-c',program],{name:'xterm-256color',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm-256color'}});let output='',editorPty,exited=false;
  const exit=new Promise(resolve=>child.onExit(value=>{exited=true;resolve(value);}));

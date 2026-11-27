@@ -182,7 +182,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                       if (!data) return;
                       data = inputHighSurrogate + data;
                       const bytes = Buffer.byteLength(data);
-                      if (bytes > 1048576 || !ptyStarted && pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
+                      if (bytes > 8 * 1024 * 1024 || !ptyStarted && pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
                       inputHighSurrogate = /[\uD800-\uDBFF]$/.test(data) ? data.slice(-1) : '';
                       if (inputHighSurrogate) data = data.slice(0, -1);
                       if (!data) return;
