@@ -28,6 +28,17 @@ test('JavaScript launch and terminal cleanup failures both retain their original
  await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error instanceof AggregateError&&error.cause===primary&&error.errors[0]===primary&&error.errors[1]===cleanup);
  manager.onDidDestroyDebugSessionEmitter.fire(value);await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);contribution.onStop();
 });
+test('an unknown shell cleanup blocks the next launch even before command input',async()=>{
+ const {manager,contribution}=fixture(),value=session(),primary=Error('terminal start failed'),cleanup=Error('original close outcome unknown');let created=0,closes=0;
+ const terminal={terminalId:7,start:async()=>{throw primary;},shellTerminalServer:{async close(){closes++;throw cleanup;}}};
+ value.terminalServer={async newTerminal(){created++;return terminal;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}};
+ try {
+  await assert.rejects(value.runInTerminal(request),error=>error instanceof AggregateError&&error.cause===primary&&error.errors[1]===cleanup);
+  await assert.rejects(value.runInTerminal(request),/unresolved/);
+  assert.equal(created,1);assert.equal(closes,1);
+ } finally {manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
+});
 test('real manager creation adapts only current local Node session, native runInTerminal retains execution and live shell PID',async()=>{
  const {manager,contribution}=fixture(),value=session(),shell=spawn('/bin/bash',['--noprofile','--norc'],{stdio:['pipe','pipe','pipe']});let executed;
  try{const terminal={start:async()=>{},title:{label:'Native test'},processId:Promise.resolve(shell.pid),hasChildProcesses:async()=>false,executeCommand:async options=>{executed=options;shell.stdin.write('printf ORIGINAL_EXECUTED\\n\n');}};value.terminalServer={all:[terminal],newTerminal:async options=>{assert.deepEqual(options.env,{X:'preserved'});return terminal;},open:()=>{}};

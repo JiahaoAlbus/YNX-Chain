@@ -68,7 +68,7 @@ class LocalJsDebugTerminalContribution {
       if (previous) await Promise.race([previous, record.endPromise]);
       try {
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome or shell creation outcome.');
+        if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome, shell creation outcome or cleanup outcome.');
         await ensureProject();
         // A new shell receives DAP's current env at PTY creation only. Passing env
         // again to executeCommand serializes credentials into visible shell text.
@@ -100,7 +100,10 @@ class LocalJsDebugTerminalContribution {
           if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
         } catch (error) {
           if (inputDispatched || getUncertainTerminalStart(terminal)) record.inputFailed = true;
-          try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
+          try { await owner.closeTerminal(terminal); } catch (cleanup) {
+            record.inputFailed = true;
+            throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error });
+          }
           record.terminals.delete(terminal); throw error;
         }
         if (!Number.isSafeInteger(result?.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
