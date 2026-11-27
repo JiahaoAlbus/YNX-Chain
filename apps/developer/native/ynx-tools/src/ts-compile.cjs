@@ -1,16 +1,28 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 // This process consumes the packaged upstream compiler. No project JavaScript
 // configuration or package lifecycle hook is evaluated to perform compilation.
-function compile(ts, root, file, output) {
+function compile(ts, root, file, output, writerOptions = {}) {
   const inside = (candidate, parent) => candidate === parent || candidate.startsWith(parent + path.sep);
-  const requestedOutput = fs.lstatSync(output);
+  const requestedOutput = fs.lstatSync(output, { bigint: true });
   if (!requestedOutput.isDirectory() || requestedOutput.isSymbolicLink()) throw Error('Compiler output directory is a link or unavailable.');
   root = fs.realpathSync(root); file = fs.realpathSync(file); output = fs.realpathSync(output);
   if (!inside(file, root) || !inside(output, root) || output === root) throw Error('TypeScript input or output escaped the project.');
-  const originalOutput = fs.lstatSync(output);
+  const originalOutput = fs.lstatSync(output, { bigint: true });
   if (!originalOutput.isDirectory() || originalOutput.isSymbolicLink() || originalOutput.dev !== requestedOutput.dev || originalOutput.ino !== requestedOutput.ino) throw Error('Compiler output directory changed.');
+  let outputFd, outputIdentity;
+  if (writerOptions.helper) {
+    const expected = fs.lstatSync(output, { bigint: true });
+    if (!expected.isDirectory() || expected.isSymbolicLink() || expected.dev !== originalOutput.dev || expected.ino !== originalOutput.ino) throw Error('Compiler output directory changed.');
+    outputFd = fs.openSync(output, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    try {
+      outputIdentity = fs.fstatSync(outputFd, { bigint: true });
+      if (outputIdentity.dev !== expected.dev || outputIdentity.ino !== expected.ino) throw Error('Compiler output directory changed.');
+    } catch (error) { fs.closeSync(outputFd); throw error; }
+  }
+  try {
   const compilerRoot = fs.realpathSync(path.dirname(ts.getDefaultLibFilePath({})));
   function permitted(candidate) {
     try { const real = fs.realpathSync(candidate); return inside(real, root) || inside(real, compilerRoot); }
@@ -92,9 +104,24 @@ function compile(ts, root, file, output) {
     }
     outputs.set(manifest, JSON.stringify({ type: emittedType }));
   }
+  if (outputFd !== undefined) {
+    function invoke(mode, name, text) {
+      const relative = path.relative(output, name);
+      if (!inside(name, output) || !relative || path.isAbsolute(relative)) throw Error('Compiler output escaped its run directory.');
+      const result = spawnSync(writerOptions.helper, [mode, relative], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe', outputFd], maxBuffer: 65536 });
+      if (result.error || result.status !== 0) throw Error(`Compiler output directory changed or write failed: ${result.stderr?.trim() || result.error?.message || `helper status ${result.status}`}`);
+    }
+    // Check every target first; writes themselves repeat the checks atomically
+    // relative to the original held directory, even if paths change later.
+    for (const name of outputs.keys()) invoke('--ts-output-check-fd', name);
+    for (const [name, text] of outputs) invoke('--ts-output-write-fd', name, text);
+    const current = fs.lstatSync(output, { bigint: true });
+    if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== outputIdentity.dev || current.ino !== outputIdentity.ino || fs.realpathSync(output) !== output) throw Error('Compiler output directory changed. Original output was retained.');
+    return result;
+  }
   const directories = new Map();
   function inspect(directory, expected) {
-    const stat = fs.lstatSync(directory);
+    const stat = fs.lstatSync(directory, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory || expected && (stat.dev !== expected.dev || stat.ino !== expected.ino)) throw Error('Compiler output directory changed or contains a link.');
     return stat;
   }
@@ -119,13 +146,20 @@ function compile(ts, root, file, output) {
     try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
   }
   return result;
+  } finally { if (outputFd !== undefined) fs.closeSync(outputFd); }
+}
+function localWriterOptions(env, platform) {
+  if (env.YNX_WORKSPACE_MODE !== 'local') return {};
+  if (platform !== 'darwin' || !path.isAbsolute(env.THEIA_APP_PROJECT_PATH || '')) throw Error('Secure TypeScript output is unavailable on this local platform.');
+  return { helper: path.join(env.THEIA_APP_PROJECT_PATH, 'lib/backend/ynx-process-tree') };
 }
 if (require.main === module) {
   try {
     const [root, file, output] = process.argv.slice(2);
     const ts = require('../runtime/typescript/lib/typescript.js');
-    const result = compile(ts, root, file, output);
+    const options = localWriterOptions(process.env, process.platform);
+    const result = compile(ts, root, file, output, options);
     console.log(`TypeScript ${ts.version}: ${result}`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { compile };
+module.exports = { compile, localWriterOptions };

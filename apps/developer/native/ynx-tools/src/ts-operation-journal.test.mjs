@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
 const journalPath = require.resolve('./ts-operation-journal.cjs');
@@ -56,15 +57,18 @@ test('two independent archive requests preserve one original completion',{skip:p
  const run=()=>spawn(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{stdio:'ignore'}),a=run(),b=run(),results=await Promise.all([once(a,'exit'),once(b,'exit')]);
  assert.deepEqual(results.map(value=>value[0]).sort(),[0,1]);assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);
 }));
-test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:posixOnly },()=>fixture(async f=>{
+test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
  for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));
  await fs.symlink(typescript,path.join(runtime,'typescript'),'dir');
+ const app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(backend,{recursive:true});
+ const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url);
+ const helper=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(helper.status,0,helper.stderr);
  const owner=path.join(src,'ts-operation-owner.cjs');
  const hostScript="const {spawn}=require('node:child_process');const c=spawn(process.execPath,[process.argv[1],process.argv[2]],{env:{...process.env,...JSON.parse(process.argv[3])},stdio:'ignore'});c.unref();process.stdout.write(String(c.pid));setInterval(()=>{},1000);";
- const host=spawn(process.execPath,['-e',hostScript,owner,id,JSON.stringify(f.env)],{stdio:['ignore','pipe','pipe']});
+ const host=spawn(process.execPath,['-e',hostScript,owner,id,JSON.stringify({...f.env,THEIA_APP_PROJECT_PATH:app})],{stdio:['ignore','pipe','pipe']});
  try {
   const [message]=await once(host.stdout,'data');assert.ok(Number(message.toString())>1);
   const ownerFile=path.join(f.profile,'ynx-ts-operations-v1','active','owner.json');let claimed=false;

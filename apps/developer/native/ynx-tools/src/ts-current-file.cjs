@@ -14,7 +14,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
   }
   function remove(job) {
     if (!job.cleanup) {
-      job.cleanup = fs.rm(job.output, { recursive: true, force: true });
+      job.cleanup = (async () => {
+        let stat, resolved;
+        try { stat = await fs.lstat(job.output, { bigint: true }); resolved = await fs.realpath(job.output); }
+        catch (error) { throw Error('Original TypeScript output changed or is unavailable. Existing data was retained.', { cause: error }); }
+        if (!stat.isDirectory() || stat.isSymbolicLink() || resolved !== job.output || stat.dev !== job.outputIdentity.dev || stat.ino !== job.outputIdentity.ino) throw Error('Original TypeScript output changed. Existing data was retained.');
+        await fs.rm(job.output, { recursive: true, force: true });
+      })();
       job.cleanup.catch(error => { job.cleanupError = error; failedCleanup.set(job.token, job); });
     }
     return job.cleanup;
@@ -164,8 +170,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
       await extension.activate(); validate();
       const output = await fs.mkdtemp(path.join(location.realWorkspace, '.ynx-ts-run-'));
+      const outputIdentity = await fs.lstat(output, { bigint: true });
+      if (!outputIdentity.isDirectory() || outputIdentity.isSymbolicLink()) throw Error('Original TypeScript output changed. Existing data was retained.');
       let resolve; const completion = new Promise(done => { resolve = done; }); let settled = false;
-      job = { output, epoch, token: path.basename(output), finish(code) { if (!settled) { settled = true; resolve(code); } } };
+      job = { output, outputIdentity, epoch, token: path.basename(output), finish(code) { if (!settled) { settled = true; resolve(code); } } };
       pending = job;
       validate();
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',

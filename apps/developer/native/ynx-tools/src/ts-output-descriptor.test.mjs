@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import vm from 'node:vm';
+const require=createRequire(import.meta.url),skip=process.platform==='darwin'?false:'The descriptor helper is currently available only on macOS.';
+const {compile,localWriterOptions}=require('./ts-compile.cjs'),ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
+test('unsupported local platforms and missing runtime never fall back to path writes',()=>{
+ for(const [env,platform] of [[{YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:'/runtime'},'win32'],[{YNX_WORKSPACE_MODE:'local'},'darwin']])assert.throws(()=>localWriterOptions(env,platform),/unavailable/);
+ assert.deepEqual(localWriterOptions({YNX_WORKSPACE_MODE:'hosted'},'win32'),{});
+});
+async function fixture(run){
+ const base=await fsp.realpath(await fsp.mkdtemp(path.join(tmpdir(),'ynx-ts-openat-'))),output=path.join(base,'output'),outside=path.join(base,'outside'),helper=path.join(base,'helper');
+ await fsp.mkdir(output,{mode:0o700});await fsp.mkdir(outside,{mode:0o700});
+ const source=fileURLToPath(new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url));
+ const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ try{await run({base,output,outside,helper});}finally{await fsp.rm(base,{recursive:true,force:true});}
+}
+test('descriptor writer holds original output through a real root replacement',{skip,timeout:10000},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),old=f.output+'-original';
+ const child=spawn(f.helper,['--ts-output-write-fd','nested/result.js'],{stdio:['pipe','ignore','pipe',fd]});let error='';child.stderr.on('data',chunk=>error+=chunk);
+ try{
+  let opened=false;for(let i=0;i<200;i++){try{await fsp.access(path.join(f.output,'nested/result.js'));opened=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,5));}
+  assert.equal(opened,true);await fsp.rename(f.output,old);await fsp.mkdir(f.output,{mode:0o700});const exited=once(child,'exit');child.stdin.end('original bytes');const [code]=await exited;assert.equal(code,0,error);
+  assert.equal(await fsp.readFile(path.join(old,'nested/result.js'),'utf8'),'original bytes');assert.deepEqual(await fsp.readdir(f.output),[]);assert.deepEqual(await fsp.readdir(f.outside),[]);
+ }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}fs.closeSync(fd);}
+}));
+test('descriptor writer rejects symlink, traversal and output collisions without touching targets',{skip},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
+ const run=(mode,name,input='')=>spawnSync(f.helper,[mode,name],{input,encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});
+ try{
+  assert.equal(run('--ts-output-check-fd','nested/file.js').status,0);await fsp.symlink(f.outside,path.join(f.output,'nested'));
+  assert.notEqual(run('--ts-output-write-fd','nested/file.js','bad').status,0);assert.notEqual(run('--ts-output-write-fd','safe/../../escape','bad').status,0);
+  await fsp.writeFile(path.join(f.output,'existing.js'),'keep');assert.notEqual(run('--ts-output-check-fd','existing.js').status,0);assert.notEqual(run('--ts-output-write-fd','existing.js','bad').status,0);
+  assert.equal(await fsp.readFile(path.join(f.output,'existing.js'),'utf8'),'keep');assert.deepEqual(await fsp.readdir(f.outside),[]);
+ }finally{fs.closeSync(fd);}
+}));
+test('descriptor writer works inside a workspace-only macOS write sandbox',{skip},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),escape=value=>value.replaceAll('\\','\\\\').replaceAll('"','\\"');
+ try{
+  const policy=`(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${escape(f.output)}"))`;
+  const result=spawnSync('/usr/bin/sandbox-exec',['-p',policy,f.helper,'--ts-output-write-fd','nested/sandbox.js'],{input:'sandbox output',encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});
+  assert.equal(result.status,0,result.stderr);assert.equal(await fsp.readFile(path.join(f.output,'nested/sandbox.js'),'utf8'),'sandbox output');assert.deepEqual(await fsp.readdir(f.outside),[]);
+ }finally{fs.closeSync(fd);}
+}));
+test('real TypeScript compiler uses the native descriptor writer for normal nested output',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-'));
+ await fsp.mkdir(path.join(project,'nested'));await fsp.writeFile(path.join(project,'nested','value.ts'),'export const value=42;');const source=path.join(project,'main.ts');await fsp.writeFile(source,'import {value} from "./nested/value"; console.log(value);');
+ const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+}));
+test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');
+ await fsp.writeFile(source,'console.log(42);');
+ // The test wrapper swaps the path only at the first real descriptor write.
+ const quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
+ await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ] && [ ! -e ${quote(old)} ]; then /bin/mv ${quote(output)} ${quote(old)}; /bin/mkdir ${quote(output)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper}),/output directory changed/i);
+ assert.deepEqual(await fsp.readdir(output),[]);assert.ok((await fsp.readdir(old)).length>0);
+}));
+test('compiler rejects replacement between output identity checks and descriptor open',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts');await fsp.writeFile(source,'console.log(42);');
+ let checks=0;const fakeFs={...fs,lstatSync(name,...args){if(name===output&&++checks===3){fs.renameSync(output,old);fs.mkdirSync(output,{mode:0o700});}return fs.lstatSync(name,...args);}};
+ const module={exports:{}},sourceCode=await fsp.readFile(new URL('./ts-compile.cjs',import.meta.url),'utf8');
+ vm.runInNewContext(sourceCode,{module,require:name=>name==='node:fs'?fakeFs:require(name),process});
+ assert.throws(()=>module.exports.compile(ts,project,source,output,{helper:f.helper}),/output directory changed/i);assert.deepEqual(await fsp.readdir(output),[]);assert.deepEqual(await fsp.readdir(old),[]);
+}));

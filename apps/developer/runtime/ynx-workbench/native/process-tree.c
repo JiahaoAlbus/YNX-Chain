@@ -16,6 +16,61 @@
 #include <dirent.h>
 #include <limits.h>
 
+// Operate only below the caller's already-open private output directory.
+// Every component is resolved relative to a held descriptor with NOFOLLOW;
+// replacing a path after it was opened cannot redirect a generated file.
+static int ts_output_fd(const char *relative, int write_mode) {
+  struct stat root;
+  if (!relative || !*relative || relative[0] == '/' || strlen(relative) >= PATH_MAX ||
+      fstat(3, &root) || !S_ISDIR(root.st_mode) || root.st_uid != getuid() || (root.st_mode & 0777) != 0700) return 77;
+  for (const char *start = relative;;) {
+    const char *end = strchr(start, '/'); size_t length = end ? (size_t)(end - start) : strlen(start);
+    if (!length || length > NAME_MAX || (length == 1 && start[0] == '.') || (length == 2 && start[0] == '.' && start[1] == '.')) return 64;
+    if (!end) break; start = end + 1;
+  }
+  char path[PATH_MAX]; strcpy(path, relative);
+  int dir = dup(3), result = 1; char *part = path;
+  if (dir < 0) return 1;
+  for (;;) {
+    char *slash = strchr(part, '/'); if (slash) *slash = '\0';
+    if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) { errno = EINVAL; break; }
+    if (!slash) {
+      if (!write_mode) {
+        struct stat existing;
+        if (fstatat(dir, part, &existing, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; break; }
+        if (errno == ENOENT) result = 0;
+        break;
+      }
+      int file = openat(dir, part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
+      if (file < 0) break;
+      char buffer[65536]; ssize_t count; result = 0;
+      while ((count = read(STDIN_FILENO, buffer, sizeof(buffer))) != 0) {
+        if (count < 0) { if (errno == EINTR) continue; result = 1; break; }
+        for (ssize_t offset = 0; offset < count;) {
+          ssize_t written = write(file, buffer + offset, (size_t)(count - offset));
+          if (written < 0) { if (errno == EINTR) continue; result = 1; break; }
+          if (!written) { errno = EIO; result = 1; break; }
+          offset += written;
+        }
+        if (result) break;
+      }
+      if (close(file)) result = 1;
+      break;
+    }
+    int next = openat(dir, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (next < 0 && errno == ENOENT && !write_mode) { result = 0; break; }
+    if (next < 0 && errno == ENOENT && write_mode) {
+      if (mkdirat(dir, part, 0777) && errno != EEXIST) break;
+      next = openat(dir, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    }
+    if (next < 0) break;
+    close(dir); dir = next; part = slash + 1;
+  }
+  int error = errno; close(dir);
+  if (result) fprintf(stderr, "TypeScript output write failed: %s\n", strerror(error));
+  return result;
+}
+
 // Filesystem operation is separate from process cleanup. It has no fallback:
 // callers must budget a full copy before handling unsupported clone filesystems.
 static int clone_entries(int source, int target, unsigned depth, unsigned *count) {
@@ -91,6 +146,8 @@ static int deepest_first(const void *left, const void *right) {
   return ((const struct child_record *)right)->depth - ((const struct child_record *)left)->depth;
 }
 int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "--ts-output-check-fd")) return ts_output_fd(argv[2], 0);
+  if (argc == 3 && !strcmp(argv[1], "--ts-output-write-fd")) return ts_output_fd(argv[2], 1);
   if (argc == 2 && !strcmp(argv[1], "--lock-draft-fd")) {
     struct stat info;
     if (fstat(3, &info) || !S_ISREG(info.st_mode) || info.st_uid != getuid() || info.st_nlink != 1 || (info.st_mode & 077) != 0) return 77;

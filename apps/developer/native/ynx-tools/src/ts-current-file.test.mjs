@@ -225,6 +225,12 @@ test('cancel and late compile callback cannot launch a debugger or leave the run
   await assert.rejects(running, /cancelled/); assert.equal(f.calls[1], 'terminate');
   f.handlers.process({ execution: task, exitCode: 0 }); assert.equal(f.calls.length, 2);
 }));
+test('failed compilation cannot remove a replacement output directory', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),output=task.task.execution.args[3],original=output+'-original';
+ await fs.rename(output,original);await fs.mkdir(output);await fs.writeFile(path.join(output,'user-data'),'retain');
+ f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,error=>/compilation failed/.test(error.message)&&/output.*changed/i.test(error.cleanupError?.message));
+ assert.equal(await fs.readFile(path.join(output,'user-data'),'utf8'),'retain');await fs.access(original);
+}));
 test('file switch during compilation prevents execution even after successful compiler exit', () => lifecycle(async f => {
   const running = f.runner.start(), task = await f.waitTask();
   f.api.window.activeTextEditor = undefined; f.handlers.process({ execution: task, exitCode: 0 });
