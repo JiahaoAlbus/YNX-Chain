@@ -5,8 +5,12 @@ const path = require('node:path');
 // configuration or package lifecycle hook is evaluated to perform compilation.
 function compile(ts, root, file, output) {
   const inside = (candidate, parent) => candidate === parent || candidate.startsWith(parent + path.sep);
+  const requestedOutput = fs.lstatSync(output);
+  if (!requestedOutput.isDirectory() || requestedOutput.isSymbolicLink()) throw Error('Compiler output directory is a link or unavailable.');
   root = fs.realpathSync(root); file = fs.realpathSync(file); output = fs.realpathSync(output);
   if (!inside(file, root) || !inside(output, root) || output === root) throw Error('TypeScript input or output escaped the project.');
+  const originalOutput = fs.lstatSync(output);
+  if (!originalOutput.isDirectory() || originalOutput.isSymbolicLink() || originalOutput.dev !== requestedOutput.dev || originalOutput.ino !== requestedOutput.ino) throw Error('Compiler output directory changed.');
   const compilerRoot = fs.realpathSync(path.dirname(ts.getDefaultLibFilePath({})));
   function permitted(candidate) {
     try { const real = fs.realpathSync(candidate); return inside(real, root) || inside(real, compilerRoot); }
@@ -88,10 +92,31 @@ function compile(ts, root, file, output) {
     }
     outputs.set(manifest, JSON.stringify({ type: emittedType }));
   }
-  for (const [name, text] of outputs) {
+  const directories = new Map();
+  function inspect(directory, expected) {
+    const stat = fs.lstatSync(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory || expected && (stat.dev !== expected.dev || stat.ino !== expected.ino)) throw Error('Compiler output directory changed or contains a link.');
+    return stat;
+  }
+  directories.set(output, originalOutput);
+  // Preflight every output parent before emitting any file. Create only one
+  // component at a time, never following an existing project symlink.
+  for (const name of outputs.keys()) {
     if (!inside(name, output)) throw Error('Compiler output escaped its run directory.');
-    fs.mkdirSync(path.dirname(name), { recursive: true });
-    fs.writeFileSync(name, text, { flag: 'wx' });
+    let parent = output;
+    for (const component of path.relative(output, path.dirname(name)).split(path.sep).filter(Boolean)) {
+      inspect(parent, directories.get(parent)); parent = path.join(parent, component);
+      try { fs.mkdirSync(parent); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const stat = inspect(parent, directories.get(parent)); if (!directories.has(parent)) directories.set(parent, stat);
+    }
+    try { fs.lstatSync(name); throw Object.assign(Error('EEXIST: compiler output already exists.'), { code: 'EEXIST' }); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  for (const [name, text] of outputs) {
+    let parent = output; inspect(parent, directories.get(parent));
+    for (const component of path.relative(output, path.dirname(name)).split(path.sep).filter(Boolean)) { parent = path.join(parent, component); inspect(parent, directories.get(parent)); }
+    const fd = fs.openSync(name, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o666);
+    try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
   }
   return result;
 }

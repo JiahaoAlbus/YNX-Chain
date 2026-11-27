@@ -112,6 +112,20 @@ test('buffered emit still refuses to overwrite an existing run artifact', () => 
   await fs.writeFile(existing, 'retained artifact');
   assert.throws(() => compile(ts, root, file, output), /EEXIST/);
   assert.equal(await fs.readFile(existing, 'utf8'), 'retained artifact');
+  await assert.rejects(fs.access(existing+'.map'));
+}));
+test('compiler refuses a symlinked output subdirectory and leaves its target untouched', () => project(async ({ root, file, output }) => {
+ const outside=await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-output-outside-'));
+ try {
+  await fs.mkdir(path.join(root,'nested'));await fs.writeFile(path.join(root,'nested','answer.ts'),'export const answer = 42;');
+  await fs.writeFile(file,'import {answer} from "./nested/answer"; console.log(answer);');await fs.symlink(outside,path.join(output,'nested'));
+  assert.throws(()=>compile(ts,root,file,output),/output.*(link|directory|changed)/i);assert.deepEqual(await fs.readdir(outside),[]);
+ } finally {await fs.rm(outside,{recursive:true,force:true});}
+}));
+test('compiler refuses a replaced output directory before writing buffered artifacts', () => project(async ({ root, file, output }) => {
+ await fs.writeFile(file,'console.log(42);');const sync=require('node:fs'),original=output+'-original';
+ const compiler={...ts,createProgram(...args){const program=ts.createProgram(...args),emit=program.emit.bind(program);program.emit=(...values)=>{const result=emit(...values);sync.renameSync(output,original);sync.mkdirSync(output);return result;};return program;}};
+ assert.throws(()=>compile(compiler,root,file,output),/output directory changed/i);assert.deepEqual(await fs.readdir(original),[]);assert.deepEqual(await fs.readdir(output),[]);
 }));
 async function lifecycle(fn) {
   await project(async ({ root, file }) => {
