@@ -146,15 +146,22 @@ class DraftRecoveryContribution {
       try {
         // A reopened editor owns the current content. Keep the old capture
         // until that editor is safely checkpointed or explicitly saved.
-        if (this.tracked.has(uri)) { prewriteFailed = true; throw entry.hasError ? entry.error : Error('The original closed draft needs review.'); }
         const { record, text } = entry;
+        const matchesReopened = () => { const current = this.tracked.get(uri); return !current || (!current.document.dirty && current.document.getText() === text); };
+        try { if (!matchesReopened()) { prewriteFailed = true; throw entry.hasError ? entry.error : Error('The original closed draft needs review.'); } }
+        catch (error) { prewriteFailed = true; throw error; }
         if (record.retryBaseline) { record.baseline = record.readBaseline(text, true); record.retryBaseline = false; }
         const originalBaseline = record.baseline, original = await originalBaseline;
         if (original.failed) { prewriteFailed = true; if (record.baseline === originalBaseline) record.retryBaseline = true; throw original.error; }
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])].filter(value => value === entry || value.state === 'retry');
         if (predecessors.some(value => value.text !== text)) { prewriteFailed = true; throw Error('Earlier closed drafts differ and need review.'); }
+        try { if (!matchesReopened()) throw Error('The reopened draft changed and needs review.'); }
+        catch (error) { prewriteFailed = true; throw error; }
         await this.service.upsert({ uri, text, baseHash: original.hash });
-        this.forgetDetached(uri, predecessors); entry.state = 'done';
+        let unchanged = false;
+        try { unchanged = matchesReopened(); } catch {}
+        if (unchanged) { this.forgetDetached(uri, predecessors); entry.state = 'done'; }
+        else entry.state = 'retry';
       } catch (error) {
         entry.error = error; entry.hasError = true;
         entry.state = prewriteFailed || isRetryableError(error) ? 'retry' : 'blocked';
@@ -241,6 +248,15 @@ class DraftRecoveryContribution {
         if (captured.length && captured.every(entry => entry.state === 'retry')) {
           if (captured.some(entry => entry.text !== captured[0].text)) this.enqueue(uri, () => { throw Error('Earlier closed drafts differ and need review.'); }, () => true);
           else this.checkpointDetached(uri, captured[captured.length - 1]);
+        }
+      }
+      for (const [uri, entries] of this.detachedCheckpoints) {
+        const current = this.tracked.get(uri), captured = [...entries];
+        if (current && !current.document.dirty && captured.length && captured.every(entry => entry.state === 'retry' && entry.text === captured[0].text)) {
+          let same = false;
+          try { same = current.document.getText() === captured[0].text; }
+          catch (error) { this.enqueue(uri, () => { throw error; }, () => true); }
+          if (same) this.checkpointDetached(uri, captured[captured.length - 1]);
         }
       }
       const pending = this.serial;

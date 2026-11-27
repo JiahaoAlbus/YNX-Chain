@@ -48,7 +48,9 @@ test('saved draft retries after a real independent backend releases its lease',{
    const secondDocument={dirty:true,version:1,getText:()=> 'captured unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
    const second={editor:{document:secondDocument},getResourceUri:()=>({toString:()=> 'untitled:Draft-Closed-Lock'}),onDispose(fn){close=fn;}};
    recovery.editors.all=[widget,second];recovery.track(second);close();await recovery.serial;assert.equal(recovery.errors.get('untitled:Draft-Closed-Lock')?.code,'RECOVERY_BUSY');
-   secondHolder.send('release');await secondExit;await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['captured unsaved']);
+   const reopenedDocument={dirty:false,version:1,getText:()=> 'captured unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+   const reopened={editor:{document:reopenedDocument},getResourceUri:()=>({toString:()=> 'untitled:Draft-Closed-Lock'}),onDispose(){}};
+   recovery.editors.all=[widget,reopened];recovery.track(reopened);secondHolder.send('release');await secondExit;await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['captured unsaved']);
   }finally{if(secondHolder.exitCode===null&&secondHolder.signalCode===null){secondHolder.kill('SIGKILL');await secondExit;}}
   const thirdHolder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),thirdExit=new Promise(resolve=>thirdHolder.once('exit',resolve));
   try{
