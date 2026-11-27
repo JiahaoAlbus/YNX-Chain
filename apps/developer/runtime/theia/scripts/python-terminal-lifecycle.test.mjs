@@ -80,13 +80,13 @@ test('real native watcher and widget close retain actual Process exit0 and exit1
 });
 test('two creation capabilities cannot bind old, ordinary, cross-session or repeated widgets',async()=>{
  const f=fixture(),old=f.create(undefined),a=await f.lifecycle.prepare('one'),b=await f.lifecycle.prepare('two'),ordinary=f.create(undefined),wrong=f.create(a,false),one=f.create(a),two=f.create(b);
- assert.throws(()=>f.lifecycle.bind(a,old.id),/exact creation/);assert.throws(()=>f.lifecycle.bind(a,ordinary.id),/exact creation/);assert.throws(()=>f.lifecycle.bind(a,wrong.id),/exact creation/);assert.throws(()=>f.lifecycle.bind(a,two.id),/exact creation/);
- f.lifecycle.bind(a,one.id);f.lifecycle.bind(b,two.id);assert.throws(()=>f.lifecycle.bind(a,one.id),/exact creation/);
+ await assert.rejects(f.lifecycle.bind(a,old.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,ordinary.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,wrong.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,two.id),/exact creation/);
+ await f.lifecycle.bind(a,one.id);await f.lifecycle.bind(b,two.id);await assert.rejects(f.lifecycle.bind(a,one.id),/exact creation/);
  f.lifecycle.finish(a,0);assert.equal(two.exitStatus,undefined);assert.throws(()=>f.lifecycle.finish(a,17),/stale/);assert.throws(()=>f.lifecycle.finish(b,'0'),/invalid/);
  two.close();assert.throws(()=>f.lifecycle.finish(b,0),/stale/);assert.equal(one.isDisposed,false);one.close();ordinary.close();old.close();wrong.close();f.lifecycle.onStop();
 });
 test('finished session still admits its bound trailing exit, but closed/foreign/nonlocal session cannot prepare',async()=>{
- const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);f.lifecycle.bind(cap,widget.id);f.sessions.delete('one');f.lifecycle.finish(cap,0);assert.equal(widget.exitStatus.code,0);
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);f.sessions.delete('one');f.lifecycle.finish(cap,0);assert.equal(widget.exitStatus.code,0);
  await assert.rejects(f.lifecycle.prepare('one'),/current local/);f.sessions.get('two').options.workspaceFolderUri='file:///private/tmp/foreign';await assert.rejects(f.lifecycle.prepare('two'),/current local/);widget.close();f.lifecycle.onStop();
  const hosted=fixture('hosted');await assert.rejects(hosted.lifecycle.prepare('one'),/current local/);hosted.lifecycle.onStop();
 });
@@ -94,8 +94,16 @@ for(const replacement of [false,true])test(`Python terminal cannot bind after it
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);
  if(replacement)f.sessions.set('one',{configuration:{type:'debugpy',request:'launch'},options:{workspaceFolderUri:'file:///private/tmp/project'}});
  else f.sessions.delete('one');
- assert.throws(()=>f.lifecycle.bind(cap,widget.id),/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
+ await assert.rejects(f.lifecycle.bind(cap,widget.id),/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
  f.lifecycle.abandon(cap);assert.equal(widget.isDisposed,true);f.lifecycle.onStop();
+});
+test('Python terminal binding rejects project changes and late original session retirement',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);
+ f.lifecycle.context.getContext=async()=>({mode:'local',workspace:'/private/tmp/other'});
+ await assert.rejects(f.lifecycle.bind(cap,widget.id),/project changed/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ f.lifecycle.context.getContext=async()=>{entered();return gate;};const pending=f.lifecycle.bind(cap,widget.id);await started;f.sessions.delete('one');release({mode:'local',workspace:'/private/tmp/project'});
+ await assert.rejects(pending,/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');f.lifecycle.abandon(cap);f.lifecycle.onStop();
 });
 test('official current-file Python command may omit folder but must resolve inside the admitted project',async()=>{
  const f=fixture(),session=f.sessions.get('one');
@@ -111,7 +119,7 @@ test('official current-file Python command may omit folder but must resolve insi
  await assert.rejects(f.lifecycle.prepare('one'),/current local/);f.lifecycle.onStop();
 });
 test('ordinary real terminal disposal retains upstream behavior; shutdown drops only owned pending UI',async()=>{
- const f=fixture(),normal=f.create(undefined),cap=await f.lifecycle.prepare('one'),pending=f.create(cap);f.lifecycle.bind(cap,pending.id);
+ const f=fixture(),normal=f.create(undefined),cap=await f.lifecycle.prepare('one'),pending=f.create(cap);await f.lifecycle.bind(cap,pending.id);
  let normalClose;normal.onTerminalDidClose(widget=>normalClose=widget.exitStatus);normal.dispose();assert.equal(normal.killCalls,1);assert.deepEqual(normalClose,{code:undefined,reason:4});
  f.lifecycle.onStop();assert.equal(pending.isDisposed,true);assert.equal(f.lifecycle.entries.size,0);assert.throws(()=>f.lifecycle.finish(cap,0),/stale/);
 });
@@ -122,7 +130,7 @@ async function asyncPythonAdapterFixture(options={}) {
  const helper=require('../../ynx-workbench/lib/python-terminal-creation');helper.registerCompiledCreationContract(helper.CONTRACT);
  const sockets=[],factories=new Map(),calls=[],errors=[],events=new Emitter();let sessionNumber=0;
  const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket});if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
- const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
+ const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
  module.exports.adaptLocalDebugging(api,{YNX_WORKSPACE_MODE:'local',YNX_DEBUG_SOCKET:'/TEST_ONLY/debug.sock',YNX_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_DEBUG_PROJECT:'TEST_ONLY',YNX_LOCAL_PROJECT_ID:'TEST_ONLY'});
@@ -131,6 +139,23 @@ async function asyncPythonAdapterFixture(options={}) {
  return{open,calls,errors,registration,terminate:session=>events.fire(session),dispose(){registration.dispose();for(const socket of sockets)socket.end();events.dispose();}};
 }
 const flushPythonCallbacks=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
+
+test('Python PTY opening waits for the original frontend binding before dispatch',async()=>{
+ let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='55555555-5555-4555-8555-555555555555';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.bind){entered();return new Promise(resolve=>release=resolve);}}});
+ try{const run=await f.open();run.request();await waiting;assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);assert.equal(f.calls.filter(x=>x.id==='resize').length,0);
+  release(true);await flushPythonCallbacks();assert.equal(f.calls.filter(x=>x.id==='terminal').length,1);assert.equal(f.calls.filter(x=>x.id==='resize').length,1);run.cancel();
+ }finally{f.dispose();}
+});
+test('rejected or cancelled Python binding never dispatches its already opened PTY',async()=>{
+ for(const action of ['reject','cancel']){
+  let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='66666666-6666-4666-8666-666666666666';
+  const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.bind){entered();return new Promise(resolve=>release=resolve);}}});
+  try{const run=await f.open();run.request();await waiting;if(action==='cancel')run.cancel();release(action==='reject'?false:true);await flushPythonCallbacks();
+   assert.equal(f.calls.filter(x=>x.id==='terminal').length,0);assert.equal(f.calls.filter(x=>x.id==='resize').length,0);assert.equal(f.calls.filter(x=>x.id===COMMANDS.abandon).length,1);
+  }finally{f.dispose();}
+ }
+});
 
 test('Python descriptor cancellation or factory disposal prevents late supervisor startup',async()=>{
  for(const retire of ['session','factory']){

@@ -63,8 +63,15 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
+        let terminalBound = false, ptyOpened = false, ptyStarted = false, pendingDimensions;
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
+        const startOwnedPty = () => {
+          if (disposed || terminalClosed || !terminalBound || !ptyOpened || ptyStarted) return;
+          ptyStarted = true;
+          send({ op: 'terminal', requestSeq: terminalRequest.seq });
+          if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
+        };
         let resolve, reject;
         const preparation = new Promise((ok, fail) => { resolve = ok; reject = fail; });
         const timeout = setTimeout(() => fail(Error('Local Python supervisor did not admit this session')), 10000);
@@ -143,16 +150,18 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   if (disposed) { await abandonTerminal(); return; }
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,
-                    open(dimensions) { send({ op: 'terminal', requestSeq: dap.seq }); if (dimensions) send({ op: 'resize', ...dimensions }); },
+                    open(dimensions) { ptyOpened = true; if (dimensions) pendingDimensions = dimensions; startOwnedPty(); },
                     close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
-                    handleInput(data) { if (!terminalExited) send({ op: 'input', data }); },
-                    setDimensions(dimensions) { if (!terminalExited) send({ op: 'resize', ...dimensions }); },
+                    handleInput(data) { if (ptyStarted && !terminalExited) send({ op: 'input', data }); },
+                    setDimensions(dimensions) { pendingDimensions = dimensions; if (ptyStarted && !terminalExited) send({ op: 'resize', ...dimensions }); },
                   } });
                   if (disposed) return;
                   const terminalId = await terminal.id.promise;
                   if (disposed) return;
-                  await api.commands.executeCommand('ynx.debug.terminal.bind', terminalCapability, terminalId);
+                  const bound = await api.commands.executeCommand('ynx.debug.terminal.bind', terminalCapability, terminalId);
                   if (disposed) return;
+                  if (bound !== true) throw Error('The owned Python terminal binding was not accepted');
+                  terminalBound = true; startOwnedPty();
                   terminal.show();
                 } else {
                   if (dap.type === 'event' && dap.event === 'terminated') {

@@ -41,7 +41,7 @@ class PythonTerminalLifecycle {
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     this.installThreadLifecycle(session);
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, session, phase: 'prepared' };
+    const entry = { sessionId, session, workspace: context.workspace, phase: 'prepared' };
     entry.timeout = setTimeout(() => this.abandon(capability), 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
@@ -100,11 +100,18 @@ class PythonTerminalLifecycle {
       else delete session.scheduleUpdateThreads;
     }
   }
-  bind(capability, id) {
+  async bind(capability, id) {
     const entry = this.entries.get(capability), widget = entry?.widget;
-    if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
-    if (this.stopped || entry?.phase !== 'prepared' || !widget || widget.isDisposed || widget.id !== id || this.terminals.getById(id) !== widget ||
-        widget.ownedPythonCreation !== capability) throw Error('Python terminal does not match its exact creation.');
+    const validate = () => {
+      if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
+      if (this.stopped || this.entries.get(capability) !== entry || entry?.phase !== 'prepared' || !widget || widget.isDisposed || widget.id !== id || this.terminals.getById(id) !== widget ||
+          widget.ownedPythonCreation !== capability) throw Error('Python terminal does not match its exact creation.');
+    };
+    validate();
+    const context = await this.context.getContext();
+    validate();
+    if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
+      throw Error('Python terminal original project changed.');
     clearTimeout(entry.timeout); entry.phase = 'bound'; return true;
   }
   finish(capability, code) {
