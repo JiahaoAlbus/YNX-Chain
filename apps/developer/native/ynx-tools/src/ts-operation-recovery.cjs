@@ -1,0 +1,33 @@
+'use strict';
+const { createTsOperationJournal } = require('./ts-operation-journal.cjs');
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+// This command only reads the exact original record. It never retries,
+// acknowledges, deletes an output or treats absence as evidence of no start.
+function createTsOperationRecovery(api, env = process.env, options = {}) {
+  const journalFactory = options.journalFactory || createTsOperationJournal;
+  const platform = options.platform || process.platform;
+  const t = options.translate || ((text, ...args) => text.replace(/\{(\d+)\}/g, (match, index) => args[index] === undefined ? match : String(args[index])));
+  async function inspect(request) {
+    const root = env.YNX_LOCAL_WORKSPACE, project = env.YNX_LOCAL_PROJECT_ID, profile = env.YNX_LOCAL_PROFILE, folder = api.workspace.workspaceFolders?.[0];
+    const current = () => {
+      if (platform === 'win32') throw Error(t('TypeScript task recovery requires the Windows protected host and is not available yet.'));
+      if (env.YNX_WORKSPACE_MODE !== 'local' || typeof root !== 'string' || typeof profile !== 'string' || !UUID.test(project || '') || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.THEIA_CONFIG_DIR !== profile || env.YNX_LOCAL_PROJECT_ID !== project || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== folder || folder?.uri?.scheme !== 'file' || folder.uri.fsPath !== root) throw Error(t('Open the original trusted local project to inspect its TypeScript task.'));
+    };
+    current();
+    if (request === undefined) request = await api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.') });
+    if (request === undefined) return;
+    current();
+    if (typeof request !== 'string' || !UUID.test(request)) throw Error(t('Enter the original operation ID.'));
+    const result = journalFactory(env).readRequest(request);
+    let message;
+    if (result.state === 'exited') message = t('Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.', result.end.signal || result.end.code, result.outputState);
+    else if (result.state === 'unknown') message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', result.outputState || 'unknown');
+    else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
+    else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
+    try { Promise.resolve(api.window.showInformationMessage(message)).catch(() => {}); } catch {}
+    return result;
+  }
+  return { inspect };
+}
+module.exports = { createTsOperationRecovery };

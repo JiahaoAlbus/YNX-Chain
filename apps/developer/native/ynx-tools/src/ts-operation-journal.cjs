@@ -69,6 +69,14 @@ function createTsOperationJournal(env = process.env) {
     if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, outputState };
     return { state: 'exited', intent, end, outputState };
   }
+  function readRequest(request) {
+    if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
+    const result = read();
+    // A damaged active record cannot be attributed to another request.
+    if (result.state !== 'no_record' && (!result.intent || result.intent.request === request)) return result;
+    // No match is not proof that the original operation never started.
+    return { state: 'no_record' };
+  }
   function prepare(request, output, source) {
     if (!UUID.test(request || '') || typeof output !== 'string' || !inside(root, output) || path.dirname(output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(output)) || fs.realpathSync(output) !== output) throw fault('Invalid TypeScript operation identity.');
     const outputStat = fs.lstatSync(output); if (!outputStat.isDirectory() || outputStat.isSymbolicLink() || outputStat.uid !== process.getuid()) throw fault('Unsafe TypeScript output.');
@@ -97,6 +105,6 @@ function createTsOperationJournal(env = process.env) {
     if (owner.request !== request || owner.pid !== process.pid || !/^[a-f0-9]{64}$/.test(capability || '') || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || !timingSafeEqual(Buffer.from(createHash('sha256').update(capability).digest('hex'),'hex'),Buffer.from(owner.capabilityHash,'hex'))) throw fault('TypeScript exit owner is not the original process.');
     writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal }); syncDirectory(active);
   }
-  return { read, prepare, claim, recordObservedExit };
+  return { read, readRequest, prepare, claim, recordObservedExit };
 }
 module.exports = { createTsOperationJournal };

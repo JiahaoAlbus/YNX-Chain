@@ -1,4 +1,12 @@
 {
+  "TypeScript task recovery requires the Windows protected host and is not available yet.": "TypeScript 任务恢复需要 Windows 受保护宿主，目前不可用。",
+  "Open the original trusted local project to inspect its TypeScript task.": "请打开原受信任的本地项目，以查看其 TypeScript 任务。",
+  "Inspect original TypeScript operation": "查看原 TypeScript 操作",
+  "Enter the original operation ID.": "请输入原操作 ID。",
+  "Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.": "原 TypeScript 进程已退出（{0}）。输出身份：{1}。未删除任何输出。",
+  "Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.": "原 TypeScript 操作尚未确认。输出身份：{0}。现有数据已保留。",
+  "No matching durable record was found. This does not establish whether the original operation started.": "未找到匹配的持久记录，无法据此确定原操作是否启动。",
+  "The original TypeScript recovery result is invalid. Existing data was retained.": "原 TypeScript 恢复结果无效。现有数据已保留。",
   "Project": "项目",
   "Create Counter.sol": "创建 Counter.sol 合约",
   "Compile Solidity project": "编译 Solidity 项目",

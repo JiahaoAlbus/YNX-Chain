@@ -22,6 +22,7 @@
     "onView:ynx.chainResults",
     "onCommand:ynx.ts.runActive",
     "onCommand:ynx.ts.debugActive",
+    "onCommand:ynx.ts.inspectOriginal",
     "onCommand:ynx.chain.status",
     "onCommand:ynx.chain.capabilities",
     "onCommand:ynx.chain.balance",
@@ -185,6 +186,11 @@
       {
         "command": "ynx.ts.cancel",
         "title": "%command.cancelTs%",
+        "category": "YNX"
+      },
+      {
+        "command": "ynx.ts.inspectOriginal",
+        "title": "%command.inspectTsOperation%",
         "category": "YNX"
       },
       {

@@ -88,6 +88,10 @@ function activate(context) {
   register('ynx.ts.runActive', () => tsCurrentFile.start(true));
   register('ynx.ts.debugActive', () => tsCurrentFile.start(false));
   register('ynx.ts.cancel', () => tsCurrentFile.cancel());
+  const tsRecovery = require('./ts-operation-recovery.cjs').createTsOperationRecovery(vscode, process.env, { translate: t });
+  context.subscriptions.push(vscode.commands.registerCommand('ynx.ts.inspectOriginal', async request => {
+    try { return await tsRecovery.inspect(request); } catch (error) { try { Promise.resolve(vscode.window.showErrorMessage(t(error.message))).catch(() => {}); } catch {} }
+  }));
   register('ynx.configurePython', () => require('./python-setup.cjs').configurePython(vscode, process.env, t));
   register('ynx.solidityAnalysisStatus', async () => { void vscode.window.showInformationMessage(t('Solidity language: {0}', JSON.stringify(solidityLanguage.status()))); });
   register('ynx.ai.open', () => {

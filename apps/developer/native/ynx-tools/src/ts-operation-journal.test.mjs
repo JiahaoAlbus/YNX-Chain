@@ -24,6 +24,7 @@ async function fixture(run) {
 test('read-only lookup distinguishes no record from an original unresolved operation',{skip:posixOnly},()=>fixture(async f=>{
  assert.deepEqual(f.journal.read(),{state:'no_record'});await assert.rejects(fs.access(path.join(f.profile,'ynx-ts-operations-v1')));
  const id=randomUUID(),intent=f.journal.prepare(id,f.output,f.source);assert.equal(intent.request,id);assert.equal(f.journal.read().state,'unknown');
+ assert.equal(f.journal.readRequest(id).intent.request,id);assert.deepEqual(f.journal.readRequest(randomUUID()),{state:'no_record'});
  assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/previous TypeScript operation/);assert.throws(()=>f.journal.recordObservedExit(randomUUID(),'f'.repeat(64),0,null),/does not match/);
  assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
 }));
@@ -71,6 +72,10 @@ test('partial, altered and unsafe records remain blocked without changing origin
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);const active=path.join(f.profile,'ynx-ts-operations-v1','active');
  await fs.writeFile(path.join(active,'end.json'),'{bad',{mode:0o600});assert.equal(f.journal.read().state,'unknown');
  assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/unresolved/);assert.equal(await fs.readFile(path.join(active,'end.json'),'utf8'),'{bad');await fs.access(f.output);
+}));
+test('a damaged unidentifiable active record cannot prove another request absent',{skip:posixOnly},()=>fixture(async f=>{
+ const directory=path.join(f.profile,'ynx-ts-operations-v1','active');await fs.mkdir(directory,{recursive:true,mode:0o700});
+ await fs.writeFile(path.join(directory,'intent.json'),'{bad',{mode:0o600});assert.deepEqual(f.journal.readRequest(randomUUID()),{state:'unknown'});
 }));
 test('readback reports replacement of the original output without deleting either directory',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.equal(f.journal.read().outputState,'same');

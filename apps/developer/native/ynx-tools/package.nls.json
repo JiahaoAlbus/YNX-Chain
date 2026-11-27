@@ -45,5 +45,6 @@
   "command.runTs": "Run TypeScript File",
   "command.debugTs": "Debug TypeScript File",
   "command.cancelTs": "Cancel TypeScript Build",
+  "command.inspectTsOperation": "Inspect Original TypeScript Operation",
   "command.ynx.ai.open": "YNX: Open AI Builder"
 }
