@@ -92,6 +92,40 @@ test('owned JavaScript launch cannot report a shell PID when its original termin
  await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),/unresolved input outcome/);
  assert.equal(writes,1);assert.equal(closes,1);manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();
 });
+test('a concurrent launch cannot overtake an unresolved original input failure',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();
+ let connect,created=0,writes=0;const failure=Error('original input commit failed');
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const connection=new Promise(resolve=>connect=resolve);
+ value.terminalServer={async newTerminal(){const terminal=new Widget();created++;Object.assign(terminal,{options:{},terminalId:455+created,processId:Promise.resolve(123),start:async()=>{},executeCommand:async function(){this.sendText('original\n');},
+  waitForConnection:{promise:connection},shellTerminalServer:{async close(){}}});return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},first=value.runInTerminal(request).then(()=>null,error=>error);await new Promise(resolve=>setImmediate(resolve));
+ const second=value.runInTerminal(request).then(()=>null,error=>error);await new Promise(resolve=>setImmediate(resolve));const createdBeforeFailure=created;
+ connect({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){throw failure;}};}});
+ assert.equal(await first,failure);assert.match((await second).message,/unresolved input outcome/);assert.equal(createdBeforeFailure,1);
+ assert.equal(created,1);assert.equal(writes,1);contribution.onStop();
+});
+test('concurrent owned launches proceed in order after the first input succeeds',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let connect,created=0;const writes=[];
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const gate=new Promise(resolve=>connect=resolve),connection={getWriteBuffer(){return{writeString(text){writes.push(text);return this;},commit(){}};}};
+ value.terminalServer={async newTerminal(){const n=++created,terminal=new Widget();Object.assign(terminal,{options:{},terminalId:455+n,processId:Promise.resolve(120+n),start:async()=>{},executeCommand:async function(){this.sendText('command '+n);},
+  waitForConnection:{promise:n===1?gate:Promise.resolve(connection)},shellTerminalServer:{async close(){}}});return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},first=value.runInTerminal(request);await new Promise(resolve=>setImmediate(resolve));
+ const second=value.runInTerminal(request);await new Promise(resolve=>setImmediate(resolve));assert.equal(created,1);
+ connect(connection);assert.deepEqual(await first,{shellProcessId:121});assert.deepEqual(await second,{shellProcessId:122});assert.deepEqual(writes,['command 1','command 2']);contribution.onStop();
+});
+test('ending a session releases a queued launch without creating a terminal',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let connect,created=0,writes=0;
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),start:async()=>{},executeCommand:async function(){this.sendText('original');},
+  waitForConnection:{promise:new Promise(resolve=>connect=resolve)},shellTerminalServer:{async close(){}}});
+ value.terminalServer={async newTerminal(){created++;return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},first=value.runInTerminal(request).then(()=>null,error=>error);await new Promise(resolve=>setImmediate(resolve));
+ const second=value.runInTerminal(request).then(()=>null,error=>error);await new Promise(resolve=>setImmediate(resolve));manager.onDidDestroyDebugSessionEmitter.fire(value);
+ assert.match((await second).message,/has ended/);assert.equal(created,1);
+ connect({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}});assert.match((await first).message,/unavailable|has ended/);assert.equal(writes,0);contribution.onStop();
+});
 test('owned JavaScript launch refuses an untracked terminal before dispatching a command',async()=>{
  const {manager,contribution}=fixture(),value=session();let commands=0,closes=0;
  const terminal={terminalId:456,sendText(){},start:async()=>{},executeCommand:async()=>{commands++;},shellTerminalServer:{async close(){closes++;}}};

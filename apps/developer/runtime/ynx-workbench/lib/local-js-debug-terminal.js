@@ -41,51 +41,65 @@ class LocalJsDebugTerminalContribution {
     const descriptor = Object.getOwnPropertyDescriptor(session, 'runInTerminal'), original = session.runInTerminal;
     if (descriptor && !descriptor.configurable) throw Error('Local Node terminal response cannot be adapted');
     const owner = this, record = { descriptor, wrapper: undefined, ended: false, terminals: new Set() };
+    record.endPromise = new Promise(resolve => { record.signalEnd = resolve; });
     const wrapper = async function(request) {
       const context = await owner.context.getContext();
       if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
       if (context?.mode !== 'local' || typeof context.workspace !== 'string' ||
           session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString() ||
           request?.arguments?.kind !== 'integrated') return original.call(this, request);
-      if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome.');
-      // A new shell receives DAP's current env at PTY creation only. Passing env
-      // again to executeCommand serializes credentials into visible shell text.
-      if (record.ended) throw Error('Local JavaScript terminal launch has ended');
-      const { title, cwd, args, env } = request.arguments;
-      const terminal = await this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false });
-      if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
-      retainTerminalOutput(terminal);
-      record.terminals.add(terminal);
-      let result, inputDispatched = false;
+      // Serialize owned requests until their input outcome is known. Otherwise
+      // a second request can pass the failure check while the first is pending.
+      const previous = record.launchTurn;
+      let release;
+      const turn = new Promise(resolve => { release = resolve; });
+      record.launchTurn = turn;
+      if (previous) await Promise.race([previous, record.endPromise]);
       try {
-        await terminal.start();
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        await this.terminalServer.open(terminal);
-        if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        const input = beginInputTracking(terminal, () => !record.ended && !owner.stopped);
-        if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
-        let confirmed = false;
+        if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome.');
+        // A new shell receives DAP's current env at PTY creation only. Passing env
+        // again to executeCommand serializes credentials into visible shell text.
+        if (record.ended) throw Error('Local JavaScript terminal launch has ended');
+        const { title, cwd, args, env } = request.arguments;
+        const terminal = await this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false });
+        if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
+        retainTerminalOutput(terminal);
+        record.terminals.add(terminal);
+        let result, inputDispatched = false;
         try {
-          inputDispatched = true;
-          await terminal.executeCommand({ cwd, args });
-          await confirmTrackedInput(terminal, input);
-          confirmed = true;
-        } finally { endInputTracking(terminal, input, confirmed); }
-        if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        result = { processId: await terminal.processId };
-        if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
-      } catch (error) {
-        if (inputDispatched) record.inputFailed = true;
-        try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
-        record.terminals.delete(terminal); throw error;
+          await terminal.start();
+          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+          await this.terminalServer.open(terminal);
+          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+          const input = beginInputTracking(terminal, () => !record.ended && !owner.stopped);
+          if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
+          let confirmed = false;
+          try {
+            inputDispatched = true;
+            await terminal.executeCommand({ cwd, args });
+            await confirmTrackedInput(terminal, input);
+            confirmed = true;
+          } finally { endInputTracking(terminal, input, confirmed); }
+          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+          result = { processId: await terminal.processId };
+          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+          if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
+        } catch (error) {
+          if (inputDispatched) record.inputFailed = true;
+          try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
+          record.terminals.delete(terminal); throw error;
+        }
+        if (!Number.isSafeInteger(result?.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
+        const { processId, ...remaining } = result;
+        // No-debug targets have no Inspector telemetry. Their authenticated host
+        // observer ends the session; never give the adapter the long-lived shell
+        // PID to poll or kill as though it were the target.
+        return configuration.noDebug === true ? remaining : { ...remaining, shellProcessId: processId };
+      } finally {
+        if (record.launchTurn === turn) record.launchTurn = undefined;
+        release();
       }
-      if (!Number.isSafeInteger(result?.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
-      const { processId, ...remaining } = result;
-      // No-debug targets have no Inspector telemetry. Their authenticated host
-      // observer ends the session; never give the adapter the long-lived shell
-      // PID to poll or kill as though it were the target.
-      return configuration.noDebug === true ? remaining : { ...remaining, shellProcessId: processId };
     };
     Object.defineProperty(session, 'runInTerminal', { configurable: true, writable: true, value: wrapper });
     record.wrapper = wrapper; this.records.set(session, record);
@@ -102,6 +116,7 @@ class LocalJsDebugTerminalContribution {
   restore(session) {
     const record = this.records.get(session); if (!record) return;
     record.ended = true;
+    record.signalEnd();
     for (const terminal of record.terminals) void this.closeTerminal(terminal).catch(error => { try { Promise.resolve(session.logger?.error?.('Local JavaScript shell cleanup failed', error)).catch(() => {}); } catch {} });
     if (session.runInTerminal === record.wrapper) {
       if (record.descriptor) Object.defineProperty(session, 'runInTerminal', record.descriptor);
