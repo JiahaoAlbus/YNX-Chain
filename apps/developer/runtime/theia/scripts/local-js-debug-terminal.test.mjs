@@ -6,9 +6,13 @@ const {LocalJsDebugTerminalContribution}=r('../../ynx-workbench/lib/local-js-deb
 const config=()=>({type:'pwa-node',request:'launch',console:'integratedTerminal',runtimeExecutable:'/trusted/runtime/local-js-debug-launcher.sh',__ynxJsLaunch:'6b059717-80f9-4d94-83e7-af6cd017a063',env:{YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063',YNX_WORKSPACE_MODE:'local',YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_CREDENTIAL:'f'.repeat(64)}});
 function session(configuration=config(),folder='file:///project'){const value=new DebugSession();value.data={id:'session',options:{configuration,workspaceFolderUri:folder}};return value;}
 function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project'})},manager);contribution.initialize();return{manager,contribution};}
-test('workbench startup subscribes to the real debug session manager exactly once',()=>{
+test('actual Theia startup initializes the real debug session manager exactly once',async()=>{
  const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode:'local',workspace:'/project'})},manager),value=session(),original=value.runInTerminal;
- contribution.initialize();contribution.initialize();manager.onDidCreateDebugSessionEmitter.fire(value);
+ const {readFile}=await import('node:fs/promises'),source=await readFile(r.resolve('@theia/core/lib/browser/frontend-application'),'utf8');
+ const begin=source.indexOf('    async startContributions() {'),end=source.indexOf('    /**\n     * Stop the frontend application contributions.',begin);assert.ok(begin>=0&&end>begin);
+ const start=Function('return ({'+source.slice(begin,end).trim()+'})')().startContributions;
+ const app={contributions:{getContributions:()=>[contribution]},measureContribution:(_c,_name,task)=>task(),measure:(_name,task)=>task(),commands:{onStart(){}},keybindings:{onStart(){}},menus:{onStart(){}},logger:{error(){assert.fail('startup failed');}}};
+ await start.call(app);await start.call(app);manager.onDidCreateDebugSessionEmitter.fire(value);
  assert.notEqual(value.runInTerminal,original);assert.equal(contribution.records.size,1);manager.onDidDestroyDebugSessionEmitter.fire(value);assert.equal(value.runInTerminal,original);contribution.onStop();
 });
 test('unknown original JavaScript terminal close is not dispatched again',async()=>{
