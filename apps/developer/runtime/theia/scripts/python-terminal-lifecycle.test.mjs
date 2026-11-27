@@ -146,7 +146,7 @@ test('ordinary real terminal disposal retains upstream behavior; shutdown drops 
 async function asyncPythonAdapterFixture(options={}) {
  const helper=require('../../ynx-workbench/lib/python-terminal-creation');helper.registerCompiledCreationContract(helper.CONTRACT);
  const sockets=[],factories=new Map(),calls=[],errors=[],events=new Emitter();let sessionNumber=0;
- const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});options.onWrite?.(message);if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
+ const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});options.onWrite?.(message,socket);if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
  const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});options.onPty?.(input.pty);if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
@@ -220,6 +220,15 @@ test('a partial Python input transport failure closes without replaying earlier 
  try{const run=await f.open();run.request();await flushPythonCallbacks();pty.handleInput('a'.repeat(65537));pty.handleInput('must not replay');await flushPythonCallbacks();
   assert.equal(writes,2);assert.equal(run.socket.destroyed,true);assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data.length),[65536,1]);
  }finally{f.dispose();}
+});
+test('Python terminal stops an unbounded transport backlog without replaying input',async()=>{
+ for(const queued of [false,true]){
+  let pty,release,entered;const cap='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',waiting=new Promise(resolve=>entered=resolve);
+  const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite(message,socket){if(message.op==='input')socket.writableLength=8*1024*1024+1;},command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate&&queued){entered();return new Promise(resolve=>release=resolve);}}});
+  try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(value=>events.push(value));run.request();if(queued)await waiting;else await flushPythonCallbacks();pty.handleInput('a'.repeat(65537));if(queued)release(true);await flushPythonCallbacks();pty.handleInput('must not replay');await flushPythonCallbacks();
+   assert.equal(f.calls.filter(x=>x.id==='input').length,1);assert.equal(run.socket.destroyed,true);assert.ok(events.some(value=>value.event==='output'&&/backlog/i.test(value.body.output)));
+  }finally{f.dispose();}
+ }
 });
 test('Python input on a closed transport ends the original session instead of disappearing',async()=>{
  let pty;const cap='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});

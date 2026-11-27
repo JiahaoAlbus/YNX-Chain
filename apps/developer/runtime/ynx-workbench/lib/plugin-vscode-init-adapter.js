@@ -69,9 +69,13 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
         const sendTerminalInput = data => {
           for (let start = 0; start < data.length;) {
+            if (socket.destroyed) throw Error('Python debug transport closed during terminal input');
+            if (socket.writableLength > 8 * 1024 * 1024) throw Error('Python terminal input transport backlog exceeded its bound');
             let end = Math.min(start + 65536, data.length);
             if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1]) && /[\uDC00-\uDFFF]/.test(data[end])) end--;
             send({ op: 'input', data: data.slice(start, end) }); start = end;
+            if (socket.destroyed) throw Error('Python debug transport closed during terminal input');
+            if (socket.writableLength > 8 * 1024 * 1024) throw Error('Python terminal input transport backlog exceeded its bound');
           }
         };
         const startOwnedPty = () => {
