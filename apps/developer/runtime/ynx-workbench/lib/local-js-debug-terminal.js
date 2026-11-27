@@ -1,6 +1,6 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
-const { beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal } = require('./task-terminal-attachment');
+const { beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
 // for this owned terminal, but use its existing wait-on-exit close interaction.
@@ -57,7 +57,7 @@ class LocalJsDebugTerminalContribution {
       if (previous) await Promise.race([previous, record.endPromise]);
       try {
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome.');
+        if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome or shell creation outcome.');
         // A new shell receives DAP's current env at PTY creation only. Passing env
         // again to executeCommand serializes credentials into visible shell text.
         if (record.ended) throw Error('Local JavaScript terminal launch has ended');
@@ -86,7 +86,7 @@ class LocalJsDebugTerminalContribution {
           if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
           if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
         } catch (error) {
-          if (inputDispatched) record.inputFailed = true;
+          if (inputDispatched || getUncertainTerminalStart(terminal)) record.inputFailed = true;
           try { await owner.closeTerminal(terminal); } catch (cleanup) { throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error }); }
           record.terminals.delete(terminal); throw error;
         }

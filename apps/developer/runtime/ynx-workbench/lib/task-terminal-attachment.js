@@ -1,6 +1,8 @@
 const installed = new WeakSet();
 const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new WeakMap();
 const ownedCloses = new WeakMap();
+const uncertainStarts = new WeakMap();
+function getUncertainTerminalStart(widget) { return uncertainStarts.get(widget); }
 function closeOwnedTerminal(widget, server, id) {
   if (!Number.isSafeInteger(id) || id < 0) return Promise.resolve();
   let attempts = ownedCloses.get(widget);
@@ -31,7 +33,6 @@ function installOn(prototype, timeoutMs = 10000) {
   installed.add(prototype);
   const start = prototype.start;
   const pendingStarts = new WeakMap();
-  const uncertainStarts = new WeakMap();
   const failedConnections = new WeakSet(), notifiedConnections = new WeakSet();
   const reportFailure = pending => {
     if (pending && notifiedConnections.has(pending)) return;
@@ -177,4 +178,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal };
+module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart };

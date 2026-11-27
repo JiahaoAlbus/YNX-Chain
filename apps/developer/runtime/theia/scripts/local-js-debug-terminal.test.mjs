@@ -142,6 +142,14 @@ test('connection failure and debug cleanup share one original shell close',async
   });assert.equal(closes,1);contribution.onStop();
  }
 });
+test('lost original shell creation reply blocks another debug launch in the same session',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let creates=0,terminals=0;
+ const lost=Error('original shell creation reply lost');class Widget{}Widget.prototype.start=async function(){return this.shellTerminalServer.create();};installOn(Widget.prototype);
+ value.terminalServer={async newTerminal(){terminals++;const terminal=new Widget();terminal.options={};terminal.shellTerminalServer={async create(){creates++;throw lost;}};return terminal;},async open(){}};
+ manager.onDidCreateDebugSessionEmitter.fire(value);const request={arguments:{kind:'integrated',args:[],env:{}}};
+ await assert.rejects(value.runInTerminal(request),error=>error===lost);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);assert.equal(creates,1);assert.equal(terminals,1);contribution.onStop();
+});
 test('owned JavaScript launch refuses an untracked terminal before dispatching a command',async()=>{
  const {manager,contribution}=fixture(),value=session();let commands=0,closes=0;
  const terminal={terminalId:456,sendText(){},start:async()=>{},executeCommand:async()=>{commands++;},shellTerminalServer:{async close(){closes++;}}};
