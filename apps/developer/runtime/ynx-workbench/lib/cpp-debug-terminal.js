@@ -2,8 +2,10 @@
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
   constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); }
+  onStart() { this.initialize(); }
   initialize() {
-    this.creation = this.sessions.onDidCreateDebugSession(session => {
+    if (this.initialized || this.stopped) return;
+    const creation = this.sessions.onDidCreateDebugSession(session => {
       const record = this.records.get(session.configuration?.__ynxCppRunId);
       if (!record || session.configuration?.type !== 'lldb-dap' || session.options?.workspaceFolderUri !== new this.URI(record.workspace).withScheme('file').toString()) return;
       // A repeated run identifier cannot transfer ownership away from the
@@ -12,10 +14,12 @@ class CppDebugTerminalContribution {
       record.session = session;
       if (record.ended) void this.stopSession(record).catch(error => this.reportCleanup(record, error));
     });
-    this.destruction = this.sessions.onDidDestroyDebugSession(session => {
+    let destruction;
+    try { destruction = this.sessions.onDidDestroyDebugSession(session => {
       const id = session.configuration?.__ynxCppRunId, record = this.records.get(id);
       if (record?.session === session) { record.destroyed = true; void this.release(id, true).catch(error => this.reportCleanup(record, error)); }
-    });
+    }); } catch (error) { creation.dispose(); throw error; }
+    this.creation = creation; this.destruction = destruction; this.initialized = true;
   }
   registerCommands(commands) {
     commands.registerCommand({ id: 'ynx.cpp.prepareDebugTerminal' }, { execute: (id, workspace) => this.prepare(id, workspace) });
@@ -23,6 +27,7 @@ class CppDebugTerminalContribution {
   }
   async prepare(id, workspace) {
     if (this.stopped || !UUID.test(id || '') || this.records.has(id)) throw Error('C/C++ terminal request is invalid');
+    this.initialize();
     const record = { workspace, ended: false, preparing: true }; this.records.set(id, record);
     const current = () => !this.stopped && !record.ended && this.records.get(id) === record;
     let preparationFailed = false, preparationError;

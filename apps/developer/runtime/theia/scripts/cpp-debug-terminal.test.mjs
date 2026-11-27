@@ -7,15 +7,22 @@ const { CppDebugTerminalContribution } = require('../../ynx-workbench/lib/cpp-de
 const { createCppTerminalDevice } = require('../../ynx-workbench/lib/cpp-terminal-device');
 const id = '12345678-1234-4234-8234-123456789012';
 function event() { const listeners = new Set(); return { subscribe(fn) { listeners.add(fn); return { dispose() { listeners.delete(fn); } }; }, fire(v) { for (const fn of [...listeners]) fn(v); } }; }
-function setup() {
+function setup(autoInitialize = true) {
   const created = event(), destroyed = event(), closed = event(), disposed = event(); let close = 0, opens = 0;
   const terminal = { terminalId: -1, dispose() { disposed.fire(); }, onTerminalDidClose: fn => closed.subscribe(fn), onDidDispose: fn => disposed.subscribe(fn), async start() { this.terminalId = 2; }, shellTerminalServer: { async close() { close++; closed.fire(); } } };
   class URI { constructor(value) { this.value = value; } withScheme() { return this; } toString() { return 'file://' + this.value; } }
   const terminals = { async newTerminal() { return terminal; }, async open() { opens++; } };
   const context = { async getContext() { return { mode: 'local', workspace: '/project' }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; } };
-  const contribution = new CppDebugTerminalContribution(context, terminals, { debug:{terminateDebugSession:async()=>{}}, onDidCreateDebugSession: fn => created.subscribe(fn), onDidDestroyDebugSession: fn => destroyed.subscribe(fn) }, URI, () => {}); contribution.initialize();
+  const contribution = new CppDebugTerminalContribution(context, terminals, { debug:{terminateDebugSession:async()=>{}}, onDidCreateDebugSession: fn => created.subscribe(fn), onDidDestroyDebugSession: fn => destroyed.subscribe(fn) }, URI, () => {}); if(autoInitialize)contribution.initialize();
   return { contribution, terminals, terminal, context, created, destroyed, closed, disposed, counts: () => ({close, opens}) };
 }
+test('workbench startup installs original C++ session lifecycle exactly once',async()=>{
+ const h=setup(false),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(sessionId){terminated.push(sessionId);}};
+ h.contribution.onStart();h.contribution.onStart();await h.contribution.prepare(id,'/project');
+ const session={id:'original-startup-session',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){callback();}};
+ h.created.fire(session);assert.equal(h.contribution.records.get(id).session,session);await h.contribution.release(id);
+ assert.deepEqual(terminated,['original-startup-session']);assert.equal(h.counts().close,1);await h.contribution.onStop();
+});
 test('real terminal endpoint is scoped to the current owned non-pseudo process', async () => {
   const workspace = await realpath(await mkdtemp('/private/tmp/ynx-cpp-device-'));
   class TerminalProcess {} const terminal = new TerminalProcess();
