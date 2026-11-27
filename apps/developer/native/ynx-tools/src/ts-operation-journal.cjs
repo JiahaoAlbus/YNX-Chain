@@ -51,9 +51,7 @@ function createTsOperationJournal(env = process.env) {
     try { fs.writeFileSync(fd, JSON.stringify(value)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
   function matches(value) { return value?.version === 1 && value.projectId === projectId && value.workspace === root && UUID.test(value.request || ''); }
-  function read() {
-    const directory = scope(false); if (!directory) return { state: 'no_record' };
-    const active = path.join(directory, 'active');
+  function readAt(active) {
     try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
     let intent;
     try { intent = privateFile(path.join(active, 'intent.json')); }
@@ -69,11 +67,23 @@ function createTsOperationJournal(env = process.env) {
     if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, outputState };
     return { state: 'exited', intent, end, outputState };
   }
+  function read() {
+    const directory = scope(false); return directory ? readAt(path.join(directory, 'active')) : { state: 'no_record' };
+  }
   function readRequest(request) {
     if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
     const result = read();
     // A damaged active record cannot be attributed to another request.
     if (result.state !== 'no_record' && (!result.intent || result.intent.request === request)) return result;
+    const directory = scope(false); if (!directory) return { state: 'no_record' };
+    const completed = path.join(directory, 'completed');
+    try { privateDirectory(completed); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
+    const holder = path.join(completed, request);
+    try { privateDirectory(holder); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
+    const archived = readAt(path.join(holder, 'original'));
+    // An incomplete archive reservation is UNKNOWN, never an empty history.
+    if (archived.state === 'no_record' || archived.intent?.request !== request) return { state: 'unknown' };
+    return archived;
     // No match is not proof that the original operation never started.
     return { state: 'no_record' };
   }
@@ -83,8 +93,25 @@ function createTsOperationJournal(env = process.env) {
     if (typeof source !== 'string' || !inside(root, source) || fs.realpathSync(source) !== source) throw fault('Invalid TypeScript source.');
     const sourceStat = fs.lstatSync(source); if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw fault('Unsafe TypeScript source.');
     const directory = scope(true), active = path.join(directory, 'active');
+    const completed = path.join(directory, 'completed');
+    const rejectReused = () => {
+      try { privateDirectory(completed); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      const names = fs.readdirSync(completed);
+      if (names.length > 4096) throw fault('TypeScript operation history exceeds the recovery limit.');
+      for (const name of names) {
+        if (!UUID.test(name)) throw fault('TypeScript operation history contains an unknown record.');
+        const holder = path.join(completed, name); privateDirectory(holder);
+        const previous = readAt(path.join(holder, 'original'));
+        if (previous.state !== 'exited' || previous.intent.request !== name) throw fault('A previous TypeScript archive is unresolved.');
+        if (name === request) throw fault('TypeScript operation identity was already used.');
+      }
+    };
+    rejectReused();
     try { fs.mkdirSync(active, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw fault('A previous TypeScript operation is unresolved.'); throw error; }
     syncDirectory(directory);
+    // Keep a reservation if an archive appeared during this operation; do not
+    // erase a possibly concurrent original to make the next launch pass.
+    rejectReused();
     const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino };
     writeExclusive(path.join(active, 'intent.json'), intent); syncDirectory(active); return intent;
   }
@@ -105,6 +132,24 @@ function createTsOperationJournal(env = process.env) {
     if (owner.request !== request || owner.pid !== process.pid || !/^[a-f0-9]{64}$/.test(capability || '') || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || !timingSafeEqual(Buffer.from(createHash('sha256').update(capability).digest('hex'),'hex'),Buffer.from(owner.capabilityHash,'hex'))) throw fault('TypeScript exit owner is not the original process.');
     writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal }); syncDirectory(active);
   }
-  return { read, readRequest, prepare, claim, recordObservedExit };
+  function archiveExited(request) {
+    if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
+    const directory = scope(false); if (!directory) throw fault('Original TypeScript operation is unavailable.');
+    const active = path.join(directory, 'active'), before = readAt(active);
+    if (before.state !== 'exited' || before.intent.request !== request || before.outputState !== 'same') throw fault('Original TypeScript exit or output identity is unresolved.');
+    const original = privateDirectory(active), lock = path.join(active, '.archive');
+    try { fs.mkdirSync(lock, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw fault('Original TypeScript archive is unresolved.'); throw error; }
+    syncDirectory(active);
+    const after = readAt(active), current = privateDirectory(active);
+    if (after.state !== 'exited' || after.intent.request !== request || after.outputState !== 'same' || current.dev !== original.dev || current.ino !== original.ino) throw fault('Original TypeScript operation changed before archive.');
+    const completed = path.join(directory, 'completed');
+    try { fs.mkdirSync(completed, { mode: 0o700 }); syncDirectory(directory); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    privateDirectory(completed); const holder = path.join(completed, request);
+    // Exclusive holder creation prevents replacing any existing history.
+    try { fs.mkdirSync(holder, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw fault('Original TypeScript archive already exists.'); throw error; }
+    syncDirectory(completed);
+    fs.renameSync(active, path.join(holder, 'original')); syncDirectory(directory); syncDirectory(holder); syncDirectory(completed);
+  }
+  return { read, readRequest, prepare, claim, recordObservedExit, archiveExited };
 }
 module.exports = { createTsOperationJournal };

@@ -39,6 +39,23 @@ test('original process exit proof persists across independent readers without cl
  f.journal.recordObservedExit(id,owner.capability,code,signal);const recovered=read();assert.equal(recovered.state,'exited');assert.equal(recovered.intent.request,id);assert.equal(recovered.end.code,7);await fs.access(f.output);
  assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal));
 }));
+test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
+ const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);
+ assert.deepEqual(f.journal.read(),{state:'no_record'});const recorded=f.journal.readRequest(id);assert.equal(recorded.state,'exited');assert.equal(recorded.outputState,'same');assert.equal(recorded.end.code,0);await fs.access(f.output);
+ assert.throws(()=>f.journal.prepare(id,f.output,f.source),/already used/);assert.equal(f.journal.readRequest(id).intent.request,id);
+ const nextOutput=await fs.mkdtemp(path.join(f.workspace,'.ynx-ts-run-')),next=randomUUID();f.journal.prepare(next,nextOutput,f.source);assert.equal(f.journal.readRequest(next).state,'unknown');assert.equal(f.journal.readRequest(id).state,'exited');
+}));
+test('incomplete archive reservation remains UNKNOWN and blocks original identity reuse',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID(),holder=path.join(f.profile,'ynx-ts-operations-v1','completed',id);await fs.mkdir(holder,{recursive:true,mode:0o700});
+ assert.equal(f.journal.readRequest(id).state,'unknown');assert.throws(()=>f.journal.prepare(id,f.output,f.source),/archive is unresolved/);assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/archive is unresolved/);await fs.access(holder);await fs.access(f.output);
+}));
+test('two independent archive requests preserve one original completion',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);
+ const script="try{require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2])).archiveExited(process.argv[3]);process.exitCode=0}catch(e){process.exitCode=1}";
+ const run=()=>spawn(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{stdio:'ignore'}),a=run(),b=run(),results=await Promise.all([once(a,'exit'),once(b,'exit')]);
+ assert.deepEqual(results.map(value=>value[0]).sort(),[0,1]);assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);
+}));
 test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:posixOnly },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
@@ -81,6 +98,11 @@ test('readback reports replacement of the original output without deleting eithe
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.equal(f.journal.read().outputState,'same');
  const previous=f.output+'-retained';await fs.rename(f.output,previous);await fs.mkdir(f.output,{mode:0o700});
  assert.equal(f.journal.read().outputState,'changed');assert.throws(()=>f.journal.claim(id),/changed/);await fs.access(previous);await fs.access(f.output);
+}));
+test('output replacement after observed exit cannot archive or remove either directory',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);
+ const original=f.output+'-retained';await fs.rename(f.output,original);await fs.mkdir(f.output,{mode:0o700});
+ assert.equal(f.journal.readRequest(id).outputState,'changed');assert.throws(()=>f.journal.archiveExited(id),/unresolved/);assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(original);await fs.access(f.output);
 }));
 test('original project binding, output identity and private profile are required',{skip:posixOnly},()=>fixture(async f=>{
  assert.throws(()=>createTsOperationJournal({...f.env,YNX_LOCAL_PROJECT_ID:randomUUID()}).prepare(randomUUID(),f.output,f.source),/binding/);

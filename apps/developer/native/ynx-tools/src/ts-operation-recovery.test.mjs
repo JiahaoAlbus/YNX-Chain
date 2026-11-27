@@ -25,6 +25,7 @@ test('the command reads the exact original operation without changing its record
   input=randomUUID();assert.equal((await recovery.inspect()).state,'no_record');assert.match(messages.at(-1),/does not establish/);
   const claimed=journal.claim(request),child=spawn(process.execPath,['-e','process.exitCode=0'],{stdio:'ignore'}),[code,signal]=await once(child,'exit');journal.recordObservedExit(request,claimed.capability,code,signal);
   assert.equal((await recovery.inspect(request)).state,'exited');assert.match(messages.at(-1),/exited \(0\)/);assert.deepEqual(await fs.readFile(path.join(active,'intent.json')),before);assert.equal(await fs.readFile(path.join(output,'evidence'),'utf8'),'retained');
+  journal.archiveExited(request);assert.equal((await recovery.inspect(request)).state,'exited');assert.deepEqual(await fs.readFile(path.join(profile,'ynx-ts-operations-v1','completed',request,'original','intent.json')),before);assert.equal(await fs.readFile(path.join(output,'evidence'),'utf8'),'retained');
  } finally {await fs.rm(base,{recursive:true,force:true});}
 });
 
