@@ -110,7 +110,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             drainTimer ||= setTimeout(() => fail(Error('Python terminal exit was not received after debugger termination')), 5000);
             return;
           }
-          if (disposed) return; send({ op: 'stop' }); disposed = true;
+          if (disposed) return; disposed = true;
+          try { if (!socket.destroyed) socket.write(JSON.stringify({ op: 'stop' }) + '\n'); }
+          catch (error) { try { console.error('Python debug stop transport:', error); } catch {} }
           pendingInput.length = 0; pendingInputBytes = 0;
           if (!graceful) testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.cancel();
           clearTimeout(timeout); clearTimeout(drainTimer); cleanup(); socket.end();

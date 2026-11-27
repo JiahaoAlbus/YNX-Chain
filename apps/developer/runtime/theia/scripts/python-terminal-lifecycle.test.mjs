@@ -221,6 +221,13 @@ test('a partial Python input transport failure closes without replaying earlier 
   assert.equal(writes,2);assert.equal(run.socket.destroyed,true);assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data.length),[65536,1]);
  }finally{f.dispose();}
 });
+test('Python input and stop transport failures retain the original error and still close the session',async()=>{
+ let pty,inputs=0,stops=0;const primary=Error('original input failed'),cleanup=Error('original stop failed'),cap='bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite(message){if(message.op==='input'){inputs++;throw primary;}if(message.op==='stop'){stops++;throw cleanup;}},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(value=>events.push(value));run.request();await flushPythonCallbacks();assert.doesNotThrow(()=>pty.handleInput('original'));await flushPythonCallbacks();
+  assert.equal(inputs,1);assert.equal(stops,1);assert.equal(run.socket.destroyed,true);assert.ok(events.some(value=>value.event==='output'&&value.body.output.includes(primary.message)));assert.ok(f.errors.some(args=>args.includes(cleanup)));
+ }finally{f.dispose();}
+});
 test('Python terminal stops an unbounded transport backlog without replaying input',async()=>{
  for(const queued of [false,true]){
   let pty,release,entered;const cap='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',waiting=new Promise(resolve=>entered=resolve);
