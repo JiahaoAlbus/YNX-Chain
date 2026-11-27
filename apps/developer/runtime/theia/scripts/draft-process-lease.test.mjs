@@ -50,6 +50,17 @@ test('saved draft retries after a real independent backend releases its lease',{
    recovery.editors.all=[widget,second];recovery.track(second);close();await recovery.serial;assert.equal(recovery.errors.get('untitled:Draft-Closed-Lock')?.code,'RECOVERY_BUSY');
    secondHolder.send('release');await secondExit;await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['captured unsaved']);
   }finally{if(secondHolder.exitCode===null&&secondHolder.signalCode===null){secondHolder.kill('SIGKILL');await secondExit;}}
+  const thirdHolder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),thirdExit=new Promise(resolve=>thirdHolder.once('exit',resolve));
+  try{
+   assert.equal(await new Promise((resolve,reject)=>{thirdHolder.once('message',resolve);thirdHolder.once('error',reject);}), 'locked');let close;
+   const oldDocument={dirty:true,version:1,getText:()=> 'old conflict',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+   const conflictUri='untitled:Draft-Conflict-Lock',oldWidget={editor:{document:oldDocument},getResourceUri:()=>({toString:()=>conflictUri}),onDispose(fn){close=fn;}};
+   recovery.editors.all=[widget,oldWidget];recovery.track(oldWidget);close();await recovery.serial;assert.equal(recovery.errors.get(conflictUri)?.code,'RECOVERY_BUSY');thirdHolder.send('release');await thirdExit;
+   const currentDocument={dirty:true,version:2,getText:()=> 'new conflict',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+   const currentWidget={editor:{document:currentDocument},getResourceUri:()=>({toString:()=>conflictUri}),onDispose(){}};
+   recovery.editors.all=[widget,currentWidget];recovery.editors.open=async uri=>{const document={dirty:false,text:'',getText(){return this.text;},applySnapshot(value){this.text=value.value;this.dirty=true;}};return{editor:{document},getResourceUri:()=>uri};};
+   recovery.track(currentWidget);await recovery.flush();const texts=(await store.list()).entries.map(entry=>entry.text).sort();assert.deepEqual(texts,['captured unsaved','new conflict','old conflict']);
+  }finally{if(thirdHolder.exitCode===null&&thirdHolder.signalCode===null){thirdHolder.kill('SIGKILL');await thirdExit;}}
  }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGKILL');await exited;}}
 });
 

@@ -33,6 +33,8 @@ class DraftRecoveryContribution {
       return task();
     }).then(() => { this.errors.delete(uri); this.prewriteErrors.delete(uri); this.warned.delete(uri); }).catch(error => {
       if (!this.errors.has(uri) || isRetryableError(this.errors.get(uri)) || this.prewriteErrors.has(uri)) {
+        const previous = this.errors.get(uri);
+        if (this.errors.has(uri) && (previous?.code !== error?.code || previous?.message !== error?.message)) this.warned.delete(uri);
         this.errors.set(uri, error);
         if (executed && isPrewriteFailure()) this.prewriteErrors.add(uri); else this.prewriteErrors.delete(uri);
       }
@@ -82,6 +84,60 @@ class DraftRecoveryContribution {
     const current = this.detachedCheckpoints.get(uri); if (!current) return;
     for (const entry of entries) current.delete(entry);
     if (!current.size) this.detachedCheckpoints.delete(uri);
+  }
+  latchCopyUnknown(uri, error) {
+    if (!this.errors.has(uri) || isRetryableError(this.errors.get(uri)) || this.prewriteErrors.has(uri)) {
+      this.errors.set(uri, error); this.prewriteErrors.delete(uri);
+    }
+  }
+  recoverDetachedConflicts(uri, entries) {
+    for (const entry of entries) entry.state = 'materializing';
+    let prewriteFailed = true;
+    const queued = this.enqueue(uri, async () => {
+      try {
+        const listing = await this.service.list();
+        if (listing?.status !== 'ready' || !Array.isArray(listing.entries)) throw Error(listing?.warning || 'Draft recovery is not ready for conflict copies.');
+        const reserved = new Set(listing.entries.map(item => item.uri));
+        for (const item of this.tracked.keys()) reserved.add(item);
+        for (const values of this.detachedCheckpoints.values()) for (const value of values) if (value.copy) reserved.add(value.copy.uri);
+        for (const entry of entries) {
+          if (!this.detachedCheckpoints.get(uri)?.has(entry)) continue;
+          if (!entry.copy) {
+            let recovered;
+            for (let attempt = 0; attempt < 16; attempt++) {
+              const candidate = URI.fromComponents({ scheme: 'untitled', path: `Recovered-${generateUuid()}-${new URI(uri).path.base}` }).toString();
+              if (!reserved.has(candidate)) { recovered = candidate; reserved.add(candidate); break; }
+            }
+            if (!recovered) throw Error('A unique recovered draft could not be allocated.');
+            entry.copy = { uri: recovered };
+          }
+          const copy = entry.copy;
+          if (this.errors.has(copy.uri) && !isRetryableError(this.errors.get(copy.uri)) && !this.prewriteErrors.has(copy.uri)) { prewriteFailed = false; throw this.errors.get(copy.uri); }
+          if (!copy.widget) copy.widget = await this.editors.open(new URI(copy.uri), { mode: 'reveal', preview: false });
+          const document = copy.widget?.editor?.document;
+          if (!document || copy.widget.isDisposed) throw Error('The recovered draft editor is unavailable.');
+          if (!copy.applied) {
+            if (document.dirty) throw Error('The recovered draft is already open with unsaved changes.');
+            try { document.applySnapshot({ value: entry.text }); copy.applied = true; }
+            catch (error) { prewriteFailed = false; this.latchCopyUnknown(copy.uri, error); throw error; }
+          }
+          if (!document.dirty || document.getText() !== entry.text) throw Error('The recovered draft changed and needs review.');
+          prewriteFailed = false;
+          try { await this.service.upsert({ uri: copy.uri, text: entry.text, baseHash: null }); }
+          catch (error) {
+            if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
+            throw error;
+          }
+          this.errors.delete(copy.uri); this.prewriteErrors.delete(copy.uri); this.warned.delete(copy.uri);
+          this.forgetDetached(uri, [entry]); entry.state = 'done'; prewriteFailed = true;
+        }
+      } catch (error) {
+        const retry = prewriteFailed || isRetryableError(error);
+        for (const entry of entries) if (entry.state === 'materializing') { entry.state = retry ? 'retry' : 'blocked'; entry.error = error; entry.hasError = true; }
+        throw error;
+      }
+    }, () => prewriteFailed);
+    void queued.then(() => { for (const entry of entries) if (entry.state === 'materializing') entry.state = 'blocked'; });
   }
   checkpointDetached(uri, entry) {
     if (entry.state === 'pending') return;
@@ -162,6 +218,15 @@ class DraftRecoveryContribution {
     if (this.restoration) await this.whenRestored();
     for (;;) {
       const generation = this.changeGeneration, observed = [];
+      for (const [uri, entries] of this.detachedCheckpoints) {
+        const captured = [...entries];
+        if (!captured.length || !captured.every(entry => entry.state === 'retry')) continue;
+        const current = this.tracked.get(uri); let text;
+        try { text = current?.document.getText(); }
+        catch (error) { this.enqueue(uri, () => { throw error; }, () => true); continue; }
+        if (current ? captured.some(entry => entry.text !== text) : captured.some(entry => entry.text !== captured[0].text))
+          this.recoverDetachedConflicts(uri, captured);
+      }
       for (const [uri, record] of this.tracked) {
         observed.push({ uri, record, dirty: record.document.dirty, version: record.document.version });
         clearTimeout(record.timer);
@@ -185,7 +250,8 @@ class DraftRecoveryContribution {
       // Do not close on a stale clean/dirty decision or obsolete version.
       const unchanged = observed.length === this.tracked.size && observed.every(({ uri, record, dirty, version }) =>
         this.tracked.get(uri) === record && record.document.dirty === dirty && record.document.version === version);
-      if (generation === this.changeGeneration && pending === this.serial && unchanged) return;
+      const retryRemoval = [...this.cleanRemovals].some(([uri, removal]) => removal.state === 'retry' && !this.tracked.get(uri)?.document.dirty);
+      if (generation === this.changeGeneration && pending === this.serial && unchanged && !retryRemoval) return;
     }
   }
   async whenRestored() {
