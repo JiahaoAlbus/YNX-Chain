@@ -99,19 +99,22 @@ def fetch_once(endpoint, maximum, timeout=60):
     owner = parent.stat()
     core.need(owner.st_uid == os.geteuid() and owner.st_mode & 0o077 == 0, 'private evidence parent required')
     directory = Path(tempfile.mkdtemp(prefix='github-read-', dir=parent))
-    directory_before = directory.lstat()
+    directory_before = None
     p = None
     selector = None
     outputs = {'stdout': bytearray(), 'stderr': bytearray()}
     observed = {'stdout': 0, 'stderr': 0}
     truncated = {'stdout': False, 'stderr': False}
-    deadline = time.monotonic() + timeout
     deadline_exceeded = False
     first = None
     first_action = None
-    action = 'spawn'
+    action = 'evidence-directory'
     cleanup = []
     try:
+        directory_before = directory.lstat()
+        action = 'deadline'
+        deadline = time.monotonic() + timeout
+        action = 'spawn'
         environment = os.environ.copy()
         for name in ('GH_HOST', 'GH_DEBUG', 'DEBUG', 'GH_REPO', 'GH_ENTERPRISE_TOKEN', 'GITHUB_TOKEN'):
             environment.pop(name, None)
@@ -160,11 +163,17 @@ def fetch_once(endpoint, maximum, timeout=60):
         first_action = action
     finally:
         def describe(label, error):
-            message = str(error)
+            try:
+                message = str(error)
+            except BaseException:
+                message = '<detail unavailable: UNKNOWN>'
             for name in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN'):
                 token = os.environ.get(name, '')
                 if token: message = message.replace(token, '[REDACTED]')
-            number = getattr(error, 'errno', None)
+            try:
+                number = getattr(error, 'errno', None)
+            except BaseException:
+                number = None
             return {'action':label,'type':type(error).__name__,
                     'errno':number if type(number) is int else None,'message':message[:512]}
         def close(label, operation):
@@ -189,11 +198,15 @@ def fetch_once(endpoint, maximum, timeout=60):
                 if pipe is not None: close(label, pipe.close)
     # Original public responses, including the *official ZIP bytes*, remain
     # available for independent readback. Never persist an inherited token.
-    token = os.environ.get('GH_TOKEN', '').encode()
-    if token and any(token in raw for raw in outputs.values()) and first is None:
-        first = ValueError('credential appeared in API response')
-        first_action = 'credential-check'
+    evidence_retained = False
     try:
+        # Environment values can contain surrogate-escaped OS bytes.  If the
+        # token cannot be represented, retain no response bytes: redaction is
+        # unknown, and any earlier transport error remains the first cause.
+        token = os.fsencode(os.environ.get('GH_TOKEN', ''))
+        if token and any(token in raw for raw in outputs.values()) and first is None:
+            first = ValueError('credential appeared in API response')
+            first_action = 'credential-check'
         pins = {}; entries = {}
         for name, raw in outputs.items():
             data = bytes(raw)
@@ -208,12 +221,17 @@ def fetch_once(endpoint, maximum, timeout=60):
                   'deadlineExceeded':deadline_exceeded, 'cleanupDebt':cleanup, 'files':pins}
         encoded = (json.dumps(result, sort_keys=True, separators=(',', ':'))+'\n').encode()
         entries['result.json'] = encoded
+        core.need(directory_before is not None, 'original API evidence directory identity UNKNOWN')
         retain_evidence(parent, directory, owner, directory_before, entries)
+        evidence_retained = True
     except BaseException as error:
         if first is None: first = error; first_action = 'evidence-write'
-        else: first.add_note('private evidence write failed: ' + type(error).__name__)
+        else: core.note_original(first, 'private evidence write failed: ', type(error).__name__)
     if first is not None:
-        first.add_note('original bounded API evidence retained at ' + str(directory))
+        if evidence_retained:
+            core.note_original(first, 'original bounded API evidence retained at ', directory)
+        else:
+            core.note_original(first, 'original bounded API evidence retention UNKNOWN at ', directory)
         raise first
     return bytes(outputs['stdout'])
 

@@ -6112,6 +6112,107 @@ class FreshClientWorkflowTransportControls(unittest.TestCase):
                     flow.retain_evidence(parent,directory,parent.lstat(),directory.lstat(),{'stdout.bin':b'original'})
             self.assertTrue(any('additional close failure' in x for x in original.exception.__notes__))
 
+        # All transport faults below use an in-memory Popen replacement.  No
+        # actual API request or child process is started by these controls.
+        from unittest.mock import Mock
+        class NoteFailure(OSError):
+            def add_note(self, _note):
+                raise RuntimeError('controlled annotation failure')
+        class Unprintable(OSError):
+            def __str__(self):
+                raise RuntimeError('controlled formatting failure')
+        with tempfile.TemporaryDirectory() as tmp:
+            env={'YNX_FRESH_CLIENT_PRIVATE_EVIDENCE':str(Path(tmp).resolve())}
+            endpoint=flow.API+'runs/12'
+            with self.subTest(fault='annotation'):
+                first=NoteFailure('original spawn failure')
+                with patch.dict(os.environ,env), patch.object(flow.subprocess,'Popen',side_effect=first), \
+                     patch.object(flow,'retain_evidence'):
+                    with self.assertRaises(NoteFailure) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                self.assertEqual(getattr(first,'ynxCleanupNoteStatus',None),'UNKNOWN')
+
+            with self.subTest(fault='format-cleanup'):
+                first=OSError('original selector failure')
+                child=Mock()
+                child.stdout=Mock(); child.stderr=Mock(); child.returncode=None
+                child.poll.side_effect=Unprintable('controlled poll failure')
+                with patch.dict(os.environ,env), patch.object(flow.subprocess,'Popen',return_value=child), \
+                     patch.object(flow.selectors,'DefaultSelector',side_effect=first), \
+                     patch.object(flow,'retain_evidence') as retained:
+                    with self.assertRaises(OSError) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                child.kill.assert_called_once_with()
+                child.wait.assert_called_once_with(timeout=5)
+                child.stdout.close.assert_called_once_with()
+                child.stderr.close.assert_called_once_with()
+                result=json.loads(retained.call_args.args[4]['result.json'])
+                poll_debt=[item for item in result['cleanupDebt'] if item['action']=='poll']
+                self.assertEqual(len(poll_debt),1)
+                self.assertIn('UNKNOWN',poll_debt[0]['message'])
+
+            with self.subTest(fault='evidence'):
+                first=OSError('original spawn failure')
+                with patch.dict(os.environ,env), patch.object(flow.subprocess,'Popen',side_effect=first), \
+                     patch.object(flow,'retain_evidence',side_effect=OSError('controlled evidence failure')):
+                    with self.assertRaises(OSError) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                notes=getattr(first,'__notes__',[])
+                self.assertTrue(any('evidence' in note and 'fail' in note for note in notes))
+                self.assertFalse(any('evidence retained at' in note for note in notes))
+
+            with self.subTest(fault='directory-capture'):
+                first=OSError('original evidence directory lstat failure')
+                real_lstat=Path.lstat
+                def lstat_failure(path, *args, **kwargs):
+                    if path.name.startswith('github-read-'):
+                        raise first
+                    return real_lstat(path, *args, **kwargs)
+                with patch.dict(os.environ,env), patch.object(Path,'lstat',lstat_failure), \
+                     patch.object(flow.subprocess,'Popen') as popen:
+                    with self.assertRaises(OSError) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                popen.assert_not_called()
+                self.assertTrue(any('UNKNOWN' in note for note in getattr(first,'__notes__',[])) or
+                                getattr(first,'ynxCleanupNoteStatus',None)=='UNKNOWN')
+
+            with self.subTest(fault='token-encoding'):
+                first=OSError('original spawn failure')
+                token='controlled-token'
+                real_fsencode=os.fsencode
+                def encode_failure(value):
+                    if value == token:
+                        raise OSError('controlled token encoding failure')
+                    return real_fsencode(value)
+                with patch.dict(os.environ,{**env,'GH_TOKEN':token}), \
+                     patch.object(flow.subprocess,'Popen',side_effect=first), \
+                     patch.object(flow.os,'fsencode',side_effect=encode_failure), \
+                     patch.object(flow,'retain_evidence') as retained:
+                    with self.assertRaises(OSError) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                retained.assert_not_called()
+                self.assertTrue(any('UNKNOWN' in note for note in getattr(first,'__notes__',[])) or
+                                getattr(first,'ynxCleanupNoteStatus',None)=='UNKNOWN')
+
+            with self.subTest(fault='surrogate-token'):
+                first=OSError('original spawn failure')
+                token=os.fsdecode(b'controlled-\xff-token')
+                real_fsencode=os.fsencode
+                with patch.dict(os.environ,{**env,'GH_TOKEN':token}), \
+                     patch.object(flow.subprocess,'Popen',side_effect=first), \
+                     patch.object(flow.os,'fsencode',wraps=real_fsencode) as encoded, \
+                     patch.object(flow,'retain_evidence') as retained:
+                    with self.assertRaises(OSError) as raised:
+                        flow.fetch_once(endpoint,5)
+                self.assertIs(raised.exception,first)
+                self.assertIn(((token,),{}),encoded.call_args_list)
+                retained.assert_called_once()
+
     def test_bounded_transport_rejects_foreign_empty_and_oversize(self):
         import os, tempfile
         from unittest.mock import patch
