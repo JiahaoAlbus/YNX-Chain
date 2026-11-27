@@ -42,6 +42,14 @@ test('real macOS flock spans the original transaction across independent backend
   finally { if(holder.exitCode===null && holder.signalCode===null){holder.kill('SIGKILL');await holderExit;} }
   await store.upsert({uri:'untitled:third',text:'third',baseHash:null});
   assert.deepEqual((await reopened.list()).entries.map(entry=>entry.text).sort(),['first','second','third']);
+  // Exercise the real native helper from a separately sandboxed Node process
+  // using the deny-network and explicit private-write structure of isolated QA.
+  const escape=value=>value.replaceAll('\\','\\\\').replaceAll('"','\\"');
+  const policy=`(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${escape(root)}"))(allow file-write* (subpath "/dev"))`;
+  const sandboxCode=`const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)}).upsert({uri:'untitled:sandbox',text:'sandbox',baseHash:null}).then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});`;
+  const sandbox=spawnSync('/usr/bin/sandbox-exec',['-p',policy,process.execPath,'-e',sandboxCode,storePath,leasePath,workspace,profile,helper],{encoding:'utf8',timeout:10000});
+  assert.equal(sandbox.status,0,sandbox.stderr||String(sandbox.error));
+  assert.ok((await reopened.list()).entries.some(entry=>entry.text==='sandbox'));
   const dir=join(profile,'ynx-draft-recovery-v1');
   const interruptedCode=`const fs=require('node:fs/promises'),open=fs.open;fs.open=async(...args)=>{const file=await open(...args);if(String(args[0]).includes('/.pending-')){const sync=file.sync.bind(file);file.sync=async()=>{await sync();process.send('persisted-pending');await new Promise(()=>{});}}return file;};const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)}).upsert({uri:'untitled:interrupted',text:'retained',baseHash:null}).catch(e=>{process.send(String(e));process.exitCode=1});`;
   const interrupted=spawn(process.execPath,['-e',interruptedCode,storePath,leasePath,workspace,profile,helper],{stdio:['ignore','ignore','inherit','ipc']});
