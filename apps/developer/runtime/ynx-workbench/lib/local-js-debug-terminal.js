@@ -60,6 +60,7 @@ class LocalJsDebugTerminalContribution {
         await terminal.start();
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         await this.terminalServer.open(terminal);
+        if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         await terminal.executeCommand({ cwd, args });
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         result = { processId: await terminal.processId };

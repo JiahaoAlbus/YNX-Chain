@@ -69,6 +69,15 @@ test('destroy during terminal creation prevents start; destroy during start clos
  if(phase==='create'){assert.equal(started,0);assert.equal(disposed,1)}else assert.ok(closes>=1);contribution.onStop();
  }
 });
+test('destroy while the debug terminal is opening never executes its original command',async()=>{
+ const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ const terminal={terminalId:456,processId:Promise.resolve(123),start:async()=>{},executeCommand:async()=>{executed++;},shellTerminalServer:{async close(){closes++;}}};
+ value.terminalServer={async newTerminal(){return terminal;},async open(){entered();await gate;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;
+ manager.onDidDestroyDebugSessionEmitter.fire(value);release();await assert.rejects(pending,/has ended/);
+ assert.equal(executed,0);assert.equal(closes,1);contribution.onStop();
+});
 
 test('actual Theia deferred process/channel exit drains output and retains owned widget until explicit close',()=>{
  const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
