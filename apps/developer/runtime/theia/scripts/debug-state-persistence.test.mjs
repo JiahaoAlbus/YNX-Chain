@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('reflect-metadata');
-const { trackLoad, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
+const { trackLoad, trackConfigurationSave, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
 const { LocalWorkbenchStorageStore } = require('../ynx-workbench/lib/local-workbench-storage-store');
 const { LocalWorkbenchStorage } = require('../ynx-workbench/lib/local-workbench-storage');
 const { DebugWatchManager } = require('@theia/debug/lib/browser/debug-watch-manager');
@@ -18,6 +18,47 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/native-window-c
 const { NativeWindowClose } = module.exports;
 const target = messages => ({ webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => messages.push(value) } } } });
 const requestId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+test('clearing the last debug configuration persists an empty selection across restart', async () => {
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-empty-')));
+ try {
+  const workspace=join(root,'project'),profile=join(root,'profile'),projectId=randomUUID();await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};
+  const ui=target([]),storage=new LocalWorkbenchStorage({},new LocalWorkbenchStorageStore(env),{error:assert.fail},ui);
+  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-configuration-manager'),'utf8');
+  const methods=source.slice(source.indexOf('    async load() {'),source.indexOf('\n};\nexports.DebugConfigurationManager'));
+  const options={isConfiguration:value=>!!value?.configuration,isCompound:()=>false,isDynamic:()=>false};
+  const persistence=vm.runInNewContext('({' + methods.replace('    resolveRecentDynamicOptionsFromData(', ', resolveRecentDynamicOptionsFromData(').replace('    save() {', ', save() {') + '})',{debug_session_options_1:{DebugSessionOptions:options}});
+  class Config { constructor(store){this.storage=store;this.initialized=Promise.resolve();this.recentDynamicOptionsTracker=[];} find(value){return {configuration:value};} }
+  Object.assign(Config.prototype,persistence);trackLoad(Config.prototype);trackConfigurationSave(Config.prototype);
+  const manager=new Config(storage);await manager.load();manager.current={configuration:{name:'old'}};await persistDebugState([manager]);await storage.flush();
+  manager.current=undefined;await persistDebugState([manager]);await storage.flush();
+  const nextStorage=new LocalWorkbenchStorage({},new LocalWorkbenchStorageStore(env),{error:assert.fail},ui),next=new Config(nextStorage);await next.load();
+  assert.equal(next.current,undefined);assert.deepEqual(await nextStorage.getData('debug.configurations'),{});
+ } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('configuration save before its original load does not clear existing data',async()=>{
+ let finish, writes=0,upstream=0;
+ class Config { constructor(){this.current=undefined;this.recentDynamicOptionsTracker=[];this.storage={setData(){writes++;}};} load(){return new Promise(resolve=>finish=resolve);} save(){upstream++;} }
+ trackLoad(Config.prototype);trackConfigurationSave(Config.prototype);const manager=new Config();manager.save();assert.equal(upstream,1);assert.equal(writes,0);
+ const loading=manager.load();await new Promise(resolve=>setImmediate(resolve));manager.save();assert.equal(upstream,2);assert.equal(writes,0);finish();await loading;manager.save();assert.equal(writes,1);
+});
+
+test('a recent dynamic configuration keeps the upstream save path',async()=>{
+ let calls=0;class Config { constructor(){this.current=undefined;this.recentDynamicOptionsTracker=[{providerType:'python'}];this.storage={setData(){assert.fail('must retain recent dynamic configuration');}};} async load(){} save(){calls++;} }
+ trackLoad(Config.prototype);trackConfigurationSave(Config.prototype);const manager=new Config();await manager.load();await persistDebugState([manager]);assert.equal(calls,1);
+});
+
+test('empty configuration persistence waits for storage and preserves failure at native close',async()=>{
+ const failure=Error('original configuration write failed');let rejectWrite,writeStarted;
+ const started=new Promise(resolve=>writeStarted=resolve),write=new Promise((_,reject)=>rejectWrite=reject);
+ class Config { constructor(){this.current=undefined;this.recentDynamicOptionsTracker=[];this.storage={setData(key,value){assert.equal(key,'debug.configurations');assert.deepEqual(value,{});writeStarted();return write;}};} async load(){} save(){assert.fail('empty upstream save cannot persist');} }
+ trackLoad(Config.prototype);trackConfigurationSave(Config.prototype);const manager=new Config();await manager.load();
+ const messages=[],ui=target(messages),close=new NativeWindowClose({isSafeToShutDown:async()=>true},ui,undefined,{flush:async()=>{}},()=>persistDebugState([manager]));close.onStart({});
+ const closing=ui.__ynxLocalWorkbenchClose(requestId);await started;assert.equal(messages.length,0);rejectWrite(failure);assert.equal(await closing,false);assert.equal(messages[0].accepted,false);
+});
 
 test('real Theia Watch and breakpoint serialization survive native close and a fresh storage instance', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-debug-save-')));
