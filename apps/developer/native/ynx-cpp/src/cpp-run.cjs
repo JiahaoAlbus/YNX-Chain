@@ -126,9 +126,18 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
     const admission = atDispatch?.(request);
     if (admission && typeof admission.then === 'function') {
       try { await admission; } catch (error) { try { await onUnknown?.(error, request); } catch {} throw Error('Original task admission is unknown; its record was retained.', { cause: error }); }
+      const abandon = async originalFailure => {
+        try { await onUndispatched?.(request); }
+        catch (failure) {
+          try { Promise.resolve(onUnknown?.(failure, request)).catch(() => {}); } catch {}
+          const error = Error('Original task admission remains unknown; its record was retained.', { cause: failure });
+          if (originalFailure) error.originalFailure = originalFailure;
+          throw error;
+        }
+      };
       try { if (beforeDispatch) await beforeDispatch(); verifyAdmission?.(); }
-      catch (error) { try { await onUndispatched?.(request); } catch (failure) { throw Error('Original task admission remains unknown; its record was retained.', { cause: failure }); } throw error; }
-      if (token.isCancellationRequested) { await onUndispatched?.(request); return undefined; }
+      catch (error) { await abandon(error); throw error; }
+      if (token.isCancellationRequested) { await abandon(); return undefined; }
     }
     dispatched = true;
     execution = await vscode.tasks.executeTask(trackedTask);

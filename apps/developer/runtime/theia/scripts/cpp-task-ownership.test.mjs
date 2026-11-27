@@ -20,6 +20,16 @@ test('a lost prepare acknowledgement stays unknown and is not abandoned or repla
  let dispatches=0,abandons=0,unknown=0,prepares=0;const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
  await assert.rejects(executeAndWait({Task,tasks:ext},task,token,()=>{unknown++;},undefined,undefined,async()=>{prepares++;throw Error('reply lost');},undefined,undefined,async()=>{abandons++;}),/admission is unknown/);assert.deepEqual({prepares,dispatches,abandons,unknown},{prepares:1,dispatches:0,abandons:0,unknown:1});
 });
+for(const change of ['cancel','project'])test('lost abandonment acknowledgement retains the original '+change+' and UNKNOWN identity',async()=>{
+ let release,entered,request,notified,dispatches=0,abandons=0;const primary=Error('project changed'),lost=Error('original abandon reply lost');
+ const admitted=new Promise(resolve=>release=resolve),ready=new Promise(resolve=>entered=resolve);
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event};
+ const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeAndWait({Task,tasks:ext},task,token,(error,id)=>{notified={error,id};},id=>{request=id;},undefined,()=>{entered();return admitted;},undefined,undefined,async()=>{abandons++;throw lost;},()=>{if(change==='project')throw primary;});
+ await ready;if(change==='cancel')token.isCancellationRequested=true;release();
+ await assert.rejects(pending,error=>{assert.match(error.message,/admission remains unknown/);assert.equal(error.cause,lost);if(change==='project')assert.equal(error.originalFailure,primary);return true;});
+ assert.equal(notified.error,lost);assert.equal(notified.id,request);assert.equal(abandons,1);assert.equal(dispatches,0);
+});
 test('real TasksExt retains an observed C++ task through lost launch reply until its matching end',async()=>{
  let terminalId,terminations=0;const failure=Error('launch reply lost');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(dto){terminalId=71;await ext.$onDidStartTask({id:terminalId,task:dto},terminalId);throw failure;},$terminateTask(){terminations++;}})},{});
