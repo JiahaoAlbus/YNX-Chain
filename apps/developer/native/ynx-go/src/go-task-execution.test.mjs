@@ -78,7 +78,7 @@ async function requestFixture() {
   CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},Task,ProcessExecution,TaskGroup:{Build:'build',Test:'test'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
   commands:{executeCommand:async(id,expected)=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return hooks.restoration?hooks.restoration(expected):1;}},
   tasks:{registerTaskProvider:()=>({dispose(){}}),onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
-   executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){}};
+   executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){return Promise.resolve();}};
    if(hooks.signalStart)for(const fn of startListeners)fn({execution});
    if(hooks.execute)return hooks.execute(task,execution,listeners);
    if(task.definition.stage==='build' && hooks.buildExit===0){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);}
@@ -122,7 +122,7 @@ test('Go Project Test rejects file switching and lost permission during configur
 test('Go Project Test shares Run ownership and terminates a late task handle once after cancellation',{timeout:2000},async()=>{
  const f=await requestFixture();try {
   let deliver,terminated=0;
-  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{execution.terminate=()=>{terminated++;for(const fn of listeners)fn({execution,exitCode:143});};deliver=()=>resolve(execution);});
+  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{execution.terminate=()=>{terminated++;for(const fn of listeners)fn({execution,exitCode:143});return Promise.resolve();};deliver=()=>resolve(execution);});
   const pending=f.workflow.test();while(!deliver)await new Promise(resolve=>setImmediate(resolve));
   await assert.rejects(f.workflow.run(),/already running/);await assert.rejects(f.workflow.test(),/already running/);assert.equal(f.workflow.cancel(),true);deliver();
   assert.equal((await pending).cancelled,true);assert.equal(terminated,1);assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);
@@ -245,8 +245,14 @@ test('lost Go launch reply before start retains the exact real task until its en
  await ext.$onDidStartTask({id:82,task:dto},82);assert.equal(terminations,1);assert.equal(operation.cleanupPending,true);
  ext.$onDidEndTask(82);assert.equal(operation.cleanupPending,false);assert.equal(released,1);
 });
-test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
+test('late execution after cancellation is terminated and cannot advance before process end',async()=>{let reply,calls=0;const f=fixture(()=>new Promise(r=>reply=r));let settled=false;const pending=executeGoTask(f.api,f.task,f.operation).then(value=>{settled=true;return value;});await Promise.resolve();f.operation.cancelled=true;reply({terminate(){calls++;return Promise.resolve();}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.equal(settled,false);f.end(undefined);await pending;assert.equal(f.listeners.size,0);});
 test('synchronous terminate failure rejects instead of becoming an unhandled promise',async()=>{const f=fixture(async()=>{f.operation.cancelled=true;return{terminate(){throw Error('termination refused')}};});await assert.rejects(executeGoTask(f.api,f.task,f.operation),/termination refused/);assert.equal(f.operation.cleanupPending,true);assert.equal(f.listeners.size,1);f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(f.listeners.size,0);});
+test('legacy Go task termination without an acknowledgement stays unconfirmed',async()=>{
+ let stops=0,released=0;const f=fixture(async()=>({terminate(){stops++;}}));f.operation.onCleanup=()=>released++;
+ const result=executeGoTask(f.api,f.task,f.operation).then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));f.operation.cancelled=true;f.operation.execution.terminate();
+ const outcome=await Promise.race([result,new Promise(resolve=>setTimeout(()=>resolve({pending:true}),100))]);assert.match(outcome.error?.message||'',/acknowledgement is unavailable/);assert.equal(f.operation.cleanupPending,true);assert.equal(stops,1);assert.equal(released,0);
+ f.end(undefined);assert.equal(f.operation.cleanupPending,false);assert.equal(released,1);
+});
 test('late Go cancellation rejection keeps even a falsy original error after task end',async()=>{
  for(const cause of [undefined,null,false,0,'']){
   let rejectStop;const f=fixture(async()=>({terminate(){return new Promise((_,reject)=>{rejectStop=reject;});}}));
@@ -436,7 +442,7 @@ test('toolbar triangle retains owned cancel, terminal exit and retry instead of 
   f.configurations.current=selected;
   let deliver,terminated=0,entered;
   const entry=new Promise(resolve=>{entered=resolve;});
-  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{execution.terminate=()=>{terminated++;for(const fn of listeners)fn({execution,exitCode:143});};deliver=()=>resolve(execution);entered();});
+  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{execution.terminate=()=>{terminated++;for(const fn of listeners)fn({execution,exitCode:143});return Promise.resolve();};deliver=()=>resolve(execution);entered();});
   const pending=f.clickTriangle();
   // Abort quickly on the old incorrect fallback, without a timeout polling loop.
   await Promise.race([pending.then(()=>{throw Error('Run returned before Go task entry');}),entry]);
@@ -561,7 +567,7 @@ test('Go run blocks a second build after a lost reply until its late original ta
 test('cancellation after observed start stops once before a late reply and never revives the old request',{timeout:2000},async()=>{
  const f=await requestFixture();try {
   let reply,terminations=0;f.hooks.signalStart=true;
-  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{reply=()=>resolve(execution);execution.terminate=()=>{terminations++;for(const fn of listeners)fn({execution,exitCode:143});};});
+  f.hooks.execute=(task,execution,listeners)=>new Promise(resolve=>{reply=()=>resolve(execution);execution.terminate=()=>{terminations++;for(const fn of listeners)fn({execution,exitCode:143});return Promise.resolve();};});
   const pending=f.workflow.run();while(!reply)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.workflow.cancel(),true);
   assert.equal((await pending).cancelled,true);assert.equal(terminations,1);assert.equal(f.workflow.status().running,false);
   delete f.hooks.execute;await f.workflow.run();reply();await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.deepEqual(f.executions,['build','build','run']);assert.equal(f.workflow.status().running,false);
@@ -759,6 +765,9 @@ test('Go source set: outside-project and non-Go models do not block or get saved
 async function recoveredTaskFixture(options={}) {
  const f=await requestFixture(),require=createRequire(import.meta.url),{TasksExtImpl}=require('../../../runtime/theia/node_modules/@theia/plugin-ext/lib/plugin/tasks/tasks');
  let terminations=0;const ext=new TasksExtImpl({getProxy:()=>({$terminateTask(){terminations++;if(options.failure)throw options.failure;}})},{}),root=join(f.document.uri.fsPath,'..'),id='11111111-2222-4333-8444-555555555555';
+ // This fixture models the current receipt-bearing host. The legacy option
+ // retains upstream Theia's void termination result for mixed-version checks.
+ if(!options.legacy){const get=ext.getTaskExecution.bind(ext),wrapped=new WeakSet();ext.getTaskExecution=dto=>{const value=get(dto);if(!wrapped.has(value)){const terminate=value.terminate;value.terminate=()=>{terminate();return Promise.resolve();};wrapped.add(value);}return value;};}
  const dto={type:'ynx-go',source:'YNX Go',stage:'run',target:'.',runId:id,scope:'file://'+root,label:'Run Go package',executionType:'process',command:join(root,'.ynx-go/build/program-'+id),args:[],options:{cwd:root},...options.task};
  Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});
  const restore=()=>ext.$initLoadedTasks([{id:99,task:dto}]);if(!options.delayed)await restore();
@@ -769,6 +778,13 @@ test('Go recovery: visible owned task blocks duplicate work until its real end a
   assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.test(),/already running/);await assert.rejects(f.workflow.configure(),/already running/);assert.deepEqual(f.executions,[]);
   assert.equal(await f.workflow.cancel(),true);assert.equal(await f.workflow.cancel(),true);assert.equal(f.terminations(),1);await assert.rejects(f.workflow.run(),/already running/);assert.equal(f.workflow.status().running,true);
   f.end();assert.equal(f.workflow.status().running,false);await f.workflow.test();assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go recovery: a legacy void cancellation is not reported as acknowledged',async()=>{
+ const f=await recoveredTaskFixture({legacy:true});try{
+  await assert.rejects(f.workflow.cancel(),/acknowledgement is unavailable/);await assert.rejects(f.workflow.cancel(),/acknowledgement is unavailable/);
+  assert.equal(f.terminations(),1);assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.run(),/already running/);
+  f.end();assert.equal(f.workflow.status().running,false);
  }finally{await f.close();}
 });
 test('Go recovery: foreign project task is neither stopped nor treated as current work',async()=>{

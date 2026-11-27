@@ -63,6 +63,17 @@ test('compiled C++ termination preserves a late rejected original acknowledgemen
   await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
   rejectKill(failure); assert.equal((await pending).error, failure); assert.equal(notices, 1); assert.equal(kills, 1);
 });
+test('C++ termination preserves even a falsy late failure after original task end',async()=>{
+ for(const cause of [undefined,null,false,0,'']){
+  const listeners=new Set(),ends=new Set();let rejectStop,started,request,notice,original,settled=false;
+  const task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event};
+  const api={Task,ProcessExecution,tasks:{onDidStartTask(fn){started=fn;return{dispose(){}};},onDidEndTaskProcess(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};},onDidEndTask(fn){ends.add(fn);return{dispose(){ends.delete(fn);}};},async executeTask(value){original={task:value,terminate:()=>new Promise((_,reject)=>{rejectStop=reject;})};started({execution:original});return original;}}};
+  const pending=executeAndWait(api,task,token,(error,id)=>{notice={error,id};},id=>{request=id;}).then(value=>(settled=true,{value}),error=>(settled=true,{error}));
+  await new Promise(resolve=>setImmediate(resolve));token.isCancellationRequested=true;cancelled.fire();for(const fn of listeners)fn({execution:original,exitCode:0});for(const fn of ends)fn({execution:original});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);rejectStop(cause);
+  const outcome=await pending;assert.equal(Object.hasOwn(outcome,'error'),true);assert.equal(outcome.error,cause);assert.equal(notice.id,request);assert.equal(notice.error,cause);
+ }
+});
 test('lost launch and termination replies retain both original outcomes until reconciliation', async t => {
   const { Host, Main } = await compiled(t); let rejectKill, request, settled = false; const notices = [];
   const launchFailure = Error('original launch reply lost'), stopFailure = Error('original stop reply lost');

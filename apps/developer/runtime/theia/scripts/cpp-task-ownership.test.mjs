@@ -91,6 +91,15 @@ test('failed cancellation keeps the original task until its real end and preserv
  assert.equal(terminations,1);assert.equal(notice.error,failure);assert.equal(notice.id,registered);assert.equal(dto.__ynxExecutionRequest,registered);assert.equal(settled,false);
  ext.$onDidEndTask(76);assert.equal((await pending).error,failure);
 });
+test('legacy C++ termination without an acknowledgement remains unconfirmed until original end',async()=>{
+ let dto,terminations=0,notice,request,settled=false;
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;await ext.$onDidStartTask({id:77,task:value},77);return{id:77,task:value};},$terminateTask(){terminations++;}})},{});
+ const cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
+ const pending=executeAndWait({Task,tasks:ext},task,token,(error,id)=>{notice={error,id};},id=>{request=id;}).then(value=>(settled=true,{value}),error=>(settled=true,{error}));
+ await new Promise(resolve=>setImmediate(resolve));token.isCancellationRequested=true;cancelled.fire();cancelled.fire();
+ assert.match(notice?.error?.message||'',/acknowledgement is unavailable/);assert.equal(notice.id,request);assert.equal(terminations,1);assert.equal(settled,false);assert.equal(dto.__ynxExecutionRequest,request);
+ ext.$onDidEndTask(77);assert.match((await pending).error.message,/acknowledgement is unavailable/);
+});
 test('lost reply before start event retains original task owner, reports unknown and accepts only its later end',async()=>{
  let dto,unknown=0,unknownDetails,terminations=0;const failure=Error('lost acknowledgement');
  const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(value){dto=value;throw failure;},$terminateTask(){terminations++;}})},{});

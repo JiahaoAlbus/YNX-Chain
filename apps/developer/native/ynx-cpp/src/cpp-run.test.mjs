@@ -94,7 +94,7 @@ test('fast task completion before executeTask promise and unrelated tasks are ha
 });
 test('cancellation terminates only the owned task and waits for its terminal event', async () => {
  const end = emitter(), ended = emitter(), cancel = emitter(); let calls = 0;
- const execution = { terminate() { calls++; ended.fire({ execution }); } }, token = { isCancellationRequested: false, onCancellationRequested: cancel.event };
+ const execution = { terminate() { calls++; ended.fire({ execution }); return Promise.resolve(); } }, token = { isCancellationRequested: false, onCancellationRequested: cancel.event };
  const vscode = { Task, tasks: { onDidEndTaskProcess: end.event, onDidEndTask: ended.event, executeTask: async () => execution } };
  const pending = executeAndWait(vscode, new Task({type:"process"}, 2, "test", "Workspace", new ProcessExecution("/usr/bin/true"), []), token); await Promise.resolve(); token.isCancellationRequested = true; cancel.fire();
  assert.equal(await pending, undefined); assert.equal(calls, 1); assert.equal(cancel.count(), 0);
@@ -232,7 +232,7 @@ test('request metadata survives real TasksMain DTO methods, backend TaskServer/P
  assert.equal(seenConfig.detail,'user detail');assert.deepEqual(seenConfig.options.env,{OWN:'value'});assert.deepEqual(seenConfig.problemMatcher,['$gcc']);assert.equal(seenConfig.group.kind,'build');assert.equal(seenConfig.runOptions.reevaluateOnRerun,false);
  assert.equal(manager.tasks.size,0);server.dispose();
 });
-test('real TasksExt early success preserves exit0 and native cancellation ends only its own active execution',async()=>{
+test('real legacy TasksExt preserves exit0 and reports missing cancellation acknowledgement',async()=>{
  const {URI}=runtimeRequire('@theia/plugin-ext/lib/plugin/types-impl');let ext,kills=0;
  const task=new Task({type:'process'},{uri:URI.file('/private/tmp/own'),name:'own',index:0},'own','User',new ProcessExecution('/usr/bin/true'),undefined);
  const cancel=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancel.event};
@@ -241,7 +241,7 @@ test('real TasksExt early success preserves exit0 and native cancellation ends o
  assert.equal(await executeAndWait({Task,tasks:ext},task,token),0);assert.equal(kills,0);
  proxy.$executeTask=async dto=>{assert.equal(dto.problemMatcher,undefined);const value={id:52,task:dto};await ext.$onDidStartTask(value,52);return value;};
  const pending=executeAndWait({Task,tasks:ext},task,token);await new Promise(resolve=>setImmediate(resolve));
- token.isCancellationRequested=true;cancel.fire();assert.equal(await pending,undefined);assert.equal(kills,1);assert.equal(cancel.count(),0);
+ token.isCancellationRequested=true;cancel.fire();await assert.rejects(pending,/acknowledgement is unavailable/);assert.equal(kills,1);assert.equal(cancel.count(),0);
 });
 test('native commented empty Theia launch plus VSCode process tasks debugs captured source twice and preserves launch bytes',async()=>{
  const f=await fixture();await writeFile(f.path,'int main(){return 0;}');await mkdir(join(f.root,'.theia'));

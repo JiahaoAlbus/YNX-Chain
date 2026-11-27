@@ -49,7 +49,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   // still owns them until its end event removes them from taskExecutions.
   return Promise.all(owned.map(execution=>{
    let stop=recoveredStops.get(execution);
-   if(!stop){stop=Promise.resolve().then(()=>execution.terminate());recoveredStops.set(execution,stop);}
+   if(!stop){stop=Promise.resolve().then(()=>{const result=execution.terminate();if(!result || typeof result.then!=='function')throw Error(t('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));return result;});recoveredStops.set(execution,stop);}
    return stop;
   })).then(()=>true);
  }
@@ -350,7 +350,7 @@ function executeGoTask(api,task,operation) {
      if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}return;}
      done=true;cleanup();reject(error);
     };
-    try {const outcome=execution.terminate();if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else succeeded();}
+    try {const outcome=execution.terminate();if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else failed(Error('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));}
     catch(error){failed(error);}
    }
    const markEnd=code=>{if(observedEnd)return;observedEnd=true;observedCode=code;if(!terminationPending)finish(undefined,code);};
