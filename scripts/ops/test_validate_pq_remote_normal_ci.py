@@ -2220,19 +2220,20 @@ def assert_workflow_contract(raw, relocation_source=None):
     fresh_controls = ("          python3 -B - <<'PY'\n"
         "          import sys, unittest\n"
         "          sys.path.insert(0, 'scripts/verify')\n"
-        "          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8), ('test_pq_fresh_business_data_v2.py', 10)):\n"
+        "          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8), ('test_pq_fresh_business_data_v2.py', 14)):\n"
         "              suite = unittest.defaultTestLoader.discover('scripts/verify', pattern=name)\n"
         "              if suite.countTestCases() != expected:\n"
         "                  raise RuntimeError('exact fresh client test inventory required')\n"
         "              result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
         "              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
         "                  raise RuntimeError('every fresh client control must actually pass without skip')\n"
-        "          suite = unittest.TestLoader().discover('scripts/loadtest', pattern='test_pq_business_data_guard.py')\n"
-        "          if suite.countTestCases() != 13:\n"
-        "              raise RuntimeError('exact business guard test inventory required')\n"
-        "          result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
-        "          if not result.wasSuccessful() or result.testsRun != 13 or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
-        "              raise RuntimeError('every business guard control must actually pass without skip')\n"
+        "          for name, expected in (('test_pq_business_data_guard.py', 41), ('test_pq_business_monitor.py', 33)):\n"
+        "              suite = unittest.TestLoader().discover('scripts/loadtest', pattern=name)\n"
+        "              if suite.countTestCases() != expected:\n"
+        "                  raise RuntimeError('exact business guard test inventory required')\n"
+        "              result = unittest.TextTestRunner(verbosity=2).run(suite)\n"
+        "              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:\n"
+        "                  raise RuntimeError('every business guard control must actually pass without skip')\n"
         "          PY\n")
     need(controls[0].count(fresh_controls) == 1 and controls[0].endswith(fresh_controls))
     # Pure source/CLI admission controls need no compiled inputs and must fail
@@ -4080,12 +4081,12 @@ class NormalCIWorkflowSourceControls(unittest.TestCase):
             ("          python3 -B -m unittest discover -s scripts/ops -p 'test_prepare_testnet_assets.py' -v\n", "          # test_prepare_testnet_assets.py deliberately omitted\n"),
             ("('test_pq_fresh_client_same_run.py', 20)", "('test_pq_fresh_client_same_run.py', 0)"),
             ("('test_pq_fresh_client_data_v2.py', 8)", "('test_pq_fresh_client_data_v2.py', 0)"),
-            ("('test_pq_fresh_business_data_v2.py', 10)", "('test_pq_fresh_business_data_v2.py', 0)"),
-            (", ('test_pq_fresh_business_data_v2.py', 10)", ""),
-            ("test_pq_business_data_guard.py", "test_omitted_business_guard.py"),
+            ("('test_pq_fresh_business_data_v2.py', 14)", "('test_pq_fresh_business_data_v2.py', 0)"),
+            (", ('test_pq_fresh_business_data_v2.py', 14)", ""),
+            ("('test_pq_business_data_guard.py', 41)", "('test_pq_business_data_guard.py', 0)"),
+            (", ('test_pq_business_monitor.py', 33)", ""),
+            ("('test_pq_business_monitor.py', 33)", "('test_pq_business_monitor.py', 0)"),
             ("unittest.TestLoader().discover('scripts/loadtest'", "unittest.defaultTestLoader.discover('scripts/loadtest'"),
-            ("suite.countTestCases() != 13", "suite.countTestCases() != 0"),
-            ("result.testsRun != 13", "result.testsRun != 0"),
             ("raise RuntimeError('every business guard control must actually pass without skip')", "pass  # ignore guard failures"),
             ("or result.skipped or result.expectedFailures or result.unexpectedSuccesses", "or result.expectedFailures or result.unexpectedSuccesses"),
             ("raise RuntimeError('every fresh client control must actually pass without skip')", "pass  # ignore fresh client failures"),

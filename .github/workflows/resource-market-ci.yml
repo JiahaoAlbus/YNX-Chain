@@ -1864,19 +1864,20 @@ jobs:
           python3 -B - <<'PY'
           import sys, unittest
           sys.path.insert(0, 'scripts/verify')
-          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8), ('test_pq_fresh_business_data_v2.py', 10)):
+          for name, expected in (('test_pq_fresh_client_same_run.py', 20), ('test_pq_fresh_client_data_v2.py', 8), ('test_pq_fresh_business_data_v2.py', 14)):
               suite = unittest.defaultTestLoader.discover('scripts/verify', pattern=name)
               if suite.countTestCases() != expected:
                   raise RuntimeError('exact fresh client test inventory required')
               result = unittest.TextTestRunner(verbosity=2).run(suite)
               if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
                   raise RuntimeError('every fresh client control must actually pass without skip')
-          suite = unittest.TestLoader().discover('scripts/loadtest', pattern='test_pq_business_data_guard.py')
-          if suite.countTestCases() != 13:
-              raise RuntimeError('exact business guard test inventory required')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun != 13 or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
-              raise RuntimeError('every business guard control must actually pass without skip')
+          for name, expected in (('test_pq_business_data_guard.py', 41), ('test_pq_business_monitor.py', 33)):
+              suite = unittest.TestLoader().discover('scripts/loadtest', pattern=name)
+              if suite.countTestCases() != expected:
+                  raise RuntimeError('exact business guard test inventory required')
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if not result.wasSuccessful() or result.testsRun != expected or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
+                  raise RuntimeError('every business guard control must actually pass without skip')
           PY
       - name: Verify pure dual-PQ protocol and account authorization
         id: pqprotocol

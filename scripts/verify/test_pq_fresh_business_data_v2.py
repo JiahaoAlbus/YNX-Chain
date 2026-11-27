@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -255,6 +257,216 @@ class Controls(unittest.TestCase):
         self.assertEqual(b.source_bytes(checkout, b.LEAVES[0], object_id), b'actual source\n')
         put(path, b'dirty source\n')
         with self.assertRaisesRegex(ValueError, 'Git object'): b.source_bytes(checkout, b.LEAVES[0], object_id)
+
+    def test_existing_source_tree_accepts_held_root_and_rejects_links(self):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        original = self.signed/'build'/b.BINARIES[0]
+        root_fd = os.open(self.signed, flags)
+        try:
+            with b.source_tree(self.signed, root_fd) as tree:
+                self.assertEqual(tree.read('build/'+b.BINARIES[0], b.MAX_BINARY, 0o700, elf=True), original.read_bytes())
+                for path in ('../SOURCE.json', 'build/../SOURCE.json', '/SOURCE.json'):
+                    with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'relative original'):
+                        tree.read(path, 65536, 0o600)
+            # source_tree owns only its duplicate, not the caller's root handle.
+            self.assertTrue(os.fstat(root_fd).st_ino)
+            # Simulate an exception after the OS supplied a handle but before
+            # ExitStack safely registers it. The original exception remains
+            # primary and the caller must treat the FD state as unknown.
+            real_enter = b.contextlib.ExitStack.enter_context
+            real_open, real_dup = os.open, os.dup
+            for kind in ('root-open', 'root-dup', 'directory', 'leaf'):
+                with self.subTest(registration_failure=kind):
+                    obtained, calls = [], [0]
+                    def failing_enter(stack, manager):
+                        calls[0] += 1
+                        if calls[0] == (2 if kind == 'leaf' else 1):
+                            raise InterruptedError('original registration failure')
+                        return real_enter(stack, manager)
+                    def tracked_open(*args, **kwargs):
+                        fd = real_open(*args, **kwargs); obtained.append(fd); return fd
+                    def tracked_dup(fd):
+                        duplicate = real_dup(fd); obtained.append(duplicate); return duplicate
+                    try:
+                        if kind in ('root-open', 'root-dup'):
+                            with patch.object(b.os, 'open', side_effect=tracked_open), \
+                                 patch.object(b.os, 'dup', side_effect=tracked_dup), \
+                                 patch.object(b.contextlib.ExitStack, 'enter_context', failing_enter):
+                                with self.assertRaisesRegex(InterruptedError, 'original registration failure') as raised:
+                                    with b.source_tree(self.signed, root_fd if kind == 'root-dup' else None): pass
+                        else:
+                            with b.source_tree(self.signed, root_fd) as tree:
+                                with patch.object(b.os, 'open', side_effect=tracked_open), \
+                                     patch.object(b.contextlib.ExitStack, 'enter_context', failing_enter):
+                                    with self.assertRaisesRegex(InterruptedError, 'original registration failure') as raised:
+                                        tree.read('build/'+b.BINARIES[0], b.MAX_BINARY, 0o700)
+                        self.assertTrue(any('FD_HANDLE_OR_CLOSE_UNKNOWN' in note
+                                            for note in raised.exception.__notes__))
+                        self.assertTrue(obtained)
+                    finally:
+                        # The test knows the deliberately unregistered handle;
+                        # production cannot infer it after an interrupted call.
+                        if obtained: os.close(obtained[-1])
+            with self.assertRaisesRegex(ValueError, 'root changed'):
+                with b.source_tree(self.source, root_fd): pass
+            moved = self.signed/'build-original'
+            (self.signed/'build').rename(moved)
+            (self.signed/'build').symlink_to(moved, target_is_directory=True)
+            with b.source_tree(self.signed, root_fd) as tree:
+                with self.assertRaises(OSError): tree.read('build/'+b.BINARIES[0], b.MAX_BINARY, 0o700)
+        finally:
+            os.close(root_fd)
+
+    def test_existing_source_tree_detects_parent_replacement_and_preserves_first_cause(self):
+        original_open, original_read, original_close = os.open, os.read, os.close
+        build = self.signed/'build'
+        for phase in ('after-open', 'during-read', 'other-device', 'close', 'read-and-close'):
+            with self.subTest(phase=phase):
+                moved = self.signed/'build-original'
+                open_fds, changed = set(), [False]
+                def do_open(path, flags, *args, **kwargs):
+                    fd = original_open(path, flags, *args, **kwargs)
+                    if path == 'build' and kwargs.get('dir_fd') is not None:
+                        open_fds.add(fd)
+                        if phase == 'after-open':
+                            build.rename(moved); build.mkdir(mode=0o700); changed[0] = True
+                    return fd
+                def do_fstat(fd):
+                    value = real_fstat(fd)
+                    if phase == 'other-device' and fd in open_fds:
+                        fields = list(value); fields[stat.ST_DEV] += 1
+                        return os.stat_result(fields)
+                    return value
+                def do_read(fd, length):
+                    if phase == 'read-and-close': raise OSError('original read failure')
+                    data = original_read(fd, length)
+                    if phase == 'during-read' and not changed[0]:
+                        build.rename(moved); build.mkdir(mode=0o700); changed[0] = True
+                    return data
+                failed_close = [False]
+                def do_close(fd):
+                    original_close(fd)
+                    if phase in ('close', 'read-and-close') and not failed_close[0]:
+                        failed_close[0] = True
+                        raise OSError('original close failure')
+                real_fstat = os.fstat
+                try:
+                    with b.source_tree(self.signed) as tree:
+                        with patch.object(b.os, 'open', side_effect=do_open), patch.object(b.os, 'fstat', side_effect=do_fstat), \
+                             patch.object(b.os, 'read', side_effect=do_read), patch.object(b.os, 'close', side_effect=do_close):
+                            with self.assertRaises((ValueError, OSError)) as raised:
+                                tree.read('build/'+b.BINARIES[0], b.MAX_BINARY, 0o700)
+                    if phase == 'read-and-close':
+                        self.assertIn('original read failure', str(raised.exception))
+                        self.assertTrue(any('original close failure' in n for n in raised.exception.__notes__))
+                    elif phase == 'close': self.assertIn('original close failure', str(raised.exception))
+                    elif phase == 'other-device': self.assertIn('crossed device', str(raised.exception))
+                    else: self.assertIn('directory changed', str(raised.exception))
+                finally:
+                    if changed[0]: build.rmdir(); moved.rename(build)
+
+    def test_seal_and_inspect_forward_both_root_fds_on_every_original_read(self):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        protocol_fd = os.open(self.source, flags)
+        signed_fd = os.open(self.signed, flags)
+        try:
+            with patch.object(b, 'originals', wraps=b.originals) as reads:
+                result = b.seal(*self.args(), protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
+                inspected = b.inspect(*self.args(), result['sourceSHA256'],
+                                      protocol_root_fd=protocol_fd, signed_root_fd=signed_fd)
+            self.assertEqual(result, inspected)
+            self.assertEqual(len(reads.call_args_list), 4)
+            for call in reads.call_args_list:
+                self.assertEqual(call.kwargs, {'protocol_root_fd': protocol_fd, 'signed_root_fd': signed_fd})
+            self.assertTrue(os.fstat(protocol_fd).st_ino)
+            self.assertTrue(os.fstat(signed_fd).st_ino)
+            for supplied in ({'protocol_root_fd': protocol_fd}, {'signed_root_fd': signed_fd},
+                             {'protocol_root_fd': -1, 'signed_root_fd': signed_fd},
+                             {'protocol_root_fd': True, 'signed_root_fd': signed_fd}):
+                with self.subTest(supplied=supplied), self.assertRaisesRegex(ValueError, 'root FD'):
+                    b.inspect(*self.args(), result['sourceSHA256'], **supplied)
+        finally:
+            os.close(signed_fd)
+            os.close(protocol_fd)
+
+    def test_cli_inherits_and_validates_the_same_root_fds_across_both_passes(self):
+        # PUBLIC synthetic files; the child runs the actual CLI main and real
+        # inherited directory FDs. Git identity and Go build-info are fixtures.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        protocol_fd = os.open(self.source, flags)
+        signed_fd = os.open(self.signed, flags)
+        binding = self.root/'binding.json'; put(binding, self.binding)
+        contract = self.root/'contract.json'; put(contract, raw(self.contract))
+        config = self.root/'public-child-fixture.json'
+        put(config, raw({'commit': self.bind['sourceCommit'], 'tree': self.bind['sourceTree'],
+                         'blobs': {name: blob(data) for name, data in self.leaf_raw.items()},
+                         'goInfoHex': self.info.hex()}))
+        runner = r'''
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pq_fresh_business_data_v2 as b
+import pq_fresh_client_same_run as core
+fixture = json.loads(Path(sys.argv[2]).read_bytes())
+trace = Path(sys.argv[3])
+events = []
+def synthetic_git(root, *args):
+    if args == ('rev-parse', 'HEAD'): return fixture['commit']
+    if args == ('rev-parse', 'HEAD^{tree}'): return fixture['tree']
+    if len(args) == 2 and args[0] == 'rev-parse' and args[1].startswith('HEAD:'):
+        return fixture['blobs'][args[1][5:]]
+    raise AssertionError(args)
+b.git = synthetic_git
+core.subprocess.check_output = lambda *args, **kwargs: bytes.fromhex(fixture['goInfoHex'])
+original = b.originals
+def traced(*args, **kwargs):
+    events.append([kwargs.get('protocol_root_fd'), kwargs.get('signed_root_fd')])
+    return original(*args, **kwargs)
+b.originals = traced
+sys.argv = [b.__file__] + sys.argv[4:]
+try:
+    b.main()
+finally:
+    trace.write_text(json.dumps(events))
+'''
+        base = ['--protocol-root', str(self.source), '--signed-root', str(self.signed),
+                '--binding', str(binding), '--capsule', str(self.root/'capsule'),
+                '--capsule-sha256', self.cap_sha, '--contract', str(contract),
+                '--scratch-parent', str(self.scratch), '--output', str(self.root/'child-supply')]
+        pair = ['--protocol-root-fd', str(protocol_fd), '--signed-root-fd', str(signed_fd)]
+        def run(mode, arguments, trace_name, pass_fds):
+            trace = self.root/trace_name
+            result = subprocess.run([sys.executable, '-B', '-c', runner, str(Path(b.__file__).resolve().parent),
+                                     str(config), str(trace), mode, *arguments],
+                                    pass_fds=pass_fds, capture_output=True, text=True, timeout=15)
+            return result, json.loads(trace.read_text())
+        try:
+            sealed, events = run('seal', base+pair, 'seal-trace.json', (protocol_fd, signed_fd))
+            self.assertEqual(sealed.returncode, 0, sealed.stderr)
+            self.assertEqual(events, [[protocol_fd, signed_fd], [protocol_fd, signed_fd]])
+            record = json.loads(sealed.stdout)
+            self.assertEqual(record['leafCount'], 11)
+            self.assertFalse(record['executionAuthorized'])
+            inspected, events = run('inspect', base+pair+['--source-sha256', record['sourceSHA256']],
+                                    'inspect-trace.json', (protocol_fd, signed_fd))
+            self.assertEqual(inspected.returncode, 0, inspected.stderr)
+            self.assertEqual(events, [[protocol_fd, signed_fd], [protocol_fd, signed_fd]])
+            self.assertEqual(json.loads(inspected.stdout), record)
+            self.assertTrue(os.fstat(protocol_fd).st_ino)
+            self.assertTrue(os.fstat(signed_fd).st_ino)
+            for mode in ('missing-protocol', 'missing-signed', 'swapped'):
+                with self.subTest(mode=mode):
+                    if mode == 'missing-protocol': option = ['--signed-root-fd', str(signed_fd)]
+                    elif mode == 'missing-signed': option = ['--protocol-root-fd', str(protocol_fd)]
+                    else: option = ['--protocol-root-fd', str(signed_fd), '--signed-root-fd', str(protocol_fd)]
+                    failed, events = run('inspect', base+option+['--source-sha256', record['sourceSHA256']],
+                                         'failed-'+mode+'.json', (protocol_fd, signed_fd))
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn('root changed' if mode == 'swapped' else 'supplied together', failed.stderr)
+                    self.assertEqual(len(events), 1 if mode == 'swapped' else 0)
+        finally:
+            os.close(signed_fd)
+            os.close(protocol_fd)
 
 
 if __name__ == '__main__':
