@@ -146,6 +146,14 @@ test('an uncertain original checkpoint blocks a second instance from changing th
   await assert.rejects(other.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), error => error === failure);
   assert.deepEqual((await other.list()).entries.map(row => row.text), ['retained']);
 });
+test('a lost lease release after a committed checkpoint remains unknown to all store instances',async()=>{
+ const f=await fixture(),failure=Error('original lock release outcome unknown');
+ const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>{await task();throw failure;}});
+ const other=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});
+ await assert.rejects(store.upsert({uri:'untitled:original',baseHash:null,text:'retained'}),error=>error===failure);
+ await assert.rejects(other.remove('untitled:original'),error=>error===failure);
+ assert.deepEqual((await other.list()).entries.map(entry=>entry.text),['retained']);
+});
 test('a confirmed prewrite capacity limit permits the user to reduce drafts', async () => {
   const f = await fixture(); await f.store.upsert({ uri: 'untitled:original', baseHash: null, text: 'saved draft' });
   const persist = f.store.persist.bind(f.store); let rejectLimit = true;

@@ -116,7 +116,13 @@ class DraftRecoveryStore {
   }
   operation(task) {
     const key = this.inputs.profile, previous = profileOperations.get(key) || Promise.resolve();
-    const result = previous.then(async () => { if (profileFailures.has(key)) throw profileFailures.get(key); return this.processLease ? this.processLease((await this.scope()).directory, task) : task(); }), tail = result.catch(() => {});
+    const result = previous.then(async () => {
+      if (profileFailures.has(key)) throw profileFailures.get(key);
+      if (!this.processLease) return task();
+      let completed = false;
+      try { return await this.processLease((await this.scope()).directory, async () => { const value = await task(); completed = true; return value; }); }
+      catch (error) { if (completed && !profileFailures.has(key)) profileFailures.set(key, error); throw error; }
+    }), tail = result.catch(() => {});
     profileOperations.set(key, tail);
     tail.then(() => { if (profileOperations.get(key) === tail) profileOperations.delete(key); });
     return result;
