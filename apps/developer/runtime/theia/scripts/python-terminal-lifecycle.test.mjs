@@ -105,6 +105,12 @@ test('Python terminal binding rejects project changes and late original session 
  f.lifecycle.context.getContext=async()=>{entered();return gate;};const pending=f.lifecycle.bind(cap,widget.id);await started;f.sessions.delete('one');release({mode:'local',workspace:'/private/tmp/project'});
  await assert.rejects(pending,/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');f.lifecycle.abandon(cap);f.lifecycle.onStop();
 });
+test('concurrent Python bindings cannot both accept one original capability',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);let release;
+ const gate=new Promise(resolve=>release=resolve);f.lifecycle.context.getContext=()=>gate;
+ const a=f.lifecycle.bind(cap,widget.id),b=f.lifecycle.bind(cap,widget.id);release({mode:'local',workspace:'/private/tmp/project'});
+ const results=await Promise.allSettled([a,b]);assert.deepEqual(results.map(value=>value.status),['fulfilled','rejected']);assert.equal(results[0].value,true);assert.match(results[1].reason.message,/exact creation/);widget.close();f.lifecycle.onStop();
+});
 test('official current-file Python command may omit folder but must resolve inside the admitted project',async()=>{
  const f=fixture(),session=f.sessions.get('one');
  session.options.workspaceFolderUri=undefined;
