@@ -47,7 +47,18 @@ class LocalJsDebugTerminalContribution {
       if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
       if (context?.mode !== 'local' || typeof context.workspace !== 'string' ||
           session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString() ||
-          request?.arguments?.kind !== 'integrated') return original.call(this, request);
+          request?.arguments?.kind !== 'integrated') {
+        if (record.bound) throw Error('The original JavaScript debug project or terminal request changed.');
+        return original.call(this, request);
+      }
+      record.bound = true;
+      const ensureProject = async () => {
+        const current = await owner.context.getContext();
+        if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+        if (current?.mode !== 'local' || current.workspace !== context.workspace ||
+            session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString())
+          throw Error('The original JavaScript debug project changed.');
+      };
       // Serialize owned requests until their input outcome is known. Otherwise
       // a second request can pass the failure check while the first is pending.
       const previous = record.launchTurn;
@@ -58,21 +69,23 @@ class LocalJsDebugTerminalContribution {
       try {
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         if (record.inputFailed) throw Error('The original JavaScript terminal launch has an unresolved input outcome or shell creation outcome.');
+        await ensureProject();
         // A new shell receives DAP's current env at PTY creation only. Passing env
         // again to executeCommand serializes credentials into visible shell text.
         if (record.ended) throw Error('Local JavaScript terminal launch has ended');
         const { title, cwd, args, env } = request.arguments;
         const terminal = await this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false });
         if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
+        try { await ensureProject(); } catch (error) { terminal.dispose?.(); throw error; }
         retainTerminalOutput(terminal);
         record.terminals.add(terminal);
         let result, inputDispatched = false;
         try {
           await terminal.start();
-          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
+          await ensureProject();
           await this.terminalServer.open(terminal);
-          if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-          const input = beginInputTracking(terminal, () => !record.ended && !owner.stopped);
+          await ensureProject();
+          const input = beginInputTracking(terminal, async () => { await ensureProject(); return true; });
           if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
           let confirmed = false;
           try {

@@ -51,8 +51,9 @@ function installOn(prototype, timeoutMs = 10000) {
     }
     // Keep the framework's void interface and exact single write, while
     // retaining the identity of the connection for which text was queued.
-    const outcome = pending.promise.then(connection => {
-      if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket && (ticket.cancelled || !ticket.current())) throw Error('Original terminal input connection is unavailable.');
+    const outcome = pending.promise.then(async connection => {
+      if (ticket && !(await ticket.current())) throw Error('Original terminal input connection is unavailable.');
+      if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket?.cancelled) throw Error('Original terminal input connection is unavailable.');
       try { connection.getWriteBuffer().writeString(text).commit(); }
       catch (error) {
         // Other callbacks can already be queued on this same connection.
