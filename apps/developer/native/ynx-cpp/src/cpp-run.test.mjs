@@ -1,7 +1,7 @@
 import test, { after } from 'node:test';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, mkdir, rm, rename, symlink } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm, rename, symlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -20,7 +20,7 @@ const { Task, ProcessExecution } = runtimeRequire('@theia/plugin-ext/lib/plugin/
 const converter = runtimeRequire('@theia/plugin-ext/lib/plugin/type-converters');
 const { TasksExtImpl } = runtimeRequire('@theia/plugin-ext/lib/plugin/tasks/tasks');
 async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
- const root = await mkdtemp(prefix), path = join(root, 'main.cpp');
+ const root = await realpath(await mkdtemp(prefix)), path = join(root, 'main.cpp');
  const document = { uri: { scheme: 'file', fsPath: path }, languageId: 'cpp', version: 1, isDirty: false, save: async () => true };
  const folder = { uri: { scheme: 'file', fsPath: root }, name: 'test' }, errors = [], output = [], commands = new Map(), end = emitter(), ended = emitter();
  const token = { isCancellationRequested: false, onCancellationRequested: emitter().event };
@@ -44,7 +44,7 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
   child.once('exit', code => { end.fire({ execution, exitCode: code }); ended.fire({ execution }); });
   return execution;
  } } };
- const profile=await mkdtemp(join(tmpdir(),'ynx-cpp-profile-'));testProfiles.push(profile);
+ const profile=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-profile-')));testProfiles.push(profile);
  const env = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: '12345678-1234-1234-1234-123456789abc', YNX_LOCAL_PROFILE:profile, THEIA_CONFIG_DIR:profile };
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:env.YNX_LOCAL_PROJECT_ID}),{mode:0o600});
  const journal=require('./cpp-task-intent.cjs').createCppTaskIntent(env);
