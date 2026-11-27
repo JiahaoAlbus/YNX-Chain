@@ -140,7 +140,10 @@ async function executeAndWait(vscode, task, token, onUnknown, onRequest, beforeD
       throw error;
     }
     if (admission && typeof admission.then === 'function') {
-      try { await admission; } catch (error) { try { await onUnknown?.(error, request); } catch {} throw Error('Original task admission is unknown; its record was retained.', { cause: error }); }
+      try { await admission; } catch (error) {
+        try { Promise.resolve(onUnknown?.(error, request)).catch(() => {}); } catch {}
+        throw Error('Original task admission is unknown; its record was retained.', { cause: error });
+      }
       const abandon = async originalFailure => {
         try { await onUndispatched?.(request); }
         catch (failure) {

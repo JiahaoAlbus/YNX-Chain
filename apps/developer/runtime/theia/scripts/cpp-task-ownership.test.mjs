@@ -20,6 +20,15 @@ test('a lost prepare acknowledgement stays unknown and is not abandoned or repla
  let dispatches=0,abandons=0,unknown=0,prepares=0;const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{}),cancelled=emitter(),token={isCancellationRequested:false,onCancellationRequested:cancelled.event},task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);
  await assert.rejects(executeAndWait({Task,tasks:ext},task,token,()=>{unknown++;},undefined,undefined,async()=>{prepares++;throw Error('reply lost');},undefined,undefined,async()=>{abandons++;}),/admission is unknown/);assert.deepEqual({prepares,dispatches,abandons,unknown},{prepares:1,dispatches:0,abandons:0,unknown:1});
 });
+test('an undismissed UNKNOWN notification cannot hold the failed admission open',async()=>{
+ const failure=Error('prepare reply lost'),cancelled=emitter(),task=new Task({type:'process'},2,'build','Workspace',new ProcessExecution('/usr/bin/true'),[]);let request,notice,dispatches=0;
+ const ext=new TasksExtImpl({getProxy:()=>({async $executeTask(){dispatches++;}})},{});
+ const result=executeAndWait({Task,tasks:ext},task,{isCancellationRequested:false,onCancellationRequested:cancelled.event},(error,id)=>{notice={error,id};return new Promise(()=>{});},id=>{request=id;},undefined,async()=>{throw failure;}).then(()=>null,error=>error);
+ let timer;try {
+  const outcome=await Promise.race([result,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('admission waited for notification dismissal')),100);})]);
+  assert.equal(outcome.cause,failure);assert.equal(notice.id,request);assert.equal(notice.error,failure);assert.equal(dispatches,0);
+ } finally {clearTimeout(timer);}
+});
 test('a synchronous partial journal write reports UNKNOWN for the original request without dispatch',async()=>{
  const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
  const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
