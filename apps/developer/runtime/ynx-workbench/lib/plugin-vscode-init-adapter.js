@@ -67,6 +67,13 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         const pendingInput = [];
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
+        const sendTerminalInput = data => {
+          for (let start = 0; start < data.length;) {
+            let end = Math.min(start + 65536, data.length);
+            if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1]) && /[\uDC00-\uDFFF]/.test(data[end])) end--;
+            send({ op: 'input', data: data.slice(start, end) }); start = end;
+          }
+        };
         const startOwnedPty = () => {
           if (disposed || terminalClosed || !terminalBound || !ptyOpened || ptyActivating || ptyStarted) return;
           ptyActivating = true;
@@ -76,7 +83,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             ptyStarted = true;
             send({ op: 'terminal', requestSeq: terminalRequest.seq });
             if (pendingDimensions) send({ op: 'resize', ...pendingDimensions });
-            for (const data of pendingInput.splice(0)) send({ op: 'input', data });
+            for (const data of pendingInput.splice(0)) sendTerminalInput(data);
             pendingInputBytes = 0;
           }).catch(fail);
         };
@@ -163,11 +170,11 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
                     handleInput(data) {
                       if (disposed || terminalClosed || terminalExited) return;
-                      if (typeof data !== 'string' || data.length > 65536) { fail(Error('Python terminal input exceeded its bound')); return; }
-                      if (ptyStarted) { send({ op: 'input', data }); return; }
+                      if (typeof data !== 'string' || Buffer.byteLength(data) > 1048576) { fail(Error('Python terminal input exceeded its bound')); return; }
+                      if (ptyStarted) { try { sendTerminalInput(data); } catch (error) { fail(error); } return; }
                       if (!data) return;
                       const bytes = Buffer.byteLength(data);
-                      if (pendingInputBytes + bytes > 65536) { fail(Error('Python terminal input exceeded its pending bound')); return; }
+                      if (pendingInputBytes + bytes > 1048576) { fail(Error('Python terminal input exceeded its pending bound')); return; }
                       pendingInput.push(data); pendingInputBytes += bytes;
                     },
                     setDimensions(dimensions) { pendingDimensions = dimensions; if (ptyStarted && !terminalExited) send({ op: 'resize', ...dimensions }); },

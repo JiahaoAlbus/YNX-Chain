@@ -146,7 +146,7 @@ test('ordinary real terminal disposal retains upstream behavior; shutdown drops 
 async function asyncPythonAdapterFixture(options={}) {
  const helper=require('../../ynx-workbench/lib/python-terminal-creation');helper.registerCompiledCreationContract(helper.CONTRACT);
  const sockets=[],factories=new Map(),calls=[],errors=[],events=new Emitter();let sessionNumber=0;
- const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
+ const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});options.onWrite?.(message);if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
  const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});options.onPty?.(input.pty);if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
@@ -189,12 +189,44 @@ test('Python terminal preserves typed input while original activation is pending
   release(true);await flushPythonCallbacks();pty.handleInput('last');assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data),['first','用户\n','last']);run.cancel();
  }finally{f.dispose();}
 });
+test('Python terminal forwards a large Unicode input in protocol-sized chunks',async()=>{
+ let pty;const cap='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();const text='a'.repeat(65535)+'😀末尾';pty.handleInput(text);
+  const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(run.socket.destroyed,false);assert.equal(chunks.join(''),text);assert.ok(chunks.every(chunk=>chunk.length<=65536&&!/[\uD800-\uDBFF]$/.test(chunk)));run.cancel();
+ }finally{f.dispose();}
+});
+test('production Python input chunks reach a real PTY and child process without Unicode loss',{skip:process.platform==='win32',timeout:30000},async()=>{
+ const {createHash}=await import('node:crypto'),nodePty=require('node-pty'),payload='a'.repeat(65535)+'😀用户\n',bytes=Buffer.byteLength(payload);
+ const program=`import sys,tty,hashlib\ntty.setraw(0)\nsys.stdout.write('READY\\n');sys.stdout.flush()\ndata=sys.stdin.buffer.read(${bytes})\nsys.stdout.write('HASH:'+hashlib.sha256(data).hexdigest()+'\\n');sys.stdout.flush()\n`;
+ const child=nodePty.spawn('/usr/bin/python3',['-u','-c',program],{name:'xterm-256color',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm-256color'}});let output='',editorPty,exited=false;
+ const exit=new Promise(resolve=>child.onExit(value=>{exited=true;resolve(value);}));
+ const ready=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('real PTY input timed out')),10000);child.onData(data=>{output+=data;if(output.includes('READY\n')){clearTimeout(timer);resolve();}});});
+ const cap='dddddddd-dddd-4ddd-8ddd-dddddddddddd',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>editorPty=value,onWrite(message){if(message.op==='input')child.write(message.data);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{await ready;const run=await f.open();run.request();await flushPythonCallbacks();editorPty.handleInput(payload);
+  const expected='HASH:'+createHash('sha256').update(payload).digest('hex');await new Promise((resolve,reject)=>{if(output.includes(expected))return resolve();const timer=setTimeout(()=>reject(Error('real PTY did not confirm original input')),10000);const subscription=child.onData(data=>{if(output.includes(expected)||data.includes(expected)){clearTimeout(timer);subscription.dispose();resolve();}});});
+  assert.ok(output.includes(expected));assert.equal((await exit).exitCode,0);run.cancel();
+ }finally{f.dispose();if(!exited)try{child.kill();}catch{}}
+});
+test('large Python input queued during activation is sent once in order',async()=>{
+ let pty,release,entered;const cap='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',waiting=new Promise(resolve=>entered=resolve);
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
+ try{const run=await f.open();run.request();await waiting;const text='a'.repeat(65535)+'😀末尾';pty.handleInput(text);pty.handleInput('后');assert.equal(f.calls.filter(x=>x.id==='input').length,0);
+  release(true);await flushPythonCallbacks();const chunks=f.calls.filter(x=>x.id==='input').map(x=>x.data);assert.equal(chunks.join(''),text+'后');assert.ok(chunks.every(chunk=>chunk.length<=65536&&!/[\uD800-\uDBFF]$/.test(chunk)));run.cancel();
+ }finally{f.dispose();}
+});
+test('a partial Python input transport failure closes without replaying earlier chunks',async()=>{
+ let pty,writes=0;const failure=Error('original input transport unknown'),cap='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite(message){if(message.op==='input'&&++writes===2)throw failure;},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();pty.handleInput('a'.repeat(65537));pty.handleInput('must not replay');await flushPythonCallbacks();
+  assert.equal(writes,2);assert.equal(run.socket.destroyed,true);assert.deepEqual(f.calls.filter(x=>x.id==='input').map(x=>x.data.length),[65536,1]);
+ }finally{f.dispose();}
+});
 test('cancelled or oversized pending Python input is never dispatched',async()=>{
  for(const mode of ['cancel','overflow']){
   let release,entered,pty;const waiting=new Promise(resolve=>entered=resolve),cap='99999999-9999-4999-8999-999999999999';
   const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});
   try{const run=await f.open();run.request();await waiting;pty.handleInput('retained until admission');
-   if(mode==='cancel')run.cancel();else pty.handleInput('x'.repeat(65536));release(true);await flushPythonCallbacks();
+   if(mode==='cancel')run.cancel();else pty.handleInput('x'.repeat(1048576));release(true);await flushPythonCallbacks();
    assert.equal(f.calls.filter(x=>x.id==='terminal'||x.id==='input').length,0);assert.equal(run.socket.destroyed,true);
   }finally{f.dispose();}
  }
