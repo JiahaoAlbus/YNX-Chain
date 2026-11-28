@@ -47,7 +47,8 @@ export async function currentMerchantRefund(api,assertCurrent,subject,id){
  const invoices=records.invoices.filter(row=>row.id===original.invoiceId);
  if(typeof original.invoiceId!=='string'||!original.invoiceId||invoices.length!==1||typeof original.payer!=='string'||!original.payer||!integer(original.amount,1))throw Object.assign(new Error('The original refund is unavailable. Refresh your merchant records.'),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
  const bill=merchantInvoicePresentation(invoices[0],subject.merchantId);
- const invoiceBinding=Object.freeze(Object.fromEntries(['id','centralInvoiceId','merchantId','amount','asset','network'].map(key=>[key,bill[key]])));
+ if(['intentId','payoutAddress'].some(key=>invoices[0][key]!==undefined&&typeof invoices[0][key]!=='string'))throw reject();
+ const invoiceBinding=Object.freeze({...Object.fromEntries(['id','centralInvoiceId','merchantId','amount','asset','network'].map(key=>[key,bill[key]])),intentId:invoices[0].intentId,payoutAddress:invoices[0].payoutAddress});
  return Object.freeze({...Object.fromEntries(['id','merchantId','invoiceId','payer','amount','approvedBy','authorizationDigest','refundTransactionHash','centralRefundId'].map(key=>[key,original[key]])),invoiceBinding});
 }
 export function assertSameMerchantRefund(original,result){

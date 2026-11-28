@@ -27,7 +27,7 @@ test('refund recovery result remains bound to captured original invoice, payer a
 test('a late private read after account change never produces an invoice presentation',async()=>{let resolve,active=true;const pending=currentMerchantInvoice({state:()=>new Promise(done=>resolve=done)},()=>{if(!active)throw Error('context changed')},subject,invoice.id);active=false;resolve(state());await assert.rejects(pending,/context changed/)});
 test('refund recovery rechecks the same merchant and original after authorization before dispatch',async()=>{
  const original={id:'refund-original',merchantId,invoiceId:invoice.id,payer:'payer-original',amount:3,status:'unknown'},base=state();base.refunds={one:original};
- for(const change of [null,s=>s.refunds.one.amount=4,s=>s.merchantMembers.own.status='revoked',s=>delete s.invoices.own,s=>s.invoices.own.centralInvoiceId='another-central-invoice',s=>{s.invoices.own.amount=10;s.invoices.own.baseAmount=9}]){
+ for(const change of [null,s=>s.refunds.one.amount=4,s=>s.merchantMembers.own.status='revoked',s=>delete s.invoices.own,s=>s.invoices.own.centralInvoiceId='another-central-invoice',s=>s.invoices.own.intentId='another-intent',s=>s.invoices.own.payoutAddress='another-recipient',s=>{s.invoices.own.amount=10;s.invoices.own.baseAmount=9}]){
   let reads=0,sends=0;const api={state:async()=>{const next=structuredClone(base);if(++reads===2&&change)change(next);return next},refreshRefund:async(id,beforeDispatch)=>{await beforeDispatch();sends++;return {...original,status:'submitted'}}};
   if(change){await assert.rejects(recoverMerchantRefund(api,()=>{},subject,original.id));assert.equal(sends,0)}
   else{assert.equal((await recoverMerchantRefund(api,()=>{},subject,original.id)).status,'submitted');assert.equal(sends,1)}
