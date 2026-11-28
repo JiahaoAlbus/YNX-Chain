@@ -66,7 +66,7 @@ async function requestFixture() {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async open(...args){const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
- vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
+ vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow;
@@ -134,6 +134,15 @@ test('Go Project Test reports failure, releases Running and reruns with a distin
  const f=await requestFixture();try {
   f.hooks.testExit=1;assert.equal((await f.workflow.test()).exitCode,1);assert.equal(f.workflow.status().running,false);
   f.hooks.testExit=0;assert.equal((await f.workflow.test()).exitCode,0);assert.notEqual(f.submitted[0].definition.runId,f.submitted[1].definition.runId);assert.deepEqual(f.executions,['test','test']);
+ }finally{await f.close();}
+});
+test('Go build refuses a pre-existing output for its operation without dispatch or overwrite',async()=>{
+ const f=await requestFixture();try {
+  await f.workflow.run();f.executions.length=0;
+  const id='99999999-9999-4999-8999-999999999999',output=join(f.environment.YNX_LOCAL_WORKSPACE,'.ynx-go','build','program-'+id);
+  f.hooks.randomUUID=()=>id;await writeFile(output,'existing user content');
+  await assert.rejects(f.workflow.run(),/output.*already exists/i);assert.deepEqual(f.executions,[]);assert.equal(await readFile(output,'utf8'),'existing user content');assert.equal(f.workflow.status().running,false);
+  assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);assert.equal(await readFile(output,'utf8'),'existing user content');
  }finally{await f.close();}
 });
 

@@ -14,6 +14,7 @@
   "The Go package path changed or uses a symbolic link.": "Go 包路径已变化，或使用了符号链接。",
   "Configure Go before enumerating its tasks. Existing cache paths were preserved.": "请先配置 Go，再查看任务。已有缓存路径已保留。",
   "The Go output path is not a regular project file. Existing content was preserved.": "Go 输出路径不是项目内的普通文件。已有内容已保留。",
+  "The Go output already exists. Existing content was preserved.": "Go 输出已存在。已有内容已保留。",
   "Build Go package": "编译 Go 包",
   "Run Go package": "运行 Go 包",
   "A Go operation is already running. Cancel it before running again.": "Go 操作正在进行，请先取消，再次运行。",
