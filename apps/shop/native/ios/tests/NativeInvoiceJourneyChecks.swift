@@ -2,13 +2,15 @@ import Foundation
 
 @MainActor final class NativeCreationAuthority:AppleNativeAuthority {
  var current:ShopSession?
+ var beforeProof:(()->Void)?
  func restore()async throws{};func connect()async throws{};func handleReturn(_ url:URL)async throws{throw ShopError.security};func disconnect()throws{current=nil}
- func proof(method:String,path:String,body:String,expected:ShopSession)async throws->[String:Any]{guard current==expected else{throw ShopError.contextChanged};return ["body":body,"identityHeader":String(repeating:"i",count:43),"actionHeader":String(repeating:"a",count:43)]}
+ func proof(method:String,path:String,body:String,expected:ShopSession)async throws->[String:Any]{beforeProof?();guard current==expected else{throw ShopError.contextChanged};return ["body":body,"identityHeader":String(repeating:"i",count:43),"actionHeader":String(repeating:"a",count:43)]}
 }
 @MainActor final class NativeCreationNavigation:AppleOriginalNativePayNavigation {
  var references:[String]=[]
  func openOriginalIntent(_ operation:String,expected:ShopSession)async throws{throw ShopError.security}
  func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession)async throws{guard orderID=="ord_native" else{throw ShopError.security};references.append(originalOperation);throw ShopError.unavailable}
+ func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws{try selection();try await openOriginalOrder(orderID,originalOperation:originalOperation,expected:expected)}
 }
 final class NativeCreationHTTP:URLProtocol,@unchecked Sendable {
  @MainActor static var handle:((NativeCreationHTTP)->Void)?
@@ -39,7 +41,17 @@ final class NativeCreationHTTP:URLProtocol,@unchecked Sendable {
    else{request.respond(orderJSON)}
   }
   func model(_ value:NativeInvoicePreparationJournal)->ShopModel{ShopModel(api:APIClient(base:URL(string:"https://shop-api.ynxweb4.com/api")!,session:http,authority:authority,nativePayNavigation:nav),queue:OfflineQueue(read:{queue},write:{queue=$0}),invoiceHandoffs:InvoiceHandoffJournal(read:{draft[$0]},write:{draft[$0]=$1}),journey:AppleBuyerJourney(read:{draft[$0]},write:{draft[$0]=$1}),nativeInvoices:value)}
-  let first=model(journal);try await wait{first.signedIn && !first.orders.isEmpty};first.pay(order);try await wait{creates==1 && heldCreate != nil}
+  let first=model(journal);try await wait{first.signedIn && !first.orders.isEmpty}
+  authority.beforeProof={first.orders=[]};first.pay(order);try await wait{!first.mutationBusy}
+  let prepared=try journal.records(account)[order.orderID]!
+  try check(prepared.phase=="prepared" && creates==0,"order disappearing during Native proof preserves the original unsent invoice")
+  var altered=orderJSON;altered["Status"]="cancelled";let stale=try JSONDecoder().decode(Order.self,from:CanonicalJSON.data(altered));let beforeStale=saved
+  do{_ = try journal.prepare(stale,account:account,legacyPending:false);throw NSError(domain:"changed prepared order accepted",code:1)}catch ShopError.contextChanged{try check(saved==beforeStale,"changed prepared order cannot replace the original Native invoice")}
+  var oldSaved=saved;let namespace=oldSaved.keys.first!;var oldRecords=try JSONSerialization.jsonObject(with:oldSaved[namespace]!) as! [String:[String:Any]];oldRecords[order.orderID]?.removeValue(forKey:"reviewedOrderDigest");oldSaved[namespace]=try CanonicalJSON.data(oldRecords);let oldBytes=oldSaved
+  let oldJournal=NativeInvoicePreparationJournal(read:{oldSaved[$0]},write:{oldSaved[$0]=$1})
+  do{_ = try oldJournal.prepare(order,account:account,legacyPending:false);throw NSError(domain:"legacy prepared order accepted",code:1)}catch ShopError.contextChanged{try check(oldSaved==oldBytes,"legacy unsent invoice without reviewed snapshot remains unchanged")}
+  authority.beforeProof=nil;await first.loadOrders();first.pay(order);try await wait{creates==1 && heldCreate != nil}
+  try check(originalKey==prepared.key,"explicit retry retains the original Native invoice key")
   first.sceneActive();await first.resumeNativeInvoiceReferences()
   await Task.yield()
   try check(try first.mutationBusy && lookups==0 && journal.records(account)[order.orderID]?.phase=="unknown","foreground recovery cannot query an in-flight original Native create")

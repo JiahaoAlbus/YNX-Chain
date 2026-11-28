@@ -76,6 +76,15 @@ import Foundation
   } catch ShopError.contextChanged {
       try check(ownedChild.calls == ["status", "close"], "withdrawn selection closes the original child before invoke")
   }
+  var openWithdrawn=false
+  let openingChild=OriginalOrderQueryChild(onStatus:{openWithdrawn=true})
+  let openingAPI=APIClient(authority:authority,acquireOriginalOrder:{_,_,_,_ in openingChild})
+  do {
+      try await openingAPI.openOriginalNativePay(operation,orderID:order,beforeDispatch:{if openWithdrawn{throw ShopError.contextChanged}})
+      throw NSError(domain:"withdrawn invoice selection invoked Main",code:1)
+  }catch ShopError.contextChanged{
+      try check(openingChild.calls==["status","close"],"opening original invoice checks current selection and closes the same child before invoke")
+  }
   let boundMerchant = originalOrder.payMerchant!
   for invoice in ["invoice_original", "invoice_replaced"] {
       let child = OriginalOrderQueryChild(onStatus: {}, reply: ["ok": true, "value": [

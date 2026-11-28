@@ -252,6 +252,8 @@ final class BuyerLifecycleHTTP:URLProtocol,@unchecked Sendable {
         f.mainRefusal="USER_REJECTED_REQUEST";f.model.reviewPayment(f.model.orders[0]);try await until{!f.model.mutationBusy}
         try check(f.model.state=="native_main_rejected" && f.mainCalls.isEmpty,"Main's explicit rejection remains distinct from transport unavailability")
         f.mainRefusal="USER_CANCELLED";f.model.pay(order);try await until{!f.model.mutationBusy}
+        try check(f.mainCalls.isEmpty && f.model.state=="native_main_rejected","stale pre-invoice order cannot reopen the original Main operation")
+        f.model.pay(f.model.orders[0]);try await until{!f.model.mutationBusy}
         try check(try f.journal.records(BuyerLifecycleFixture.account)[f.orderID]==first && f.mainCalls.isEmpty && f.model.orders.first?.status=="payment_pending" && f.model.state=="native_main_cancelled","Main cancellation cannot rotate the original key or pretend payment succeeded")
         f.mainRefusal=nil;f.onMainStatus={f.model.orders=[]};f.model.reviewPayment(f.model.orders[0]);try await until{!f.model.mutationBusy}
         try check(f.mainCalls.isEmpty,"order disappearing during Main readiness cannot invoke payment review")

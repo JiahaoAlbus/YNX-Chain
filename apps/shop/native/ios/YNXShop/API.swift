@@ -314,6 +314,7 @@ enum OriginalMainPayBroadcastKind: String {
 @MainActor protocol AppleOriginalNativePayNavigation:AnyObject {
     func openOriginalIntent(_ operation:String,expected:ShopSession)async throws
     func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession)async throws
+    func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws
     func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String
     func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String
     func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession)async throws->String
@@ -326,6 +327,7 @@ enum OriginalMainPayBroadcastKind: String {
 }
 extension AppleOriginalNativePayNavigation {
     func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession)async throws{throw ShopError.unavailable}
+    func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws{throw ShopError.unavailable}
     func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
     func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
     func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
@@ -458,6 +460,9 @@ struct OriginalMainPayRefusal:Error {let code:String;var presentationState:Strin
     }
     func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession)async throws{
         try await readOriginalOrder(orderID, operation: originalOperation, expected: expected)
+    }
+    func openOriginalOrder(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws{
+        try await readOriginalOrder(orderID,operation:originalOperation,expected:expected,selection:selection)
     }
 
     func readOriginalOrder(_ orderID: String, operation: String, expected: ShopSession,
@@ -594,9 +599,9 @@ struct AppleShopOrderSelection: Encodable {
         return AppleShopOrderSelection(orderId:orderID,fields:fields,snapshot:snapshot)
     }
     func reviewInvoice(_ url:URL,expected:ShopSession)async throws {let check=try capture();guard currentSession==expected,let authority else{throw ShopError.contextChanged};try await authority.openInvoice(url,expected:expected);try check()}
-    func openOriginalNativePay(_ operation:String,orderID:String?=nil)async throws {
+    func openOriginalNativePay(_ operation:String,orderID:String?=nil,beforeDispatch:()throws->Void = {})async throws {
         let check=try capture();guard NativeWire.matches(operation,"^npi_[a-f0-9]{48}$"),let current=currentSession,let navigation=nativePayNavigation else{throw ShopError.unavailable}
-        if let orderID{try await navigation.openOriginalOrder(orderID,originalOperation:operation,expected:current)}else{try await navigation.openOriginalIntent(operation,expected:current)};try check()
+        try beforeDispatch();if let orderID{try await navigation.openOriginalOrder(orderID,originalOperation:operation,expected:current,selection:beforeDispatch)}else{try await navigation.openOriginalIntent(operation,expected:current)};try check();try beforeDispatch()
     }
     // Reopening a protected order checks Pay using the original Main child.
     // Only the subsequent normal Shop read supplies the order and receipts.

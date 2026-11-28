@@ -481,13 +481,17 @@ import SwiftUI
             }
         }catch{failure(error)}
     }
+    private func assertExactCurrentBuyerOrder(_ order:Order)throws {
+        let rows=orders.filter{$0.orderID==order.orderID};let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        guard rows.count==1,try encoder.encode(rows[0])==encoder.encode(order) else{throw ShopError.contextChanged}
+    }
     func reviewPayment(_ order:Order){
         guard signedIn,!mutationBusy else{return}
         do{
             let check=try api.capture();guard let session=api.currentSession else{throw ShopError.signedOut}
             try AppleBuyerReceipt.validate(order,account:session.account)
             guard order.status=="payment_pending",let operation=order.payIntentID,NativeWire.matches(operation,"^npi_[a-f0-9]{48}$"),orderRecoveryState(order)=="none" else{throw ShopError.unresolvedMutation}
-            let selectionFence:()throws->Void={try check();let rows=self.orders.filter{$0.orderID==order.orderID};let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard rows.count==1,try encoder.encode(rows[0])==encoder.encode(order),self.orderRecoveryState(order)=="none" else{throw ShopError.contextChanged}}
+            let selectionFence:()throws->Void={try check();try self.assertExactCurrentBuyerOrder(order);guard self.orderRecoveryState(order)=="none" else{throw ShopError.contextChanged}}
             try selectionFence();let at=operationRevision;mutationBusy=true
             Task{defer{if at==operationRevision{mutationBusy=false;refreshOrderRecoveries()}}
                 do{try selectionFence();_ = try await api.reviewOriginalNativePayment(operation,orderID:order.orderID,beforeDispatch:selectionFence);try selectionFence();state="native_main_review_pending"}
@@ -501,11 +505,12 @@ import SwiftUI
         guard signedIn,!mutationBusy else{return}
         do{
             let check=try api.capture();guard let account=api.currentSession?.account else{throw ShopError.signedOut}
+            try check();try assertExactCurrentBuyerOrder(order)
             let legacy=try invoiceHandoffs.existing(account:account,order:order) || queue.originalHandoff(account:account,path:"orders/\(order.orderID)/pay-handoff") != nil
             let original=try nativeInvoices.prepare(order,account:account,legacyPending:legacy)
             mutationBusy=true;let revision=operationRevision,presentation=handoffPresentationRevision
             Task{defer{if revision==operationRevision{mutationBusy=false;refreshOrderRecoveries()}};do{
-                let current:()throws->Void={try check();guard presentation==self.handoffPresentationRevision else{throw ShopError.contextChanged}}
+                let current:()throws->Void={try check();guard presentation==self.handoffPresentationRevision else{throw ShopError.contextChanged};try self.assertExactCurrentBuyerOrder(order)}
                 let retained:NativeInvoicePreparationJournal.Record
                 if original.phase=="prepared" {
                     let result=try await api.raw("orders/\(original.orderID)/native-pay-intent",json:["IdempotencyKey":original.key],beforeDispatch:{try current();try self.nativeInvoices.dispatched(original)})
@@ -517,8 +522,8 @@ import SwiftUI
                 guard let operation=retained.originalOperation else{throw ShopError.security}
                 // The reference is durable before crossing into original Main.
                 // Missing Main navigation preserves it for explicit later use.
-                do{try await api.openOriginalNativePay(operation,orderID:original.orderID);try current()}
-                catch{let originalError=error;try current();await loadOrders();try current();throw originalError}
+                do{try await api.openOriginalNativePay(operation,orderID:original.orderID,beforeDispatch:current);try current()}
+                catch{let originalError=error;try current();await loadOrders();try check();guard presentation==handoffPresentationRevision else{throw ShopError.contextChanged};throw originalError}
                 _ = try await readNativeInvoice(retained,check:current);try current();await loadOrders()
             }catch{guard revision==operationRevision,presentation==handoffPresentationRevision else{return};do{try check()}catch{return};failure(error)}}
         }catch{failure(error)}
