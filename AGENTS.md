@@ -1,5 +1,11 @@
 # YNX 执行规范
 
+<!-- V5_CURRENT_SCOPE_20261128 -->
+当前用户授权的 Wallet、Social、IDE、Cloud、Browser＋Search、Pay、Shop＋Seller、AI、Network 及 V5 共享底层由各原负责人并行推进；本工作目录继续负责 Chain 新协议、吞吐及必要集成，不占用其他 owner 写集。本段替代下方与当前授权冲突的历史暂停范围，保留历史记录。
+
+Wallet 本轮发行聚焦 YNX 自链；未完成跨链保留源码、测试、历史和未决操作的查询与恢复，从安装包及上架版本排除。既有预算、资源、平台限制、真实资金确认、数据和 UNKNOWN 保护继续适用。
+<!-- /V5_CURRENT_SCOPE_20261128 -->
+
 <!-- SCOPE_CORRECTION_20261018 -->
 本人最新范围纠正优先于以下旧的广泛恢复措辞：政策是执行方式，不是恢复全部产品的授权。当前仅 Social、IDE、Wallet、Chain 吞吐与新协议继续，以及它们实际必要的原 SDK/Auth/构建发布/官网交付依赖。本工作目录只执行 Chain 新协议、吞吐及其必要集成。Media、Mail、Commerce、Finance/Card、AI、Cloud、Docs 等维持暂停；只正常收尾确实在途动作，保存源码、dirty、产物、证据和服务，不启动其新开发、测试、构建、GUI、发布或例行盘点。后续新建或恢复任务须有具体目标和范围授权；暂停待办恢复仅限当前已安排范围。
 <!-- /SCOPE_CORRECTION_20261018 -->
