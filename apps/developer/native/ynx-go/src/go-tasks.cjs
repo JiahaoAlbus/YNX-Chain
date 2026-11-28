@@ -384,6 +384,7 @@ function executeGoTask(api,task,operation) {
    Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();dispatched=true;return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
+    if(!matches({execution:value})){finish(Error('Go task launch reply does not match the original task identity. Check its task terminal before retrying.'),undefined,true);return;}
     execution ||= value;operation.execution=ownedExecution;if(execution===value && claimEarly(value))return;if(operation.cancelled)terminateOwned();
    }).catch(error=>finish(error,undefined,true));
   });

@@ -301,6 +301,18 @@ test('Go binds a recreated handle to the same backend-issued execution marker',a
  ext.$onDidStartTaskProcess(111,{id:85,task:original});ext.$onDidEndTaskProcess(0,85);ext.$onDidEndTask(85);await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  reply({id:85,task:original});assert.equal(await pending,0);
 });
+for(const [field,foreign] of Object.entries({target:'other',source:'foreign',scope:1,stage:'test',runId:'9f0b00c1-aabb-4a11-9abc-000000000000',type:'other'}))test('Go refuses a mismatched launch reply '+field+' even with a matching early execution marker',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext;
+ ext=new TasksExtImpl({getProxy:()=>({$executeTask(value){dto=value;return new Promise(resolve=>{reply=resolve;});},$terminateTask(){return Promise.resolve();}})},{});
+ const task=new Task({type:'ynx-go',runId:'9f0b00c1-aabb-4a11-9abc-123456789abc',stage:'build',target:'.'},2,'Build','YNX Go',new ProcessExecution('/usr/bin/true'),[]),operation={cancelled:false};
+ const result=executeGoTask({tasks:ext},task,operation).then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));
+ const original={...dto,__ynxGoExecution:'33333333-3333-4333-8333-333333333333'};
+ ext.$onDidStartTaskProcess(111,{id:85,task:original});ext.$onDidEndTaskProcess(0,85);ext.$onDidEndTask(85);
+ reply({id:86,task:{...original,[field]:foreign}});const outcome=await result;
+ assert.match(outcome.error?.message||'',/identity/i);assert.equal(operation.cleanupPending,true);
+ await ext.$onDidStartTask({id:87,task:original},87);ext.$onDidEndTask(87);assert.equal(operation.cleanupPending,false);
+});
 test('Go leaves duplicated early execution markers unconfirmed',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const {Task,ProcessExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');let dto,reply,ext,settled=false;
