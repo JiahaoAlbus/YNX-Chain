@@ -1,14 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
 import {createMutationRecovery} from '../src/mutation-recovery.js';
 import {createRequestContext,merchantFailureMessage} from '../src/request-context.js';
-import {merchantRefundRecoveryLabel,merchantRefundRecoveryNotice,merchantRefundEvidence} from '../src/invoice-presentation.js';
+import {merchantRefundRecoveryLabel,merchantRefundRecoveryNotice,merchantRefundEvidence,recoverMerchantRefund} from '../src/invoice-presentation.js';
 
 globalThis.YNX_PAY_API_URL='https://commerce-qa.invalid';
 const {PayAPI}=await import('../src/api.js?original-recovery-normal');
 const subject={account:'ynx1'+'q'.repeat(38),merchantId:'mrc_original'};
 const body={description:'Original invoice',amount:8,expiresInMinutes:30};
+
+test('merchant recovery over local HTTP checks the same original after authorization',async()=>{
+ const refund={id:'refund-original',merchantId:subject.merchantId,invoiceId:'invoice-original',payer:'payer-original',amount:3,status:'unknown'};
+ const state={merchants:{one:{id:subject.merchantId,status:'active'}},merchantMembers:{one:{...subject,role:'owner',status:'active'}},invoices:{one:{id:refund.invoiceId,merchantId:subject.merchantId}},refunds:{one:refund}};
+ let posts=0;const server=createServer((req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/v1/merchant/state'){res.end(JSON.stringify(state));return}if(req.url==='/v1/merchant/refunds/refund-original/refresh'){posts++;res.end(JSON.stringify({...refund,status:'submitted'}));return}res.writeHead(404);res.end('{}')});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const before=globalThis.fetch,origin=`http://127.0.0.1:${server.address().port}`;globalThis.fetch=(url,options)=>before(origin+new URL(url).pathname,options);
+ try{
+  const current=createRequestContext(()=>subject.account+'|'+subject.merchantId),api=new PayAPI('controlled-session',current,async(url,options)=>{if(url.endsWith('/refresh'))state.merchantMembers.one.status='revoked';return options});
+  await assert.rejects(recoverMerchantRefund(api,current.capture(),subject,refund.id));assert.equal(posts,0);
+  state.merchantMembers.one.status='active';const admitted=new PayAPI('controlled-session',current,async(_,options)=>options);
+  const result=await recoverMerchantRefund(admitted,current.capture(),subject,refund.id);assert.equal(result.status,'submitted');assert.equal(posts,1);
+ }finally{globalThis.fetch=before;await new Promise(resolve=>server.close(resolve))}
+});
 
 test('merchant can check the same unknown refund without submitting another refund',async()=>{
  assert.equal(merchantRefundRecoveryLabel('refund','unknown'),'Check original status');
