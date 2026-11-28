@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
-import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
+import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
 function fixture(execute){const listeners=new Set(),starts=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidStartTask:fn=>(starts.add(fn),{dispose:()=>starts.delete(fn)}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,start:()=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of starts)f({execution:original});},end:code=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of listeners)f({execution:original,exitCode:code});},listeners};}
@@ -65,7 +65,7 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
 async function requestFixture() {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
- const originalFS=require('node:fs/promises'),observedFS={...originalFS,async open(...args){const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
+ const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
@@ -143,6 +143,18 @@ test('Go build refuses a pre-existing output for its operation without dispatch 
   f.hooks.randomUUID=()=>id;await writeFile(output,'existing user content');
   await assert.rejects(f.workflow.run(),/output.*already exists/i);assert.deepEqual(f.executions,[]);assert.equal(await readFile(output,'utf8'),'existing user content');assert.equal(f.workflow.status().running,false);
   assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);assert.equal(await readFile(output,'utf8'),'existing user content');
+ }finally{await f.close();}
+});
+test('Go refuses output replaced between its file check and executable open',async()=>{
+ const f=await requestFixture();try {
+  let replacement,original;f.hooks.afterOutputStat=async output=>{if(replacement)return;replacement=output;original=output+'-original';await rename(output,original);await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);};
+  await assert.rejects(f.workflow.run(),/Go.*output.*changed/i);assert.deepEqual(f.executions,['build']);assert.ok(replacement);assert.deepEqual(await readFile(original),Buffer.from('cffaedfe','hex'));assert.deepEqual(await readFile(replacement),Buffer.from('cffaedfe','hex'));
+ }finally{await f.close();}
+});
+test('Go refuses output replaced while its opened executable is being inspected',async()=>{
+ const f=await requestFixture();try {
+  let replacement,original;f.hooks.headerRead=async()=>{if(replacement)return;const build=f.submitted.find(task=>task.definition.stage==='build');replacement=build.execution.args[build.execution.args.indexOf('-o')+1];original=replacement+'-original';await rename(replacement,original);await writeFile(replacement,Buffer.from('cffaedfe','hex'));await chmod(replacement,0o700);};
+  await assert.rejects(f.workflow.run(),/Go.*output.*changed/i);assert.deepEqual(f.executions,['build']);assert.ok(replacement);assert.deepEqual(await readFile(original),Buffer.from('cffaedfe','hex'));assert.deepEqual(await readFile(replacement),Buffer.from('cffaedfe','hex'));
  }finally{await f.close();}
 });
 
