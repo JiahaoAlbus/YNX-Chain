@@ -25,7 +25,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const uri=task.scope?.uri;
    if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root)continue;
    if(!root || disposed || environment.YNX_WORKSPACE_MODE!=='local' || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !/^[a-f0-9-]{36}$/.test(environment.YNX_LOCAL_PROJECT_ID||'') || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || folder?.uri?.scheme!=='file' || folder.uri.fsPath!==root || uri?.scheme!=='file' || uri.fsPath!==root) {unknown=true;continue;}
-   if(active?.runId && definition?.runId===active.runId)continue;
+   if(active?.runId && definition?.runId===active.runId) {
+    if(active.execution?.current?.()===execution)continue;
+    unknown=true;continue;
+   }
    const id=definition?.runId,stage=definition?.stage,target=definition?.target,process=task.execution;
    const command=stage==='run'?path.join(root,'.ynx-go','build','program-'+id):environment.YNX_IDE_GO_ENTRY;
    // Theia's DTO converter can expose a no-argument process as a shell
@@ -333,7 +336,7 @@ function executeGoTask(api,task,operation) {
     return (!execution || event.execution===execution) && definition?.runId===original.runId && definition.stage===original.stage && definition.type===original.type &&
       definition.target===original.target && candidate.source===original.source && scopeKey(candidate.scope)===original.scope;
    };
-   const ownedExecution={task,terminate:()=>terminateOwned()};
+   const ownedExecution={task,terminate:()=>terminateOwned(),current:()=>execution};
    const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
    const finish=(error,code,failed=false)=>{
     // Rejections may carry any JavaScript value. Their truthiness cannot

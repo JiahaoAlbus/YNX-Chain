@@ -157,6 +157,19 @@ test('Go refuses output replaced while its opened executable is being inspected'
   await assert.rejects(f.workflow.run(),/Go.*output.*changed/i);assert.deepEqual(f.executions,['build']);assert.ok(replacement);assert.deepEqual(await readFile(original),Buffer.from('cffaedfe','hex'));assert.deepEqual(await readFile(replacement),Buffer.from('cffaedfe','hex'));
  }finally{await f.close();}
 });
+test('Go does not start its program while another execution shares its run ID',async()=>{
+ const f=await requestFixture();try {
+  let foreign;
+  f.hooks.execute=async(task,execution,listeners)=>{
+   if(task.definition.stage==='build'){
+    const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);
+    foreign={task,terminate(){throw Error('foreign task must not be stopped');}};f.api.tasks.taskExecutions=[foreign];
+   }
+   setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/Go task did not return a live execution/);assert.deepEqual(f.executions,['build']);assert.deepEqual(f.api.tasks.taskExecutions,[foreign]);
+ }finally{await f.close();}
+});
 
 test('Go Project Test metadata and real extension command reach the test lifecycle and localized failure output',async()=>{
  const require=createRequire(import.meta.url),metadata=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
