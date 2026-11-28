@@ -121,7 +121,8 @@ import SwiftUI
             let check=try api.capture()
             var review=SellerRefundReview(order:order,payment:payment,refundID:refundID,amountAtoms:amountAtoms)
             retainedRefundReviews[order.ID]=review
-            let reviewID=try await api.reviewOriginalNativeRefund(order.PayIntentID,orderID:order.ID,refundID:refundID,amountAtoms:amountAtoms);try check()
+            let selectionFence:()throws->Void={try check();guard at==self.epoch,view==self.selection,self.exactCurrentOrder(order),self.refundableOriginalEvent(order)?.ID==refundID else{throw ShopError.contextChanged}}
+            let reviewID=try await api.reviewOriginalNativeRefund(order.PayIntentID,orderID:order.ID,refundID:refundID,amountAtoms:amountAtoms,beforeDispatch:selectionFence);try selectionFence()
             guard at==epoch,view==selection,exactCurrentOrder(order) else{return}
             review.reviewID=reviewID;review.phase="pending"
             retainedRefundReviews[order.ID]=review;state="native_main_review_pending"
@@ -161,9 +162,10 @@ import SwiftUI
         guard !busy,canReviewOriginalTerms(order) else{return}
         busy=true;let at=epoch,view=selection
         Task{defer{if at==epoch{busy=false}};do{
-            guard at==epoch,view==selection,currentOrder(order) else{return};let check=try api.capture()
-            let id=try await api.reviewOriginalNativeTerms(order.PayIntentID,orderID:order.ID);try check()
-            guard at==epoch,view==selection,currentOrder(order) else{return}
+            guard at==epoch,view==selection,exactCurrentOrder(order),canReviewOriginalTerms(order) else{return};let check=try api.capture()
+            let selectionFence:()throws->Void={try check();guard at==self.epoch,view==self.selection,self.exactCurrentOrder(order),self.canReviewOriginalTerms(order) else{throw ShopError.contextChanged}}
+            let id=try await api.reviewOriginalNativeTerms(order.PayIntentID,orderID:order.ID,beforeDispatch:selectionFence);try selectionFence()
+            guard at==epoch,view==selection,exactCurrentOrder(order) else{return}
             retainedTermsReviews[order.ID]=id;state="native_main_review_pending"
         }catch{if at==epoch,view==selection{state=(error as? OriginalMainPayRefusal)?.presentationState ?? "unavailable"}}}
     }

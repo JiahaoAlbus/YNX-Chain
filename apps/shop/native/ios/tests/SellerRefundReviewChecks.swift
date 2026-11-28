@@ -68,14 +68,14 @@ final class RefundReviewHTTP:URLProtocol,@unchecked Sendable {
             default:preconditionFailure("Unexpected refund route "+path)
             }
         }
-        var inputs:[[String:String]]=[],holdMain=false,failMain=false,held:CheckedContinuation<[String:Any],Error>?
+        var inputs:[[String:String]]=[],holdMain=false,failMain=false,held:CheckedContinuation<[String:Any],Error>?,statusHook:(()->Void)?
         func reviewReply(_ id:String=eventID)->[String:Any]{["ok":true,"value":["clientIndependentFinality":false,"queryOnly":false,"approvalRequired":true,"canRetry":false,"reference":["productId":"shop.order","sourceOrder":orderID,"intentId":base["PayIntentID"]!,"merchant":base["PayMerchant"]!,"invoiceId":base["InvoiceID"]!,"refundId":id],"walletRequest":["id":"main-original-review","method":"ynx_signPQNativeAction","approvalRequired":true]]]}
         func reconcileReply()->[String:Any]{
             let ref:[String:Any]=["productId":"shop.order","sourceOrder":orderID,"intentId":base["PayIntentID"]!,"merchant":base["PayMerchant"]!,"invoiceId":base["InvoiceID"]!,"nativeHash":pendingHash]
             let original:[String:Any]=["merchant":base["PayMerchant"]!,"invoiceId":base["InvoiceID"]!,"nativeHash":pendingHash,"abciHash":"0x"+String(repeating:"c",count:64),"kind":"invoice_refund","owner":base["PayMerchant"]!,"status":"confirmed"]
             return ["ok":true,"value":["clientIndependentFinality":false,"queryOnly":true,"approvalRequired":false,"canRetry":false,"reference":ref,"reconciledOriginal":original,"bill":["sourceOrder":orderID,"merchant":base["PayMerchant"]!,"invoiceId":base["InvoiceID"]!],"operations":[original]]]
         }
-        let navigation=AppleOriginalMainPayNavigation(current:{guard let value=authority.current else{throw ShopError.signedOut};return value},status:{_ in ["ok":true,"value":["normalMainEntry":true,"canRequest":true,"paymentAuthorized":false]]},invoke:{input,expectedOperation,expected in
+        let navigation=AppleOriginalMainPayNavigation(current:{guard let value=authority.current else{throw ShopError.signedOut};return value},status:{_ in statusHook?();return ["ok":true,"value":["normalMainEntry":true,"canRequest":true,"paymentAuthorized":false]]},invoke:{input,expectedOperation,expected in
             guard expectedOperation==base["PayIntentID"] as? String else{throw ShopError.security}
             guard expected==authority.current else{throw ShopError.contextChanged};inputs.append(input)
             if holdMain{return try await withCheckedThrowingContinuation{held=$0}}
@@ -166,6 +166,9 @@ final class RefundReviewHTTP:URLProtocol,@unchecked Sendable {
         for amount in ["0","-1","+1","01"," 1","1.0","1e1","71","18446744073709551616"]{model.reviewOriginalRefund(selected,refundID:eventID,amountAtoms:amount)}
         model.reviewOriginalRefund(selected,refundID:nextID,amountAtoms:"1")
         try check(inputs.count==beforeInvalid && !model.busy && model.retainedRefundReviews.isEmpty,"malformed, excessive or rebound input never reaches Main or reserves a review")
+        statusHook={api.invalidate()};model.reviewOriginalRefund(selected,refundID:eventID,amountAtoms:"1");try await until{!model.busy}
+        try check(inputs.count==beforeInvalid && model.retainedRefundReviews[orderID]?.phase=="unknown","invalidated original context during Main readiness cannot invoke refund review")
+        statusHook=nil;model.disconnect();try await connect()
         let beforeStorage=storage
         model.reviewOriginalRefund(selected,refundID:eventID,amountAtoms:"70");try await until{!model.busy}
         try check(inputs.last==["action":"order-refund-review","productId":"shop.order","sourceOrder":orderID,"refundId":eventID,"amountAtoms":"70"],"normal refund review binds actual event and canonical full remaining amount")

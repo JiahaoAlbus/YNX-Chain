@@ -487,9 +487,10 @@ import SwiftUI
             let check=try api.capture();guard let session=api.currentSession else{throw ShopError.signedOut}
             try AppleBuyerReceipt.validate(order,account:session.account)
             guard order.status=="payment_pending",let operation=order.payIntentID,NativeWire.matches(operation,"^npi_[a-f0-9]{48}$"),orderRecoveryState(order)=="none" else{throw ShopError.unresolvedMutation}
-            let at=operationRevision;mutationBusy=true
+            let selectionFence:()throws->Void={try check();let rows=self.orders.filter{$0.orderID==order.orderID};let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard rows.count==1,try encoder.encode(rows[0])==encoder.encode(order),self.orderRecoveryState(order)=="none" else{throw ShopError.contextChanged}}
+            try selectionFence();let at=operationRevision;mutationBusy=true
             Task{defer{if at==operationRevision{mutationBusy=false;refreshOrderRecoveries()}}
-                do{try check();_ = try await api.reviewOriginalNativePayment(operation,orderID:order.orderID);try check();state="native_main_review_pending"}
+                do{try selectionFence();_ = try await api.reviewOriginalNativePayment(operation,orderID:order.orderID,beforeDispatch:selectionFence);try selectionFence();state="native_main_review_pending"}
                 catch{guard at==operationRevision else{return};do{try check()}catch{return};failure(error)}
             }
         }catch{failure(error)}

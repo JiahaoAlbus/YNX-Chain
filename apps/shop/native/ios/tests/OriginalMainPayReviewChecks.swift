@@ -135,6 +135,19 @@ import CryptoKit
     do{_ = try await owned.reviewOriginalOrderBroadcast(order,originalOperation:operation,kind:.refund,originalHash:originalHash,expected:expected);throw NSError(domain:"replaced original Main child despite unresolved close",code:1)}catch ShopError.unresolvedMutation{try check(child.calls==expectedCalls && acquisitions==1,"unresolved close keeps the original child and blocks replacement")}
    }
   }
+  for driftAt in ["before","status","invoke","close"] {
+   var selected=driftAt != "before",acquisitions=0
+   let ref:[String:Any]=["productId":"shop.order","sourceOrder":order,"intentId":operation,"merchant":merchant,"invoiceId":"invoice_original"]
+   let value:[String:Any]=["reference":ref,"clientIndependentFinality":false,"canRetry":false,"queryOnly":false,"approvalRequired":true,"walletRequest":["id":"original-review","method":"ynx_signPQNativeAction","approvalRequired":true]]
+   let child=MainReviewChild(reply:["ok":true,"value":value])
+   if driftAt=="status"{child.onStatus={selected=false}}
+   if driftAt=="invoke"{child.onInvoke={selected=false}}
+   if driftAt=="close"{child.onClose={selected=false}}
+   let owned=AppleOriginalMainPayNavigation(current:{expected},acquireOriginalOrder:{_,_,_,_ in acquisitions+=1;return child})
+   do{_ = try await owned.reviewOriginalOrderPayment(order,originalOperation:operation,expected:expected,selection:{guard selected else{throw ShopError.contextChanged}});throw NSError(domain:"stale order review accepted",code:1)}catch ShopError.contextChanged{}
+   let expectedCalls=driftAt=="before" ? []:driftAt=="status" ? ["status","close"]:["status","invoke","close"]
+   try check(child.calls==expectedCalls && acquisitions==(driftAt=="before" ? 0:1),"same original child closes and stale selection is refused "+driftAt)
+  }
   // Display DTO growth must not change historical a40 invoice journal bytes.
   let line=NativeCheckoutLine(ProductID:"product_original",VariantID:"variant_original",Quantity:1,NativePrice:nil,Title:"actual title",VariantName:"actual variant",UnitPriceYNXT:25)
   let actual=try JSONSerialization.jsonObject(with:JSONEncoder().encode(NativeCheckoutLineBinding(line))) as! [String:Any]

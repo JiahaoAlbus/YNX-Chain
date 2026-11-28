@@ -317,6 +317,9 @@ enum OriginalMainPayBroadcastKind: String {
     func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String
     func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String
     func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession)async throws->String
+    func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String
+    func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String
+    func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession,selection:()throws->Void)async throws->String
     func reviewOriginalOrderBroadcast(_ orderID: String, originalOperation: String, kind: OriginalMainPayBroadcastKind, originalHash: String, expected: ShopSession) async throws -> String
     func reconcileOriginalOrderOperation(_ orderID:String,originalOperation:String,nativeHash:String,expected:ShopSession)async throws
     func reconcileOriginalOrderOperation(_ orderID:String,originalOperation:String,nativeHash:String,expected:ShopSession,selection:()throws->Void)async throws
@@ -326,6 +329,9 @@ extension AppleOriginalNativePayNavigation {
     func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
     func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
     func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession)async throws->String{throw ShopError.unavailable}
+    func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String{throw ShopError.unavailable}
+    func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String{throw ShopError.unavailable}
+    func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession,selection:()throws->Void)async throws->String{throw ShopError.unavailable}
     func reviewOriginalOrderBroadcast(_ orderID: String, originalOperation: String, kind: OriginalMainPayBroadcastKind, originalHash: String, expected: ShopSession) async throws -> String {
         throw ShopError.unavailable
     }
@@ -473,10 +479,10 @@ struct OriginalMainPayRefusal:Error {let code:String;var presentationState:Strin
             }
         }
     }
-    private func review(_ action:String,_ orderID:String,_ operation:String,_ expected:ShopSession,extra:[String:String]=[:])async throws->String {
+    private func review(_ action:String,_ orderID:String,_ operation:String,_ expected:ShopSession,extra:[String:String]=[:],selection:()throws->Void = {})async throws->String {
         guard NativeWire.matches(orderID,"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$") else{throw ShopError.security}
         var input=["action":action,"productId":"shop.order","sourceOrder":orderID];input.merge(extra){_,new in new}
-        let result=try await request(input,operation:operation,expected:expected,requireIntent:false)
+        let result=try await request(input,operation:operation,expected:expected,requireIntent:false,selection:selection)
         let broadcast = action == "order-broadcast-review"
         let expectedMethod = broadcast ? "ynx_broadcastPQNativeAction" : "ynx_signPQNativeAction"
         guard result["queryOnly"] as? Bool==false,result["approvalRequired"] as? Bool==true,result["canRetry"] as? Bool==false,let reference=result["reference"] as? [String:Any],reference["productId"] as? String=="shop.order",reference["sourceOrder"] as? String==orderID,let merchant=reference["merchant"] as? String,NativeWire.matches(merchant,"^0x[a-f0-9]{40}$"),let invoice=reference["invoiceId"] as? String,NativeWire.matches(invoice,"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"),let pending=result["walletRequest"] as? [String:Any],let id=pending["id"] as? String,!id.isEmpty,id.utf8.count<=256,pending["method"] as? String == expectedMethod,pending["approvalRequired"] as? Bool==true else{throw ShopError.security}
@@ -499,9 +505,15 @@ struct OriginalMainPayRefusal:Error {let code:String;var presentationState:Strin
     }
     func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{try await review("order-terms-review",orderID,originalOperation,expected)}
     func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession)async throws->String{try await review("order-pay-review",orderID,originalOperation,expected)}
+    func reviewOriginalOrderTerms(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String{try await review("order-terms-review",orderID,originalOperation,expected,selection:selection)}
+    func reviewOriginalOrderPayment(_ orderID:String,originalOperation:String,expected:ShopSession,selection:()throws->Void)async throws->String{try await review("order-pay-review",orderID,originalOperation,expected,selection:selection)}
     func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession)async throws->String{
         guard NativeWire.matches(refundID,"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"),let amount=UInt64(amountAtoms),amount>0,String(amount)==amountAtoms else{throw ShopError.security}
         return try await review("order-refund-review",orderID,originalOperation,expected,extra:["refundId":refundID,"amountAtoms":amountAtoms])
+    }
+    func reviewOriginalOrderRefund(_ orderID:String,originalOperation:String,refundID:String,amountAtoms:String,expected:ShopSession,selection:()throws->Void)async throws->String{
+        guard NativeWire.matches(refundID,"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"),let amount=UInt64(amountAtoms),amount>0,String(amount)==amountAtoms else{throw ShopError.security}
+        return try await review("order-refund-review",orderID,originalOperation,expected,extra:["refundId":refundID,"amountAtoms":amountAtoms],selection:selection)
     }
     func reviewOriginalOrderBroadcast(_ orderID: String, originalOperation: String, kind: OriginalMainPayBroadcastKind, originalHash: String, expected: ShopSession) async throws -> String {
         guard NativeWire.matches(originalHash, "^0x[a-f0-9]{64}$") else { throw ShopError.security }
@@ -625,17 +637,17 @@ struct AppleShopOrderSelection: Encodable {
         return result
     }
 
-    func reviewOriginalNativeTerms(_ operation:String,orderID:String)async throws->String{
+    func reviewOriginalNativeTerms(_ operation:String,orderID:String,beforeDispatch:()throws->Void = {})async throws->String{
         let check=try capture();guard let current=currentSession,let navigation=nativePayNavigation,NativeWire.matches(operation,"^npi_[a-f0-9]{48}$") else{throw ShopError.unavailable}
-        let id=try await navigation.reviewOriginalOrderTerms(orderID,originalOperation:operation,expected:current);try check();return id
+        try beforeDispatch();let id=try await navigation.reviewOriginalOrderTerms(orderID,originalOperation:operation,expected:current,selection:beforeDispatch);try check();try beforeDispatch();return id
     }
-    func reviewOriginalNativePayment(_ operation:String,orderID:String)async throws->String{
+    func reviewOriginalNativePayment(_ operation:String,orderID:String,beforeDispatch:()throws->Void = {})async throws->String{
         let check=try capture();guard let current=currentSession,let navigation=nativePayNavigation,NativeWire.matches(operation,"^npi_[a-f0-9]{48}$") else{throw ShopError.unavailable}
-        let id=try await navigation.reviewOriginalOrderPayment(orderID,originalOperation:operation,expected:current);try check();return id
+        try beforeDispatch();let id=try await navigation.reviewOriginalOrderPayment(orderID,originalOperation:operation,expected:current,selection:beforeDispatch);try check();try beforeDispatch();return id
     }
-    func reviewOriginalNativeRefund(_ operation:String,orderID:String,refundID:String,amountAtoms:String)async throws->String{
+    func reviewOriginalNativeRefund(_ operation:String,orderID:String,refundID:String,amountAtoms:String,beforeDispatch:()throws->Void = {})async throws->String{
         let check=try capture();guard let current=currentSession,let navigation=nativePayNavigation,NativeWire.matches(operation,"^npi_[a-f0-9]{48}$") else{throw ShopError.unavailable}
-        let id=try await navigation.reviewOriginalOrderRefund(orderID,originalOperation:operation,refundID:refundID,amountAtoms:amountAtoms,expected:current);try check();return id
+        try beforeDispatch();let id=try await navigation.reviewOriginalOrderRefund(orderID,originalOperation:operation,refundID:refundID,amountAtoms:amountAtoms,expected:current,selection:beforeDispatch);try check();try beforeDispatch();return id
     }
     func reviewOriginalNativeBroadcast(_ operation: String, orderID: String, kind: OriginalMainPayBroadcastKind, originalHash: String) async throws -> String {
         let check = try capture()

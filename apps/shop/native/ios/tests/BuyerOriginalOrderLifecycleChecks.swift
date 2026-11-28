@@ -50,6 +50,7 @@ final class BuyerLifecycleHTTP:URLProtocol,@unchecked Sendable {
     var calls:[String]=[],bodies:[[String:Any]]=[]
     var mainCalls:[[String:String]]=[]
     var mainRefusal:String?
+    var onMainStatus:(()->Void)?
     var holdMainStatus=false
     var heldMainStatus:CheckedContinuation<Void,Never>?
     var mainReturned=false
@@ -74,6 +75,7 @@ final class BuyerLifecycleHTTP:URLProtocol,@unchecked Sendable {
     lazy var journey=AppleBuyerJourney(read:{self.storage[$0]},write:{self.storage[$0]=$1})
     lazy var journal=NativeInvoicePreparationJournal(read:{self.storage[$0]},write:{self.storage[$0]=$1})
     lazy var navigation=AppleOriginalMainPayNavigation(current:{guard let session=self.authority.current else{throw ShopError.signedOut};return session},status:{_ in
+        self.onMainStatus?()
         if self.holdMainStatus{await withCheckedContinuation{self.heldMainStatus=$0}}
         if let code=self.mainRefusal{return ["ok":false,"error":["code":code]]}
         return ["ok":true,"value":["normalMainEntry":true,"available":false,"canRequest":true,"paymentAuthorized":false]]
@@ -251,7 +253,9 @@ final class BuyerLifecycleHTTP:URLProtocol,@unchecked Sendable {
         try check(f.model.state=="native_main_rejected" && f.mainCalls.isEmpty,"Main's explicit rejection remains distinct from transport unavailability")
         f.mainRefusal="USER_CANCELLED";f.model.pay(order);try await until{!f.model.mutationBusy}
         try check(try f.journal.records(BuyerLifecycleFixture.account)[f.orderID]==first && f.mainCalls.isEmpty && f.model.orders.first?.status=="payment_pending" && f.model.state=="native_main_cancelled","Main cancellation cannot rotate the original key or pretend payment succeeded")
-        f.mainRefusal=nil;f.model.reviewPayment(f.model.orders[0]);try await until{!f.model.mutationBusy}
+        f.mainRefusal=nil;f.onMainStatus={f.model.orders=[]};f.model.reviewPayment(f.model.orders[0]);try await until{!f.model.mutationBusy}
+        try check(f.mainCalls.isEmpty,"order disappearing during Main readiness cannot invoke payment review")
+        f.onMainStatus=nil;await f.model.loadOrders();f.model.reviewPayment(f.model.orders[0]);try await until{!f.model.mutationBusy}
         try check(f.model.state=="native_main_review_pending" && f.mainCalls==[["action":"order-pay-review","productId":"shop.order","sourceOrder":f.orderID]] && f.model.orders.first?.status=="payment_pending","normal Main review admission remains pending approval on the same original order")
         try check(!f.calls.contains(where:{$0.hasSuffix("/confirm-payment")}) && f.calls.filter{$0=="POST /api/orders/\(f.orderID)/native-pay-intent"}.count==creates,"review admission does not trigger funds confirmation or another invoice creation")
 
