@@ -1,7 +1,12 @@
 package com.ynxweb4.shop;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import java.util.Set;
 final class BuyerOrderReadback {
+ static void validateAll(JSONArray orders,ProductSession session)throws Exception{
+  if(orders==null)throw new SecurityException("Original order list required");java.util.HashSet<String> ids=new java.util.HashSet<>();
+  for(int i=0;i<orders.length();i++){JSONObject order=orders.getJSONObject(i);validate(order,session);if(!ids.add(order.getString("ID")))throw new SecurityException("Duplicate original order");}
+ }
  static void validate(JSONObject order,ProductSession session)throws Exception{
   if(session==null||!BuyerReceipt.owned(order,session.account)||!order.getString("ID").matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")||!"YNXT".equals(order.getString("Currency"))||integer(order.get("TotalYNXT"))<=0)throw new SecurityException("Original owned order readback required");
   String state=order.getString("Status");

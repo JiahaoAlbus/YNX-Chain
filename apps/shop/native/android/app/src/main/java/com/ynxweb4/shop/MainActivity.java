@@ -257,8 +257,8 @@ public final class MainActivity extends Activity {
         content.removeAllViews();content.addView(text(getString(R.string.nav_orders),24,true));if(!hasSession()){content.addView(primaryWallet());return;}
         final long view=viewRevision;final ProductSession expected;try{expected=api.session();}catch(Exception error){status.setText(message(error));return;}LinearLayout list=column();content.addView(list);content.addView(action(getString(R.string.retry),this::showOrders));status.setText(getString(R.string.loading));api.request("GET","/orders",null,()->view==viewRevision,(value,error)->runOnUiThread(()->{
             if(error!=null){status.setText(message(error));Button retry=button(getString(R.string.retry));retry.setOnClickListener(v->showOrders());list.addView(retry);return;}
-            JSONArray orders=value.optJSONArray("orders");if(orders==null||orders.length()==0){status.setText(getString(R.string.no_orders));return;}status.setText(getResources().getQuantityString(R.plurals.orders_count,orders.length(),orders.length()));
-            for(int i=0;i<orders.length();i++)try{BuyerOrderReadback.validate(orders.getJSONObject(i),expected);list.addView(orderCard(orders.getJSONObject(i)));}catch(Exception e){status.setText(getString(R.string.security_error));}
+            try{JSONArray orders=value.optJSONArray("orders");BuyerOrderReadback.validateAll(orders,expected);if(orders.length()==0){status.setText(getString(R.string.no_orders));return;}for(int i=0;i<orders.length();i++)list.addView(orderCard(orders.getJSONObject(i)));status.setText(getResources().getQuantityString(R.plurals.orders_count,orders.length(),orders.length()));}
+            catch(Exception invalid){list.removeAllViews();status.setText(getString(R.string.security_error));}
         }));
     }
 

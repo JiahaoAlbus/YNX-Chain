@@ -13,6 +13,14 @@ public class NativeInvoiceJourneyTest {
  static ProductSession session(String account)throws Exception{return ProductSession.parse(new JSONObject().put("account",account).put("token","t".repeat(43)).put("expiresAt",Instant.now().plusSeconds(3600).toString()).toString(),Instant.now());}
  static JSONObject order()throws Exception{return new JSONObject().put("ID","ord_native").put("Buyer",A).put("StoreID","store_original").put("Status","payment_pending").put("Currency","YNXT").put("TotalYNXT",8);}
  static JSONObject observation()throws Exception{return new JSONObject().put("orderId","ord_native").put("originalOperation",OP).put("state","PREPARED").put("phase","awaiting_merchant_approval").put("queryOnly",true).put("fundsVerified",false);}
+ @Test public void preparedInvoiceRetainsReviewedOrderAndLegacyUnknownRemainsQueryable()throws Exception{
+  Memory store=new Memory();NativeInvoiceJourney.Record original=NativeInvoiceJourney.prepare(store,session(A),order());Map<String,String> before=new HashMap<>(store.rows);
+  assertEquals(original.key,NativeInvoiceJourney.prepare(store,session(A),order()).key);
+  assertThrows(IllegalStateException.class,()->NativeInvoiceJourney.prepare(store,session(A),order().put("Status","cancelled")));assertEquals(before,store.rows);
+  String namespace=store.rows.keySet().iterator().next();JSONObject legacy=new JSONObject(store.rows.get(namespace));legacy.getJSONObject("ord_native").remove("reviewedOrderDigest");store.rows.put(namespace,legacy.toString());before=new HashMap<>(store.rows);
+  assertThrows(IllegalStateException.class,()->NativeInvoiceJourney.prepare(store,session(A),order()));assertEquals(before,store.rows);
+  legacy.getJSONObject("ord_native").put("phase","unknown");store.rows.put(namespace,legacy.toString());NativeInvoiceJourney.Record unknown=NativeInvoiceJourney.prepare(store,session(A),order());assertFalse(unknown.mayCreate());assertEquals(original.key,unknown.key);assertTrue(unknown.path().endsWith("-lookup"));assertEquals(OP,NativeInvoiceJourney.observed(store,unknown,observation()).operation);
+ }
  @Test public void coldUnknownUsesOnlyOriginalLookupAndPreservesReference()throws Exception{
   Memory store=new Memory();NativeInvoiceJourney.Record prepared=NativeInvoiceJourney.prepare(store,session(A),order());assertTrue(prepared.mayCreate());NativeInvoiceJourney.dispatched(store,prepared);
   NativeInvoiceJourney.Record cold=NativeInvoiceJourney.prepare(store,session(A),order());assertEquals(prepared.key,cold.key);assertFalse(cold.mayCreate());assertEquals("POST",cold.method());assertTrue(cold.path().endsWith("native-pay-intent-lookup"));
