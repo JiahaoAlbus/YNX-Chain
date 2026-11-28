@@ -13,14 +13,17 @@ const body={description:'Original invoice',amount:8,expiresInMinutes:30};
 
 test('merchant recovery over local HTTP checks the same original after authorization',async()=>{
  const refund={id:'refund-original',merchantId:subject.merchantId,invoiceId:'invoice-original',payer:'payer-original',amount:3,status:'unknown'};
- const state={merchants:{one:{id:subject.merchantId,status:'active'}},merchantMembers:{one:{...subject,role:'owner',status:'active'}},invoices:{one:{id:refund.invoiceId,merchantId:subject.merchantId}},refunds:{one:refund}};
+ const invoice={id:refund.invoiceId,merchantId:subject.merchantId,centralInvoiceId:'central-original',amount:8,fee:0,asset:'YNXT',network:'ynx_6423-1',version:1,createdAt:'2026-10-03T12:00:00Z',expiresAt:'2026-10-03T13:00:00Z'};
+ const state={merchants:{one:{id:subject.merchantId,status:'active'}},merchantMembers:{one:{...subject,role:'owner',status:'active'}},invoices:{one:invoice},refunds:{one:refund}};
  let posts=0;const server=createServer((req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/v1/merchant/state'){res.end(JSON.stringify(state));return}if(req.url==='/v1/merchant/refunds/refund-original/refresh'){posts++;res.end(JSON.stringify({...refund,status:'submitted'}));return}res.writeHead(404);res.end('{}')});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const before=globalThis.fetch,origin=`http://127.0.0.1:${server.address().port}`;globalThis.fetch=(url,options)=>before(origin+new URL(url).pathname,options);
  try{
   const current=createRequestContext(()=>subject.account+'|'+subject.merchantId),api=new PayAPI('controlled-session',current,async(url,options)=>{if(url.endsWith('/refresh'))state.merchantMembers.one.status='revoked';return options});
   await assert.rejects(recoverMerchantRefund(api,current.capture(),subject,refund.id));assert.equal(posts,0);
-  state.merchantMembers.one.status='active';const admitted=new PayAPI('controlled-session',current,async(_,options)=>options);
+  state.merchantMembers.one.status='active';const rebound=new PayAPI('controlled-session',current,async(url,options)=>{if(url.endsWith('/refresh'))state.invoices.one.centralInvoiceId='central-other';return options});
+  await assert.rejects(recoverMerchantRefund(rebound,current.capture(),subject,refund.id));assert.equal(posts,0);
+  state.invoices.one.centralInvoiceId='central-original';const admitted=new PayAPI('controlled-session',current,async(_,options)=>options);
   const result=await recoverMerchantRefund(admitted,current.capture(),subject,refund.id);assert.equal(result.status,'submitted');assert.equal(posts,1);
  }finally{globalThis.fetch=before;await new Promise(resolve=>server.close(resolve))}
 });
