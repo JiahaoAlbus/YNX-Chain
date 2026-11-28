@@ -110,6 +110,29 @@ test('Go cancellation keeps the original task until a late termination failure i
   await new Promise(resolve => setImmediate(resolve)); ext.$onDidEndTask(93); await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
   rejectKill(failure); assert.equal((await pending).error, failure); assert.equal(kills, 1); assert.equal(dto.runId, runId);
 });
+test('real backend Go exit before launch reply is correlated through compiled main and host', { timeout: 120000 }, async t => {
+  const { Host, Main } = await compiled(t), { executeGoTask } = require('../../../native/ynx-go/src/go-tasks.cjs');
+  const { TaskServerImpl } = require('@theia/task/lib/node/task-server'), { TaskManager } = require('@theia/task/lib/node/task-manager'), { ProcessTask } = require('@theia/task/lib/node/process/process-task');
+  const { URI } = require('@theia/plugin-ext/lib/plugin/types-impl'), root = '/private/tmp/ynx-original-project';
+  const logger = { debug() {}, info() {}, warn() {}, error() {} }, manager = new TaskManager(logger), server = new TaskServerImpl();
+  require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js').install(TaskServerImpl.prototype, { env: { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root } });
+  server.logger = logger; server.taskManager = manager; let child, ext, finish;
+  const ended = new Promise(resolve => { finish = resolve; });
+  const main = Object.create(Main.prototype);
+  server.clients = [{ onTaskCreated() {}, onDidStartTaskProcess(event) { ext.$onDidStartTaskProcess(event.processId, { id: event.taskId, task: main.fromTaskConfiguration(event.config) }); },
+    onDidEndTaskProcess(event) { ext.$onDidEndTaskProcess(event.code, event.taskId); }, onTaskExit(event) { ext.$onDidEndTask(event.taskId); finish(); } }];
+  server.runnerRegistry = { getRunner: () => ({ run: async config => {
+    child = spawn(process.execPath, ['-e', "process.stdin.resume();process.stdin.on('end',()=>process.exit(0))"], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const listeners = new Set(), taskProcess = { id: 73, pid: child.pid, outputStream: child.stdout, onClose: fn => (listeners.add(fn), { dispose() { listeners.delete(fn); } }), kill: () => child.kill('SIGTERM') };
+    child.on('close', (code, signal) => { for (const fn of [...listeners]) fn({ code, signal }); });
+    return new ProcessTask(manager, logger, { process: taskProcess, config, command: 'node', context: 'test', label: 'build' });
+  } }) };
+  main.taskService = { async runTask(config) { const info = await server.run(config, 'test'); child.stdin.end(); await ended; return info; } };
+  ext = new Host({ getProxy: () => ({ $executeTask: dto => Main.prototype.$executeTask.call(main, dto) }) }, {});
+  const task = new Task({ type: 'ynx-go', runId: randomUUID(), stage: 'build', target: '.' }, { uri: URI.file(root), name: 'project', index: 0 }, 'Build Go', 'YNX Go', new ProcessExecution('/usr/bin/true'), []);
+  try { assert.equal(await executeGoTask({ tasks: ext }, task, { cancelled: false }), 0); assert.equal(manager.tasks.size, 0); }
+  finally { if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); server.dispose(); }
+});
 test('compiled termination rejects a mismatched task and leaves ordinary tasks on the original path', async t => {
   const { Host, Main } = await compiled(t), request = randomUUID(); let kills = 0, ordinary = 0;
   const main = { taskService: { taskServer: { async killOriginal() { throw Error('Original C/C++ task identity is unavailable.'); } }, kill(id) { assert.equal(id, 7); ordinary++; } } };
