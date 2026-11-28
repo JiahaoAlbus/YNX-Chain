@@ -53,3 +53,11 @@ export function assertSameMerchantRefund(original,result){
  if(!original||!result||keys.some(key=>result[key]!==original[key])||retained.some(key=>original[key]!==undefined&&original[key]!==''&&result[key]!==original[key]))throw Object.assign(new Error('Original refund changed. Refresh the same merchant record.'),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
  return result;
 }
+export async function recoverMerchantRefund(api,assertCurrent,subject,id){
+ const original=await currentMerchantRefund(api,assertCurrent,subject,id);
+ const result=await api.refreshRefund(id,async()=>{
+  const current=await currentMerchantRefund(api,assertCurrent,subject,id);
+  assertSameMerchantRefund(original,current);
+ });
+ assertCurrent();return assertSameMerchantRefund(original,result);
+}

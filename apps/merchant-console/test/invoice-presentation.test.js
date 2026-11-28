@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {merchantInvoiceInput,merchantInvoicePresentation,currentMerchantInvoice,currentMerchantRefund,assertSameMerchantRefund} from '../src/invoice-presentation.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {merchantInvoiceInput,merchantInvoicePresentation,currentMerchantInvoice,currentMerchantRefund,assertSameMerchantRefund,recoverMerchantRefund} from '../src/invoice-presentation.js';
 const merchantId='mrc_original',invoice={version:3,id:'inv_original',centralInvoiceId:'abcdef0123456789abcdef01',merchantId,merchantName:'Original merchant',description:'Original item',baseAmount:8,tipAmount:1,amount:9,fee:1,asset:'YNXT',network:'ynx_6423-1',status:'pending',createdAt:'2026-10-03T12:00:00Z',expiresAt:'2026-10-03T13:00:00Z',signature:'original-signature',signingPublicKey:'original-public-key',signatureAlgorithm:'ed25519'};
 test('invoice details preserve exact original amounts, signature and current status without claiming a payment',()=>{const v=merchantInvoicePresentation(invoice,merchantId);assert.equal(v.amount,9);assert.equal(v.baseAmount,8);assert.equal(v.tipAmount,1);assert.equal(v.fee,1);assert.equal(v.status,'pending');assert.equal(v.signature,invoice.signature);assert.equal(v.settlement,null);assert.ok(Object.isFrozen(v));assert.equal('walletURI'in v,false)});
 test('foreign, unsafe integer, inconsistent amount, invalid dates, asset and network cannot be presented',()=>{for(const patch of [{merchantId:'mrc_other'},{amount:9007199254740992},{baseAmount:9},{tipAmount:-1},{fee:0.1},{network:'ynx_1-1'},{asset:'ETH'},{expiresAt:'invalid'},{version:6}])assert.throws(()=>merchantInvoicePresentation({...invoice,...patch},merchantId));assert.throws(()=>merchantInvoicePresentation(null,merchantId))});
@@ -25,3 +25,12 @@ test('refund recovery result remains bound to captured original invoice, payer a
  for(const change of [{invoiceId:'other'},{payer:'other'},{amount:4},{merchantId:'other'},{refundTransactionHash:'other'},{id:'other'}])assert.throws(()=>assertSameMerchantRefund(captured,{...original,...change}),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
 });
 test('a late private read after account change never produces an invoice presentation',async()=>{let resolve,active=true;const pending=currentMerchantInvoice({state:()=>new Promise(done=>resolve=done)},()=>{if(!active)throw Error('context changed')},subject,invoice.id);active=false;resolve(state());await assert.rejects(pending,/context changed/)});
+test('refund recovery rechecks the same merchant and original after authorization before dispatch',async()=>{
+ const original={id:'refund-original',merchantId,invoiceId:invoice.id,payer:'payer-original',amount:3,status:'unknown'},base=state();base.refunds={one:original};
+ for(const change of [null,s=>s.refunds.one.amount=4,s=>s.merchantMembers.own.status='revoked',s=>delete s.invoices.own]){
+  let reads=0,sends=0;const api={state:async()=>{const next=structuredClone(base);if(++reads===2&&change)change(next);return next},refreshRefund:async(id,beforeDispatch)=>{await beforeDispatch();sends++;return {...original,status:'submitted'}}};
+  if(change){await assert.rejects(recoverMerchantRefund(api,()=>{},subject,original.id));assert.equal(sends,0)}
+  else{assert.equal((await recoverMerchantRefund(api,()=>{},subject,original.id)).status,'submitted');assert.equal(sends,1)}
+  assert.equal(reads,2);
+ }
+});
