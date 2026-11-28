@@ -14,7 +14,7 @@ export function transformCustomTaskFetch(source){
                 const request = execution.task?.__ynxExecutionRequest;
                 if (typeof request === 'string' && (execution.task?.__ynxCppSupervision === 1 || execution.task?.__ynxCppCustomWitness === 1)) return this.proxy.$terminateTask(executionId, request);
                 if (execution.task?.type === 'ynx-go' && execution.task?.source === 'YNX Go')
-                    return this.proxy.$terminateTask(executionId, { kind: 'ynx-go', runId: execution.task.runId, stage: execution.task.stage });
+                    return this.proxy.$terminateTask(executionId, { kind: 'ynx-go', runId: execution.task.runId, stage: execution.task.stage, execution: execution.task.__ynxGoExecution });
                 this.proxy.$terminateTask(executionId);
             }`).replace(needle,`return taskDtos.map(dto => {
             const task = converter.toTask(dto);

@@ -54,11 +54,20 @@ test('backend termination rejects an ID reused by another original task', async 
   await assert.rejects(rpc.onRequest('killOriginal', 7, request), /identity is unavailable/); assert.equal(kills, 0);
   task.options.config._scope = pathToFileURL(root).toString();
   await rpc.onRequest('killOriginal', 7, request); assert.equal(kills, 1);
-  task.options.config = { _scope: pathToFileURL(root).toString(), type: 'ynx-go', _source: 'YNX Go', runId: other, stage: 'build' };
-  await assert.rejects(rpc.onRequest('killOriginalGo', 7, request, 'build'), /identity is unavailable/); assert.equal(kills, 1);
+  const execution = randomUUID(); task.options.config = { _scope: pathToFileURL(root).toString(), type: 'ynx-go', _source: 'YNX Go', runId: other, stage: 'build', __ynxGoExecution: execution };
+  await assert.rejects(rpc.onRequest('killOriginalGo', 7, request, 'build', execution), /identity is unavailable/); assert.equal(kills, 1);
   task.options.config.runId = request;
-  await assert.rejects(rpc.onRequest('killOriginalGo', 7, request, 'run'), /identity is unavailable/); assert.equal(kills, 1);
-  await rpc.onRequest('killOriginalGo', 7, request, 'build'); assert.equal(kills, 2);
+  await assert.rejects(rpc.onRequest('killOriginalGo', 7, request, 'run', execution), /identity is unavailable/); assert.equal(kills, 1);
+  await rpc.onRequest('killOriginalGo', 7, request, 'build', execution); assert.equal(kills, 2);
+});
+test('Go cancellation refuses a reused task ID with the same run and stage but another execution marker', async () => {
+  const { install } = require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'), root = '/private/tmp/ynx-original-project', runId = randomUUID(), original = randomUUID(), replacement = randomUUID(); let kills = 0;
+  const prototype = { fireTaskExitedEvent() {} }; install(prototype, { env: { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root } });
+  const server = Object.create(prototype), config = { _scope: pathToFileURL(root).toString(), type: 'ynx-go', _source: 'YNX Go', runId, stage: 'build', __ynxGoExecution: replacement };
+  server.taskManager = { get: () => ({ options: { config }, kill() { kills++; return Promise.resolve(); } }) };
+  await assert.rejects(server.killOriginalGo(7, runId, 'build', original), /identity is unavailable/); assert.equal(kills, 0);
+  await assert.rejects(server.killOriginalGo(7, runId, 'build'), /identity is unavailable/); assert.equal(kills, 0);
+  await server.killOriginalGo(7, runId, 'build', replacement); assert.equal(kills, 1);
 });
 test('compiled C++ termination preserves a late rejected original acknowledgement', async t => {
   const { Host, Main } = await compiled(t); let rejectKill, request, notices = 0, kills = 0, settled = false;
@@ -101,10 +110,10 @@ test('lost launch and termination replies retain both original outcomes until re
 test('Go cancellation keeps the original task until a late termination failure is known', async t => {
   const { Host, Main } = await compiled(t), { executeGoTask } = require('../../../native/ynx-go/src/go-tasks.cjs');
   const failure = Error('original Go termination failed'); let rejectKill, dto, settled = false, kills = 0;
-  const kill = new Promise((_, reject) => { rejectKill = reject; }), runId = randomUUID();
-  const main = { taskService: { taskServer: { killOriginalGo(id, original, stage) { assert.equal(id, 93); assert.equal(original, runId); assert.equal(stage, 'build'); kills++; return kill; } } } };
+  const kill = new Promise((_, reject) => { rejectKill = reject; }), runId = randomUUID(), execution = randomUUID();
+  const main = { taskService: { taskServer: { killOriginalGo(id, original, stage, marker) { assert.equal(id, 93); assert.equal(original, runId); assert.equal(stage, 'build'); assert.equal(marker, execution); kills++; return kill; } } } };
   let ext; ext = new Host({ getProxy: () => ({ async $executeTask(value) { dto = value; await ext.$onDidStartTask({ id: 93, task: value }, 93); return { id: 93, task: value }; }, $terminateTask: (...args) => Main.prototype.$terminateTask.call(main, ...args) }) }, {});
-  const task = new Task({ type: 'ynx-go', runId, stage: 'build' }, 2, 'Build Go', 'YNX Go', new ProcessExecution('/usr/bin/true'), []), operation = { cancelled: false };
+  const task = new Task({ type: 'ynx-go', runId, stage: 'build', __ynxGoExecution: execution }, 2, 'Build Go', 'YNX Go', new ProcessExecution('/usr/bin/true'), []), operation = { cancelled: false };
   const pending = executeGoTask({ tasks: ext }, task, operation).then(value => (settled = true, { value }), error => (settled = true, { error }));
   await new Promise(resolve => setImmediate(resolve)); operation.cancelled = true; operation.execution.terminate();
   await new Promise(resolve => setImmediate(resolve)); ext.$onDidEndTask(93); await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
@@ -137,13 +146,14 @@ test('compiled termination rejects a mismatched task and leaves ordinary tasks o
   const { Host, Main } = await compiled(t), request = randomUUID(); let kills = 0, ordinary = 0;
   const main = { taskService: { taskServer: { async killOriginal() { throw Error('Original C/C++ task identity is unavailable.'); } }, kill(id) { assert.equal(id, 7); ordinary++; } } };
   await assert.rejects(Main.prototype.$terminateTask.call(main, 7, request), /identity is unavailable/); assert.equal(kills, 0);
+  await assert.rejects(Main.prototype.$terminateTask.call(main, 7, { kind: 'ynx-go', runId: request, stage: 'build' }), /Go task identity is unavailable/); assert.equal(kills, 0);
   assert.equal(Main.prototype.$terminateTask.call(main, 7), undefined); assert.equal(ordinary, 1);
   const calls = [], host = new Host({ getProxy: () => ({ $terminateTask: (...args) => { calls.push(args); return Promise.resolve(); } }) }, {});
   const execution = host.getTaskExecution({ id: 8, task: { type: 'process', executionType: 'process', command: '/usr/bin/true', args: [], label: 'normal', source: 'fixture', scope: 2 } });
   assert.equal(execution.terminate(), undefined); assert.deepEqual(calls, [[8]]);
 });
 for (const kind of ['cpp', 'go']) test('compiled '+kind+' termination reaches the real task server and original child', async t => {
-  const { Main } = await compiled(t), { TaskServerImpl } = require('@theia/task/lib/node/task-server'), { TaskManager } = require('@theia/task/lib/node/task-manager'), { ProcessTask } = require('@theia/task/lib/node/process/process-task');
+  const { Host, Main } = await compiled(t), { TaskServerImpl } = require('@theia/task/lib/node/task-server'), { TaskManager } = require('@theia/task/lib/node/task-manager'), { ProcessTask } = require('@theia/task/lib/node/process/process-task');
   const request = randomUUID(), logger = { debug() {}, info() {}, warn() {}, error() {} }, manager = new TaskManager(logger), server = new TaskServerImpl(), root = '/private/tmp/ynx-original-project';
   require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js').install(TaskServerImpl.prototype, { env: { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root } });
   server.logger = logger; server.taskManager = manager; let finish, child;
@@ -157,10 +167,15 @@ for (const kind of ['cpp', 'go']) test('compiled '+kind+' termination reaches th
   } }) };
   try {
     const identity = kind === 'cpp' ? { type: 'process', __ynxExecutionRequest: request, __ynxCppSupervision: 1 } : { type: 'ynx-go', _source: 'YNX Go', runId: request, stage: 'build' };
-    const info = await server.run({ ...identity, executionType: 'process', label: 'build', _scope: pathToFileURL(root).toString() }, 'test');
+    const info = await server.run({ ...identity, executionType: 'process', command: process.execPath, args: [], label: 'build', _scope: pathToFileURL(root).toString() }, 'test');
     if(kind==='go')assert.match(info.config.__ynxGoExecution,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     const main = { taskService: { taskServer: server } };
-    await Main.prototype.$terminateTask.call(main, info.taskId, kind === 'cpp' ? request : { kind: 'ynx-go', runId: request, stage: 'build' }); await ended;
+    if (kind === 'cpp') await Main.prototype.$terminateTask.call(main, info.taskId, request);
+    else {
+      const host = new Host({ getProxy: () => ({ $terminateTask: (...args) => Main.prototype.$terminateTask.call(main, ...args) }) }, {});
+      await host.getTaskExecution({ id: info.taskId, task: Main.prototype.fromTaskConfiguration.call(main, info.config) }).terminate();
+    }
+    await ended;
     assert.equal(child.signalCode, 'SIGTERM'); assert.equal(manager.tasks.size, 0);
   } finally { if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); server.dispose(); }
 });

@@ -25,13 +25,13 @@ function install(prototype, options = {}) {
     // Capture and invoke the exact current task without an intervening await.
     return task.kill();
   };
-  prototype.killOriginalGo = async function (id, runId, stage) {
-    if (!Number.isSafeInteger(id) || id < 0 || typeof runId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runId) || !['build', 'run', 'test'].includes(stage))
+  prototype.killOriginalGo = async function (id, runId, stage, execution) {
+    if (!Number.isSafeInteger(id) || id < 0 || typeof runId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runId) || !['build', 'run', 'test'].includes(stage) || typeof execution !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(execution))
       throw Error('Original Go task identity is unavailable.');
     const task = this.taskManager?.get?.(id), config = task?.options?.config;
     let scope;
     try { scope = typeof config?._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
-    if (typeof root !== 'string' || scope !== root || config?.type !== 'ynx-go' || config._source !== 'YNX Go' || config.runId !== runId || config.stage !== stage || typeof task.kill !== 'function')
+    if (typeof root !== 'string' || scope !== root || config?.type !== 'ynx-go' || config._source !== 'YNX Go' || config.runId !== runId || config.stage !== stage || config.__ynxGoExecution !== execution || typeof task.kill !== 'function')
       throw Error('Original Go task identity is unavailable.');
     return task.kill();
   };
