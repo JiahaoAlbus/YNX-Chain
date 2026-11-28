@@ -9,6 +9,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/wallet_gateway_fixture_artifact.py"
+      - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
       - "scripts/ops/test_pq_state_capture_ci.py"
       - "scripts/verify/pq-remote-window-entry-check.sh"
       - "scripts/verify/init-consensus-candidate-keys-check.sh"
@@ -59,6 +61,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/wallet_gateway_fixture_artifact.py"
+      - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
       - "scripts/ops/test_pq_state_capture_ci.py"
       - "scripts/verify/pq-remote-window-entry-check.sh"
       - "scripts/verify/init-consensus-candidate-keys-check.sh"
@@ -313,6 +317,34 @@ jobs:
           if by_name['wrapped']['body'].get('account', {}).get('address') != fixture['address'] or by_name['safe-max']['body'].get('account', {}).get('nonce') != 9007199254740991 or by_name['missing-account']['body'] != {'error': 'account not found'}:
               raise RuntimeError('synthetic gateway fixture body differs')
           PY
+
+      - name: Seal synthetic Wallet gateway DATA
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import sys, unittest
+          sys.path.insert(0, 'scripts/verify')
+          import test_wallet_gateway_fixture_artifact as controls
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(controls.WalletGatewayArtifactControls)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun != 6 or result.skipped:
+              raise RuntimeError('synthetic gateway DATA controls failed, skipped or changed count')
+          PY
+          mkdir -m 700 "$RUNNER_TEMP/ynx-wallet-gateway-synthetic-data"
+          python3 -B scripts/verify/wallet_gateway_fixture_artifact.py \
+            --checkout "$GITHUB_WORKSPACE" \
+            --events "$RUNNER_TEMP/ynx-wallet-gateway-synthetic.jsonl" \
+            --output-dir "$RUNNER_TEMP/ynx-wallet-gateway-synthetic-data"
+
+      - name: Retain synthetic Wallet gateway DATA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-wallet-gateway-synthetic-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/fixture.json
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/receipt.json
+          if-no-files-found: error
+          retention-days: 7
 
   contract-tooling-scope:
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ynx-pq-perf-integration'
