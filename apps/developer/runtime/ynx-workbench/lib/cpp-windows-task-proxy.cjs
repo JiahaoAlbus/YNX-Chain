@@ -88,7 +88,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       await sleep(intervalMs);
     }
     return 1;
-  } finally { active = false; input.removeListener('data', onInput); output.removeListener('resize', resize); }
+  } finally { active = false; input.removeListener('data', onInput); input.pause?.(); output.removeListener('resize', resize); }
 }
 
 if (require.main === module) {

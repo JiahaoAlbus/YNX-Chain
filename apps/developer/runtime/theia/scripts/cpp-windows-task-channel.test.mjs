@@ -5,9 +5,17 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 const require=createRequire(import.meta.url),{createWindowsTaskChannel}=require('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs');
 const {bridge}=require('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs');
+test('completed bridge exits while its inherited input remains open',{timeout:5000},async()=>{
+ const proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs');
+ const code="const {bridge}=require(process.argv[1]);const request='12345678-1234-1234-1234-123456789abc';const channel={async call(f){if(f.op==='start')return{op:'admitted',request};if(f.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:false,outputUnavailable:false};if(f.op==='ack')return{op:'acknowledged',request};throw Error('unexpected')}};bridge({channel,request,command:'fixture',args:[],cwd:process.cwd(),env:{},input:process.stdin,output:process.stdout}).then(code=>{process.exitCode=code},()=>{process.exitCode=1})";
+ const child=spawn(process.execPath,['-e',code,proxy],{stdio:['pipe','pipe','pipe']});child.stdout.resume();let stderr='';child.stderr.on('data',data=>stderr+=data);
+ let timer;try{const result=await Promise.race([new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));}),new Promise(resolve=>{timer=setTimeout(()=>resolve('timeout'),2000);})]);assert.deepEqual(result,{code:0,signal:null},stderr);}
+ finally{clearTimeout(timer);if(child.exitCode===null&&child.signalCode===null)child.kill();child.stdin.destroy();}
+});
 test('the backend and extension ship the same original Windows task channel',async()=>{
  const native=await readFile(new URL('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs',import.meta.url));const backend=await readFile(new URL('../../ynx-workbench/lib/cpp-windows-task-channel.cjs',import.meta.url));assert.deepEqual(backend,native);
 });

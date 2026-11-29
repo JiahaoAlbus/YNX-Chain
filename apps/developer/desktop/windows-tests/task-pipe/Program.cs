@@ -502,6 +502,30 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
         }
         Check(proxyJournal.Starts == 1 && proxyJournal.Targets == 1 && proxyJournal.Finishes == 1, "Backend loss caused original task replay."); proxyCancel.Cancel(); try { await proxyServer; } catch (OperationCanceledException) { }
         Console.WriteLine("The JS backend bridge was killed; the same original PTY was recovered through the authenticated owner.");
+        var liveJournal = new FixtureJournal(); var liveRequest = Guid.NewGuid().ToString("D");
+        var liveOwner = new WindowsTaskSupervisor(liveJournal, Environment.CurrentDirectory, () => {
+            var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            options.ArgumentList.Add(testWorker); options.Environment["YNX_CPP_PTY_ENTRY"] = testPty; return options;
+        });
+        await using var livePipe = WindowsTaskPipe.Create(); using var liveDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var liveServer = new WindowsTaskSupervisorServer(livePipe, liveOwner).RunAsync(liveDeadline.Token); liveOwner.Prepare(liveRequest);
+        var liveOptions = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        liveOptions.ArgumentList.Add("-e"); liveOptions.ArgumentList.Add(proxyCode);
+        liveOptions.Environment["YNX_TEST_CHANNEL"] = Path.Combine(folder, "cpp-windows-task-channel.cjs"); liveOptions.Environment["YNX_TEST_PROXY"] = Path.Combine(folder, "cpp-windows-task-proxy.cjs");
+        liveOptions.Environment["YNX_TEST_NAME"] = livePipe.Name; liveOptions.Environment["YNX_TEST_CAP"] = livePipe.Capability; liveOptions.Environment["YNX_TEST_SOCKET"] = Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + livePipe.Name); liveOptions.Environment["YNX_TEST_REQUEST"] = liveRequest; liveOptions.Environment["YNX_TEST_CHILD"] = script;
+        using (var live = Process.Start(liveOptions) ?? throw new IOException("Live backend bridge failed to start."))
+        {
+            try
+            {
+                for (;;) { var line = await live.StandardOutput.ReadLineAsync(liveDeadline.Token) ?? throw new IOException("Live bridge exited before readiness."); if (line.Contains("READY")) break; }
+                await live.StandardInput.WriteLineAsync("go"); await live.StandardInput.FlushAsync(liveDeadline.Token);
+                var remaining = await live.StandardOutput.ReadToEndAsync(liveDeadline.Token); await live.WaitForExitAsync(liveDeadline.Token);
+                Check(live.ExitCode == 0 && remaining.Contains("DONE") && liveJournal.Starts == 1 && liveJournal.Targets == 1 && liveJournal.Finishes == 1 && liveJournal.ActiveRequest() == null && liveJournal.Unreviewed().Count == 0, "Live bridge did not finish and acknowledge the original task once.");
+            }
+            finally { if (!live.HasExited) live.Kill(); }
+        }
+        liveDeadline.Cancel(); try { await liveServer; } catch (OperationCanceledException) { }
+        Console.WriteLine("Native task owner and live Node bridge exchanged input and acknowledged the same real PTY exit.");
     }
 }
 else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal tests only.");
