@@ -14,6 +14,18 @@ test('real profile UI state survives fresh store and workspace prefix; atomic fi
  const reopened=new LocalWorkbenchStorageStore(env);assert.deepEqual(await reopened.getData('layout'),{found:true,value:{tabs:['file:///test.sol']}});assert.equal((await lstat(join(profile,'ynx-workbench-ui-v1.json'))).mode&0o777,0o600);
  await reopened.setData('layout',null,true);assert.deepEqual(await reopened.getData('layout'),{found:false});
 }));
+test('frontend layout API round-trips through Theia RPC into bound project storage across reopen',async()=>fixture(async({store,env,workspace,root})=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
+ const roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));let fallbacks=0;
+ const fallback={async getData(){fallbacks++;throw Error('unexpected browser storage');},async setData(){fallbacks++;throw Error('unexpected browser storage');}};
+ const target={webkit:{messageHandlers:{ynxLocalWorkbench:{}}}},messages={error(){throw Error('unexpected error');}};
+ const adapterFor=backend=>{const rpc=new RpcProxyFactory({getData:key=>backend.getData(key),setData:(key,value,remove)=>backend.setData(key,value,remove),flush:()=>backend.flush()});const call=method=>(...args)=>Promise.resolve(rpc.onRequest(method,...roundTrip(args))).then(roundTrip);return new LocalWorkbenchStorage(fallback,{getData:call('getData'),setData:call('setData'),flush:call('flush')},messages,target);};
+ const first=adapterFor(store),key=pathToFileURL(workspace).href+':perspective-layouts',layout={main:{widgets:['editor:main.js']}};
+ await first.setData(key,layout);await first.flush();const reopened=adapterFor(new LocalWorkbenchStorageStore(env));assert.deepEqual(await reopened.getData(key,null),layout);assert.deepEqual(await reopened.getData('layout',{empty:true}),{empty:true});
+ const otherWorkspace=join(root,'other-workspace'),otherProfile=join(root,'other-profile'),otherId='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';await mkdir(otherWorkspace,{mode:0o700});await mkdir(otherProfile,{mode:0o700});await writeFile(join(otherProfile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:otherWorkspace,profile:otherProfile,projectId:otherId}),{mode:0o600});
+ const other=adapterFor(new LocalWorkbenchStorageStore({...env,YNX_LOCAL_WORKSPACE:otherWorkspace,YNX_LOCAL_PROFILE:otherProfile,THEIA_CONFIG_DIR:otherProfile,YNX_LOCAL_PROJECT_ID:otherId}));await other.setData('layout',{tabs:['other.js']});await other.flush();assert.deepEqual(await reopened.getData('layout',{empty:true}),{empty:true});assert.deepEqual(await other.getData('layout',null),{tabs:['other.js']});assert.deepEqual(await reopened.getData(key,null),layout);
+ await reopened.setData(key,undefined);await reopened.flush();const after=adapterFor(new LocalWorkbenchStorageStore(env));assert.deepEqual(await after.getData(key,{empty:true}),{empty:true});assert.equal(fallbacks,0);
+}));
 test('damaged saved UI archive is reported and remains byte-identical',async()=>fixture(async({store,profile})=>{
  const path=join(profile,'ynx-workbench-ui-v1.json');await writeFile(path,'damaged-user-record',{mode:0o600});
  await assert.rejects(store.getData('layout'),/damaged/);await assert.rejects(store.setData('layout',{}),/damaged/);assert.equal(await readFile(path,'utf8'),'damaged-user-record');
