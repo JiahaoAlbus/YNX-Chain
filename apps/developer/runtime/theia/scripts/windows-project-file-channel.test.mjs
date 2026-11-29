@@ -66,6 +66,13 @@ test('two individually bounded draft replies can share one large stream chunk',a
   const values=await Promise.all(reads);assert.deepEqual(values[0],data);assert.deepEqual(values[1],data);
  } finally {channel.close();}
 });
+test('the maximum-size original draft survives many small stream fragments',async()=>{
+ const data=Buffer.alloc(16*1024*1024,0x61),{channel}=fixture((frame,output)=>{
+  const line=JSON.stringify({id:frame.id,ok:true,result:{content:data.toString('base64')}})+'\n';
+  for(let at=0;at<line.length;at+=4096)output.write(line.slice(at,at+4096));
+ });
+ try{assert.deepEqual(await channel.draftRead('a.json'),data);}finally{channel.close();}
+});
 test('one oversized complete project reply still closes the channel',async()=>{
  const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:{Found:true,Value:'x'.repeat(24*1024*1024)}})+'\n'));
  try{await assert.rejects(channel.uiGet('layout'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});await assert.rejects(channel.uiFlush(),/unavailable/);}finally{channel.close();}

@@ -7,7 +7,7 @@ const MAX_FILE = 16 * 1024 * 1024;
 // project. This client never selects a path to an IPC endpoint or retries a
 // request after its acknowledgement is lost.
 function createProjectFileClient(stream) {
-  let closed = false, buffer = '', queuedBytes = 0; const pending = new Map(), queue = [];
+  let closed = false, fragments = [], bufferedBytes = 0, queuedBytes = 0; const pending = new Map(), queue = [];
   const fail = message => Object.assign(Error(message), { code: 'PROJECT_CHANNEL_UNAVAILABLE' });
   function decodeContent(value, message) {
     if (typeof value !== 'string' || value.length % 4 !== 0 || value.length > Math.ceil(MAX_FILE / 3) * 4) throw fail(message);
@@ -16,7 +16,7 @@ function createProjectFileClient(stream) {
     return bytes;
   }
   function close() {
-    if (closed) return; closed = true; stream.destroy();
+    if (closed) return; closed = true; fragments = []; bufferedBytes = 0; stream.destroy();
     for (const row of pending.values()) { clearTimeout(row.timer); row.reject(Object.assign(fail('Project response was lost; inspect the original file and save record.'), { sent: row.sent })); }
     pending.clear();
     for (const row of queue.splice(0)) row.reject(Object.assign(fail('Project channel closed before this request was sent.'), { sent: false }));
@@ -24,10 +24,12 @@ function createProjectFileClient(stream) {
   }
   stream.setEncoding('utf8');
   stream.on('data', chunk => {
-    if (closed) return; buffer += chunk;
-    for (let at; (at = buffer.indexOf('\n')) >= 0;) {
-      const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
-      if (Buffer.byteLength(line) > MAX_FRAME) return close();
+    if (closed) return;
+    let start = 0, at;
+    while ((at = chunk.indexOf('\n', start)) >= 0) {
+      const part = chunk.slice(start, at); bufferedBytes += Buffer.byteLength(part);
+      if (bufferedBytes > MAX_FRAME) return close();
+      fragments.push(part); const line = fragments.join(''); fragments = []; bufferedBytes = 0; start = at + 1;
       let response; try { response = JSON.parse(line); } catch { return close(); }
       const row = pending.get(response?.id);
       if (!row || typeof response.ok !== 'boolean' || (response.ok ? Object.keys(response).sort().join() !== 'id,ok,result' : Object.keys(response).sort().join() !== 'code,id,ok' || typeof response.code !== 'string')) return close();
@@ -41,7 +43,9 @@ function createProjectFileClient(stream) {
       // queued operation is admitted after an unresolved response.
       queueMicrotask(drain);
     }
-    if (Buffer.byteLength(buffer) > MAX_FRAME) return close();
+    const part = chunk.slice(start); bufferedBytes += Buffer.byteLength(part);
+    if (bufferedBytes > MAX_FRAME) return close();
+    if (part) fragments.push(part);
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
   function drain() {
