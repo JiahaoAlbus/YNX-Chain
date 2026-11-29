@@ -240,3 +240,20 @@ test('an obsolete context error cannot retry after a later startup has already b
  let calls=0,choose;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('unavailable');return {mode:'local',workspace:boundPath};}});
  f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);choose('Retry');await settle();assert.equal(calls,3);assert.equal(f.listeners,1);
 });
+test('workspace-root verification offers a user retry after persistent failure',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let reads=0,fail=true,choose;const errors=[];
+ f.messages.error=(message,action)=>{errors.push({message,action});return new Promise(resolve=>{choose=resolve;});};
+ Object.defineProperty(f.workspace,'roots',{get(){reads++;return fail?Promise.reject(Error('root unavailable')):Promise.resolve([{resource:wrong}]);}});
+ f.change([wrong]);await settle();assert.equal(reads,2);assert.equal(errors[0].action,'Retry');assert.equal(f.opened.length,0);
+ fail=false;f.choices.push('Return to Open Project');choose('Retry');await settle();assert.equal(reads,3);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('obsolete root verification retry cannot interfere after a later workspace change',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let reads=0,fail=true,choose;
+ f.messages.error=()=>new Promise(resolve=>{choose=resolve;});Object.defineProperty(f.workspace,'roots',{get(){reads++;return fail?Promise.reject(Error('unavailable')):Promise.resolve([{resource:bound}]);}});
+ f.change([wrong]);await settle();assert.equal(reads,2);fail=false;f.change([bound]);await settle();assert.equal(reads,3);choose('Retry');await settle();assert.equal(reads,3);assert.deepEqual(f.opened,[]);
+});
+test('root verification retry after project close does not access workspace',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let reads=0,choose;f.messages.error=()=>new Promise(resolve=>{choose=resolve;});
+ Object.defineProperty(f.workspace,'roots',{get(){reads++;return Promise.reject(Error('unavailable'));}});
+ f.change([wrong]);await settle();assert.equal(reads,2);f.contribution.onStop();choose('Retry');await settle();assert.equal(reads,2);assert.equal(f.listeners,0);
+});

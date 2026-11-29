@@ -64,7 +64,12 @@ class LocalWorkspaceContext {
       catch {
         if (this.stopped || sequence !== checkSequence) return;
         if (allowRetry) return check(false);
-        try { Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'))).catch(() => {}); } catch {}
+        const retry = this.translate('retryProjectVerification', 'Retry');
+        try {
+          Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'), retry))
+            .then(choice => { if (choice === retry && !this.stopped && sequence === checkSequence) return check(); })
+            .catch(() => {});
+        } catch {}
         return;
       }
       if (this.stopped || sequence !== checkSequence) return;
