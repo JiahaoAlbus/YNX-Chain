@@ -5,10 +5,15 @@ class WindowsLocalReadiness {
   async onStart() {
     if (!this.target.chrome?.webview) return;
     let binding;
-    try { binding = await this.context.getContext(); }
+    const readContext = async () => {
+      const value = await this.context.getContext();
+      if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string' && value.platform && typeof value.workspace === 'string' && value.workspace) return value;
+      throw Error('The original Windows project context is invalid.');
+    };
+    try { binding = await readContext(); }
     catch (first) {
       if (this.stopped) return;
-      try { binding = await this.context.getContext(); }
+      try { binding = await readContext(); }
       catch (second) { if (this.stopped) return; throw new AggregateError([first, second], 'The original Windows project context is unavailable.', { cause: first }); }
     }
     if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || typeof binding.workspace !== 'string' || !binding.workspace) return;

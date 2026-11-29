@@ -87,6 +87,12 @@ test('Windows close startup can retry after both context reads fail',async()=>{
  let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){if(++calls<=2)throw Error('context unavailable');return {mode:'local',platform:'win32'};}});
  await assert.rejects(close.onStart({}),/context unavailable/);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);await close.onStart({});assert.equal(calls,3);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
 });
+test('Windows close startup retries malformed context without trusting it as hosted',async()=>{
+ for(const invalid of [undefined,null,{}, {mode:'local'}, {mode:'unexpected'}]){
+  let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){return ++calls===1?invalid:{mode:'local',platform:'win32'};}});
+  await close.onStart({});assert.equal(calls,2);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
+ }
+});
 test('native close waits for standard shutdown and rejects cancellation or failure',async()=>{
   const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
   let resolve,reason;const windows={isSafeToShutDown:value=>{reason=value;return new Promise(done=>resolve=done);}};

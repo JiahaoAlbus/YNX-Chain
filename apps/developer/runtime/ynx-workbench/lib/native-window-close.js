@@ -8,9 +8,14 @@ class NativeWindowClose {
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
-    const starting = Promise.resolve().then(() => this.context.getContext()).catch(error => {
+    const readContext = async () => {
+      const value = await this.context.getContext();
+      if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string' && value.platform) return value;
+      throw Error('Original Windows project context is invalid.');
+    };
+    const starting = Promise.resolve().then(readContext).catch(error => {
       if (this.stopped) throw error;
-      return this.context.getContext();
+      return readContext();
     }).then(value => {
       if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install(application);
     });

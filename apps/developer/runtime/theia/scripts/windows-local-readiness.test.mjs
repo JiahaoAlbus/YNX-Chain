@@ -16,6 +16,13 @@ test('a transient initial project context failure does not strand the Windows st
  const contribution=new WindowsLocalReadiness({async getContext(){if(++calls===1)throw Error('temporary context failure');return binding;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
  await contribution.onStart();assert.equal(typeof target.__ynxWindowsWorkbenchReady,'function');assert.equal(await target.__ynxWindowsWorkbenchReady(),true);assert.equal(calls,4);contribution.onStop();
 });
+test('malformed initial Windows context is retried before installing readiness',async()=>{
+ for(const invalid of [undefined,null,{}, {mode:'local',platform:'win32'}, {mode:'unexpected'}]){
+  const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0;
+  const contribution=new WindowsLocalReadiness({async getContext(){return ++calls===1?invalid:binding;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
+  await contribution.onStart();assert.equal(calls,2);assert.equal(typeof target.__ynxWindowsWorkbenchReady,'function');assert.equal(await target.__ynxWindowsWorkbenchReady(),true);contribution.onStop();
+ }
+});
 test('stopping during the initial context retry cannot install Windows readiness hooks',async()=>{
  const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0,release;const pending=new Promise(resolve=>release=resolve);
  const contribution=new WindowsLocalReadiness({async getContext(){if(++calls===1)throw Error('temporary context failure');return pending;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
