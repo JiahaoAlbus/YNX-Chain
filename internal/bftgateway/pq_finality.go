@@ -462,6 +462,11 @@ func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalit
 		if !bytes.Equal(info.LatestBlockHash, first.Header.Hash()) {
 			return view, errors.New("pending successor status differs from actual execution block")
 		}
+	}
+	if info.EarliestBlockHeight == h && !bytes.Equal(info.EarliestBlockHash, first.Header.Hash()) {
+		return view, errors.New("finality RPC earliest block differs from actual execution block")
+	}
+	if info.LatestBlockHeight == h {
 		view.Status = "pending"
 		return view, nil
 	}
@@ -471,6 +476,9 @@ func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalit
 	}
 	if first.ChainID != next.ChainID || !next.LastBlockID.Equals(first.Commit.BlockID) || !bytes.Equal(next.LastCommitHash, first.Commit.Hash()) || !bytes.Equal(first.NextValidatorsHash, next.ValidatorsHash) || !next.Time.After(first.Time) || !bytes.Equal(next.LastResultsHash, deterministic.Hash()) || !bytes.Equal(results.AppHash, next.AppHash) {
 		return view, errors.New("successor header does not commit the original block and execution results")
+	}
+	if info.LatestBlockHeight == h+1 && !bytes.Equal(info.LatestBlockHash, next.Header.Hash()) {
+		return view, errors.New("finality RPC latest block differs from actual successor block")
 	}
 	txProof, err := cmtjson.Marshal(tx.Proof)
 	if err != nil {
