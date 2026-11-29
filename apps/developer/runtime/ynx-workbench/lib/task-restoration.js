@@ -31,7 +31,7 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], live: true, hydrated: false, failed: false };
+      const record = { proxy, retired, events: [], live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
@@ -48,7 +48,14 @@ function createTaskRestoration() {
         if (!lifecycle.has(key)) return Reflect.get(target, key, target);
         return (...values) => {
           if (!record.live) return Promise.resolve();
-          if (record.hydrated) return target[key](...values);
+          if (record.hydrated) {
+            const pending=record.liveTail.then(async()=>{
+              current();
+              await Promise.race([session.rpc.rpc.sendRequest(key,[session.id,...values]),record.retired]);
+              current();
+            }).catch(error=>{fail(error);throw record.error;});
+            record.liveTail=pending;void pending.catch(()=>{});return pending;
+          }
           record.events.push({ key, values });
           return Promise.resolve();
         };
@@ -96,10 +103,15 @@ function createTaskRestoration() {
     await Promise.all(current.map(record => record.ready));
     // Also order watcher notifications sent after the initial restoration with
     // this command's response, including tasks ending just before a retry.
-    await Promise.all(current.map(record => Promise.race([record.proxy.$initLoadedTasks([]), record.retired]).catch(error => {
-      if (!record.failed) { record.failed = true; record.error = error; }
-      throw record.error;
-    })));
+    for (;;) {
+      const tails=current.map(record=>record.liveTail);
+      await Promise.all(current.map((record,index)=>Promise.race([tails[index],record.retired])));
+      await Promise.all(current.map(record => Promise.race([record.proxy.$initLoadedTasks([]), record.retired]).catch(error => {
+        if (!record.failed) { record.failed = true; record.error = error; }
+        throw record.error;
+      })));
+      if(current.every((record,index)=>record.liveTail===tails[index]))break;
+    }
     if (changed() || current.some(record => !record.live)) throw Error('Task restoration session changed. Reload the window before retrying.');
     for (const record of current) if (record.failed) throw record.error;
     return version;

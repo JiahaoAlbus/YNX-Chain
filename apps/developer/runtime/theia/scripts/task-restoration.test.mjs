@@ -329,6 +329,33 @@ test('ordinary ready-session notifications keep original events and retry waits 
   assert.deepEqual(f.trace, ['start:ordinary', 'process:789', 'exit:1', 'end:ordinary']);
   assert.equal(f.ext.taskExecutions.length, 0);
 });
+test('ready-session custom start completes before the next restoration barrier',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),pty=deferred();
+ f.ext.customExecutionFunctions.set('slow-ready-custom',()=>pty.promise);
+ f.client.onTaskCreated({taskId:101,terminalId:5,config:config('ready custom',{executionType:'customExecution',executionId:'slow-ready-custom'})});
+ await tick();f.client.onDidEndTaskProcess({taskId:101,code:0});f.client.onTaskExit({taskId:101});
+ const barrier=observe(f.restoration.wait(generation));await tick();await tick();assert.equal(barrier.settled,false);
+ pty.resolve({});assert.equal(await barrier.promise,generation);assert.deepEqual(f.trace,['pty attached','start:ready custom','exit:0','end:ready custom']);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('ready-session custom start failure rejects the barrier and never replays its end',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),pty=deferred();
+ f.ext.customExecutionFunctions.set('failed-ready-custom',()=>pty.promise);
+ f.client.onTaskCreated({taskId:102,terminalId:6,config:config('failed custom',{executionType:'customExecution',executionId:'failed-ready-custom'})});
+ f.client.onTaskExit({taskId:102});const barrier=f.restoration.wait(generation);pty.reject(Error('original custom startup failed'));
+ await assert.rejects(barrier,/original custom startup failed/);await assert.rejects(f.restoration.wait(generation),/original custom startup failed/);assert.deepEqual(f.trace,[]);
+});
+test('session retirement rejects a barrier while an already-ready custom task is pending',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),pty=deferred();
+ f.ext.customExecutionFunctions.set('retired-ready-custom',()=>pty.promise);
+ f.client.onTaskCreated({taskId:103,terminalId:7,config:config('retired custom',{executionType:'customExecution',executionId:'retired-ready-custom'})});await tick();
+ const barrier=f.restoration.wait(generation);f.mainRpc.dispose();await assert.rejects(barrier,/session changed/);pty.resolve({});
+});
+test('a task arriving during the ready-session barrier is drained before it returns',async t=>{
+ const gate=deferred(),f=fixture({init:(_values,count)=>count===3?gate.promise:undefined});t.after(f.close);
+ const generation=await f.restoration.wait(),barrier=observe(f.restoration.wait(generation));await tick();await tick();assert.equal(barrier.settled,false);
+ f.client.onTaskCreated({taskId:104,terminalId:8,config:config('during barrier')});f.client.onTaskExit({taskId:104});
+ gate.resolve();assert.equal(await barrier.promise,generation);assert.deepEqual(f.trace,['start:during barrier','end:during barrier']);assert.equal(f.ext.taskExecutions.length,0);
+});
 
 test('normal owned frontend installs and registers restoration and original prebuild includes this regression', () => {
   const frontend = readFileSync(new URL('../../ynx-workbench/lib/frontend-module.js', import.meta.url), 'utf8');
