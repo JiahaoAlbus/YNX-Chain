@@ -14,16 +14,17 @@ function deferModels(models, warn) {
   }
   let released=false;
   return () => {
-    if(released)return;released=true;
-    const report=message=>{try{warn(message);}catch{}};
+    if(released)return [];released=true;
+    const failures=[],report=message=>{try{warn(message);}catch{}};
     for (const model of models) {
-      try { model._eventEmitter.endDeferredEmit(); } catch (error) { report('Workspace text transaction completed, but a document listener failed: ' + error?.message); }
-      try { model._onDidChangeDecorations.endDeferredEmit(); } catch (error) { report('Workspace text transaction completed, but a decoration listener failed: ' + error?.message); }
+      try { model._eventEmitter.endDeferredEmit(); } catch (error) { failures.push(error);report('Workspace text transaction completed, but a document listener failed: ' + error?.message); }
+      try { model._onDidChangeDecorations.endDeferredEmit(); } catch (error) { failures.push(error);report('Workspace text transaction completed, but a decoration listener failed: ' + error?.message); }
     }
+    return failures;
   };
 }
 function failAfterReleasing(releases,error) {
-  const failures=[];for(const release of releases.reverse())try{release();}catch(failure){failures.push(failure);}
+  const failures=[];for(const release of releases.reverse())try{const result=release();if(Array.isArray(result))failures.push(...result);}catch(failure){failures.push(failure);}
   if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
   throw error;
 }
@@ -205,7 +206,7 @@ function installUndoGuards(service, warn) {
       const stack = this._editStacks.get(resource);
       const element = stack?.[direction === 'undo' ? 'getClosestPastElement' : 'getClosestFutureElement']()?.actual, transaction = element?.[transactionMarker];
       if (!transaction) return original.call(this, resource, ...args);
-      if(Object.hasOwn(transaction,'releaseFailure')) { try { warn('Workspace edit reference release is unconfirmed. Existing files and history were retained.'); } catch {} return; }
+      if(Object.hasOwn(transaction,'releaseFailure')) { try { warn('Workspace edit resource or event release is unconfirmed. Existing files and history were retained.'); } catch {} return; }
       if (transaction.busy) { warn('This workspace edit is already being restored.'); return; }
       transaction.busy = true; let references = [];
       try {
@@ -370,7 +371,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
           const result=original();completed=true;return result;
         } catch(error) { failed=true;originalFailure=error;throw error; }
         finally {
-          const failures=[];try{publish();}catch(error){failures.push(error);}for(const release of releaseEditors)try{release();}catch(error){failures.push(error);}
+          const failures=[];try{failures.push(...publish());}catch(error){failures.push(error);}for(const release of releaseEditors)try{release();}catch(error){failures.push(error);}
           if(failures.length) {
             if(completed) retainReleaseFailure(transaction,failures,warn,`Workspace ${direction} was applied, but event release is unconfirmed`);
             else if(failed) throw new AggregateError([originalFailure,...failures],`Workspace ${direction} and event release failed.`,{cause:originalFailure});
@@ -428,7 +429,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       } catch(rollbackError) { mutationFailure=new AggregateError([error,rollbackError],'Workspace edit and rollback failed.',{cause:error});throw mutationFailure; }
       throw error;
     } finally {
-      const failures=[];try{restoreEvents();}catch(error){failures.push(error);}for(const release of editorEvents)try{release();}catch(error){failures.push(error);}
+      const failures=[];try{failures.push(...restoreEvents());}catch(error){failures.push(error);}for(const release of editorEvents)try{release();}catch(error){failures.push(error);}
       if(failures.length) {
         if(applied) retainReleaseFailure(transaction,failures,warn,'Workspace edit was applied, but event release is unconfirmed');
         else if(mutationFailed) throw new AggregateError([mutationFailure,...failures],'Workspace edit and event release failed.',{cause:mutationFailure});

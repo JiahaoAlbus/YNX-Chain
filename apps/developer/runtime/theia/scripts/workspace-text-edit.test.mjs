@@ -78,6 +78,25 @@ test('a failed redo event fence preserves the whole redo and can be retried',asy
  finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
  await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),after);
 });
+test('an unconfirmed model event release preserves the applied edit and blocks replay',async t=>{
+ const h=fixture(t,['twice','twice']),model=h.models.get(h.resources[0].toString()),emitter=model._eventEmitter,end=emitter.endDeferredEmit;let failed=false;
+ try{emitter.endDeferredEmit=function(...args){const outer=this._deferredCnt===1,result=end.apply(this,args);if(outer&&!failed){failed=true;throw Error('model event release unknown');}return result;};assert.deepEqual(await applyTextTransaction(h.workspace,h.edits(),h.dependencies),{totalEdits:2,totalFiles:2});}
+ finally{emitter.endDeferredEmit=end;}
+ assert.equal(failed,true);assert.deepEqual(h.values(),['doubleValue','doubleValue']);assert.match(String(h.warnings.at(-1)),/applied.*event release.*unconfirmed/i);
+ await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['doubleValue','doubleValue']);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
+test('an unconfirmed undo event release blocks redo of the workspace transaction',async t=>{
+ const h=fixture(t,['twice','twice']);await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const model=h.models.get(h.resources[1].toString()),emitter=model._eventEmitter,end=emitter.endDeferredEmit;let failed=false;
+ try{emitter.endDeferredEmit=function(...args){const outer=this._deferredCnt===1,result=end.apply(this,args);if(outer&&!failed){failed=true;throw Error('undo event release unknown');}return result;};await h.undoRedo.undo(h.resources[0]);}
+ finally{emitter.endDeferredEmit=end;}
+ assert.equal(failed,true);assert.deepEqual(h.values(),['twice','twice']);assert.match(String(h.warnings.at(-1)),/undo.*event release.*unconfirmed/i);await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),['twice','twice']);
+});
+test('a history snapshot failure retains an unconfirmed model event release',async t=>{
+ const h=fixture(t,['twice','twice']),model=h.models.get(h.resources[0].toString()),emitter=model._eventEmitter,begin=emitter.beginDeferredEmit,end=emitter.endDeferredEmit,key=h.undoRedo.getUriComparisonKey,setup=Error('snapshot unavailable'),release=Error('model release unknown');let fenced=false;
+ try{emitter.beginDeferredEmit=function(){const result=begin.call(this);fenced=true;return result;};emitter.endDeferredEmit=function(...args){const result=end.apply(this,args);throw release;};h.undoRedo.getUriComparisonKey=function(...args){if(fenced)throw setup;return key.apply(this,args);};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error instanceof AggregateError&&error.cause===setup&&error.errors.includes(release));}
+ finally{emitter.beginDeferredEmit=begin;emitter.endDeferredEmit=end;h.undoRedo.getUriComparisonKey=key;}
+ assert.deepEqual(h.values(),['twice','twice']);
+});
 test('a failed reference release drains other models and blocks replay while its outcome is unknown',async t=>{
  const h=fixture(t,['twice','twice']);await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const after=h.values(),service=h.workspace.textModelService,create=service.createModelReference,released=[];let count=0;
  try{service.createModelReference=async uri=>{const ref=await create(uri),dispose=ref.dispose,index=count++;ref.dispose=()=>{released.push(index);dispose();if(index===0)throw Error('reference release failed');};return ref;};await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['twice','twice']);assert.deepEqual(released,[0,1]);assert.match(String(h.warnings.at(-1)),/reference release failed/);}
