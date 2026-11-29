@@ -24,7 +24,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const socket = journal.terminalLocation(ipc, socketName), token = randomBytes(32).toString('hex'), leasePath = join(ipc, socketName + '.lease');
   const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
   if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
-  let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
+  let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, retirementUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
   const send = value => { if (bridge && !bridge.destroyed) bridge.write(JSON.stringify(value) + '\n'); };
   const detach = () => { if (!outerAlive) return; outerAlive = false; bridge?.destroy(); };
   const hangup = () => detach(), terminate = () => { cancelRequested = true; owner?.cancel(); };
@@ -69,8 +69,8 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
         if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
         else if (frame.op === 'gap' && outerAlive) { outputGap = true; runtime.stdout.write('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
-        else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)controlUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
-        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap) send({ op: 'ack' }); else detach(); });
+        else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)controlUncertain=true;if(frame.retirementUnknown===true)retirementUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
+        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) send({ op: 'ack' }); else detach(); });
         else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
       }
     });

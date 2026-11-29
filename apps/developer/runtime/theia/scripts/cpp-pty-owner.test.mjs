@@ -40,6 +40,14 @@ test('an uncertain cancellation keeps the owner and is not repeated after reconn
   const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));second.send({op:'cancel'});await new Promise(resolve=>setTimeout(resolve,30));assert.equal(kills,1);assert.equal(owner.exited,undefined);second.socket.destroy();
  }finally{onExit({exitCode:0});await owner.shutdown();}
 });
+test('an uncertain terminal retirement is never repeated after reconnect',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-ack-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,attempts=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onAcknowledge(){attempts++;throw Error('retirement result unknown');}});await owner.start();onExit({exitCode:0});
+ try{const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='exit'));first.send({op:'ack'});await waitFor(()=>first.frames.some(frame=>frame.op==='error'));first.socket.destroy();await waitFor(()=>!owner.attached);
+  const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='exit'));second.send({op:'ack'});await new Promise(resolve=>setTimeout(resolve,40));assert.equal(attempts,1);assert.ok(second.frames.some(frame=>frame.op==='error'&&frame.retirementUnknown===true));second.socket.destroy();
+ }finally{await owner.shutdown();}
+});
 test('an unobserved ConPTY identity cannot publish a completed task',{skip:process.platform==='win32'},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-windows-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit,completed=false;const terminal={pid:0,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
  const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),platform:'win32',onExit(){completed=true;}});await owner.start();onExit({exitCode:0});assert.equal(completed,false);assert.match(owner.exited.recoveryError,/identity was not observed/);await owner.shutdown();

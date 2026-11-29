@@ -9,7 +9,7 @@ const { timingSafeEqual } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, controlFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, chunks = [], retained = 0, offset = 0, first = 0;
+  let child, controller, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, chunks = [], retained = 0, offset = 0, first = 0;
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
@@ -30,6 +30,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
           authenticated = true; controller = connection;
           send({ op: 'attached', first, next: offset, exited: !!exited });
           if (controlFailure) send({ op:'error',message:controlFailure,controlUnknown:true });
+          if (retirementFailure) send({ op:'error',message:retirementFailure,retirementUnknown:true });
           if (cursor < first) send({ op: 'gap', droppedBytes: first - cursor });
           for (const chunk of chunks) {
             const skip = Math.max(0, cursor - chunk.offset); if (skip >= chunk.bytes) continue;
@@ -46,8 +47,9 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
+          if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
           try { onAcknowledge?.(); acknowledged = true; send({ op: 'acknowledged' }); connection.end(); }
-          catch (error) { send({ op: 'error', message: error.message }); }
+          catch (error) { retirementFailure = 'Original terminal retirement outcome is unknown: ' + (error?.message || 'retirement failed'); send({ op:'error',message:retirementFailure,retirementUnknown:true }); }
         }
         else if (frame?.op === 'detach') connection.end();
         else { connection.destroy(); return; }
