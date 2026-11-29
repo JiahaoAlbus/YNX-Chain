@@ -30,18 +30,26 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       await rpc({ op: 'inspect', request, cursor }, false, state => {
       if (closed) return;
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') throw Error('Invalid original task state.');
+      if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) throw Error('Invalid original task exit.');
+      // Validate the whole response before committing cursor or visible text.
+      // Otherwise a truncated response can consume output that a later read
+      // needs to replay from the original owner.
+      let nextCursor = Math.max(cursor, state.first); const pieces = [];
+      for (const chunk of state.output) {
+        if (!chunk || chunk.offset !== nextCursor || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) throw Error('Invalid original task output.');
+        const bytes = Buffer.from(chunk.data, 'base64'); nextCursor += bytes.length;
+        if (!Number.isSafeInteger(nextCursor) || nextCursor > state.next) throw Error('Invalid original task output.');
+        pieces.push(bytes);
+      }
+      if (nextCursor !== state.next) throw Error('Incomplete original task output.');
       unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended;
       if (!ready) pendingHigh = '';
       if (ready) unavailable = false;
       if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and earlier output is unavailable.' : 'Earlier original task output is unavailable.');
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
-      for (const chunk of state.output) {
-        if (!chunk || chunk.offset !== cursor || typeof chunk.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.data)) throw Error('Invalid original task output.');
-        const bytes = Buffer.from(chunk.data, 'base64'); cursor += bytes.length; write(decoder.write(bytes));
-      }
-      if (cursor !== state.next) throw Error('Incomplete original task output.');
+      for (const bytes of pieces) { cursor += bytes.length; write(decoder.write(bytes)); }
       if (state.unknown) warning('Original task outcome remains unknown.');
-      if (state.ended && !ended) { if (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff) throw Error('Invalid original task exit.'); ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
+      if (state.ended && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; control({ op: 'resize', request, cols: value.columns, rows: value.rows }); }
       });
     } catch { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }

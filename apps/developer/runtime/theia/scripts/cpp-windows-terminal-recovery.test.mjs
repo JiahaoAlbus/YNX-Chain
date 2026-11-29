@@ -23,6 +23,13 @@ test('recovered Windows terminal continues the original task and acknowledges on
 test('cold unknown status never sends input or fabricates an acknowledgement',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:true};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});await waitFor(()=>viewUi.text().includes('unknown'));view.pty.handleInput('danger\n');assert.equal(await view.acknowledge(),false);assert.equal(calls.some(frame=>frame.op==='input'||frame.op==='ack'),false);view.pty.close();
 });
+test('an incomplete snapshot cannot advance the original output cursor or display partial output',async()=>{
+ const request=randomUUID(),calls=[],bytes=Buffer.from('ORIGINAL OUTPUT'),uiState=ui();let polls=0;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:polls===1?bytes.length+1:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:polls>1,...(polls>1?{code:0}:{}),unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
+ const view=createWindowsRecoveredTerminal(uiState.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>polls>=2);await waitFor(()=>view.ended);assert.deepEqual(calls.filter(frame=>frame.op==='inspect').map(frame=>frame.cursor),[0,0]);assert.equal(uiState.text().split('ORIGINAL OUTPUT').length-1,1);}
+ finally{view.pty.close();}
+});
 test('closing a recovered terminal does not send input still waiting in its queue',async()=>{
  const request=randomUUID(),calls=[];let release;const hold=new Promise(resolve=>release=resolve),channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input'){await hold;return{op:'control-accepted',request};}throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('first');await waitFor(()=>calls.some(frame=>frame.op==='input'));view.pty.handleInput('second');view.pty.close();release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);
 });
