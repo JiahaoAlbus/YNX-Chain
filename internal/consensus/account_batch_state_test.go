@@ -31,6 +31,10 @@ func TestPQProofHistoryWholeCarriesNativeAccountDelta(t *testing.T) {
 	if err != nil || prior.nativeAccounts == nil {
 		t.Fatalf("preceding single transfer must leave a native account delta: %v", err)
 	}
+	branch := f.a.cloneWholeTransactionState(prior)
+	if branch.nativeAccounts != prior.nativeAccounts || &branch.accounts[0] != &prior.accounts[0] {
+		t.Fatal("Whole entry materialized the immutable account view")
+	}
 	before := batchCandidateJSON(t, prior)
 	whole := mustPQEnvelope(t, PQWholeType, abciWhole(t, f,
 		f.transferMessage(t, false, 3, 4),
@@ -77,6 +81,14 @@ func TestPQProofHistoryWholeCarriesNativeAccountDelta(t *testing.T) {
 	}
 	if !bytes.Equal(batchCandidateJSON(t, prior), before) {
 		t.Fatal("Whole account output aliases the preceding candidate")
+	}
+	rejected := mustPQEnvelope(t, PQWholeType, abciWhole(t, f, f.transferMessage(t, false, 3, 999)))
+	discarded, failed, err := f.a.applyTransaction(prior, rejected, 3, blockTime)
+	if err == nil || discarded.accounts != nil || discarded.nativeAccounts != nil || len(failed.resultData) == 0 {
+		t.Fatal("all-rejected Whole published accounts or dropped the original result")
+	}
+	if !bytes.Equal(batchCandidateJSON(t, prior), before) {
+		t.Fatal("all-rejected Whole wrote through the borrowed account view")
 	}
 }
 

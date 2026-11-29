@@ -1139,14 +1139,17 @@ func (a *Application) cloneClassicEthereumState(state executionState) executionS
 	return state
 }
 
-// Whole proof history is append-only. Borrow its private immutable base and
-// persistent candidate paths while retaining every other transaction isolation
-// copy. Other transaction kinds and committed snapshots materialize owned maps.
+// Whole execution borrows the immutable account and proof bases. Member updates
+// own their changed paths, and a successful Whole materializes its accounts
+// before returning. Mutable transaction collections are still detached here.
 func (a *Application) cloneWholeTransactionState(state executionState) executionState {
 	base, delta := state.pqBatches, state.pqBatchDelta
+	accounts, nativeAccounts := state.accounts, state.nativeAccounts
 	state.pqBatches, state.pqBatchDelta = nil, nil
+	state.accounts, state.nativeAccounts = nil, nil
 	state = a.cloneTransactionState(state)
 	state.pqBatches, state.pqBatchDelta = base, delta
+	state.accounts, state.nativeAccounts = accounts, nativeAccounts
 	return state
 }
 

@@ -221,7 +221,7 @@ func (a *Application) applyPQWhole(state executionState, payload, wire []byte, h
 	// Whole is an owned multi-member execution boundary. Publish its complete
 	// account projection once, after all isolated member attempts have finished;
 	// callers must not observe the unchanged sparse base as the final result.
-	state.accounts = cloneExecutionAccounts(state)
+	state.accounts = a.finalizeTimingActive.accounts(state, "transaction.accounts_materialize")
 	state.nativeAccounts = nil
 	return state, transactionExecution{typeName: PQWholeType, hash: outerHash, resultData: data, event: abcitypes.Event{Type: "ynx.pq_whole", Attributes: []abcitypes.EventAttribute{{Key: "batch_hash", Value: hash, Index: true}, {Key: "admitted", Value: fmt.Sprint(admitted)}, {Key: "members", Value: fmt.Sprint(len(out.Results))}}}}, nil
 }
