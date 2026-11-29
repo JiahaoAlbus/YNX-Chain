@@ -18,6 +18,7 @@ type paymentLossPay struct {
 	*fakePay
 	writes int
 	ready  bool
+	during func()
 }
 
 func (p *paymentLossPay) Settle(context.Context, string, string, string, string) (chain.PaySettlement, error) {
@@ -25,6 +26,9 @@ func (p *paymentLossPay) Settle(context.Context, string, string, string, string)
 	return chain.PaySettlement{}, errors.New("response lost after original operation")
 }
 func (p *paymentLossPay) Settlement(context.Context, string) (chain.PaySettlement, error) {
+	if p.during != nil {
+		p.during()
+	}
 	if !p.ready {
 		return chain.PaySettlement{}, errors.New("original receipt unavailable")
 	}
@@ -94,6 +98,23 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 		data.BusinessDispatches[slot] = record
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	p.during = func() {
+		if e := s.store.Update(func(data *Snapshot) error {
+			changed := data.Invoices[invoice.ID]
+			changed.Description = "changed while awaiting receipt"
+			data.Invoices[invoice.ID] = changed
+			return nil
+		}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil || err.Error() != "original payment or invoice changed during readback" {
+		t.Fatalf("changed invoice returned: %v", err)
+	}
+	p.during = nil
+	if err = s.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = invoice; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(11 * time.Minute)
