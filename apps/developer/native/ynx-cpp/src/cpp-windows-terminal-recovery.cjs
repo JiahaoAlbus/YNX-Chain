@@ -49,7 +49,10 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
       for (const bytes of pieces) { cursor += bytes.length; write(decoder.write(bytes)); }
       if (state.unknown) warning('Original task outcome remains unknown.');
-      if (state.ended && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
+      // An owner can retain an exit code while its completion or cleanup is
+      // still unknown. Do not advertise review or stop polling until both
+      // the original end and its certainty are confirmed.
+      if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; control({ op: 'resize', request, cols: value.columns, rows: value.rows }); }
       });
     } catch { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }

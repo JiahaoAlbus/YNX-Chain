@@ -23,6 +23,21 @@ test('recovered Windows terminal continues the original task and acknowledges on
 test('cold unknown status never sends input or fabricates an acknowledgement',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:true};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});await waitFor(()=>viewUi.text().includes('unknown'));view.pty.handleInput('danger\n');assert.equal(await view.acknowledge(),false);assert.equal(calls.some(frame=>frame.op==='input'||frame.op==='ack'),false);view.pty.close();
 });
+test('an ended but unknown original task keeps checking and never offers an unproven acknowledgement',async()=>{
+ const request=randomUUID(),calls=[];let confirmed=false;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:!confirmed,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected control');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>viewUi.text().includes('outcome remains unknown'));assert.equal(view.ended,false);assert.doesNotMatch(viewUi.text(),/ended with code/);assert.equal(await view.acknowledge(),false);
+ confirmed=true;await waitFor(()=>view.ended);assert.match(viewUi.text(),/ended with code 0/);assert.equal(await view.acknowledge(),true);assert.ok(calls.filter(frame=>frame.op==='inspect').length>=2);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);}
+ finally{view.pty.close();}
+});
+test('unknown completion does not truncate a character split across retained output',async()=>{
+ const request=randomUUID(),bytes=Buffer.from('😀');let confirmed=false;const calls=[];
+ const channel={async call(frame){calls.push(frame);if(frame.op!=='inspect')throw Error('unexpected control');return{op:'snapshot',request,first:0,next:confirmed?4:2,output:confirmed?[{offset:2,data:bytes.subarray(2).toString('base64')}]:[{offset:0,data:bytes.subarray(0,2).toString('base64')}],ended:true,code:0,unknown:!confirmed,outputUnavailable:false};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>viewUi.text().includes('outcome remains unknown'));assert.equal(view.ended,false);confirmed=true;await waitFor(()=>view.ended);assert.match(viewUi.text(),/😀/);assert.doesNotMatch(viewUi.text(),/�/);assert.deepEqual(calls.filter(frame=>frame.op==='inspect').map(frame=>frame.cursor),[0,2]);}
+ finally{view.pty.close();}
+});
 test('an incomplete snapshot cannot advance the original output cursor or display partial output',async()=>{
  const request=randomUUID(),calls=[],bytes=Buffer.from('ORIGINAL OUTPUT'),uiState=ui();let polls=0;
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:polls===1?bytes.length+1:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:polls>1,...(polls>1?{code:0}:{}),unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
