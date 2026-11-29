@@ -10,7 +10,7 @@ function fixture(onRequest) {
  const toHost = new PassThrough(), toClient = new PassThrough();
  const stream = Duplex.from({ writable: toHost, readable: toClient }); let buffer = '';
  toHost.setEncoding('utf8'); toHost.on('data', chunk => { buffer += chunk; for (let at; (at = buffer.indexOf('\n')) >= 0;) { const frame = JSON.parse(buffer.slice(0, at)); buffer = buffer.slice(at + 1); onRequest(frame, toClient); } });
- return { channel: createProjectFileClient(stream), toHost, toClient };
+ return { channel: createProjectFileClient(stream), toHost, toClient, stream };
 }
 test('project monitor carries bounded changes and explicit overflow through the original channel',async()=>{
  const calls=[],{channel}=fixture((frame,output)=>{calls.push(frame.op);const result=frame.op==='watch-start'?{watching:true}:frame.op==='watch-stop'?{stopped:true}:{overflow:false,changes:[{path:'src/main.cpp',type:0}]};output.write(JSON.stringify({id:frame.id,ok:true,result})+'\n');});
@@ -54,6 +54,41 @@ test('a burst of project reads waits for bounded channel capacity rather than fa
  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,12);
  for(const frame of requests.slice(8))answer(frame);
  const values=await Promise.all(reads);assert.deepEqual(values.map(row=>row.content.toString()),Array.from({length:12},(_,i)=>'file'+i));channel.close();
+});
+test('an unresolved write cannot dispatch a later queued write',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const first=channel.save('first',hash('old'),Buffer.from('new')).catch(error=>error);
+ const second=channel.save('second',hash('old'),Buffer.from('later')).catch(error=>error);
+ try {
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,1);
+  output.write(JSON.stringify({id:requests[0].id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');
+  assert.equal((await first).code,'PROJECT_WRITE_UNKNOWN');assert.equal((await second).sent,false);assert.equal(requests.length,1);
+ } finally {channel.close();}
+});
+test('reads remain concurrent and writes wait for validated earlier receipts',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const reads=[channel.read('one'),channel.read('two')];
+ const save=channel.save('one',hash('one'),Buffer.from('edit'));const later=channel.read('after');
+ const answer=(frame,result)=>output.write(JSON.stringify({id:frame.id,ok:true,result})+'\n');
+ const readResult=value=>({content:Buffer.from(value).toString('base64'),sha256:hash(value)});
+ try {
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests.map(row=>row.op),['read','read']);
+  answer(requests[0],readResult('one'));answer(requests[1],readResult('two'));await Promise.all(reads);
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests.map(row=>row.op),['read','read','save']);
+  answer(requests[2],{sha256:hash('edit')});await save;await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests.map(row=>row.op),['read','read','save','read']);answer(requests[3],readResult('after'));
+  assert.equal((await later).content.toString(),'after');
+ } finally {channel.close();}
+});
+test('a synchronous stream listener cannot bypass receipt validation',async()=>{
+ const requests=[];let output;const {channel,stream}=fixture((frame,writer)=>{requests.push(frame);output=writer;});
+ const read=channel.read('one').catch(error=>error);let save;
+ stream.once('data',()=>{save=channel.save('one',hash('old'),Buffer.from('edit')).catch(error=>error);});
+ try {
+  await new Promise(resolve=>setImmediate(resolve));
+  output.write(JSON.stringify({id:requests[0].id,ok:true,result:{content:'YQ',sha256:hash('a')}})+'\n');
+  assert.ok((await read) instanceof Error);assert.equal((await save).sent,false);assert.equal(requests.length,1);
+ } finally {channel.close();}
 });
 test('two individually bounded draft replies can share one large stream chunk',async()=>{
  const frames=[];let output;const {channel}=fixture((frame,stream)=>{frames.push(frame);output=stream;});
@@ -174,10 +209,11 @@ for(const [label,invoke,invalid] of [
  const other=Array.from({length:7},(_,i)=>channel.read('file'+i).catch(error=>error));
  const queued=channel.save('file',hash('original'),Buffer.from('edit')).catch(error=>error);
  try {
-  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+  const dispatched=label==='UI flush'?1:8;
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,dispatched);
   output.write(JSON.stringify({id:requests[0].id,ok:true,result:invalid})+'\n');
   assert.ok((await first) instanceof Error);await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(requests.length,8);assert.equal((await queued).sent,false);await Promise.all(other);
+  assert.equal(requests.length,dispatched);assert.equal((await queued).sent,false);await Promise.all(other);
  } finally {channel.close();}
 });
 test('save recovery inventory preserves a missing target beside an observed original',async()=>{
@@ -218,10 +254,10 @@ test('unknown write reply retires queued work before it can be sent',async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const first=channel.save('file0','a'.repeat(64),Buffer.from('new')).then(()=>({ok:true}),error=>({error}));
  const rest=Array.from({length:8},(_,i)=>channel.read('file'+(i+1)).then(()=>({ok:true}),error=>({error})));
- await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,1);
  output.write(JSON.stringify({id:requests[0].id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');
  const [original,...others]=await Promise.all([first,...rest]);assert.equal(original.error.code,'PROJECT_WRITE_UNKNOWN');
- assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
+ assert.equal(requests.length,1);assert.ok(others.every(row=>row.error.sent===false));channel.close();
 });
 test('unknown reconciliation retires the channel without resending the original record',async()=>{
  let calls=0;const {channel}=fixture((frame,output)=>{assert.equal(frame.op,'reconcile');calls++;output.write(JSON.stringify({id:frame.id,ok:false,code:'PROJECT_WRITE_UNKNOWN'})+'\n');});
@@ -249,20 +285,20 @@ test('invalid draft receipt is checked before admitting queued requests',async()
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const write=channel.draftCommit('a.json','12345678-1234-1234-1234-123456789abc',Buffer.from('{}'),[]).then(()=>({ok:true}),error=>({error}));
  const rest=Array.from({length:8},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
- await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,1);
  output.write(JSON.stringify({id:requests[0].id,ok:true,result:{saved:true,generation:1,sha256:'a'.repeat(64)}})+'\n');
  const [original,...others]=await Promise.all([write,...rest]);assert.match(original.error.message,/unresolved/);
- assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);channel.close();
+ assert.equal(requests.length,1);assert.ok(others.every(row=>row.error.sent===false));channel.close();
 });
 test('invalid original save receipt retires the channel before admitting queued requests',async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const write=channel.save('file0','a'.repeat(64),Buffer.from('new')).then(()=>({ok:true}),error=>({error}));
  const rest=Array.from({length:8},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
- await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,1);
  output.write(JSON.stringify({id:requests[0].id,ok:true,result:{sha256:'b'.repeat(64)}})+'\n');
  const original=await write;if(!original.error){channel.close();await Promise.all(rest);assert.fail('Invalid save receipt was accepted.');}assert.match(original.error.message,/unresolved/);
  const others=await Promise.all(rest);
- assert.equal(requests.length,8);assert.equal(others.at(-1).error.sent,false);
+ assert.equal(requests.length,1);assert.ok(others.every(row=>row.error.sent===false));
  await assert.rejects(channel.read('file0'),/unavailable/);
 });
 test('bounded project channel carries the original read and save once', async () => {

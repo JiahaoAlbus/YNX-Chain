@@ -2,12 +2,13 @@
 const { randomUUID, createHash } = require('node:crypto');
 const MAX_FRAME = 24 * 1024 * 1024;
 const MAX_FILE = 16 * 1024 * 1024;
+const BARRIERS = new Set(['save', 'save-identified', 'release-identified', 'restore', 'reconcile', 'ui-set', 'ui-flush', 'draft-commit', 'watch-start', 'watch-poll', 'watch-stop']);
 
 // The native host supplies an already-authorized duplex stream for one bound
 // project. This client never selects a path to an IPC endpoint or retries a
 // request after its acknowledgement is lost.
 function createProjectFileClient(stream) {
-  let closed = false, fragments = [], bufferedBytes = 0, queuedBytes = 0; const pending = new Map(), queue = [];
+  let closed = false, fragments = [], bufferedBytes = 0, queuedBytes = 0, validating = 0; const pending = new Map(), queue = [];
   const fail = message => Object.assign(Error(message), { code: 'PROJECT_CHANNEL_UNAVAILABLE' });
   const leaseId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
   function decodeContent(value, message) {
@@ -37,7 +38,7 @@ function createProjectFileClient(stream) {
       let response; try { response = JSON.parse(line); } catch { return close(); }
       const row = pending.get(response?.id);
       if (!row || typeof response.ok !== 'boolean' || (response.ok ? Object.keys(response).sort().join() !== 'id,ok,result' : Object.keys(response).sort().join() !== 'code,id,ok' || typeof response.code !== 'string')) return close();
-      pending.delete(response.id); clearTimeout(row.timer);
+      pending.delete(response.id); clearTimeout(row.timer); validating++;
       if (response.ok) row.resolve(response.result);
       else {
         row.reject(Object.assign(Error('Project request did not complete; inspect the original save record.'), { code: response.code, sent: row.sent }));
@@ -45,7 +46,7 @@ function createProjectFileClient(stream) {
       }
       // Let the request's receipt validation retire the channel before a
       // queued operation is admitted after an unresolved response.
-      queueMicrotask(drain);
+      queueMicrotask(() => { validating--; drain(); });
     }
     const part = chunk.slice(start); bufferedBytes += Buffer.byteLength(part);
     if (bufferedBytes > MAX_FRAME) return close();
@@ -53,10 +54,13 @@ function createProjectFileClient(stream) {
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
   function drain() {
-    while (!closed && pending.size < 8 && queue.length) {
+    if (validating || [...pending.values()].some(row => row.barrier)) return;
+    while (!closed && !validating && pending.size < 8 && queue.length) {
+      if (queue[0].barrier && pending.size) return;
       const row = queue.shift(); queuedBytes -= row.size; pending.set(row.id, row);
       row.timer = setTimeout(close, 30000); row.timer.unref?.();
       try { row.sent = true; stream.write(row.frame); } catch { close(); }
+      if (row.barrier) return;
     }
   }
   function request(op, fields = {}) {
@@ -65,7 +69,7 @@ function createProjectFileClient(stream) {
     const size = Buffer.byteLength(frame);
     if (size > MAX_FRAME || queue.length >= 256 || queuedBytes + size > 32 * 1024 * 1024 || stream.writableLength > MAX_FRAME) return Promise.reject(fail('Project request exceeds its limit.'));
     return new Promise((resolve, reject) => {
-      queue.push({ id, frame, size, resolve, reject, sent: false }); queuedBytes += size; drain();
+      queue.push({ id, frame, size, resolve, reject, sent: false, barrier: BARRIERS.has(op) }); queuedBytes += size; drain();
     });
   }
   return {
