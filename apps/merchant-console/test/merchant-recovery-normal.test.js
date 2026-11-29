@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createMutationRecovery} from '../src/mutation-recovery.js';
 import {createRequestContext,merchantFailureMessage} from '../src/request-context.js';
-import {merchantRefundRecoveryLabel,merchantRefundRecoveryNotice,merchantRefundEvidence,recoverMerchantRefund} from '../src/invoice-presentation.js';
+import {merchantRefundRecoveryLabel,merchantRefundRecoveryNotice,merchantRefundEvidence,merchantCaseStatus,recoverMerchantRefund} from '../src/invoice-presentation.js';
 
 globalThis.YNX_PAY_API_URL='https://commerce-qa.invalid';
 const {PayAPI}=await import('../src/api.js?original-recovery-normal');
@@ -57,6 +57,11 @@ test('merchant can check the same unknown refund without submitting another refu
  const invoice={id:original.invoiceId,merchantId:subject.merchantId,centralInvoiceId:evidence.invoiceId,intentId:evidence.intentId,amount:100,fee:0,asset:'YNXT',network:'ynx_6423-1',version:1,createdAt:'2026-10-03T12:00:00Z',expiresAt:'2026-10-03T13:00:00Z'};
  assert.match(merchantRefundRecoveryNotice(original,'refund-original'),/authoritative evidence/);
  assert.equal(merchantRefundEvidence(original,[invoice]),evidence);
+ assert.equal(merchantCaseStatus('refund',original,[invoice]),'refunded');
+ assert.equal(merchantCaseStatus('refund',original,[]),'Evidence requires review');
+ assert.equal(merchantCaseStatus('refund',original,[{...invoice,intentId:'other'}]),'Evidence requires review');
+ assert.equal(merchantCaseStatus('refund',{...original,status:'unknown'},[invoice]),'unknown');
+ assert.equal(merchantCaseStatus('dispute',original,[]),'refunded');
  for(const changed of [[],[{...invoice,intentId:'other'}],[{...invoice,centralInvoiceId:'other'}],[invoice,invoice]])assert.equal(merchantRefundEvidence(original,changed),null);
  assert.equal(merchantRefundEvidence({...original,status:'unknown'}),null);
  assert.equal(merchantRefundEvidence({...original,status:'submitted'}),null);

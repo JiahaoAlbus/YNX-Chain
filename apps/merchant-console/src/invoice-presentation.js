@@ -24,6 +24,10 @@ export function merchantRefundEvidence(result,invoices){
  if(result?.status!=='refunded'||typeof result.id!=='string')return null;
  try{merchantRefundRecoveryNotice(result,result.id);const matches=Array.isArray(invoices)?invoices.filter(row=>row.id===result.invoiceId&&row.merchantId===result.merchantId):[];if(matches.length!==1)return null;const bill=merchantInvoicePresentation(matches[0],result.merchantId);if(typeof matches[0].intentId!=='string'||!matches[0].intentId||result.evidence.invoiceId!==bill.centralInvoiceId||result.evidence.intentId!==matches[0].intentId||result.evidence.chainId!==bill.network||result.evidence.asset!==bill.asset)return null;return result.evidence;}catch{return null;}
 }
+export function merchantCaseStatus(kind,result,invoices){
+ if(kind==='refund'&&result?.status==='refunded'&&!merchantRefundEvidence(result,invoices))return 'Evidence requires review';
+ return String(result?.status??'');
+}
 export function merchantInvoicePresentation(invoice,merchantId){
  if(!invoice||invoice.merchantId!==merchantId||typeof invoice.id!=='string'||!invoice.id||typeof invoice.centralInvoiceId!=='string'||!invoice.centralInvoiceId||!integer(invoice.amount,1)||!integer(invoice.fee)||invoice.asset!=='YNXT'||invoice.network!=='ynx_6423-1'||!Number.isInteger(invoice.version)||invoice.version<1||invoice.version>5||!Number.isFinite(Date.parse(invoice.expiresAt))||!Number.isFinite(Date.parse(invoice.createdAt)))throw reject();
  const tip=invoice.version>=3?invoice.tipAmount??0:0,base=invoice.version>=3?invoice.baseAmount:invoice.amount;
