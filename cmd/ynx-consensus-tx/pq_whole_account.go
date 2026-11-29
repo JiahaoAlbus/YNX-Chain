@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
+	jsonrpcclient "github.com/cometbft/cometbft/rpc/jsonrpc/client"
 )
 
 type pqWholeAccountObservation struct {
@@ -48,10 +50,9 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 	if *path == "" || *rpc == "" || flags.NArg() != 0 {
 		return errors.New("read-pq-whole-account requires -wire and -rpc with no positional arguments")
 	}
-	endpoint, err := url.Parse(*rpc)
-	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
-		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
-		return errors.New("-rpc must be an HTTP or HTTPS Comet URL without credentials or a fragment")
+	endpoint, err := parseWholeRPCURL(*rpc)
+	if err != nil {
+		return err
 	}
 	wire, whole, err := readSignedPQWhole(*path)
 	if err != nil {
@@ -69,7 +70,7 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 		Schema: "ynx-consensus-pq-whole-account/v1", Status: "unknown", Owner: owner,
 		BatchHash: consensus.SignedTransactionHash(wire), ABCITransactionHash: consensus.SignedTransactionHash(payload),
 	}
-	snapshot, err := observeWholeOwnerAccount(endpoint.String(), owner, hex.EncodeToString(whole.Certificate.ChainID))
+	snapshot, err := observeWholeOwnerAccount(endpoint, owner, hex.EncodeToString(whole.Certificate.ChainID))
 	if err != nil {
 		observation.Error = err.Error()
 		return errors.Join(json.NewEncoder(output).Encode(observation), err)
@@ -78,35 +79,61 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 	return json.NewEncoder(output).Encode(observation)
 }
 
-func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAccountSnapshot, error) {
-	client, err := rpchttp.NewWithTimeout(endpoint, "/websocket", 5)
-	if err != nil {
-		return nil, fmt.Errorf("open Comet account reader: %w", err)
+func parseWholeRPCURL(raw string) (string, error) {
+	endpoint, err := url.Parse(raw)
+	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
+		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
+		return "", errors.New("-rpc must be an HTTP or HTTPS Comet URL without credentials or a fragment")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	return endpoint.String(), nil
+}
+
+func newWholeRPCClient(endpoint string) (*rpchttp.HTTP, error) {
+	client, err := jsonrpcclient.DefaultHTTPClient(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("open Comet RPC client: %w", err)
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return rpchttp.NewWithClient(endpoint, "/websocket", client)
+}
+
+func readWholeRPCIdentity(ctx context.Context, client *rpchttp.HTTP, nativeGenesis string) (consensus.PQWalletIdentityView, error) {
 	identityResult, err := client.ABCIQuery(ctx, consensus.PQWalletIdentityPath, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read Comet account network identity: %w", err)
+		return consensus.PQWalletIdentityView{}, fmt.Errorf("read Comet network identity: %w", err)
 	}
 	var identity consensus.PQWalletIdentityView
 	identityResponse := identityResult.Response
 	if identityResponse.Code != 0 {
-		return nil, fmt.Errorf("read Comet account network identity: ABCI code %d: %s", identityResponse.Code, identityResponse.Log)
+		return identity, fmt.Errorf("read Comet network identity: ABCI code %d: %s", identityResponse.Code, identityResponse.Log)
 	}
 	if len(identityResponse.Value) > consensus.MaxPQWalletIdentityBytes {
-		return nil, errors.New("Comet account network identity exceeds its protocol size limit")
+		return identity, errors.New("Comet network identity exceeds its protocol size limit")
 	}
 	if err := json.Unmarshal(identityResponse.Value, &identity); err != nil {
-		return nil, fmt.Errorf("decode Comet account network identity: %w", err)
+		return identity, fmt.Errorf("decode Comet network identity: %w", err)
 	}
 	if err := consensus.ValidatePQWalletIdentityView(identity, identityResponse.Height); err != nil {
-		return nil, fmt.Errorf("validate Comet account network identity: %w", err)
+		return identity, fmt.Errorf("validate Comet network identity: %w", err)
 	}
 	if identity.NativeGenesisHash != nativeGenesis {
-		return nil, errors.New("Comet identity does not match the signed Whole's original native genesis")
+		return identity, errors.New("Comet identity does not match the signed Whole's original native genesis")
 	}
-	result, err := client.ABCIQueryWithOptions(ctx, "/accounts/"+owner, nil, rpcclient.ABCIQueryOptions{Height: identityResponse.Height})
+	return identity, nil
+}
+
+func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAccountSnapshot, error) {
+	client, err := newWholeRPCClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	identity, err := readWholeRPCIdentity(ctx, client, nativeGenesis)
+	if err != nil {
+		return nil, err
+	}
+	result, err := client.ABCIQueryWithOptions(ctx, "/accounts/"+owner, nil, rpcclient.ABCIQueryOptions{Height: identity.CurrentStateHeight})
 	if err != nil {
 		return nil, fmt.Errorf("read original Whole owner account: %w", err)
 	}
@@ -122,8 +149,8 @@ func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAc
 	if err := json.Unmarshal(response.Value, &account); err != nil {
 		return nil, fmt.Errorf("decode original Whole owner account: %w", err)
 	}
-	if response.Height != identityResponse.Height {
-		return nil, fmt.Errorf("account height %d differs from the observed network identity height %d", response.Height, identityResponse.Height)
+	if response.Height != identity.CurrentStateHeight {
+		return nil, fmt.Errorf("account height %d differs from the observed network identity height %d", response.Height, identity.CurrentStateHeight)
 	}
 	if string(response.Key) != owner || account.Address != owner || account.Balance == nil || *account.Balance < 0 || account.Nonce == nil {
 		return nil, errors.New("account query did not return the original Whole owner and a committed snapshot")

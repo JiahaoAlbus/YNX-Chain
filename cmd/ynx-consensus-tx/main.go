@@ -23,23 +23,31 @@ const (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "wrap-pq-whole" {
-		if err := runWrapPQWhole(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		var command func([]string, io.Writer, io.Writer) error
+		switch os.Args[1] {
+		case "wrap-pq-whole":
+			command = runWrapPQWhole
+		case "read-pq-whole-account":
+			command = runReadPQWholeAccount
+		case "submit-pq-whole":
+			command = runSubmitPQWhole
+		case "read-pq-whole-attempt":
+			command = runReadPQWholeAttempt
 		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "read-pq-whole-account" {
-		if err := runReadPQWholeAccount(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+		if command != nil {
+			if err := command(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		}
-		return
 	}
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Use wrap-pq-whole -wire <signed file> [-format raw|json] to wrap an already signed PQ batch.")
 		fmt.Fprintln(flag.CommandLine.Output(), "Use read-pq-whole-account -wire <signed file> -rpc <Comet URL> to read the sender's committed account.")
+		fmt.Fprintln(flag.CommandLine.Output(), "Use submit-pq-whole -wire <signed file> -rpc <Comet URL> -attempt-dir <existing directory> for one CheckTx submission.")
+		fmt.Fprintln(flag.CommandLine.Output(), "Use read-pq-whole-attempt -wire <signed file> -attempt-dir <same directory> for offline recovery.")
 		flag.PrintDefaults()
 	}
 	keyPath := flag.String("key", "", "mode-0600 raw 32-byte secp256k1 private key file")

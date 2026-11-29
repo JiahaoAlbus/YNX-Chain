@@ -149,9 +149,9 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	wantNonce, wantBalance := uint64(1), int64(992)
 	var wholeWire []byte
 	var wholeWirePath string
+	rpcURL := strings.Replace(config.RPC.ListenAddress, "tcp://", "http://", 1)
 	readWholeAccount := func(status string, height int64, appHash []byte, nonce uint64, balance int64) []byte {
 		t.Helper()
-		rpcURL := strings.Replace(config.RPC.ListenAddress, "tcp://", "http://", 1)
 		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", wholeWirePath, "-rpc", rpcURL)
 		var diagnostics bytes.Buffer
 		read.Stderr = &diagnostics
@@ -211,7 +211,31 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		readWholeAccount("observed", registered.applicationHeight, registered.appHash, 1, 999)
 	}
 
-	checkpoint := commitLoopbackCometTx(t, ctx, client, payload, firstHeight)
+	var checkpoint loopbackCometCheckpoint
+	var attemptDirectory string
+	var savedCheckTx []byte
+	if accountPQ {
+		attemptDirectory = t.TempDir()
+		submit := exec.CommandContext(ctx, txTool, "submit-pq-whole", "-wire", wholeWirePath, "-rpc", rpcURL, "-attempt-dir", attemptDirectory)
+		var diagnostics bytes.Buffer
+		submit.Stderr = &diagnostics
+		savedCheckTx, err = submit.Output()
+		if err != nil {
+			t.Fatalf("single CLI submission failed: %v\n%s", err, diagnostics.String())
+		}
+		var attempt struct {
+			Status, BatchHash, ABCITransactionHash string
+			CheckTxCode                            *uint32
+		}
+		if err := json.Unmarshal(savedCheckTx, &attempt); err != nil || attempt.Status != "checktx_accepted" ||
+			attempt.BatchHash != consensus.SignedTransactionHash(wholeWire) || attempt.ABCITransactionHash != consensus.SignedTransactionHash(payload) ||
+			attempt.CheckTxCode == nil || *attempt.CheckTxCode != 0 {
+			t.Fatalf("submission CLI did not retain the original CheckTx result: %+v %v", attempt, err)
+		}
+		checkpoint = waitLoopbackCometTx(t, ctx, client, payload, firstHeight)
+	} else {
+		checkpoint = commitLoopbackCometTx(t, ctx, client, payload, firstHeight)
+	}
 	readAccount := func(address string, nonce uint64, balance int64) []byte {
 		t.Helper()
 		raw := queryLoopbackComet(t, ctx, client, "/accounts/"+address)
@@ -231,6 +255,12 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	stop()
 	if accountPQ {
 		readWholeAccount("unknown", 0, nil, 0, 0)
+		recover := exec.CommandContext(ctx, txTool, "read-pq-whole-attempt", "-wire", wholeWirePath, "-attempt-dir", attemptDirectory)
+		recovered, err := recover.Output()
+		if err != nil || !bytes.Equal(savedCheckTx, recovered) {
+			t.Fatalf("offline CLI recovery changed the original CheckTx observation: %v", err)
+		}
+		t.Logf("Whole submission CLI retained CheckTx acceptance, recovered original attempt while node stopped")
 	}
 	committed, err := os.ReadFile(options.state)
 	if err != nil || len(committed) == 0 {
@@ -288,7 +318,11 @@ func commitLoopbackCometTx(t *testing.T, ctx context.Context, client *rpchttp.HT
 	if accepted.Code != 0 {
 		t.Fatalf("normal CheckTx rejected the fixture: %d %s", accepted.Code, accepted.Log)
 	}
+	return waitLoopbackCometTx(t, ctx, client, payload, firstHeight)
+}
 
+func waitLoopbackCometTx(t *testing.T, ctx context.Context, client *rpchttp.HTTP, payload []byte, firstHeight int64) loopbackCometCheckpoint {
+	t.Helper()
 	var included int64
 	var applicationHeight int64
 	var blockHash, appHash []byte

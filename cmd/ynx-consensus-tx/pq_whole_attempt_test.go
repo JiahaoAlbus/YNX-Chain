@@ -1,0 +1,143 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
+	abci "github.com/cometbft/cometbft/abci/types"
+	cmtjson "github.com/cometbft/cometbft/libs/json"
+	rpctypes "github.com/cometbft/cometbft/rpc/core/types"
+	cmttypes "github.com/cometbft/cometbft/types"
+)
+
+func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
+	wire := signedWholeFixture(t, ynxauth.TransactionPurpose)
+	wirePath := filepath.Join(t.TempDir(), "signed-whole.wire")
+	if err := os.WriteFile(wirePath, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, status   string
+		code           uint32
+		wantBroadcasts int32
+	}{
+		{"accepted", "checktx_accepted", 0, 1},
+		{"rejected", "checktx_rejected", 17, 1},
+		{"lost-response", "unknown", 0, 1},
+		{"different-hash", "unknown", 0, 1},
+		{"different-genesis", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			original, payload, savedPath, err := originalWholeAttempt(wirePath, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			genesis := original.NativeGenesisHash
+			if tc.name == "different-genesis" {
+				genesis = strings.Repeat("38", 32)
+			}
+			identity, err := json.Marshal(consensus.PQWalletIdentityView{
+				Version: consensus.PQWalletIdentityVersion, Source: "configured-abci-bootstrap", RecordsView: "committed", HashAlgorithm: "sha256",
+				NativeChainID: 6423, NativeGenesisHash: genesis, CometChainID: "ynx_6423-1",
+				CometGenesisSHA256: strings.Repeat("01", 32), MigrationStateHash: strings.Repeat("02", 32),
+				MigrationHeight: 1, InitialHeight: 2, CurrentStateHeight: 20, CurrentStateAppHash: strings.Repeat("03", 32),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var queries, broadcasts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					ID     json.RawMessage
+					Method string
+					Params struct {
+						Path string
+						Tx   []byte
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				var result any
+				switch request.Method {
+				case "abci_query":
+					queries.Add(1)
+					if request.Params.Path != consensus.PQWalletIdentityPath {
+						t.Errorf("unexpected query path %q", request.Params.Path)
+					}
+					result = rpctypes.ResultABCIQuery{Response: abci.ResponseQuery{Height: 20, Value: identity}}
+				case "broadcast_tx_sync":
+					broadcasts.Add(1)
+					if !bytes.Equal(request.Params.Tx, payload) {
+						t.Error("submission changed the signed original")
+					}
+					saved, err := readWholeAttempt(savedPath, original)
+					if err != nil || saved.Status != "unknown" {
+						t.Errorf("durable original attempt missing before submit: %+v %v", saved, err)
+					}
+					if tc.name == "lost-response" {
+						http.Error(w, "CheckTx response unavailable", http.StatusBadGateway)
+						return
+					}
+					hash := cmttypes.Tx(payload).Hash()
+					if tc.name == "different-hash" {
+						hash = bytes.Repeat([]byte{0x18}, 32)
+					}
+					result = rpctypes.ResultBroadcastTx{Hash: hash, Code: tc.code, Log: "fixture CheckTx"}
+				default:
+					t.Errorf("unexpected RPC method %q", request.Method)
+					http.Error(w, "unexpected RPC method", http.StatusBadRequest)
+					return
+				}
+				raw, err := cmtjson.Marshal(result)
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "encode response", http.StatusInternalServerError)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": json.RawMessage(raw)})
+			}))
+			defer server.Close()
+			args := []string{"-wire", wirePath, "-rpc", server.URL, "-attempt-dir", dir}
+			var output bytes.Buffer
+			err = runSubmitPQWhole(args, &output, io.Discard)
+			if (err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != tc.wantBroadcasts || queries.Load() != 1 {
+				t.Fatalf("unexpected submission failure or request count: %v", err)
+			}
+			if tc.status == "" {
+				if _, err := os.Stat(savedPath); !errors.Is(err, os.ErrNotExist) || output.Len() != 0 {
+					t.Fatal("genesis refusal produced a write attempt")
+				}
+				return
+			}
+			var saved pqWholeAttempt
+			if err := json.Unmarshal(output.Bytes(), &saved); err != nil || saved.Status != tc.status ||
+				saved.ABCITransactionHash != original.ABCITransactionHash || saved.BatchHash != original.BatchHash {
+				t.Fatalf("unexpected saved CheckTx outcome: %+v %v", saved, err)
+			}
+			var recovered, repeated bytes.Buffer
+			if err := runReadPQWholeAttempt([]string{"-wire", wirePath, "-attempt-dir", dir}, &recovered, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			err = runSubmitPQWhole(args, &repeated, io.Discard)
+			if !bytes.Equal(output.Bytes(), recovered.Bytes()) || !bytes.Equal(output.Bytes(), repeated.Bytes()) ||
+				(err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != 1 || queries.Load() != 1 {
+				t.Fatal("recovery or repeated command changed the original result or contacted the node")
+			}
+		})
+	}
+}
