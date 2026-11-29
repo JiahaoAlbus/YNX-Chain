@@ -9,6 +9,11 @@ if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
     using var transcript = new WindowsTaskTranscript(new FileStream(args[1], FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None), args[2], args[3], args[4]);
     transcript.Append(Encoding.UTF8.GetBytes("cross-process output")); transcript.Complete(); return;
 }
+if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The draft lease fixture requires Windows.");
+    using var held = WindowsDraftFiles.AcquireCommitLease(args[1]);
+    Console.WriteLine("lease-ready"); Console.Out.Flush(); Console.ReadLine(); return;
+}
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
     var identityConflictCalls = 0; var identityConflictContent = Encoding.UTF8.GetBytes("original");
@@ -386,6 +391,25 @@ if (OperatingSystem.IsWindows())
             catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 32) { }
             Check(draftFiles.Read("a.json").SequenceEqual(originalDraft) && draftFiles.List().SequenceEqual(new[] { "a.json" }), "Blocked draft commit changed original records.");
         }
+        var leaseOptions = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        if (Path.GetFileNameWithoutExtension(Environment.ProcessPath!).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) leaseOptions.ArgumentList.Add(typeof(WindowsDraftFiles).Assembly.Location);
+        leaseOptions.ArgumentList.Add("--draft-lease-fixture"); leaseOptions.ArgumentList.Add(draftDirectory);
+        using (var leaseChild = Process.Start(leaseOptions) ?? throw new IOException("Draft lease fixture did not start."))
+        {
+            try {
+                Check(await leaseChild.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)) == "lease-ready", "Draft lease fixture did not acquire the original lease.");
+                try { _ = draftFiles.Manifest(); throw new Exception("Draft manifest bypassed another process's original commit lease."); }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 32) { }
+                try { _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest); throw new Exception("Draft commit bypassed another process's original commit lease."); }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 32) { }
+                await leaseChild.StandardInput.WriteLineAsync("release");
+                await leaseChild.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                Check(leaseChild.ExitCode == 0, "Draft lease fixture did not release cleanly.");
+            } finally { if (!leaseChild.HasExited) { leaseChild.Kill(); await leaseChild.WaitForExitAsync(); } }
+        }
+        var captured = JsonSerializer.SerializeToElement(draftFiles.Manifest()).GetProperty("records");
+        Check(captured.GetArrayLength() == 1 && captured[0].GetProperty("name").GetString() == "a.json" && captured[0].GetProperty("sha256").GetString() == WindowsDraftSnapshot.Hash(originalDraft), "Draft manifest did not preserve the original snapshot.");
+        Console.WriteLine("Windows cross-process draft manifest shares the original commit lease.");
         _ = draftFiles.Commit("b.json", Guid.NewGuid().ToString("D"), secondDraft, firstManifest);
         var secondManifest = JsonSerializer.SerializeToElement(new[] { new { name = "a.json", sha256 = WindowsDraftSnapshot.Hash(originalDraft) }, new { name = "b.json", sha256 = WindowsDraftSnapshot.Hash(secondDraft) } });
         var thirdDraft = DraftSnapshot(3, "draft three"); _ = draftFiles.Commit("a.json", Guid.NewGuid().ToString("D"), thirdDraft, secondManifest);
