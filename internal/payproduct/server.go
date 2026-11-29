@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -456,6 +457,10 @@ func (s *Server) refreshRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.service.RefreshRefund(r.Context(), p, r.PathValue("id"))
+	if errors.Is(err, errOriginalRefundEvidence) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
+		return
+	}
 	respond(w, 200, out, err)
 }
 func (s *Server) analytics(w http.ResponseWriter, r *http.Request) {

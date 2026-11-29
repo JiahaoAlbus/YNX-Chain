@@ -94,7 +94,7 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 		t.Fatal(err)
 	}
 	w = merchantQARequest(server, "POST", "/v1/merchant/refunds/"+request.ID+"/refresh", `{}`, carrier.Token, "")
-	if w.Code == 200 || strings.Contains(w.Body.String(), `"status":"refunded"`) || provider.createCalls != 1 {
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_ORIGINAL_CHANGED"`) || strings.Contains(w.Body.String(), `"status":"refunded"`) || provider.createCalls != 1 {
 		t.Fatal("cold mismatched refund returned success or resent", w.Code, w.Body, provider.createCalls)
 	}
 	verifier.active.Store(false)
