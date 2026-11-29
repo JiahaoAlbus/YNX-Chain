@@ -65,6 +65,10 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
+        const terminalSize = value => {
+          if (!Number.isSafeInteger(value?.columns) || !Number.isSafeInteger(value?.rows) || value.columns < 1 || value.rows < 1) return undefined;
+          return { columns: Math.min(value.columns, 1000), rows: Math.min(value.rows, 1000) };
+        };
         const pending = new Map();
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
         const sendTerminalInput = data => {
@@ -173,7 +177,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   if (disposed) { await abandonTerminal(); return; }
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,
-                    open(dimensions) { ptyOpened = true; if (dimensions) pendingDimensions = dimensions; startOwnedPty(); },
+                    open(dimensions) { ptyOpened = true; const size = terminalSize(dimensions); if (size) pendingDimensions = size; startOwnedPty(); },
                     close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
                     handleInput(data) {
                       if (disposed || terminalClosed || terminalExited) return;
@@ -190,10 +194,11 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                       pendingInput.push(data); pendingInputBytes += Buffer.byteLength(data);
                     },
                     setDimensions(dimensions) {
-                      pendingDimensions = dimensions;
+                      const size = terminalSize(dimensions); if (!size) return;
+                      pendingDimensions = size;
                       if (ptyStarted && !terminalExited && !disposed && !terminalClosed) {
                         if (socket.destroyed) { fail(Error('Python debug transport closed before terminal resize')); return; }
-                        try { send({ op: 'resize', ...dimensions }); } catch (error) { fail(error); }
+                        try { send({ op: 'resize', ...size }); } catch (error) { fail(error); }
                       }
                     },
                   } });

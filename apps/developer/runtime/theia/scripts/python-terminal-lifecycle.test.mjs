@@ -395,3 +395,19 @@ test('Python thread exit does not cancel a refresh while an existing thread rema
   assert.equal(await obsolete,undefined);assert.equal(calls,1);
  } finally {f.lifecycle.onStop();}
 });
+test('Python terminal ignores transient zero sizes and bounds oversized resize requests',async()=>{
+ let pty;const messages=[],cap='abcdefab-abcd-4abc-8abc-abcdefabcdef',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite:message=>{if(message.op==='resize')messages.push(message);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();assert.equal(messages.length,1);messages.length=0;
+  pty.setDimensions({columns:0,rows:24});pty.setDimensions({columns:80,rows:0});pty.setDimensions({columns:NaN,rows:24});assert.equal(messages.length,0);
+  pty.setDimensions({columns:1400,rows:1200});pty.setDimensions({columns:101,rows:37});assert.deepEqual(messages,[{op:'resize',columns:1000,rows:1000},{op:'resize',columns:101,rows:37}]);assert.equal(run.socket.destroyed,false);run.cancel();
+ }finally{f.dispose();}
+});
+test('Python PTY retains its last valid size while binding is pending',async()=>{
+ let pty,release,entered;const messages=[],waiting=new Promise(resolve=>{entered=resolve;}),cap='abcdefab-abcd-4abc-8abc-123456abcdef';
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite:message=>{if(message.op==='resize')messages.push(message);},command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.bind){entered();return new Promise(resolve=>{release=resolve;});}}});
+ try{const run=await f.open();run.request();await waiting;pty.setDimensions({columns:120,rows:30});pty.setDimensions({columns:0,rows:0});release(true);await flushPythonCallbacks();assert.deepEqual(messages,[{op:'resize',columns:120,rows:30}]);run.cancel();}finally{f.dispose();}
+});
+test('Python PTY can start with no valid initial size and accepts a later resize',async()=>{
+ let pty;const messages=[],cap='abcdefab-abcd-4abc-8abc-123456fedcba',f=await asyncPythonAdapterFixture({onPty:value=>pty=value,onWrite:message=>{if(message.op==='resize')messages.push(message);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();pty.open({columns:0,rows:0});await flushPythonCallbacks();assert.equal(f.calls.filter(x=>x.id==='terminal').length,1);assert.deepEqual(messages,[]);pty.setDimensions({columns:90,rows:25});assert.deepEqual(messages,[{op:'resize',columns:90,rows:25}]);run.cancel();}finally{f.dispose();}
+});
