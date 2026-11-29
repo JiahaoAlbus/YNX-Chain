@@ -614,7 +614,7 @@ func decodeBytes(w http.ResponseWriter, raw []byte, out any) bool {
 	}
 	return true
 }
-func invoiceHTTPProjection(invoice Invoice) any {
+func invoiceHTTPValue(invoice Invoice) Invoice {
 	// Signing material is always UTC. Emit those same instants in UTC so
 	// consumers verify the signed representation independently of host zone.
 	invoice.CreatedAt = invoice.CreatedAt.UTC()
@@ -626,6 +626,10 @@ func invoiceHTTPProjection(invoice Invoice) any {
 		settlement.SourceAsOf = settlement.SourceAsOf.UTC()
 		invoice.Settlement = &settlement
 	}
+	return invoice
+}
+func invoiceHTTPProjection(invoice Invoice) any {
+	invoice = invoiceHTTPValue(invoice)
 	if invoice.Version >= 3 && invoice.TipAmount == 0 {
 		return struct {
 			Invoice
@@ -633,6 +637,12 @@ func invoiceHTTPProjection(invoice Invoice) any {
 		}{Invoice: invoice, TipAmount: 0}
 	}
 	return invoice
+}
+func paymentSessionHTTPProjection(session PaymentSession) any {
+	return struct {
+		PaymentSession
+		Invoice any `json:"invoice"`
+	}{PaymentSession: session, Invoice: invoiceHTTPProjection(session.Invoice)}
 }
 func respond(w http.ResponseWriter, status int, value any, err error) {
 	if err != nil {
@@ -650,6 +660,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 			PaymentOutcome
 			Invoice any `json:"invoice"`
 		}{PaymentOutcome: invoice, Invoice: invoiceHTTPProjection(invoice.Invoice)}
+	case PaymentSession:
+		value = paymentSessionHTTPProjection(invoice)
 	}
 	writeJSON(w, status, value)
 }

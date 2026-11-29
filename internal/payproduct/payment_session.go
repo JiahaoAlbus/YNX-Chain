@@ -178,7 +178,7 @@ func (s *Service) paymentSessionView(invoice Invoice, current Merchant, sourceOr
 	} else if !s.now().Before(invoice.ExpiresAt) {
 		status = "expired"
 	}
-	out := PaymentSession{InvoiceAuthority: "legacy_ed25519_product_projection", Version: 1, Invoice: publicInvoice(invoice), ID: invoice.IntentID, InvoiceID: invoice.ID, CentralInvoiceID: invoice.CentralID, MerchantID: current.ID, SourceOrder: sourceOrder, DeepLink: "ynxpay://invoice/" + invoice.ID, Status: status, CreatedAt: createdAt, ExpiresAt: invoice.ExpiresAt}
+	out := PaymentSession{InvoiceAuthority: "legacy_ed25519_product_projection", Version: 1, Invoice: invoiceHTTPValue(publicInvoice(invoice)), ID: invoice.IntentID, InvoiceID: invoice.ID, CentralInvoiceID: invoice.CentralID, MerchantID: current.ID, SourceOrder: sourceOrder, DeepLink: "ynxpay://invoice/" + invoice.ID, Status: status, CreatedAt: createdAt, ExpiresAt: invoice.ExpiresAt.UTC()}
 	// Sign exact descriptor bytes including sourceOrder and original invoice
 	// terms. The two signature fields are empty in this signed inner descriptor.
 	privateText, err := s.open(current.InvoiceSigningPrivateCipher)
@@ -192,9 +192,9 @@ func (s *Service) paymentSessionView(invoice Invoice, current Merchant, sourceOr
 	}
 	defer clear(privateKey)
 	payload, err := json.Marshal(struct {
-		Domain  string         `json:"domain"`
-		Session PaymentSession `json:"session"`
-	}{"YNX_PAY_SESSION_V1", out})
+		Domain  string `json:"domain"`
+		Session any    `json:"session"`
+	}{"YNX_PAY_SESSION_V1", paymentSessionHTTPProjection(out)})
 	if err != nil {
 		return PaymentSession{}, err
 	}
