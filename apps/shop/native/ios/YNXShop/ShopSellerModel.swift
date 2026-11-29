@@ -475,17 +475,21 @@ import SwiftUI
             guard response["OriginalApplied"] as? Bool==true,(!recovery || response["QueryOnly"] as? Bool==true),let raw=response["Invitation"] as? [String:Any] else{throw ShopError.security}
             let invitation=try JSONDecoder().decode(SellerInvitation.self,from:CanonicalJSON.data(raw));guard validID(invitation.ID),invitation.StoreID==original.storeID,invitation.Account==original.target,invitation.Role==input["Role"] as? String,["pending","accepted","cancelled","expired"].contains(invitation.Status),(recovery || invitation.Status=="pending") else{throw ShopError.security}
         case "listing":
-            guard response["OriginalApplied"] as? Bool==true,(!recovery || response["QueryOnly"] as? Bool==true),let p=response["Product"] as? [String:Any],p["ID"] as? String==original.target,p["StoreID"] as? String==original.storeID,p["Published"] as? Bool==true,let revision=p["Revision"] as? String,try integer(revision,positive:true)>integer(input["ExpectedRevision"] as? String ?? "") else{throw ShopError.security}
+            guard response["OriginalApplied"] as? Bool==true,let queryOnly=response["QueryOnly"] as? Bool,(!recovery || queryOnly),let p=response["Product"] as? [String:Any],p["ID"] as? String==original.target,p["StoreID"] as? String==original.storeID,let isPublished=p["Published"] as? Bool,(queryOnly || isPublished),let revision=p["Revision"] as? String,try integer(revision,positive:true)>integer(input["ExpectedRevision"] as? String ?? "") else{throw ShopError.security}
             guard let published=response["Product"] as? [String:Any],let title=published["Title"] as? String,!title.isEmpty,title.utf8.count<=160,
                   let variants=published["Variants"] as? [[String:Any]],!variants.isEmpty,variants.count<=50 else{throw ShopError.security}
             let requested=input["Variants"] as? [[String:Any]] ?? []
+            if !queryOnly {
+                guard title==(input["Title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),published["Description"] as? String==input["Description"] as? String,published["Category"] as? String==(input["Category"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),let actualMedia=published["Media"] as? [[String:Any]],let originalMedia=input["Media"] as? [[String:Any]],try CanonicalJSON.data(actualMedia)==CanonicalJSON.data(originalMedia),variants.count==requested.count else{throw ShopError.security}
+            }
             var ids=Set<String>(),skus=Set<String>()
             for row in variants {
                 guard let id=row["ID"] as? String,validID(id),ids.insert(id).inserted,let name=row["Name"] as? String,!name.isEmpty,
                       let sku=row["SKU"] as? String,!sku.isEmpty,skus.insert(sku).inserted,
                       let price=row["PriceYNXT"] as? String,let stock=row["Inventory"] as? String,let reserved=row["Reserved"] as? String,
                       try integer(price,positive:true)>0,try integer(stock)>=integer(reserved) else{throw ShopError.security}
-                if let original=requested.first(where:{$0["SKU"] as? String==sku}){
+                if !queryOnly {
+                    guard let original=requested.first(where:{$0["SKU"] as? String==sku}),let originalID=original["ID"] as? String,(originalID.isEmpty || originalID==id),name==original["Name"] as? String,price==original["PriceYNXT"] as? String,stock==original["Inventory"] as? String else{throw ShopError.security}
                     if let expected=original["NativePrice"] as? [String:Any]{guard let actual=row["NativePrice"] as? [String:Any],try CanonicalJSON.data(actual)==CanonicalJSON.data(expected) else{throw ShopError.security}}
                     if original["ClearNativePrice"] as? Bool==true{guard row["NativePrice"]==nil || row["NativePrice"] is NSNull else{throw ShopError.security}}
                 }

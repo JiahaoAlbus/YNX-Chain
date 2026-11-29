@@ -123,8 +123,20 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         try check(try listingRetry.body()==listing.body,"restored current listing sends the same original body and key")
         let listingInput=try JSONSerialization.jsonObject(with:listing.body) as! [String:Any]
         var accepted=(listingInput["Variants"] as! [[String:Any]])[0];accepted["Reserved"]="0"
-        counts["p2"]=(4,12);try listingRetry.respond(["OriginalApplied":true,"QueryOnly":false,"Product":["ID":"p2","StoreID":store,"Title":listingDraft.title,"Revision":"4","Published":true,"Variants":[accepted]]]);try await until{!model.busy}
-        try check(try journal.records(account)[listing.key]?.phase=="confirmed","only the matching listing result confirms the original")
+        var incorrect=accepted;incorrect["PriceYNXT"]="99"
+        let immediate:[String:Any]=["ID":"p2","StoreID":store,"Title":listingDraft.title,"Description":listingInput["Description"]!,"Category":listingInput["Category"]!,"Media":listingInput["Media"]!,"Revision":"5","Published":true,"Variants":[incorrect]]
+        try listingRetry.respond(["OriginalApplied":true,"QueryOnly":false,"Product":immediate]);try await until{!model.busy}
+        try check(try journal.records(account)[listing.key]?.phase=="unknown","wrong initial listing price preserves original UNKNOWN")
+        model.recoverOriginals(for:"p2");let listingLookup=try await take("seller/mutations/lookup");counts["p2"]=(6,13)
+        var later=immediate;later["Title"]="Later seller edit";later["Revision"]="6";later["Published"]=false
+        try listingLookup.respond(["Actor":account,"Method":"POST","Path":listing.path,"IdempotencyKey":listing.key,"Result":["OriginalApplied":true,"QueryOnly":true,"Product":later]]);try await until{!model.busy}
+        try check(try journal.records(account)[listing.key]?.phase=="confirmed","original lookup accepts later listing edits and unpublish")
+        var nextDraft=model.draft(for:model.products.first(where:{$0.ID=="p2"})!);nextDraft.title="Next reviewed listing"
+        model.perform(.publish(nextDraft));let nextListing=try await take("seller/products/p2/native-listing")
+        let nextRecord=try journal.records(account).values.first(where:{$0.target=="p2" && $0.kind=="listing" && $0.phase=="unknown"})!,nextInput=try JSONSerialization.jsonObject(with:nextRecord.body) as! [String:Any]
+        var nextVariant=(nextInput["Variants"] as! [[String:Any]])[0];nextVariant["Reserved"]="0"
+        counts["p2"]=(8,13);try nextListing.respond(["OriginalApplied":true,"QueryOnly":false,"Product":["ID":"p2","StoreID":store,"Title":nextDraft.title,"Description":nextInput["Description"]!,"Category":nextInput["Category"]!,"Media":nextInput["Media"]!,"Revision":"8","Published":true,"Variants":[nextVariant]]]);try await until{!model.busy}
+        try check(try journal.records(account)[nextRecord.key]?.phase=="confirmed","matching initial listing confirms its original")
         model.perform(.inventory(productID:"p1",variantID:"vp1",expectedRevision:"2",inventory:"11"));let late=try await take("seller/inventory/batch");let uncertain=try journal.records(account).values.first(where:{$0.target=="p1" && $0.phase=="unknown"})!
         model.disconnect();try late.respond(inventoryResult("p1","3","11"));for _ in 0..<1000{await Task.yield()}
         try check(try !model.signedIn && model.products.isEmpty && model.members.isEmpty && journal.records(account)[uncertain.key]?.phase=="unknown","sign-out fences late Seller results while retaining the actual original request")
