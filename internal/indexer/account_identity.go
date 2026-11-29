@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 )
@@ -24,6 +25,9 @@ type exactAccountHelperCursor struct {
 func encodeExactAccountHelperCursor(account, after string) (string, error) {
 	if account == "" || after == "" {
 		return "", errors.New("account cursor requires an identity and position")
+	}
+	if !utf8.ValidString(account) || !utf8.ValidString(after) {
+		return "", errors.New("account cursor identity and position must be valid UTF-8")
 	}
 	raw, err := json.Marshal(exactAccountHelperCursor{Account: account, After: after})
 	if err != nil {
