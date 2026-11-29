@@ -7,6 +7,18 @@ internal static class WindowsTaskControlRaceTests
 {
     internal static async Task RunAsync(string node)
     {
+        var ring = new WindowsTaskSupervisor.ReplayBuffer(5);
+        ring.Append(Encoding.ASCII.GetBytes("abc")); ring.Append(Encoding.ASCII.GetBytes("defg"));
+        if (ring.First != 2 || ring.Next != 7 || Encoding.ASCII.GetString(ring.Read(0)) != "cdefg" || Encoding.ASCII.GetString(ring.Read(4)) != "efg") throw new IOException("Bounded output replay lost its original byte cursor at wraparound.");
+        ring.Append(Encoding.ASCII.GetBytes("HIJKLM"));
+        if (ring.First != 8 || ring.Next != 13 || Encoding.ASCII.GetString(ring.Read(0)) != "IJKLM" || ring.Read(13).Length != 0) throw new IOException("Bounded output replay lost a large append.");
+        var expected = new List<byte>(); var random = new Random(42);
+        for (var i = 0; i < 1000; i++) {
+            var bytes = new byte[random.Next(0, 12)]; random.NextBytes(bytes); ring.Append(bytes); expected.AddRange(bytes);
+            var retained = expected.TakeLast(5).ToArray();
+            if (!ring.Read(ring.Next - retained.Length).SequenceEqual(retained)) throw new IOException("Bounded output replay changed its retained suffix.");
+        }
+        Console.WriteLine("Bounded output replay preserves original offsets across wraparound.");
         var journal = new FixtureJournal(); var request = Guid.NewGuid().ToString("D");
         var owner = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => {
             var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };

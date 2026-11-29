@@ -25,6 +25,31 @@ internal sealed class WindowsTaskSupervisor
     string? preparedRequest;
     internal sealed record Chunk(long Offset, byte[] Bytes);
     internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable, bool Draining);
+    // Byte-bounded replay prevents one allocation per output frame from
+    // growing without bound when a terminal emits many very small frames.
+    internal sealed class ReplayBuffer
+    {
+        readonly byte[] buffer;
+        public long Next { get; private set; }
+        public long First => Math.Max(0, Next - buffer.Length);
+        public ReplayBuffer(int capacity) { if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity)); buffer = new byte[capacity]; }
+        public void Append(byte[] bytes)
+        {
+            var next = checked(Next + bytes.Length); var kept = Math.Min(bytes.Length, buffer.Length);
+            var start = (int)((next - kept) % buffer.Length); var left = Math.Min(kept, buffer.Length - start);
+            Buffer.BlockCopy(bytes, bytes.Length - kept, buffer, start, left);
+            Buffer.BlockCopy(bytes, bytes.Length - kept + left, buffer, 0, kept - left);
+            Next = next;
+        }
+        public byte[] Read(long cursor)
+        {
+            if (cursor < 0 || cursor > Next) throw new ArgumentOutOfRangeException(nameof(cursor));
+            var first = Math.Max(cursor, First); var result = new byte[(int)(Next - first)];
+            var start = (int)(first % buffer.Length); var left = Math.Min(result.Length, buffer.Length - start);
+            Buffer.BlockCopy(buffer, start, result, 0, left); Buffer.BlockCopy(buffer, 0, result, left, result.Length - left);
+            return result;
+        }
+    }
     sealed class Operation
     {
         public required string Request;
@@ -32,9 +57,7 @@ internal sealed class WindowsTaskSupervisor
         public WindowsTaskTranscript? Transcript;
         public bool TargetRecorded, ExitObserved, Ended, Unknown;
         public uint? ExitCode;
-        public long First, Next;
-        public int Size;
-        public readonly Queue<Chunk> Output = new();
+        public readonly ReplayBuffer Output = new(ReplayLimit);
     }
     public WindowsTaskSupervisor(IWindowsTaskJournal journal, string workspace, Func<ProcessStartInfo> verifiedWorkerFactory)
         : this(journal, workspace, _ => FixtureTaskWorker.Start(verifiedWorkerFactory()), true) { }
@@ -175,8 +198,7 @@ internal sealed class WindowsTaskSupervisor
             else if (op == "output")
             {
                 var data = Convert.FromBase64String(frame.GetProperty("data").GetString() ?? ""); if (data.Length > 16384) throw new IOException("Original output frame exceeds its limit.");
-                state.Transcript!.Append(data); state.Output.Enqueue(new Chunk(state.Next, data)); state.Next += data.Length; state.Size += data.Length;
-                while (state.Size > ReplayLimit) { var removed = state.Output.Dequeue(); state.Size -= removed.Bytes.Length; state.First = removed.Offset + removed.Bytes.Length; }
+                state.Transcript!.Append(data); state.Output.Append(data);
             }
             else if (op == "exit")
             {
@@ -195,18 +217,10 @@ internal sealed class WindowsTaskSupervisor
             if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return ColdSnapshot(request, cursor, false, null, true);
             if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request));
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
-            if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
-            // A replay buffer can contain many tiny worker frames. Sending
-            // each as JSON separately can exceed the channel limit even when
-            // the retained bytes are within ReplayLimit.
-            using var collected = new MemoryStream();
-            foreach (var chunk in state.Output)
-            {
-                var skipped = Math.Max(0, cursor - chunk.Offset); if (skipped >= chunk.Bytes.Length) continue; var skip = (int)skipped;
-                collected.Write(chunk.Bytes, skip, chunk.Bytes.Length - skip);
-            }
-            var output = collected.Length == 0 ? Array.Empty<Chunk>() : new[] { new Chunk(Math.Max(cursor, state.First), collected.ToArray()) };
-            return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
+            if (state.Request != request || cursor < 0 || cursor > state.Output.Next) throw new IOException("Original task identity or output cursor changed.");
+            var bytes = state.Output.Read(cursor);
+            var output = bytes.Length == 0 ? Array.Empty<Chunk>() : new[] { new Chunk(Math.Max(cursor, state.Output.First), bytes) };
+            return new Snapshot(request, state.Output.First, state.Output.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
         }
     }
     Snapshot ColdSnapshot(string request, long cursor, bool ended, uint? code, bool unknown)
