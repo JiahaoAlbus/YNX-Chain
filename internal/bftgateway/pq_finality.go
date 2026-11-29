@@ -348,11 +348,12 @@ func (g *Gateway) collectPQOriginalFinality(ctx context.Context, view PQFinality
 func (g *Gateway) collectPQActionFinality(ctx context.Context, hash string, abciHash bool) (PQFinalityView, error) {
 	view := PQFinalityView{Version: "YNX-PQ-RPC-TRANSACTION-PROOF/v1", Source: "configured-comet-rpc", Status: "unavailable", ProofVerification: "not-performed"}
 	var original PQActionView
+	var indexedCode uint32
 	var err error
 	lookup := g.finalityLookupGateway()
 	if abciHash {
 		view.ABCITransactionHash = hash
-		original, err = lookup.lookupPQActionABCI(ctx, hash)
+		original, indexedCode, err = lookup.lookupPQActionABCIWithCode(ctx, hash)
 	} else {
 		view.NativeTransactionHash = hash
 		original, err = lookup.lookupPQActionOriginal(ctx, hash)
@@ -369,7 +370,11 @@ func (g *Gateway) collectPQActionFinality(ctx context.Context, hash string, abci
 		return view, errors.New("indexed action differs from complete original transport")
 	}
 	var firstResult *pqFirstIndexedFinalityResult
-	if !rejected && ynxauth.IsInvoiceAction(action.Kind) {
+	if abciHash && rejected {
+		// Rejected Action projections have already required empty Data; retain
+		// the code from that same indexed observation for the later proof read.
+		firstResult = &pqFirstIndexedFinalityResult{code: indexedCode}
+	} else if !rejected && ynxauth.IsInvoiceAction(action.Kind) {
 		if _, err = consensus.ValidatePQInvoiceEffectData(wire, original.Transport, original.ExecutionHeight, original.ExecutionData); err != nil {
 			return view, err
 		}
@@ -427,6 +432,9 @@ func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalit
 		}
 		if isPQSingleIngressKind(kind) && firstResult != nil && (tx.TxResult.Code != firstResult.code || !bytes.Equal(tx.TxResult.Data, firstResult.data)) {
 			return view, errors.New("finality single execution result differs from first indexed original")
+		}
+		if kind == consensus.PQActionType && rejected && firstResult != nil && tx.TxResult.Code != firstResult.code {
+			return view, errors.New("finality action execution result differs from first indexed original")
 		}
 	}
 	block, first, err := g.finalityBlock(ctx, h)
