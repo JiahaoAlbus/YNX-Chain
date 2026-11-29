@@ -444,10 +444,16 @@ func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
 		writePublicError(w, http.StatusBadRequest, "invalid_address", "A valid account address is required.")
 		return
 	}
-	feed := fmt.Sprintf("account-transactions:%x", sha256.Sum256([]byte(strings.ToLower(address))))
+	address, err := indexedAccountIdentity(address)
+	if err != nil {
+		writePublicError(w, http.StatusBadRequest, "invalid_address", "A valid account address is required.")
+		return
+	}
+	// A distinct feed retires the older case-folded cursor semantics.
+	feed := fmt.Sprintf("account-transactions-exact-v1:%x", sha256.Sum256([]byte(address)))
 	after, err := s.cursor.decode(r.URL.Query().Get("cursor"), feed)
 	if err != nil {
-		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired.")
+		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired. Restart pagination.")
 		return
 	}
 	var transactions []chain.Transaction
@@ -458,11 +464,15 @@ func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
 		lastIndexedHeight = db.LastIndexedHeight
 		indexedTxCount = len(db.Transactions)
 		var pageErr error
-		transactions, nextAfter, pageErr = AccountTransactionsPage(db, address, intQuery(r, "limit", 25), after)
+		// HTTP already authenticates the exact-account feed. Avoid wrapping the
+		// in-process helper cursor in a second unrelated cursor format.
+		transactions, nextAfter, pageErr = filteredTransactionsPage(db, intQuery(r, "limit", 25), after, func(tx chain.Transaction) bool {
+			return tx.From == address || tx.To == address || tx.Sponsor == address
+		})
 		return pageErr
 	})
 	if err != nil {
-		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired.")
+		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired. Restart pagination.")
 		return
 	}
 	nextCursor := ""

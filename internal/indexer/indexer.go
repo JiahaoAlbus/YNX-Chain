@@ -1080,15 +1080,27 @@ func LatestTransactionsPage(db Database, limit int, after string) ([]chain.Trans
 }
 
 func AccountTransactionsPage(db Database, address string, limit int, after string) ([]chain.Transaction, string, error) {
-	address = strings.TrimSpace(address)
-	if address == "" {
+	address, err := indexedAccountIdentity(address)
+	if err != nil || address == "" {
 		return nil, "", fmt.Errorf("account address is required")
 	}
-	return filteredTransactionsPage(db, limit, after, func(tx chain.Transaction) bool {
-		return strings.EqualFold(strings.TrimSpace(tx.From), address) ||
-			strings.EqualFold(strings.TrimSpace(tx.To), address) ||
-			strings.EqualFold(strings.TrimSpace(tx.Sponsor), address)
+	if after != "" {
+		after, err = decodeExactAccountHelperCursor(after, address)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	page, next, err := filteredTransactionsPage(db, limit, after, func(tx chain.Transaction) bool {
+		return tx.From == address || tx.To == address || tx.Sponsor == address
 	})
+	if err != nil || next == "" {
+		return page, "", err
+	}
+	next, err = encodeExactAccountHelperCursor(address, next)
+	if err != nil {
+		return nil, "", err
+	}
+	return page, next, nil
 }
 
 func filteredTransactionsPage(db Database, limit int, after string, include func(chain.Transaction) bool) ([]chain.Transaction, string, error) {
