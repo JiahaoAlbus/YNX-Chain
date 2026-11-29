@@ -14,6 +14,7 @@ const { registerKeyboardShortcutsLocalizations } = require('./keyboard-shortcuts
 const { registerNativeWalletLocalizations } = require('./native-wallet-localization');
 require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
+require('./terminal-output-unicode').install();
 require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
