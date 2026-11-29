@@ -22,6 +22,17 @@ test('oversized or invalid inherited frames close the transport',async()=>{
  const f=fixture(http.createServer());const header=Buffer.alloc(9);header[0]=DATA;header.writeUInt32BE(1,1);header.writeUInt32BE(MAX_FRAME+1,5);
  f.inbound.write(header);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.inbound.destroyed,true);
 });
+test('several individually bounded frames in one chunk reach the original HTTP request',async()=>{
+ const body=Buffer.alloc(180000,0x61);let received=0;
+ const server=http.createServer((req,res)=>{req.on('data',part=>received+=part.length);req.on('end',()=>res.end('received:'+received));});const f=fixture(server);
+ const head=Buffer.from('POST /large HTTP/1.1\r\nHost: localhost\r\nContent-Length: '+body.length+'\r\nConnection: close\r\n\r\n');
+ const frames=[frame(OPEN,1),frame(DATA,1,Buffer.concat([head,body.subarray(0,59000)])),frame(DATA,1,body.subarray(59000,119000)),frame(DATA,1,body.subarray(119000))];
+ try{
+  f.inbound.write(Buffer.concat(frames));let output='';
+  for(let i=0;i<10;i++){let timer;const row=await Promise.race([f.next(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('HTTP response unavailable')),1000);})]).finally(()=>clearTimeout(timer));if(row.kind===DATA)output+=row.data.toString();if(row.kind===END)break;}
+  assert.equal(received,body.length);assert.match(output,/received:180000/);assert.equal(f.inbound.destroyed,false);
+ }finally{f.bridge.close();server.close();}
+});
 test('independent HTTP connections remain distinct across fragmented frames',async()=>{
  const server=http.createServer((req,res)=>{res.end(req.url);});const f=fixture(server);
  const all=Buffer.concat([frame(OPEN,1),frame(DATA,1,Buffer.from('GET /one HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')),frame(OPEN,2),frame(DATA,2,Buffer.from('GET /two HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'))]);

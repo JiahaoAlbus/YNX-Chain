@@ -73,8 +73,10 @@ function attach(server, pipe) {
   pipe.on('data', chunk => {
     if (closed) return;
     buffered = Buffer.concat([buffered, chunk]);
-    if (buffered.length > 2 * MAX_FRAME + 18) return fail(Error('Local workbench transport overflow.'));
     drain();
+    // A single transport read may contain several complete frames. Apply the
+    // backlog limit only after delivering what the consumer can accept.
+    if (buffered.length > 2 * MAX_FRAME + 18) return fail(Error('Local workbench transport overflow.'));
   });
   pipe.on('error', fail); pipe.on('end', () => fail()); pipe.on('close', () => fail());
   return { close: fail };
