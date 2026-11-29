@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,42 @@ func TestSettlementClaimDoesNotOverwriteChangedOriginalInvoice(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCommittedInvoiceReadRequiresOriginalPaymentEvidence(t *testing.T) {
+	s, merchant, invoice, evidence := settlementClaimFixture(t)
+	if _, err := s.acceptSettlement(invoice, merchant, evidence); err != nil {
+		t.Fatal(err)
+	}
+	var original Invoice
+	if err := s.store.View(func(data Snapshot) error { original = data.Invoices[invoice.ID]; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Invoice(context.Background(), invoice.ID); err != nil || got.Status != "committed" {
+		t.Fatalf("valid original unavailable: %v", err)
+	}
+	for _, change := range []func(*Invoice){func(v *Invoice) { v.Settlement = nil }, func(v *Invoice) { v.Settlement.Amount++ }, func(v *Invoice) { v.Settlement.IntentID = "foreign" }, func(v *Invoice) { v.Settlement.PayoutAddress = "foreign" }, func(v *Invoice) { v.Settlement.AuditHash = "" }, func(v *Invoice) { v.Settlement.CommittedAt = time.Time{} }, func(v *Invoice) { v.Settlement.TransactionHash = "invalid" }} {
+		if err := s.store.Update(func(data *Snapshot) error {
+			changed := original
+			if original.Settlement != nil {
+				copy := *original.Settlement
+				changed.Settlement = &copy
+			}
+			change(&changed)
+			data.Invoices[invoice.ID] = changed
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Invoice(context.Background(), invoice.ID); !errors.Is(err, errOriginalPaymentEvidence) {
+			t.Fatalf("invalid committed invoice returned: %v", err)
+		}
+		w := httptest.NewRecorder()
+		NewServer(s).Handler().ServeHTTP(w, httptest.NewRequest("GET", "/v1/invoices/"+invoice.ID, nil))
+		if w.Code == 200 || strings.Contains(w.Body.String(), `"status":"committed"`) {
+			t.Fatal("HTTP returned invalid committed invoice", w.Code, w.Body)
+		}
 	}
 }
 

@@ -446,6 +446,9 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 		return Invoice{}, err
 	}
 	if invoice.Status == "committed" || invoice.Status == "late_payment_review" {
+		if err := validateOriginalPaymentEvidence(invoice); err != nil {
+			return Invoice{}, err
+		}
 		return invoice, nil
 	}
 	settlement, evidenceErr := s.pay.Settlement(ctx, invoice.CentralID)

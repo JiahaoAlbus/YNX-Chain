@@ -3,6 +3,15 @@ package payproduct
 import "errors"
 
 var errOriginalRefundEvidence = errors.New("original refund evidence requires reconciliation")
+var errOriginalPaymentEvidence = errors.New("original payment evidence requires reconciliation")
+
+func validateOriginalPaymentEvidence(invoice Invoice) error {
+	settlement := invoice.Settlement
+	if settlement == nil || settlement.InvoiceID != invoice.ID || settlement.CentralInvoiceID != invoice.CentralID || settlement.IntentID != invoice.IntentID || settlement.Amount != invoice.Amount || settlement.Asset != invoice.Asset || settlement.ChainID != invoice.Network || settlement.PayoutAddress != invoice.PayoutAddress || settlement.Payee != invoice.PayoutAddress || settlement.Status != "committed" || settlement.Finality != "committed" || settlement.Source != "authoritative-central-pay-api" || settlement.Confidence != "authoritative" || settlement.BlockNumber == 0 || !identifierRE.MatchString(settlement.ReceiptID) || settlement.ID != settlement.ReceiptID || !walletTxPattern.MatchString(settlement.TransactionHash) || !walletDigestPattern.MatchString(settlement.AuditHash) || settlement.CommittedAt.IsZero() || settlement.SourceAsOf.IsZero() || settlement.SourceVersion <= 0 {
+		return errOriginalPaymentEvidence
+	}
+	return nil
+}
 
 type PaymentFinancials struct {
 	Asset             string `json:"asset"`
@@ -25,9 +34,8 @@ func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error
 		}
 		return out, nil
 	}
-	settlement := invoice.Settlement
-	if settlement.InvoiceID != invoice.ID || settlement.CentralInvoiceID != invoice.CentralID || settlement.IntentID != invoice.IntentID || settlement.Amount != invoice.Amount || settlement.Asset != invoice.Asset || settlement.ChainID != invoice.Network || settlement.PayoutAddress != invoice.PayoutAddress || settlement.Payee != invoice.PayoutAddress || settlement.Status != "committed" || settlement.Finality != "committed" || settlement.Source != "authoritative-central-pay-api" || settlement.Confidence != "authoritative" || settlement.BlockNumber == 0 || settlement.ReceiptID == "" || settlement.ID != settlement.ReceiptID {
-		return PaymentFinancials{}, errors.New("original payment evidence requires reconciliation")
+	if err := validateOriginalPaymentEvidence(invoice); err != nil {
+		return PaymentFinancials{}, err
 	}
 	out.PaidPrincipal = invoice.Settlement.Amount
 	unconfirmed := false
