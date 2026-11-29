@@ -39,7 +39,11 @@ class LocalTerminalDefaults {
     if (this.initialization) return this.initialization;
     this.initialization = (async () => {
       let context;
-      try { context = await this.contextApi.getContext(); } catch { return; }
+      try { context = await this.contextApi.getContext(); }
+      catch {
+        if (this.stopped) return;
+        try { context = await this.contextApi.getContext(); } catch { return; }
+      }
       if (this.stopped || context?.mode !== 'local') return;
       await this.schema.ready;
       if (this.stopped) return;

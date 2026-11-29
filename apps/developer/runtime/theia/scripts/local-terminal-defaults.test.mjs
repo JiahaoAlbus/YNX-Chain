@@ -97,3 +97,13 @@ test('native default change events report restoration exactly once after removin
   assert.deepEqual(events[1].oldValue, QUIET_BASH_ARGS); assert.deepEqual(events[1].newValue, ['-l']);
   assert.equal(events[1].key, key); assert.equal(events[1].overrideIdentifier, undefined);
 });
+test('transient local context failure retries terminal defaults during the same startup',async t=>{
+ const f=await fixture(t);let calls=0;const contribution=new LocalTerminalDefaults({getContext:async()=>{if(++calls===1)throw Error('temporary context failure');return {mode:'local'};}},f.schema);
+ await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
+});
+test('terminal default context retries are bounded and stop prevents late registration',async t=>{
+ const f=await fixture(t);let calls=0;const failed=new LocalTerminalDefaults({getContext:async()=>{calls++;throw Error('unavailable');}},f.schema);
+ await failed.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),['-l']);failed.onStop();
+ let rejectRetry;calls=0;const stopped=new LocalTerminalDefaults({getContext:async()=>{if(++calls===1)throw Error('temporary');return new Promise((_,reject)=>{rejectRetry=reject;});}},f.schema);
+ const starting=stopped.initialize();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);stopped.onStop();rejectRetry(Error('late unavailable'));await starting;assert.deepEqual(f.preferences.get(key),['-l']);assert.equal(stopped.registration,undefined);
+});
