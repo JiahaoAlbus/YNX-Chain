@@ -19,6 +19,19 @@ class LocalWorkspaceContext {
     const pending=this.initialize();this.starting=pending;
     return pending.finally(()=>{if(this.starting===pending)this.starting=undefined;});
   }
+  reportVerificationFailure() {
+    if (this.stopped) return;
+    const owner = {}; this.contextErrorOwner = owner;
+    const retry = this.translate('retryProjectVerification', 'Retry');
+    try {
+      Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'), retry))
+        .then(choice => {
+          if (choice !== retry || this.stopped || this.contextErrorOwner !== owner) return;
+          this.contextErrorOwner = undefined;
+          return Promise.resolve(this.starting).then(() => { if (!this.stopped) return this.onStart(); });
+        }).catch(() => {});
+    } catch {}
+  }
   async initialize() {
     let context;
     try { context = await this.context.getContext(); }
@@ -27,18 +40,7 @@ class LocalWorkspaceContext {
       // A transient read failure must not permanently disable project binding.
       try { context = await this.context.getContext(); }
       catch {
-        if (!this.stopped) {
-          const owner = {}; this.contextErrorOwner = owner;
-          const retry = this.translate('retryProjectVerification', 'Retry');
-          try {
-            Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'), retry))
-              .then(choice => {
-                if (choice !== retry || this.stopped || this.contextErrorOwner !== owner) return;
-                this.contextErrorOwner = undefined;
-                return Promise.resolve(this.starting).then(() => { if (!this.stopped) return this.onStart(); });
-              }).catch(() => {});
-          } catch {}
-        }
+        this.reportVerificationFailure();
         return;
       }
     }
@@ -47,14 +49,15 @@ class LocalWorkspaceContext {
     // The backend, which knows its actual OS, converts the bound filesystem
     // path. A Windows drive or UNC path is not a POSIX absolute path and must
     // not be interpreted by the browser's platform-dependent path library.
+    let boundRoot;
     if (context.workspaceUri !== undefined) {
       if (typeof context.workspaceUri !== 'string') return;
       let parsed; try { parsed = new URI(context.workspaceUri); } catch { return; }
       if (parsed.scheme !== 'file' || parsed.query || parsed.fragment || !parsed.path.isAbsolute) return;
-      this.boundRoot = parsed;
+      boundRoot = parsed;
     } else {
       if (!context.workspace.startsWith('/')) return;
-      this.boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
+      boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
     }
     let checkSequence = 0;
     const check = async (allowRetry = true) => {
@@ -106,8 +109,10 @@ class LocalWorkspaceContext {
         throw error;
       }
     };
-    await this.workspace.ready;
+    try { await this.workspace.ready; }
+    catch { this.reportVerificationFailure(); return; }
     if (this.stopped) return;
+    this.boundRoot = boundRoot;
     this.listener = this.workspace.onWorkspaceChanged(() => check().catch(() => {}));
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});

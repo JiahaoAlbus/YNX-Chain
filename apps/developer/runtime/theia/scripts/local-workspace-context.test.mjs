@@ -134,6 +134,22 @@ test('stop while actual workspace readiness is pending cannot register a late li
   await settle(); f.contribution.onStop(); f.change([wrong]); makeReady(); await startup;
   assert.equal(f.listeners, 0); assert.deepEqual(f.warnings, []);
 });
+test('workspace readiness failure offers retry without exposing an unverified project',async t=>{
+ const f=fixture(t);let fail=true,choose,errors=0;
+ Object.defineProperty(f.workspace,'ready',{get(){return fail?Promise.reject(Error('workspace unavailable')):Promise.resolve();}});
+ f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>{choose=resolve;});};
+ await f.contribution.onStart();assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
+ fail=false;choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('stopping during failed workspace readiness cannot offer or run a retry',async t=>{
+ let rejectReady,errors=0;const f=fixture(t,{ready:new Promise((_,reject)=>{rejectReady=reject;})});f.messages.error=()=>{errors++;};
+ const starting=f.contribution.onStart();await settle();f.contribution.onStop();rejectReady(Error('late failure'));await starting;assert.equal(errors,0);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
+});
+test('an old readiness retry cannot restart an already restored project',async t=>{
+ const f=fixture(t);let fail=true,choose,reads=0;Object.defineProperty(f.workspace,'ready',{get(){reads++;return fail?Promise.reject(Error('unavailable')):Promise.resolve();}});
+ f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();fail=false;await f.contribution.onStart();assert.equal(f.listeners,1);assert.equal(reads,2);
+ choose('Retry');await settle();assert.equal(reads,2);assert.equal(f.listeners,1);
+});
 test('stopped project context cannot reopen a project or invoke the native picker',async t=>{
  const f=fixture(t);await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),true);assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),true);
  f.contribution.onStop();assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);
