@@ -37,7 +37,7 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Set(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
@@ -47,6 +47,10 @@ function createTaskRestoration() {
         retire(record.error);
       };
       const confirmIdentity = execution => {
+        // An exit contains only a numeric task ID. A restarted backend can
+        // reuse that ID, so a later configuration cannot prove it was the
+        // same process. Preserve the ambiguity instead of assigning its exit.
+        if(record.earlyProcessEnds.has(execution.id))throw Error('Original task process identity is unresolved. Reload the window before retrying.');
         const identity=stableJson(execution.task);
         if(typeof identity!=='string')throw Error('Original task identity is unavailable. Reload the window before retrying.');
         if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
@@ -56,11 +60,16 @@ function createTaskRestoration() {
         current();
         const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
         const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
-        if (key === '$onDidEndTask') record.ended.add(id);
+        if (key === '$onDidEndTask') { record.ended.add(id); record.earlyProcessEnds.delete(id); }
         // Keep ended identities for the original session so a delayed start
         // cannot recreate an execution which the backend already retired.
         if (execution && record.ended.has(id)) return;
-        if (!execution && !record.known.has(id)) return;
+        if (!execution && !record.known.has(id)) {
+          if (key === '$onDidEndTaskProcess' && !record.ended.has(id)) {
+            record.earlyProcessEnds.add(id);
+          }
+          return;
+        }
         if (execution) confirmIdentity(execution);
         if (key === '$onDidStartTaskProcess' && record.processEnded.has(id)) return;
         const seen = key === '$onDidStartTask' ? record.started : key === '$onDidStartTaskProcess' ? record.processStarted : key === '$onDidEndTaskProcess' ? record.processEnded : undefined;
@@ -155,6 +164,7 @@ function createTaskRestoration() {
     }
     if (changed() || current.some(record => !record.live)) throw Error('Task restoration session changed. Reload the window before retrying.');
     for (const record of current) if (record.failed) throw record.error;
+    if (current.some(record => record.earlyProcessEnds.size)) throw Error('Original task process identity is unresolved. Wait for its original task to end.');
     return version;
   }
   return { installOn, wait, registerCommands(registry) { registry.registerCommand({ id: COMMAND }, { execute: expected => wait(expected) }); } };

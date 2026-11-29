@@ -178,6 +178,23 @@ test('late process-start after task end during restoration cannot resurrect that
   assert.equal(f.ext.taskExecutions.length, 0, 'terminal task end must remain authoritative over late process-start');
   assert.deepEqual(f.trace, ['end:ended before process event']);
 });
+test('a process exit observed before task identity cannot be assigned to a later start',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('late original');
+ f.client.onDidEndTaskProcess({taskId:223,code:7});f.client.onTaskCreated({taskId:223,config:task,terminalId:2});
+ await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,[]);
+ await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
+});
+test('a refreshed snapshot cannot assign an unidentified prior exit to a reused task ID',async t=>{
+ let snapshot=[];const f=fixture({query:()=>Promise.resolve(snapshot)});t.after(f.close);const generation=await f.restoration.wait();
+ f.client.onDidEndTaskProcess({taskId:224,code:3});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
+ snapshot=[{taskId:224,config:config('ambiguous')}];await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.ext.taskExecutions,[]);
+});
+test('an unidentified process exit keeps readiness unresolved while unrelated notifications continue',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait();
+ f.client.onDidEndTaskProcess({taskId:225,code:4});f.client.onTaskCreated({taskId:226,config:config('independent'),terminalId:2});
+ await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,['start:independent']);
+ f.client.onTaskExit({taskId:225});assert.equal(await f.restoration.wait(generation),generation);
+});
 
 test('late task-start after an observed task end cannot resurrect the stale task ID', async t => {
   const query = deferred(), f = fixture({ query: () => query.promise }); t.after(f.close);
@@ -416,6 +433,14 @@ test('the real C/C++ restoration guard blocks a task found after its start event
  const {createCppRestorationGuard}=require('../../../native/ynx-cpp/src/cpp-task-restoration.cjs'),guard=createCppRestorationGuard(api,root,new Set());
  visible=true;await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);assert.deepEqual([...f.ext.executions.keys()],[121]);
  visible=false;f.client.onTaskExit({taskId:121});await guard.verify();assert.doesNotThrow(()=>guard.assertCurrent());assert.equal(f.ext.taskExecutions.length,0);
+});
+test('the real Go workflow does not dispatch when an earlier process exit has ambiguous identity',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-ambiguous-exit-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const task=config('ambiguous Go run',{_scope:'file://'+root,options:{cwd:root}});let visible=false,dispatches=0;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:227,config:task}]:[])});t.after(f.close);await f.restoration.wait();
+ const folder={uri:{scheme:'file',fsPath:root}},document={uri:{scheme:'file',fsPath:join(root,'main.go')},isDirty:false,isClosed:false,version:1};
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[document]},window:{activeTextEditor:{document}},commands:{executeCommand:(_id,expected)=>f.restoration.wait(expected)},tasks:{get taskExecutions(){return f.ext.taskExecutions;},registerTaskProvider(){return{dispose(){}};},executeTask(){dispatches++;throw Error('unexpected duplicate');}}};
+ const {createGoTasks}=require('../../../native/ynx-go/src/go-tasks.cjs'),workflow=createGoTasks(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001'});t.after(()=>workflow.dispose());
+ f.client.onDidEndTaskProcess({taskId:227,code:0});await assert.rejects(workflow.run(),/process identity is unresolved/);assert.equal(dispatches,0);
 });
 test('a stale refreshed snapshot cannot revive a task ended while the query was pending',async t=>{
  const pending=deferred();let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):pending.promise});t.after(f.close);
