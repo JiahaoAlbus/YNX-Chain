@@ -491,4 +491,10 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 	if _, err = s.Analytics(m.ID); err == nil {
 		t.Fatal("merchant totals counted refund for another intent")
 	}
+	if _, err = s.RefreshRefund(context.Background(), actor, request.ID); err == nil {
+		t.Fatal("cold refund read accepted evidence for another intent")
+	}
+	if p.createCalls != 1 {
+		t.Fatal("invalid original caused a refund resend")
+	}
 }

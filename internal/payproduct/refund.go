@@ -220,6 +220,14 @@ func (s *Service) RefreshRefund(ctx context.Context, actor MerchantPrincipal, re
 		if !found || invoice.ID != request.InvoiceID || invoice.MerchantID != request.MerchantID {
 			return errors.New("original refund invoice requires recovery")
 		}
+		if request.Status == "refunded" && request.Evidence != nil {
+			if invoice.Settlement == nil {
+				return errors.New("original refund invoice requires recovery")
+			}
+			if _, err := paymentFinancials(data, invoice); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		return RefundRequest{}, err
