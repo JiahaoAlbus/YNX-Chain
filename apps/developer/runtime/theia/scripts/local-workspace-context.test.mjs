@@ -97,6 +97,13 @@ test('failed context lookup and nonlocal or invalid context do not infer a proje
     assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'), false);
   }
 });
+test('a transient local project context failure does not permanently disable project recovery',async t=>{
+ let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return {mode:'local',workspace:boundPath};}});await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.listeners,1);
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('a stopped project context cannot register after a delayed context retry',async t=>{
+ let calls=0,release;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return new Promise(resolve=>release=resolve);}}),starting=f.contribution.onStart();await settle();assert.equal(calls,2);f.contribution.onStop();release({mode:'local',workspace:boundPath});await starting;assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
+});
 test('mismatch warnings deduplicate until the bound project is restored; stop cancels event listening', async t => {
   const f = fixture(t); await f.contribution.onStart();
   f.change([wrong]); await settle(); f.change([wrong]); await settle(); assert.equal(f.warnings.length, 1);

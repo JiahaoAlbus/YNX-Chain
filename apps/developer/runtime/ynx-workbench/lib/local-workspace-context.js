@@ -14,7 +14,12 @@ class LocalWorkspaceContext {
   }
   async onStart() {
     let context;
-    try { context = await this.context.getContext(); } catch { return; }
+    try { context = await this.context.getContext(); }
+    catch {
+      if(this.stopped) return;
+      // A transient read failure must not permanently disable project binding.
+      try { context = await this.context.getContext(); } catch { return; }
+    }
     if (this.stopped) return;
     if (context?.mode !== 'local' || typeof context.workspace !== 'string') return;
     // The backend, which knows its actual OS, converts the bound filesystem
