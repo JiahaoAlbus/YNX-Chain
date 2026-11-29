@@ -31,5 +31,24 @@ function installOn(prototype) {
     }
   };
 }
-function install() { installOn(require('@theia/terminal/lib/node/buffering-stream').StringBufferingStream.prototype); }
-module.exports = { install, installOn };
+function installRingOn(prototype) {
+  if (installed.has(prototype)) return;
+  if (typeof prototype.deq !== 'function') throw Error('Review the retained terminal ring-buffer contract.');
+  installed.add(prototype);
+  prototype.deq = function (size) {
+    if (this.disposed) return;
+    let bytes;
+    do {
+      // The retained ring's latin1 conversion is a reversible byte mapping,
+      // even when the underlying circular buffer wraps mid-character. The
+      // Readable's existing setEncoding decoder then handles partial UTF-8.
+      bytes = this.ringBuffer.deq(this.reader, size, 'latin1');
+      if (bytes !== undefined) this.more = this.push(Buffer.from(bytes, 'latin1'));
+    } while (bytes !== undefined && this.more === true && this.disposed === false);
+  };
+}
+function install() {
+  installOn(require('@theia/terminal/lib/node/buffering-stream').StringBufferingStream.prototype);
+  installRingOn(require('@theia/process/lib/node/multi-ring-buffer').MultiRingBufferReadableStream.prototype);
+}
+module.exports = { install, installOn, installRingOn };
