@@ -41,6 +41,7 @@ class ChainQueryDetachCIControls(unittest.TestCase):
             'TestGatewayAccountActivityOriginalHistoryContinuation': ('source', 'head', 'other-account', 'member-without-outer', 'upper-below-migration', 'duplicate-page'),
             'TestGatewayAccountActivityRequiresSnapshot': (),
             'TestGatewayAccountActivityAdmissionBounded': (),
+            'TestGatewayAccountActivityLoopbackHTTP': ('first_continuation', 'unknown_oversize', 'busy_cancel'),
             'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
             'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
             'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),

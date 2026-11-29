@@ -222,7 +222,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestGatewayAccountActivity(OriginalHistoryContinuation|RequiresSnapshot|UnknownOuterKeepsContinuation|MixedWholeContinuation|RejectsReorderedRowsAndOversize|RejectsRedirectAndAbsentIndex|AdmissionBounded)|TestGatewayTransactionHistoryLargePageContinuation)$'
+          tests='^(TestGatewayAccountActivity(OriginalHistoryContinuation|RequiresSnapshot|UnknownOuterKeepsContinuation|MixedWholeContinuation|RejectsReorderedRowsAndOversize|RejectsRedirectAndAbsentIndex|AdmissionBounded|LoopbackHTTP)|TestGatewayTransactionHistoryLargePageContinuation)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/bftgateway > "$RUNNER_TEMP/ynx-account-activity.jsonl"; then
             cat "$RUNNER_TEMP/ynx-account-activity.jsonl"
             exit 1
@@ -237,6 +237,7 @@ jobs:
               'TestGatewayAccountActivityOriginalHistoryContinuation': ('source', 'head', 'other-account', 'member-without-outer', 'upper-below-migration', 'duplicate-page'),
               'TestGatewayAccountActivityRequiresSnapshot': (),
               'TestGatewayAccountActivityAdmissionBounded': (),
+              'TestGatewayAccountActivityLoopbackHTTP': ('first_continuation', 'unknown_oversize', 'busy_cancel'),
               'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
               'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
               'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),
