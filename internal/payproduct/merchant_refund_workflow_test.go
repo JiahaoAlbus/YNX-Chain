@@ -90,6 +90,7 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	if w.Code != 200 || e != nil || len(rows) != 2 || rows[1][0] != invoice.ID || rows[1][5] != "30" || rows[1][6] != "70" || rows[1][10] != provider.evidence.ReceiptID {
 		t.Fatal("same original CSV readback failed", w.Code, w.Body, e)
 	}
+	runControlledMerchantBrowser(t, s, server, m, carrier.Token, request.ID, func() int { return provider.createCalls })
 	if _, err = s.CreateRefundRequest(WalletSession{Account: payment.Payer}, invoice.ID, 80, "exceeds remaining seventy", "merchant-flow-refund-eighty"); err == nil {
 		t.Fatal("refund exceeded original remaining principal")
 	}
