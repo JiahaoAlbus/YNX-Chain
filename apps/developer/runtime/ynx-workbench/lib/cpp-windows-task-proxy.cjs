@@ -10,13 +10,31 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
-  function rpc(frame) { const result = queue.then(() => channel.call(frame)); queue = result.catch(() => {}); return result; }
+  function rpc(frame, onReply) {
+    const result = queue.then(async () => {
+      try { const reply = await channel.call(frame); onReply?.(reply); return reply; }
+      catch (error) { if (frame.op === 'inspect') active = false; throw error; }
+    });
+    queue = result.catch(() => {}); return result;
+  }
+  function validatedSnapshot(state, from) {
+    if (!state || state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') return;
+    if (state.outputUnavailable || state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) return;
+    let next = Math.max(from, state.first); const pieces = [];
+    for (const chunk of state.output) {
+      if (!chunk || chunk.offset !== next || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) return;
+      const bytes = Buffer.from(chunk.data, 'base64'); next += bytes.length;
+      if (!Number.isSafeInteger(next) || next > state.next) return;
+      pieces.push(bytes);
+    }
+    return next === state.next ? pieces : undefined;
+  }
   function once(frame) {
     // Bound pending input; a rejected or lost control is not replayed.
     if (inFlight >= 32) { note('Original task input was not sent.'); return; }
     inFlight++;
     const result = queue.then(async () => {
-      if (controlUncertain) return;
+      if (controlUncertain || !active || complete) { note('Original task input was not sent.'); return; }
       try { const reply = await channel.call(frame); if (reply.op !== 'control-accepted' || reply.request !== request) throw Error(); }
       catch { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); note('Original task input or control outcome is unknown.'); }
     });
@@ -38,20 +56,17 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     let failures = 0;
     while (!complete && !outputFailed) {
       await queue;
-      let state;
-      try { state = await rpc({ op: 'inspect', request, cursor }); failures = 0; }
+      let state, pieces;
+      try { state = await rpc({ op: 'inspect', request, cursor }, reply => {
+        pieces = validatedSnapshot(reply, cursor);
+        if (reply?.unknown === true) controlUncertain = true;
+        active = !!pieces && !controlUncertain && !reply.ended;
+      }); failures = 0; }
       catch { active = false; decoder = new StringDecoder('utf8'); if (++failures >= 30) { note('Original task status is unavailable; its record was retained.'); return 1; } await sleep(intervalMs); continue; }
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') { note('Original task status is invalid; its record was retained.'); return 1; }
       if (state.outputUnavailable) { note('Original task output is unavailable; its record was retained.'); return 1; }
       if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) { note('Original task exit is unknown; its record was retained.'); return 1; }
-      let nextCursor = Math.max(cursor, state.first); const pieces = [];
-      for (const chunk of state.output) {
-        if (!chunk || chunk.offset !== nextCursor || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) { note('Original task output is invalid; its record was retained.'); return 1; }
-        const bytes = Buffer.from(chunk.data, 'base64'); nextCursor += bytes.length;
-        if (!Number.isSafeInteger(nextCursor) || nextCursor > state.next) { note('Original task output is invalid; its record was retained.'); return 1; }
-        pieces.push(bytes);
-      }
-      if (nextCursor !== state.next) { note('Original task output is incomplete; its record was retained.'); return 1; }
+      if (!pieces) { note('Original task output is incomplete or invalid; its record was retained.'); return 1; }
       if (state.unknown) { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); if (!unknownWarned) { unknownWarned = true; note('Original task outcome is unknown; observing the original task.'); } }
       active = !controlUncertain && !state.ended; warned = false;
       if (cursor < state.first) { outputGap = true; note('Earlier original task output is unavailable.'); cursor = state.first; }
