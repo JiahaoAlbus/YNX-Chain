@@ -265,3 +265,14 @@ test('a restarted client reconnects to the original real PTY after Theia backend
   if(!success){f.retain();retainIpc=true;view?.pty.close();}
  }
 });
+test('local PTY gap retains the original terminal until recovery review',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'24681357-'));t.after(()=>rm(ipc,{recursive:true,force:true}));f.env.TMPDIR=ipc;
+ const fake=join(f.workspace,'fake-pty.cjs');await writeFile(fake,"exports.spawn=()=>({pid:process.pid,on(){},onData(fn){fn('x'.repeat(1100000));},onExit(fn){fn({exitCode:0});},write(){},resize(){},kill(){}});");
+ const liveness=await require('../../ynx-workbench/lib/cpp-task-liveness.js').createBackendLiveness(f.journal,ipc),{request,wrapped}=wrap(f,process.execPath,[],{},{liveness,ptyEntry:fake}),run=launch(wrapped);let text='',recovery;
+ try{
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Missing gap warning')),10000);run.child.stdout.on('data',chunk=>{text+=chunk;if(text.includes('Earlier terminal output is unavailable.')){clearTimeout(timer);resolve();}});run.child.once('close',()=>{clearTimeout(timer);reject(Error('Supervisor closed without retaining the terminal.'));});});
+  await new Promise(resolve=>setTimeout(resolve,100));assert.equal(run.child.exitCode,null);const item=f.journal.listTerminals().find(value=>value.request===request);assert.ok(item);assert.match(text,/review/i);
+  recovery=net.createConnection(join(item.ipc,item.socketName));recovery.setEncoding('utf8');let pending='';await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Original terminal could not be reviewed')),10000);recovery.on('error',reject);recovery.on('connect',()=>recovery.write(JSON.stringify({op:'attach',request,token:item.token,cursor:0})+'\n'));recovery.on('data',chunk=>{pending+=chunk;for(let i;(i=pending.indexOf('\n'))>=0;){const frame=JSON.parse(pending.slice(0,i));pending=pending.slice(i+1);if(frame.op==='exit')recovery.write(JSON.stringify({op:'ack'})+'\n');if(frame.op==='acknowledged'){clearTimeout(timer);resolve();}}});});
+  const result=await run.done;assert.equal(result.code,0,result.err);assert.deepEqual(f.journal.listTerminals(),[]);
+ }finally{recovery?.destroy();if(run.child.exitCode===null&&run.child.signalCode===null){run.child.kill('SIGKILL');await run.done;}liveness.close();}
+});
