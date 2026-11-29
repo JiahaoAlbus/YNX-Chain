@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,6 +26,7 @@ func runControlledMerchantBrowser(t *testing.T, s *Service, server *Server, merc
 		t.Fatal("both controlled browser inputs are required")
 	}
 	var original RefundRequest
+	var refundReads atomic.Int32
 	if err := s.store.View(func(data Snapshot) error { original = data.Refunds[refundID]; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +69,9 @@ func runControlledMerchantBrowser(t *testing.T, s *Service, server *Server, merc
 			return
 		}
 		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/v1/" {
+			if r.Method == "POST" && r.URL.Path == "/v1/merchant/refunds/"+refundID+"/refresh" {
+				refundReads.Add(1)
+			}
 			server.Handler().ServeHTTP(w, r)
 			return
 		}
@@ -85,5 +90,8 @@ func runControlledMerchantBrowser(t *testing.T, s *Service, server *Server, merc
 	t.Log(string(output))
 	if writes() != 1 {
 		t.Fatal("browser recovery caused another provider submission")
+	}
+	if refundReads.Load() != 2 {
+		t.Fatalf("browser did not read the same original refund twice: %d", refundReads.Load())
 	}
 }

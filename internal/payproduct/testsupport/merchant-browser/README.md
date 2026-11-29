@@ -8,4 +8,4 @@ Build the current merchant source in a fresh temporary copy using the normal mer
 go test ./internal/payproduct -run '^TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback$' -count=1 -v
 ```
 
-The test-only loopback server supplies the controlled session and exposes two isolated fixture mutation endpoints. The browser confirms 100/30/70 and CSV, clicks the original UNKNOWN refund readback, then checks UNKNOWN and mismatched-evidence export guidance. The Go test verifies no second provider submission and restores its isolated Store row. Without the browser variables the Go test runs its existing Store/API controls only.
+The test-only loopback server supplies the controlled session and exposes two isolated fixture mutation endpoints. The browser confirms 100/30/70 and CSV, reads the original UNKNOWN refund before and after page reload, then checks UNKNOWN and mismatched-evidence export guidance. The Go test verifies both reads used the same refund ID, no second provider submission occurred, and restores its isolated Store row. Without the browser variables the Go test runs its existing Store/API controls only.
