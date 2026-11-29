@@ -67,6 +67,13 @@ final class CheckoutIntent {
       }
     }
     static boolean confirmedReceipt(NativeCart.Storage store,String account,JSONObject request,JSONObject order)throws Exception{
+      return confirmedReceipt(store,account,request,order,null);
+    }
+    static boolean confirmedQueuedReceipt(NativeCart.Storage store,String account,JSONObject request,JSONObject order,JSONArray remaining)throws Exception{
+      if(remaining==null)throw new SecurityException("Original queue state required");
+      return confirmedReceipt(store,account,request,order,remaining.toString());
+    }
+    private static boolean confirmedReceipt(NativeCart.Storage store,String account,JSONObject request,JSONObject order,String remainingQueue)throws Exception{
       if(!BuyerReceipt.owned(order,account)||order.optString("ID").isEmpty())throw new SecurityException("Invalid order receipt");
       String merchant=request.optString("StoreID");
       if(merchant.isEmpty()||!merchant.equals(order.optString("StoreID")))throw new SecurityException("Mismatched order store");
@@ -90,13 +97,13 @@ final class CheckoutIntent {
       }
       if(request.has("CartRevision")){JSONObject consumed=order.optJSONObject("CartConsumption");if(consumed==null||!request.getString("CartRevision").equals(consumed.optString("PreviousRevision"))||consumed.optString("Revision").isEmpty())throw new SecurityException("Mismatched cart consumption receipt");}
       synchronized(store){
-        String intentKey="checkout:"+account,raw=store.get(intentKey);if(raw.isEmpty())return false;
+        String intentKey="checkout:"+account,raw=store.get(intentKey);if(raw.isEmpty())throw new SecurityException("Original checkout unavailable");
         JSONObject saved=new JSONObject(raw),body=new JSONObject(request.toString());String intent=body.optString("IdempotencyKey");body.remove("IdempotencyKey");
-        if(!account.equals(saved.optString("account"))||intent.isEmpty()||!intent.equals(saved.optString("key"))||!WalletAuth.canonical(body).equals(saved.optString("fingerprint")))return false;
+        if(!account.equals(saved.optString("account"))||intent.isEmpty()||!intent.equals(saved.optString("key"))||!WalletAuth.canonical(body).equals(saved.optString("fingerprint")))throw new SecurityException("Original checkout changed");
         String cartKey="cart:"+account,cart=store.get(cartKey),metadata=store.get(NativeCart.key(account));JSONObject state=metadata.isEmpty()?null:new JSONObject(metadata);
         boolean sameStamp=!saved.has("cartStamp")||(state!=null&&saved.getString("cartStamp").equals(state.optString("stamp")));
         boolean cleared=sameStamp&&!cart.isEmpty()&&body.optJSONArray("Items")!=null&&WalletAuth.canonical(new JSONArray(cart)).equals(WalletAuth.canonical(body.getJSONArray("Items")));
-        java.util.Map<String,String> updates=new java.util.HashMap<>();updates.put(intentKey,"");if(cleared)updates.put(cartKey,"[]");
+        java.util.Map<String,String> updates=new java.util.HashMap<>();updates.put(intentKey,"");if(cleared)updates.put(cartKey,"[]");if(remainingQueue!=null)updates.put("offline_mutations",remainingQueue);
         if(state!=null){state.put("ready",false).put("dirty",!cleared);updates.put(NativeCart.key(account),state.toString());}
         // One durable commit keeps acknowledgement and recovery state consistent.
         store.putAll(updates);return cleared;

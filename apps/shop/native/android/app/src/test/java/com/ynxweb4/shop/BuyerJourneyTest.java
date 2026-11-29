@@ -30,6 +30,25 @@ public final class BuyerJourneyTest {
   int count=new OfflineMutationQueue(m).flush(new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation)throws Exception{assertEquals("POST",method);assertEquals("/orders/intent-lookup",path);assertEquals(1,body.length());assertEquals(checkout.body.getString("IdempotencyKey"),body.getString("IdempotencyKey"));reads.incrementAndGet();return order().put("Address",NativeCartTest.receiptAddress(checkout.body)).put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed-revision"));}},current,0);
   assertEquals(1,count);assertEquals(1,reads.get());assertEquals("",m.get("checkout:"+A));assertEquals(0,new JSONArray(m.get("offline_mutations")).length());
  }
+ @Test public void queuedCheckoutChangedOriginalCannotDiscardQueue()throws Exception{
+  Memory m=new Memory();cart(m);ProductSession current=session("a".repeat(64));CheckoutIntent.Prepared checkout=CheckoutIntent.prepareSyncedCart(m,current,new JSONObject().put("Line1","original"),id->"store_original");CheckoutIntent.markDispatched(m,current,checkout.body);
+  JSONObject item=new JSONObject().put("id","original-queue").put("account",A).put("privacyGeneration",0).put("method","POST").put("path","/orders").put("body",checkout.body);m.put("offline_mutations",new JSONArray().put(item).toString());
+  JSONObject changed=new JSONObject(m.get("checkout:"+A)).put("key","replacement-original");m.put("checkout:"+A,changed.toString());Map<String,String> before=new HashMap<>(m.data);
+  JSONObject response=order().put("Address",NativeCartTest.receiptAddress(checkout.body)).put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed"));
+  int count=new OfflineMutationQueue(m).flush(new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation){return response;}},current,0);
+  assertEquals(0,count);assertEquals(before,m.data);
+  m.put("checkout:"+A,"");before=new HashMap<>(m.data);
+  count=new OfflineMutationQueue(m).flush(new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation){return response;}},current,0);
+  assertEquals(0,count);assertEquals(before,m.data);
+ }
+ @Test public void queuedCheckoutAcknowledgementAndQueueRemovalCommitTogether()throws Exception{
+  Memory m=new Memory();cart(m);ProductSession current=session("a".repeat(64));CheckoutIntent.Prepared checkout=CheckoutIntent.prepareSyncedCart(m,current,new JSONObject().put("Line1","original"),id->"store_original");CheckoutIntent.markDispatched(m,current,checkout.body);
+  JSONObject item=new JSONObject().put("id","original-queue").put("account",A).put("privacyGeneration",0).put("method","POST").put("path","/orders").put("body",checkout.body);m.put("offline_mutations",new JSONArray().put(item).toString());Map<String,String> before=new HashMap<>(m.data);
+  JSONObject response=order().put("Address",NativeCartTest.receiptAddress(checkout.body)).put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed"));
+  OfflineMutationQueue.Sender reader=new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation){return response;}};
+  m.fail=true;assertEquals(0,new OfflineMutationQueue(m).flush(reader,current,0));assertEquals(before,m.data);
+  m.fail=false;assertEquals(1,new OfflineMutationQueue(m).flush(reader,current,0));assertEquals("",m.get("checkout:"+A));assertEquals("[]",m.get("cart:"+A));assertEquals(0,new JSONArray(m.get("offline_mutations")).length());
+ }
  @Test public void unknownCheckoutColdCartMutationsPreserveOriginalBytesAndSendNothing()throws Exception{
   for(boolean legacy:new boolean[]{false,true}){
    Memory m=new Memory();cart(m);ProductSession current=session("a".repeat(64));CheckoutIntent.Prepared checkout=CheckoutIntent.prepareSyncedCart(m,current,new JSONObject().put("Line1","original"),id->"store_original");CheckoutIntent.markDispatched(m,current,checkout.body);

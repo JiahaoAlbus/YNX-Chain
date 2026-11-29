@@ -58,12 +58,13 @@ final class OfflineMutationQueue {
                     synchronized(this){
                         synchronized(secure){
                         if(expected.nativeV2&&(!api.current()||!expected.same(api.session())||!PrivacyLifecycle.writableGeneration(secure,expected.account,generation)))throw new SecurityException("Original Native queue recovery context changed");
-                        if(path.equals("/orders")){if(body.has("CartRevision")){if(!(secure instanceof NativeCart.Storage))throw new SecurityException("Atomic cart storage required");CheckoutIntent.confirmedReceipt((NativeCart.Storage)secure,account,body,response);}else CheckoutIntent.confirmed(secure,account,body);}
                         // Read again so requests added during the network call
                         // remain queued. No UI enqueue waits for the network.
-                        JSONArray stored=read(),remaining=new JSONArray();
-                        for(int j=0;j<stored.length();j++){JSONObject entry=stored.getJSONObject(j);if(!WalletAuth.canonical(item).equals(WalletAuth.canonical(entry)))remaining.put(entry);}
-                        if(expected.nativeV2&&path.endsWith("/transition"))OfflineDraftPhase.confirmed(secure,item);secure.put("offline_mutations",remaining.toString());
+                        JSONArray stored=read(),remaining=new JSONArray();boolean found=false;
+                        for(int j=0;j<stored.length();j++){JSONObject entry=stored.getJSONObject(j);if(WalletAuth.canonical(item).equals(WalletAuth.canonical(entry)))found=true;else remaining.put(entry);}
+                        boolean atomicQueue=false;
+                        if(path.equals("/orders")){if(body.has("CartRevision")){if(!(secure instanceof NativeCart.Storage)||!found)throw new SecurityException("Original atomic checkout queue required");CheckoutIntent.confirmedQueuedReceipt((NativeCart.Storage)secure,account,body,response,remaining);atomicQueue=true;}else CheckoutIntent.confirmed(secure,account,body);}
+                        if(expected.nativeV2&&path.endsWith("/transition"))OfflineDraftPhase.confirmed(secure,item);if(!atomicQueue)secure.put("offline_mutations",remaining.toString());
                         }
                     }
                     completed++;
