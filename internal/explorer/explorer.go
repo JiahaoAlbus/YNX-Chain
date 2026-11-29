@@ -590,6 +590,15 @@ func leaderboardPage(leaderboard AccountLeaderboard, limit int) AccountLeaderboa
 		limit = len(leaderboard.Accounts)
 	}
 	page.Accounts = append([]chain.Account(nil), leaderboard.Accounts[:limit]...)
+	for i := range page.Accounts {
+		if lots := page.Accounts[i].Lots; lots != nil {
+			owned := make(map[string]int64, len(lots))
+			for key, value := range lots {
+				owned[key] = value
+			}
+			page.Accounts[i].Lots = owned
+		}
+	}
 	return page
 }
 
