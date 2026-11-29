@@ -18,6 +18,9 @@ CHILDREN = {
     'TestPQOriginalResultsDoNotAliasLedger': ('migration', 'transfer', 'action_stake', 'revocation'),
     'TestPQRevocationUncertainResultsDoNotAliasLedger': (),
     'TestLatestBlockPositionMatchesCommitted': (),
+    'TestResourceOriginalResultsDoNotAliasLedger': ('resource_pool_create', 'resource_pool_fund', 'resource_pool_policy_update', 'resource_pool_status_update', 'resource_sponsorship_consume'),
+    'TestResourceUnknownResultAndSliceShape': (),
+    'TestPQResourceOriginalReplayDoesNotAliasLedger': ('resource_delegation_create', 'resource_rental_create'),
 }
 GROUPS = {
     'internal/chain': CHILDREN,

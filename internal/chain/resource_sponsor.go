@@ -149,7 +149,7 @@ func (d *Devnet) CreateResourcePool(input ResourcePoolCreateInput) (ResourcePool
 		return ResourcePool{}, Transaction{}, err
 	}
 	if pool, tx, replay, err := d.resourcePoolReplayLocked(auth.Signer, normalized.IdempotencyKey, ResourcePoolCreateAction, requestHash); replay || err != nil {
-		return pool, tx, err
+		return pool, cloneReadTransaction(tx), err
 	}
 	owner, ok := d.accounts[auth.Signer]
 	if !ok {
@@ -177,7 +177,7 @@ func (d *Devnet) CreateResourcePool(input ResourcePoolCreateInput) (ResourcePool
 	if err != nil && persistedTx.Hash == "" {
 		return ResourcePool{}, Transaction{}, err
 	}
-	return pool, persistedTx, err
+	return cloneResourcePoolResult(pool), cloneReadTransaction(persistedTx), err
 }
 
 func (d *Devnet) FundResourcePool(input ResourcePoolFundInput) (ResourcePool, Transaction, error) {
@@ -198,7 +198,7 @@ func (d *Devnet) FundResourcePool(input ResourcePoolFundInput) (ResourcePool, Tr
 		return ResourcePool{}, Transaction{}, err
 	}
 	if pool, tx, replay, err := d.resourcePoolReplayLocked(auth.Signer, input.IdempotencyKey, ResourcePoolFundAction, requestHash); replay || err != nil {
-		return pool, tx, err
+		return pool, cloneReadTransaction(tx), err
 	}
 	pool, ok := d.resourcePools[input.PoolID]
 	if !ok || pool.Owner != auth.Signer || pool.Status == "revoked" || pool.PolicyHash != input.ExpectedPolicyHash {
@@ -234,7 +234,7 @@ func (d *Devnet) FundResourcePool(input ResourcePoolFundInput) (ResourcePool, Tr
 	if err != nil && persistedTx.Hash == "" {
 		return ResourcePool{}, Transaction{}, err
 	}
-	return pool, persistedTx, err
+	return cloneResourcePoolResult(pool), cloneReadTransaction(persistedTx), err
 }
 
 func (d *Devnet) UpdateResourcePoolPolicy(input ResourcePoolPolicyInput) (ResourcePool, Transaction, error) {
@@ -254,7 +254,7 @@ func (d *Devnet) UpdateResourcePoolPolicy(input ResourcePoolPolicyInput) (Resour
 		return ResourcePool{}, Transaction{}, err
 	}
 	if pool, tx, replay, err := d.resourcePoolReplayLocked(auth.Signer, normalized.IdempotencyKey, ResourcePoolPolicyAction, requestHash); replay || err != nil {
-		return pool, tx, err
+		return pool, cloneReadTransaction(tx), err
 	}
 	pool, ok := d.resourcePools[normalized.PoolID]
 	if !ok || pool.Owner != auth.Signer || pool.Status == "revoked" || pool.PolicyHash != normalized.ExpectedPolicyHash {
@@ -290,7 +290,7 @@ func (d *Devnet) UpdateResourcePoolPolicy(input ResourcePoolPolicyInput) (Resour
 	if err != nil && persistedTx.Hash == "" {
 		return ResourcePool{}, Transaction{}, err
 	}
-	return pool, persistedTx, err
+	return cloneResourcePoolResult(pool), cloneReadTransaction(persistedTx), err
 }
 
 func (d *Devnet) UpdateResourcePoolStatus(input ResourcePoolStatusInput) (ResourcePool, Transaction, error) {
@@ -311,7 +311,7 @@ func (d *Devnet) UpdateResourcePoolStatus(input ResourcePoolStatusInput) (Resour
 		return ResourcePool{}, Transaction{}, err
 	}
 	if pool, tx, replay, err := d.resourcePoolReplayLocked(auth.Signer, input.IdempotencyKey, ResourcePoolStatusAction, requestHash); replay || err != nil {
-		return pool, tx, err
+		return pool, cloneReadTransaction(tx), err
 	}
 	pool, ok := d.resourcePools[input.PoolID]
 	if !ok || pool.Owner != auth.Signer || pool.Status == "revoked" || pool.PolicyHash != input.ExpectedPolicyHash || pool.Status == input.Status {
@@ -342,7 +342,7 @@ func (d *Devnet) UpdateResourcePoolStatus(input ResourcePoolStatusInput) (Resour
 	if err != nil && persistedTx.Hash == "" {
 		return ResourcePool{}, Transaction{}, err
 	}
-	return pool, persistedTx, err
+	return cloneResourcePoolResult(pool), cloneReadTransaction(persistedTx), err
 }
 
 func (d *Devnet) SponsorResource(input ResourceSponsorshipInput) (ResourceSponsorship, Transaction, error) {
@@ -365,7 +365,7 @@ func (d *Devnet) SponsorResource(input ResourceSponsorshipInput) (ResourceSponso
 		return ResourceSponsorship{}, Transaction{}, err
 	}
 	if sponsorship, tx, replay, err := d.resourceSponsorshipReplayLocked(auth.Signer, normalized.IdempotencyKey, requestHash); replay || err != nil {
-		return sponsorship, tx, err
+		return sponsorship, cloneReadTransaction(tx), err
 	}
 	if _, exists := d.resourceActionRefs[normalized.ActionReference]; exists {
 		return ResourceSponsorship{}, Transaction{}, errors.New("resource sponsorship actionReference is already consumed")
@@ -408,7 +408,24 @@ func (d *Devnet) SponsorResource(input ResourceSponsorshipInput) (ResourceSponso
 	if err != nil && persistedTx.Hash == "" {
 		return ResourceSponsorship{}, Transaction{}, err
 	}
-	return sponsorship, persistedTx, err
+	return sponsorship, cloneReadTransaction(persistedTx), err
+}
+
+// A returned pool must not share the ledger's backing arrays. Preserve the
+// original nil/empty shape, unlike the older query snapshot normalization.
+func cloneResourcePoolResult(pool ResourcePool) ResourcePool {
+	clone := func(in []string) []string {
+		if in == nil {
+			return nil
+		}
+		out := make([]string, len(in))
+		copy(out, in)
+		return out
+	}
+	pool.AllowedBeneficiaries = clone(pool.AllowedBeneficiaries)
+	pool.AllowedScopes = clone(pool.AllowedScopes)
+	pool.AllowedResourceTypes = clone(pool.AllowedResourceTypes)
+	return pool
 }
 
 func (d *Devnet) ResourcePool(id string) (ResourcePool, bool) {
