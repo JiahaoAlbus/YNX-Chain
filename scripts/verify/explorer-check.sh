@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 # Install the locked DOM test dependencies first: npm ci --ignore-scripts --prefix internal/explorer
-node --test internal/explorer/account_cursor_notice.test.cjs internal/explorer/snapshot_cursor_dom.test.cjs internal/explorer/snapshot_cursor_sse.test.cjs internal/explorer/snapshot_cursor_ui.test.mjs internal/explorer/snapshot_navigation_dom.test.cjs internal/explorer/snapshot_refresh_dom.test.cjs
+node --test internal/explorer/account_cursor_notice.test.cjs internal/explorer/snapshot_cursor_dom.test.cjs internal/explorer/snapshot_cursor_sse.test.cjs internal/explorer/snapshot_cursor_ui.test.mjs internal/explorer/snapshot_navigation_dom.test.cjs internal/explorer/snapshot_refresh_dom.test.cjs internal/explorer/empty_v1_continuation_dom.test.cjs
 go test -tags explorer_dom_e2e -count=1 -run '^TestActualV1EmptyPagesRender$' ./internal/explorer
 # shellcheck source=lib-local-testnet.sh
 source scripts/verify/lib-local-testnet.sh

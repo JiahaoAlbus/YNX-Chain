@@ -1131,6 +1131,7 @@ const indexHTML = `<!doctype html>
 		  currentDetail.activity = {
 			...currentDetail.activity,
 			...next,
+			nextCursor: next.nextCursor || '',
 			transactions: [...(currentDetail.activity.transactions || []),...(next.transactions || [])],
 			contractActivityCount: Number(currentDetail.activity.contractActivityCount || 0) + (emptyScan ? 0 : Number(next.contractActivityCount || 0)),
 			fundsFlow: emptyScan ? previousFlow : {
