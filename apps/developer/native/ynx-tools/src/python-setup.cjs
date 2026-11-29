@@ -1,6 +1,13 @@
 const { realpath } = require('node:fs/promises');
+const configuring = new WeakMap();
 
-async function configurePython(api, environment, t = text => text) {
+function configurePython(api, environment, t = text => text) {
+  const existing = configuring.get(api); if (existing) return existing;
+  const pending = configurePythonOnce(api, environment, t); configuring.set(api, pending);
+  void pending.then(() => { if (configuring.get(api) === pending) configuring.delete(api); }, () => { if (configuring.get(api) === pending) configuring.delete(api); });
+  return pending;
+}
+async function configurePythonOnce(api, environment, t) {
   const folder = api.workspace.workspaceFolders?.[0];
   const root = environment.YNX_LOCAL_WORKSPACE;
   const folderPath = folder?.uri?.fsPath;
