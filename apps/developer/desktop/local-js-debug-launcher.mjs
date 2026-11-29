@@ -37,7 +37,7 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
 const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
-let buffer = '', finished = false, admitted = false, killTimer;
+let buffer = '', finished = false, admitted = false, inputMode, killTimer;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
   if (finished) return;
@@ -46,12 +46,13 @@ function stop() {
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stop);
 const input = data => send({ op: 'input', data: data.toString('base64') });
+const inputEnded = () => { if (inputMode === 'internalConsole') send({ op: 'eof' }); };
 const resize = () => {
   const { columns, rows } = process.stdout;
   if (process.stdout.isTTY && Number.isInteger(columns) && columns > 0 && Number.isInteger(rows) && rows > 0)
     send({ op: 'resize', columns: Math.min(columns, 1000), rows: Math.min(rows, 1000) });
 };
-function dispose() { clearTimeout(killTimer);process.stdin.off('data', input);process.stdout.off('resize', resize);process.stdin.pause(); }
+function dispose() { clearTimeout(killTimer);process.stdin.off('data', input);process.stdin.off('end', inputEnded);process.stdout.off('resize', resize);process.stdin.pause(); }
 socket.once('connect', () => send({ op: 'start', credential: env.YNX_JS_DEBUG_CREDENTIAL, projectId: env.YNX_LOCAL_PROJECT_ID,
   launchId: env.YNX_JS_DEBUG_LAUNCH, args, cwd: process.cwd(), env: { ...env, NODE_OPTIONS: env.YNX_JS_ORIGINAL_NODE_OPTIONS || '' } }));
 socket.on('data', chunk => {
@@ -60,7 +61,7 @@ socket.on('data', chunk => {
     const line = buffer.slice(0,end);buffer = buffer.slice(end+1);
     try {
       const message = JSON.parse(line);
-      if (message.kind === 'ready') { admitted = true;process.stdin.on('data',input);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
+      if (message.kind === 'ready') { admitted = true;inputMode=message.inputMode;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
       else if (message.kind === 'output') (message.stream === 'stderr' ? process.stderr : process.stdout).write(Buffer.from(message.data,'base64'));
       else if (message.kind === 'exit') { finished = true;dispose();process.exitCode = Number.isInteger(message.code) ? message.code : 1;socket.end(); }
       else if (message.kind === 'error') { process.stderr.write('Local JavaScript launch: '+message.message+'\n');stop(); }
