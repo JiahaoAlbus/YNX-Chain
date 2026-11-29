@@ -67,6 +67,31 @@ test('a closed conflicting draft is recovered separately without replacing the o
  close();await recovery.serial;editors.all=[];await recovery.flush();
  const entries=(await b.list()).entries;assert.equal(entries.find(entry=>entry.uri===uri).text,'first draft');assert.equal(entries.find(entry=>entry.uri===copy.uri).text,'second draft');assert.equal(copy.editor.document.text,'second draft');assert.equal(await readFile(file,'utf8'),'disk');
 });
+test('an open conflicting editor offers a backed-up recovery copy without changing its text',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-open-conflict-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri='untitled:original';
+ await store.upsertSnapshot({uri,text:'other draft',baseHash:null},null);let choose,offered,copy;
+ const document={dirty:true,version:1,text:'my first edit',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const editors={all:[widget],async open(resource){const doc={dirty:false,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;}};copy={uri:resource.toString(),editor:{document:doc}};return copy;}};
+ const recovery=new DraftRecoveryContribution(editors,rpcModule.exports.createDraftApi(store),{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{});recovery.track(widget);
+ await assert.rejects(recovery.flush(),/changed/);assert.equal(offered,'Open recovery copy');document.text='latest edit';document.version++;choose(offered);
+ await new Promise(resolve=>setImmediate(resolve));await recovery.serial;
+ assert.equal(document.text,'latest edit');assert.equal(document.dirty,true);assert.equal(copy.editor.document.text,'latest edit');
+ const entries=(await store.list()).entries;assert.equal(entries.find(entry=>entry.uri===uri).text,'other draft');assert.equal(entries.find(entry=>entry.uri===copy.uri).text,'latest edit');
+});
+test('concurrent recovery choices share one copy and an unknown receipt is not replayed',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-open-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri='untitled:original';await store.upsertSnapshot({uri,text:'other draft',baseHash:null},null);
+ const api=rpcModule.exports.createDraftApi(store),lost=Error('copy result unknown');let enter,release,copies=0;const started=new Promise(resolve=>enter=resolve),gate=new Promise(resolve=>release=resolve);
+ const service={...api,async upsertSnapshot(entry,expected){if(entry.uri===uri)return api.upsertSnapshot(entry,expected);copies++;enter();await gate;await api.upsertSnapshot(entry,expected);throw lost;}};
+ const document={dirty:true,version:1,getText:()=> 'my draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const editors={all:[widget],async open(){const doc={dirty:false,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;}};return{editor:{document:doc}};}};
+ const recovery=new DraftRecoveryContribution(editors,service,{warn(){}},{});recovery.track(widget);await assert.rejects(recovery.flush(),/changed/);
+ const first=recovery.recoverOpenConflict(uri),second=recovery.recoverOpenConflict(uri);assert.equal(first,second);await started;release();await assert.rejects(first,error=>error===lost);
+ await assert.rejects(recovery.recoverOpenConflict(uri),/no longer current/);assert.equal(copies,1);assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['my draft','other draft']);
+});
 test('a lost conflicting-copy receipt never replays or retires either draft',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-conflict-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);

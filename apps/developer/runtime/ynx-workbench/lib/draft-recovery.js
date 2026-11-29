@@ -5,7 +5,7 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
@@ -24,7 +24,26 @@ class DraftRecoveryContribution {
     if (this.warned.has(uri)) return;
     this.warned.add(uri);
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
-    try { Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`)).catch(() => {}); } catch {}
+    const action = 'Open recovery copy', conflict = isConflictError(error) && this.tracked.get(uri)?.document.dirty;
+    try {
+      Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`, ...(conflict ? [action] : [])))
+        .then(choice => { if(choice===action && conflict)return this.recoverOpenConflict(uri); })
+        .catch(error => { try { Promise.resolve(this.messages.error?.(`Could not confirm the recovery copy. ${error?.message || 'Keep the original editor open.'}`)).catch(()=>{}); } catch {} });
+    } catch {}
+  }
+  recoverOpenConflict(uri) {
+    if (this.openConflictCopies.has(uri)) return this.openConflictCopies.get(uri);
+    const record=this.tracked.get(uri);
+    if (!record?.document.dirty || !isConflictError(this.errors.get(uri)) || !this.prewriteErrors.has(uri)) return Promise.reject(Error('The original draft conflict is no longer current.'));
+    let text;try { text=record.document.getText(); } catch(error) { return Promise.reject(error); }
+    const entry={record,text,state:'retry',error:this.errors.get(uri),hasError:true},entries=this.detachedCheckpoints.get(uri)||new Set();
+    entries.add(entry);this.detachedCheckpoints.set(uri,entries);this.recoverDetachedConflicts(uri,[entry]);
+    const task=this.serial.then(()=>{
+      if(entry.state!=='done')throw entry.error || Error('The recovery copy could not be confirmed.');
+      try { Promise.resolve(this.messages.info?.('A recovery copy was backed up. The original editor remains open with your current changes.')).catch(()=>{}); } catch {}
+    });
+    this.openConflictCopies.set(uri,task);void task.finally(()=>{if(this.openConflictCopies.get(uri)===task)this.openConflictCopies.delete(uri);}).catch(()=>{});
+    return task;
   }
   enqueue(uri, task, isPrewriteFailure = () => false) {
     let executed = false;
