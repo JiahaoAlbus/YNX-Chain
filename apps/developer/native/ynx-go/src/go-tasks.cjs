@@ -349,8 +349,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));
- context.subscriptions.push(api.tasks.registerTaskProvider('ynx-go-menu',{async provideTasks(){
-  const binding=await project(),config=readConfiguration(binding);if(!config)return [];
+ async function menuTask(binding,config) {
   const configuration=JSON.stringify(config);
   await tasks(binding,config,randomUUID(),false);
   const definition={type:'ynx-go-menu',target:config.target,runId:randomUUID()};
@@ -363,8 +362,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
   });
   const task=new api.Task(definition,binding.folder,t('Build Go package'),'YNX Go Build',execution,[]);
   task.group=api.TaskGroup.Build;task.presentationOptions={reveal:api.TaskRevealKind.Always,panel:api.TaskPanelKind.Shared,clear:true};
-  return [task];
- },async resolveTask(){return undefined;}}),lifetime);
+  return task;
+ }
+ context.subscriptions.push(api.tasks.registerTaskProvider('ynx-go-menu',{
+  async provideTasks(){const binding=await project(),config=readConfiguration(binding);return config?[await menuTask(binding,config)]:[];},
+  async resolveTask(saved){
+   const binding=await project(),config=readConfiguration(binding),definition=saved?.definition,uri=saved?.scope?.uri;
+   if(!config || definition?.type!=='ynx-go-menu' || definition.target!==config.target || uri?.scheme!=='file' || uri.fsPath!==binding.root)return undefined;
+   return menuTask(binding,config);
+  },
+ }),lifetime);
  return lifetime;
 }
 function waitForSignal(start,signal) {

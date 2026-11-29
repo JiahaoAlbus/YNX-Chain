@@ -178,6 +178,16 @@ test('Go task-list build saves the editor and propagates the original build exit
   assert.equal(await done,2);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);assert.equal(f.workflow.status().running,false);
  }finally{await f.close();}
 });
+test('saved Go task configuration resolves to the guarded build for its original project',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const folder=f.api.workspace.workspaceFolders[0],saved={definition:{type:'ynx-go-menu',target:'.'},scope:folder};
+  const resolved=await f.provider.resolveTask(saved);assert.equal(typeof resolved?.execution?.callback,'function');
+  let saves=0;f.document.isDirty=true;f.document.save=async()=>{saves++;f.document.isDirty=false;return true;};f.api.workspace.textDocuments=[f.document];
+  const terminal=await resolved.execution.callback(resolved.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();assert.equal(await done,0);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+  assert.equal(await f.provider.resolveTask({...saved,definition:{type:'ynx-go-menu',target:'elsewhere'}}),undefined);
+  assert.equal(await f.provider.resolveTask({...saved,scope:{uri:{scheme:'file',fsPath:'/other'}}}),undefined);
+ }finally{await f.close();}
+});
 test('real Theia task provider starts the guarded Go build and reports its exit',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
@@ -189,6 +199,20 @@ test('real Theia task provider starts the guarded Go build and reports its exit'
   ext.registerTaskProvider('ynx-go-menu',f.provider);const [dto]=await ext.$provideTasks(handle);assert.equal(dto.executionType,'customExecution');assert.ok(dto.executionId);
   Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});await ext.$onDidStartTask({id:701,task:dto},701);
   assert.deepEqual(await finished,{id:701,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('real Theia task resolver restores a saved Go build into the guarded lifecycle',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
+ const f=await requestFixture();try{
+  await f.workflow.configure();let saves=0;f.document.save=async()=>{saves++;return true;};f.api.workspace.textDocuments=[f.document];
+  const folder=f.api.workspace.workspaceFolders[0];folder.uri=types.URI.file(f.environment.YNX_LOCAL_WORKSPACE);Object.assign(f.api,{Task:types.Task,ProcessExecution:types.ProcessExecution,CustomExecution:types.CustomExecution,EventEmitter:Emitter});
+  let handle,complete;const finished=new Promise(resolve=>{complete=resolve;});
+  const ext=new TasksExtImpl({getProxy:()=>({$registerTaskProvider(id){handle=id;},$customExecutionComplete(id,code){complete({id,code});},$unregister(){}})},{attachPtyToTerminal(_id,terminal){terminal.open();}});
+  ext.registerTaskProvider('ynx-go-menu',f.provider);
+  const dto=await ext.$resolveTask(handle,{type:'ynx-go-menu',target:'.',label:'Build Go package',source:'YNX Go Build',scope:folder.uri.toString(),runOptions:{}},{});
+  assert.equal(dto.executionType,'customExecution');assert.ok(dto.executionId);Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});
+  await ext.$onDidStartTask({id:702,task:dto},702);assert.deepEqual(await finished,{id:702,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
 test('Go task-list build rejects configuration changed after task enumeration',async()=>{
