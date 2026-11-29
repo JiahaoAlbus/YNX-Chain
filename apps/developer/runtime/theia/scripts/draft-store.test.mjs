@@ -66,6 +66,13 @@ test('draft recovery refuses an identical archive at a different inode',async()=
  finally{io.open=oldOpen;}
  assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(target),before);
 });
+test('draft recovery bounds archive reads and retains an archive growing during the read',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
+ const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),before=await readFile(target),oldOpen=io.open;let raced=false;
+ try{io.open=async(file,...args)=>{const handle=await oldOpen(file,...args);if(file===target){handle.readFile=async()=>{throw Error('unbounded archive read');};const read=handle.read.bind(handle);handle.read=async(...values)=>{const result=await read(...values);if(!raced){raced=true;await io.appendFile(target,'growth');}return result;};}return handle;};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);}
+ finally{io.open=oldOpen;}
+ assert.deepEqual(await readFile(target),Buffer.concat([before,Buffer.from('growth')]));assert.equal(await readFile(f.path,'utf8'),f.original);
+});
 test('draft recovery retains a snapshot that disappears after directory listing',async()=>{
  const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',before=await readFile(target),oldLstat=io.lstat;let raced=false;
  try{io.lstat=async(file,...args)=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);}return oldLstat(file,...args);};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);}

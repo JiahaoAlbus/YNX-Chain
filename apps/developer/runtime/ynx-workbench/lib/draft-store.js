@@ -65,11 +65,16 @@ class DraftRecoveryStore {
     await this.path(entry.uri);
   }
   async readArchive(path) {
-    const before=await fs.lstat(path);if(!before.isFile() || before.isSymbolicLink() || before.size>MAX_ARCHIVE)throw fault('RECOVERY_DAMAGED','Draft archive changed or exceeds its limit.');
+    const before=await fs.lstat(path);if(!before.isFile() || before.isSymbolicLink() || !Number.isSafeInteger(before.size) || before.size<0 || before.size>MAX_ARCHIVE)throw fault('RECOVERY_DAMAGED','Draft archive changed or exceeds its limit.');
     const flags=require('node:fs').constants;let handle;
     try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);}catch(error){if(['ENOENT','ELOOP'].includes(error.code))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');throw error;}
     try{const same=stat=>stat.isFile()&&stat.size<=MAX_ARCHIVE&&['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].every(key=>stat[key]===before[key]);
-      if(!same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');const bytes=await handle.readFile('utf8');if(!same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');return bytes;
+      if(!same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');
+      // A growing file must not turn recovery into an unbounded read.
+      const buffer=Buffer.alloc(before.size+1);let used=0;
+      while(used<buffer.length){const {bytesRead}=await handle.read(buffer,used,buffer.length-used,null);if(!bytesRead)break;used+=bytesRead;}
+      if(used!==before.size || !same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');
+      return buffer.subarray(0,used).toString('utf8');
     }finally{await handle.close();}
   }
   async load() {
