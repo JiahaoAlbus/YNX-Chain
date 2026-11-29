@@ -82,7 +82,15 @@ final class SetupHTTP:URLProtocol,@unchecked Sendable {
         try check(try CanonicalJSON.data(productBody)==preparedProduct.body,"restored creation sends the exact original body and key")
         try check((variant["PriceYNXT"] as? NSNumber)?.int64Value==Int64.max,"new unpublished product freezes every price digit without floating point rounding")
         let product:[String:Any]=["ID":"product_original","StoreID":storeID,"Title":"Unpublished original","Description":"","Category":"","Published":false,"Revision":1,"Media":[],"Variants":[["ID":"variant_original","Name":"Own SKU","SKU":"own-sku","PriceYNXT":Int64.max,"Inventory":0,"Reserved":0]]]
-        products=[product];try productRequest.respond(product);try await until{!model.busy && model.products.count==1};try check(!model.products[0].Published,"creating a remote draft does not publish or claim an order")
+        var wrong=product;var wrongVariants=wrong["Variants"] as! [[String:Any]];wrongVariants[0]["PriceYNXT"]=99;wrong["Variants"]=wrongVariants
+        try productRequest.respond(wrong);try await until{!model.busy};try check(try journal.records(authority.account)[preparedProduct.key]?.phase=="unknown" && model.products.isEmpty,"wrong creation receipt retains the original UNKNOWN")
+        model.recoverOriginals();let productLookup=try await take("seller/mutations/lookup");var later=product;later["Title"]="Later product edit";later["Revision"]=2;later["Published"]=true;products=[later]
+        try productLookup.respond(["Actor":authority.account,"Method":"POST","Path":preparedProduct.path,"IdempotencyKey":preparedProduct.key,"Result":later]);try await until{!model.busy && model.products.count==1}
+        try check(try journal.records(authority.account)[preparedProduct.key]?.phase=="confirmed" && model.products[0].Title=="Later product edit","original creation lookup accepts a later edited product")
+        let secondDraft=SellerListingDraft(productID:"",expectedRevision:"0",title:"Second draft",description:"",category:"",variants:[SellerVariantDraft(Name:"Second SKU",SKU:"second-sku",PriceYNXT:"42",Inventory:"0")])
+        model.perform(.createProduct(secondDraft));let secondRequest=try await take("seller/products");let secondOriginal=try journal.records(authority.account).values.first(where:{$0.kind=="create-product" && $0.phase=="unknown"})!
+        let second:[String:Any]=["ID":"product_second","StoreID":storeID,"Title":"Second draft","Description":"","Category":"","Published":false,"Revision":1,"Media":[],"Variants":[["ID":"variant_second","Name":"Second SKU","SKU":"second-sku","PriceYNXT":42,"Inventory":0,"Reserved":0]]]
+        products=[later,second];try secondRequest.respond(second);try await until{!model.busy && model.products.count==2};try check(try journal.records(authority.account)[secondOriginal.key]?.phase=="confirmed" && !model.products[1].Published,"matching creation receipt confirms the unpublished draft")
         let target="ynx1"+String(repeating:"p",count:38)
         let beforeInvite=writes;authority.proofFails=true;model.perform(.invite(account:target,role:"support",ttlSeconds:"900"));try await until{!model.busy}
         let preparedInvite=try journal.records(authority.account).values.first(where:{$0.kind=="invite" && $0.phase=="prepared"})!
@@ -122,7 +130,7 @@ final class SetupHTTP:URLProtocol,@unchecked Sendable {
         try check(nativeData["AmountAtoms"] as? String==String(UInt64.max) && nativeVariants[0]["PriceYNXT"] as? String==String(Int64.max),"same authenticated listing keeps UInt64 native atoms separate from exact legacy Int64 price")
         products[0]["Revision"]=3;products[0]["Published"]=true;var liveVariants=products[0]["Variants"] as! [[String:Any]];liveVariants[0]["NativePrice"]=nativeData;products[0]["Variants"]=liveVariants
         var acceptedVariant=nativeVariants[0];acceptedVariant["Reserved"]="0";acceptedVariant.removeValue(forKey:"ClearNativePrice")
-        try nativeListing.respond(["OriginalApplied":true,"QueryOnly":false,"Product":["ID":"product_original","StoreID":storeID,"Title":nativeDraft.title,"Revision":"3","Published":true,"Variants":[acceptedVariant]]]);try await until{!model.busy}
+        try nativeListing.respond(["OriginalApplied":true,"QueryOnly":false,"Product":["ID":"product_original","StoreID":storeID,"Title":nativeDraft.title,"Description":nativeBody["Description"]!,"Category":nativeBody["Category"]!,"Media":nativeBody["Media"]!,"Revision":"3","Published":true,"Variants":[acceptedVariant]]]);try await until{!model.busy}
         try check(model.products[0].Variants[0].NativePrice?.AmountAtoms==String(UInt64.max),"fresh normal product read retains configured native price without conversion")
         let beforeNativeInvalid=writes
         var invalid=model.draft(for:model.products[0]);invalid.variants[0].nativePrice?.amountAtoms="01";model.perform(.publish(invalid))

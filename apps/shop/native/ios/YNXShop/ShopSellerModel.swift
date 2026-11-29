@@ -467,7 +467,14 @@ import SwiftUI
             guard validID(store.ID),!store.Owner.isEmpty,store.Name==(input["Name"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),store.Policy==input["Policy"] as? String,store.SettlementAccount==input["SettlementAccount"] as? String,(recovery || store.Status=="onboarding") else{throw ShopError.security}
         case "create-product":
             let product=try JSONDecoder().decode(SellerProduct.self,from:CanonicalJSON.data(response))
-            guard validID(product.ID),product.StoreID==original.storeID,product.Title==(input["Title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),product.Revision>=1,!product.Variants.isEmpty,(recovery || !product.Published) else{throw ShopError.security}
+            guard validID(product.ID),product.StoreID==original.storeID,product.Revision>=1,!product.Variants.isEmpty,Set(product.Variants.map(\.ID)).count==product.Variants.count,Set(product.Variants.map(\.SKU)).count==product.Variants.count,product.Variants.allSatisfy({validID($0.ID) && !$0.SKU.isEmpty && !$0.Name.isEmpty && $0.PriceYNXT>0 && $0.Inventory>=0 && $0.Reserved>=0 && $0.Inventory >= $0.Reserved}) else{throw ShopError.security}
+            if !recovery {
+                guard !product.Published,product.Revision==1,product.Title==(input["Title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),product.Description==input["Description"] as? String,product.Category==(input["Category"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),let requested=input["Variants"] as? [[String:Any]],requested.count==product.Variants.count,let media=input["Media"] as? [[String:Any]],media.isEmpty,(product.Media ?? []).isEmpty else{throw ShopError.security}
+                for actual in product.Variants {
+                    guard let expected=requested.first(where:{$0["SKU"] as? String==actual.SKU}),actual.Name==expected["Name"] as? String,let price=expected["PriceYNXT"] as? NSNumber,let stock=expected["Inventory"] as? NSNumber,actual.PriceYNXT==price.int64Value,actual.Inventory==stock.int64Value,actual.Reserved==0 else{throw ShopError.security}
+                    if let native=expected["NativePrice"] as? [String:Any]{guard let returned=actual.NativePrice,try CanonicalJSON.data(JSONSerialization.jsonObject(with:JSONEncoder().encode(returned)))==CanonicalJSON.data(native) else{throw ShopError.security}}else if actual.NativePrice != nil{throw ShopError.security}
+                }
+            }
         case "activate-store":
             guard response["OriginalApplied"] as? Bool==true,(!recovery || response["QueryOnly"] as? Bool==true),let raw=response["Store"] as? [String:Any] else{throw ShopError.security}
             let store=try JSONDecoder().decode(SellerStore.self,from:CanonicalJSON.data(raw));guard store.ID==original.storeID,(recovery || store.Status=="active") else{throw ShopError.security}
