@@ -591,7 +591,12 @@ const indexHTML = `<!doctype html>
 	  return first.snapshotContentRoot == null && next.snapshotContentRoot == null;
 	}
 	function validInitialHistoryPage(page) {
-	  if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.transactions)) return false;
+	  if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
+	  // The original v1 Indexer encodes an empty transaction slice as null.
+	  // It has no continuation or snapshot metadata; newer page formats must
+	  // still provide an array and their own snapshot fields.
+	  const emptyLegacy = page.transactions === null && !page.nextCursor && (page.cursorVersion == null || page.cursorVersion === 0 || page.cursorVersion === 1) && page.snapshotHeight == null && page.snapshotBlockHash == null && page.snapshotContentRoot == null && page.scanIncomplete == null;
+	  if (!Array.isArray(page.transactions) && !emptyLegacy) return false;
 	  if (page.nextCursor != null && (typeof page.nextCursor !== 'string' || page.nextCursor.trim() !== page.nextCursor)) return false;
 	  if (page.scanIncomplete != null && (typeof page.scanIncomplete !== 'boolean' || page.cursorVersion !== 4)) return false;
 	  if (page.scanIncomplete === true && !page.nextCursor) return false;
@@ -614,7 +619,7 @@ const indexHTML = `<!doctype html>
 	  return true;
 	}
 	function validContinuation(page, requestedCursor) {
-	  if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.transactions)) return false;
+	  if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
 	  if (!validInitialHistoryPage(page)) return false;
 	  const next = page.nextCursor;
 	  if (next == null || next === '') return true;
@@ -864,7 +869,7 @@ const indexHTML = `<!doctype html>
 	  transactionScanIncomplete = txData.scanIncomplete === true;
 	  transactionSnapshot = txData;
 	  v4LiveDeferred = false;
-	  renderDashboard(summary, blockData.blocks, txData.transactions, validators, resources, 'refresh');
+	  renderDashboard(summary, blockData.blocks, txData.transactions || [], validators, resources, 'refresh');
 	  return true;
 	  } catch (error) {
 		if (generation === dashboardGeneration) throw error;

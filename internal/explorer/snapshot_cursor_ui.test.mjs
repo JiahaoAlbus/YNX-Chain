@@ -43,3 +43,21 @@ test('v4 snapshot comparison requires the same height, hash and 64-hex root', ()
   assert.equal(same({},{ }),true);
   assert.equal(same({cursorVersion:0},{cursorVersion:1}),true);
 });
+
+test('null empty pages are accepted only for terminal legacy history', () => {
+  const same = script.match(/function sameHistorySnapshot\(first, next\)\s*\{[\s\S]*?\n\s*\}/)?.[0];
+  const initial = script.match(/(function validInitialHistoryPage\(page\)\s*\{[\s\S]*?\n\s*\})\s*function restartHistoryError/)?.[1];
+  assert.ok(same && initial);
+  const valid = vm.runInNewContext(`${same}\n${initial}\nvalidInitialHistoryPage`);
+  assert.equal(valid({cursorVersion:1,transactions:null}), true);
+  assert.equal(valid({transactions:null}), true);
+  for (const page of [
+    {cursorVersion:1,transactions:null,nextCursor:'next'},
+    {cursorVersion:1,transactions:null,snapshotHeight:'1'},
+    {cursorVersion:2,transactions:null},
+    {cursorVersion:3,transactions:null},
+    {cursorVersion:4,transactions:null},
+    {cursorVersion:99,transactions:null},
+    {cursorVersion:1},
+  ]) assert.equal(valid(page), false);
+});
