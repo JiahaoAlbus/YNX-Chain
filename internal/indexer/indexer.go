@@ -100,7 +100,7 @@ type Store struct {
 	mu              sync.RWMutex
 	loaded          bool
 	ready           atomic.Bool
-	// cleanupErr preserves an ambiguous post-publication Save failure in this
+	// cleanupErr preserves an ambiguous post-publication cleanup failure in this
 	// instance. It does not attest what a later process will recover.
 	cleanupErr     error
 	db             Database
@@ -405,9 +405,13 @@ func (s *Store) RollbackTo(height uint64) (Database, int, int, error) {
 	// memory and the restart snapshot cannot diverge if cleanup itself fails.
 	s.db, s.journalMode = candidate, true
 	if err := s.resetWALLocked(); err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
 		return Database{}, 0, 0, err
 	}
 	if err := s.resetJournalLocked(); err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
 		return Database{}, 0, 0, err
 	}
 	return cloneDatabase(s.db), removedBlocks, removedTransactions, nil

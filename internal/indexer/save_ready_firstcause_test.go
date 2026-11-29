@@ -130,3 +130,82 @@ func TestSaveCleanupFailurePreservesFirstCause(t *testing.T) {
 		})
 	}
 }
+
+func TestRollbackCleanupFailurePreservesFirstCause(t *testing.T) {
+	for _, stage := range []string{"wal", "journal"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "checkpoint.json")
+			store := NewStore(path)
+			initial := Database{Version: 2, LastIndexedHeight: 2, LastBlockHash: "two", Blocks: map[string]chain.Block{
+				"1": {Height: 1, Hash: "one"}, "2": {Height: 2, Hash: "two", ParentHash: "one"},
+			}, Transactions: map[string]chain.Transaction{}}
+			if err := store.Save(initial); err != nil {
+				t.Fatal(err)
+			}
+			server := NewServer(&Indexer{store: store})
+			server.lastSyncedAt = time.Now()
+			blocked := filepath.Join(dir, "blocked")
+			if err := os.Mkdir(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "wal" {
+				if err := os.WriteFile(filepath.Join(blocked, "keep"), []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				store.walPath = blocked
+			} else {
+				store.journalPath = blocked
+			}
+			_, _, _, first := store.RollbackTo(1)
+			if first == nil {
+				t.Fatal("expected post-publication cleanup error")
+			}
+			var pathErr *os.PathError
+			var linkErr *os.LinkError
+			if !errors.As(first, &pathErr) && !errors.As(first, &linkErr) {
+				t.Fatalf("original error: %T %v", first, first)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checkpoint Database
+			if err := json.Unmarshal(raw, &checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			if checkpoint.LastIndexedHeight != 1 || checkpoint.LastBlockHash != "one" {
+				t.Fatalf("checkpoint not published: %+v", checkpoint)
+			}
+			if store.Ready() {
+				t.Fatal("cleanup outcome is unknown, must not report ready")
+			}
+			if _, err := store.Load(); err != first {
+				t.Fatalf("Load first cause = %v", err)
+			}
+			if err := store.Save(initial); err != first {
+				t.Fatalf("Save first cause = %v", err)
+			}
+			if _, err := store.UpsertBlocks("", Status{}, nil); err != first {
+				t.Fatalf("Upsert first cause = %v", err)
+			}
+			if _, _, _, err := store.RollbackTo(1); err != first {
+				t.Fatalf("rollback first cause = %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(raw) {
+				t.Fatalf("checkpoint changed after blocked operations: %v", err)
+			}
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("health status=%d body=%s", response.Code, response.Body.String())
+			}
+			cold, err := NewStore(path).Load()
+			if err != nil || cold.LastBlockHash != "one" {
+				t.Fatalf("independent cold read: %q %v", cold.LastBlockHash, err)
+			}
+			t.Logf("rollback cleanup first cause %T retained; checkpoint preserved; isolated cold read sees one", first)
+		})
+	}
+}
