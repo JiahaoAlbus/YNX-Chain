@@ -25,6 +25,15 @@ test('refund recovery result remains bound to captured original invoice, payer a
  for(const change of [{invoiceId:'other'},{payer:'other'},{amount:4},{merchantId:'other'},{refundTransactionHash:'other'},{id:'other'}])assert.throws(()=>assertSameMerchantRefund(captured,{...original,...change}),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
 });
 test('a late private read after account change never produces an invoice presentation',async()=>{let resolve,active=true;const pending=currentMerchantInvoice({state:()=>new Promise(done=>resolve=done)},()=>{if(!active)throw Error('context changed')},subject,invoice.id);active=false;resolve(state());await assert.rejects(pending,/context changed/)});
+test('confirmed refund evidence must refer to the captured original invoice and intent',async()=>{
+ const original={id:'refund-original',merchantId,invoiceId:invoice.id,payer:'payer-original',amount:3,status:'submitted'},base=state();base.refunds={one:original};base.invoices.own.intentId='intent-original';
+ const evidence={invoiceId:invoice.centralInvoiceId,intentId:'intent-original',chainId:invoice.network,asset:invoice.asset};
+ for(const change of [null,{invoiceId:'other'},{intentId:'other'},{chainId:'other'},{asset:'other'}]){
+  const api={state:async()=>structuredClone(base),refreshRefund:async(id,before)=>{await before();return {...original,status:'refunded',evidence:{...evidence,...change}}}};
+  if(change)await assert.rejects(recoverMerchantRefund(api,()=>{},subject,original.id),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
+  else assert.equal((await recoverMerchantRefund(api,()=>{},subject,original.id)).status,'refunded');
+ }
+});
 test('refund recovery rechecks the same merchant and original after authorization before dispatch',async()=>{
  const original={id:'refund-original',merchantId,invoiceId:invoice.id,payer:'payer-original',amount:3,status:'unknown'},base=state();base.refunds={one:original};
  for(const change of [null,s=>s.refunds.one.amount=4,s=>s.merchantMembers.own.status='revoked',s=>delete s.invoices.own,s=>s.invoices.own.centralInvoiceId='another-central-invoice',s=>s.invoices.own.intentId='another-intent',s=>s.invoices.own.payoutAddress='another-recipient',s=>{s.invoices.own.amount=10;s.invoices.own.baseAmount=9}]){

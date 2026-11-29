@@ -64,5 +64,7 @@ export async function recoverMerchantRefund(api,assertCurrent,subject,id){
   assertSameMerchantRefund(original,current);
   if(Object.keys(original.invoiceBinding).some(key=>original.invoiceBinding[key]!==current.invoiceBinding[key]))throw Object.assign(new Error('Original invoice changed. Refresh the same merchant record.'),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
  });
- assertCurrent();return assertSameMerchantRefund(original,result);
+ assertCurrent();assertSameMerchantRefund(original,result);
+ if(result.status==='refunded'&&(!result.evidence||result.evidence.invoiceId!==original.invoiceBinding.centralInvoiceId||typeof original.invoiceBinding.intentId!=='string'||!original.invoiceBinding.intentId||result.evidence.intentId!==original.invoiceBinding.intentId||result.evidence.chainId!==original.invoiceBinding.network||result.evidence.asset!==original.invoiceBinding.asset))throw Object.assign(new Error('Original refund evidence does not match the selected invoice. Refresh the same merchant record.'),{code:'MERCHANT_REFUND_ORIGINAL_CHANGED'});
+ return result;
 }
