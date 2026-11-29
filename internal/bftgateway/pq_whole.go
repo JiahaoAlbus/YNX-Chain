@@ -221,18 +221,25 @@ func (g *Gateway) projectPQWhole(ctx context.Context, tx cometTx) (PQWholeView, 
 }
 
 func (g *Gateway) lookupPQWhole(ctx context.Context, hash string) (PQWholeView, error) {
+	view, _, err := g.lookupPQWholeWithResult(ctx, hash)
+	return view, err
+}
+
+// The broadcast path compares the indexed execution result from this same
+// lookup; a separate lookup could observe a different RPC response.
+func (g *Gateway) lookupPQWholeWithResult(ctx context.Context, hash string) (PQWholeView, cometTxResult, error) {
 	var tx cometTxLookup
 	if err := g.client.get(ctx, "/tx", url.Values{"hash": {hash}, "prove": {"true"}}, &tx); err != nil {
-		return PQWholeView{}, err
+		return PQWholeView{}, cometTxResult{}, err
 	}
 	if tx.Error != nil {
-		return PQWholeView{}, errors.New(cometError(tx.Error))
+		return PQWholeView{}, cometTxResult{}, errors.New(cometError(tx.Error))
 	}
 	view, err := g.projectPQWhole(ctx, tx.Result)
 	if err == nil && view.ABCITransactionHash != hash {
 		err = errors.New("original Whole lookup hash mismatch")
 	}
-	return view, err
+	return view, tx.Result.TxResult, err
 }
 
 func (g *Gateway) handlePQWholeBroadcast(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +298,7 @@ func (g *Gateway) handlePQWholeBroadcast(w http.ResponseWriter, r *http.Request)
 		unknown(errors.New("Comet broadcast has no committed height"))
 		return
 	}
-	confirmed, err := g.lookupPQWhole(r.Context(), view.ABCITransactionHash)
+	confirmed, indexedResult, err := g.lookupPQWholeWithResult(r.Context(), view.ABCITransactionHash)
 	if err != nil {
 		unknown(err)
 		return
@@ -303,6 +310,10 @@ func (g *Gateway) handlePQWholeBroadcast(w http.ResponseWriter, r *http.Request)
 	if broadcast.Result.TxResult.Code != 0 {
 		if confirmed.Status != "rejected" {
 			unknown(errors.New("broadcast/readback result mismatch"))
+			return
+		}
+		if broadcast.Result.TxResult.Code != indexedResult.Code || broadcast.Result.TxResult.Log != indexedResult.Log || !bytes.Equal(broadcast.Result.TxResult.Data, indexedResult.Data) {
+			unknown(errors.New("broadcast/readback rejection evidence mismatch"))
 			return
 		}
 	} else {
