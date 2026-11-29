@@ -268,3 +268,30 @@ test('repeated Windows context errors preserve the first cause and never write',
  const first=Error('first context failure'),second=Error('second context failure');let contexts=0,writes=0;const adapter=new LocalWorkbenchStorage({setData(){writes++;}},{setData(){writes++;}},{error(){}},{chrome:{webview:{}}},{async getContext(){throw ++contexts===1?first:second;}});
  await assert.rejects(adapter.setData('layout',{}),error=>error===first);await assert.rejects(adapter.flush(),error=>error===first);assert.equal(contexts,2);assert.equal(writes,0);
 });
+test('malformed local layout read receipts cannot be treated as missing data or overwritten',async()=>{
+ for(const target of [{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}},{chrome:{webview:{}}}])for(const row of [{},{found:'false'},{found:0},{found:true},{found:true,value:undefined},{found:false,value:{tabs:['retained']}}]){
+  let writes=0,fallbacks=0;const adapter=new LocalWorkbenchStorage({getData(){fallbacks++;},setData(){fallbacks++;}},{async getData(){return row;},async setData(){writes++;},async flush(){}},{error(){}},target,{getContext:async()=>({mode:'local',platform:'win32'})});
+  await assert.rejects(adapter.getData('layout',{default:true}),/layout.*receipt/i);await assert.rejects(adapter.setData('layout',{tabs:[]}),/layout.*receipt/i);await assert.rejects(adapter.flush(),/layout.*receipt/i);assert.equal(writes,0);assert.equal(fallbacks,0);
+ }
+});
+test('native layout receipts preserve explicit null and accept both missing-value formats',async()=>{
+ for(const row of [{found:true,value:null},{found:false},{found:false,value:null}]){
+  const adapter=new LocalWorkbenchStorage({}, {async getData(){return row;}},{error(){assert.fail('valid receipt');}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+  assert.equal(await adapter.getData('layout','default'),row.found?null:'default');
+ }
+});
+test('an in-flight layout read must resolve before a later write can mutate native storage',async()=>{
+ let release,writes=0;const reading=new Promise(resolve=>{release=resolve;}),adapter=new LocalWorkbenchStorage({},{getData:()=>reading,async setData(){writes++;},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{}),write=adapter.setData('layout',{tabs:[]});await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);
+ release({});await assert.rejects(read,/layout.*receipt/i);await assert.rejects(write,/layout.*receipt/i);await assert.rejects(adapter.flush(),/layout.*receipt/i);assert.equal(writes,0);
+});
+test('successful prior layout reads release queued writes in order',async()=>{
+ let release;const reading=new Promise(resolve=>{release=resolve;}),writes=[],adapter=new LocalWorkbenchStorage({},{getData:()=>reading,async setData(key,value){writes.push(value);},async flush(){}},{error(){assert.fail('valid storage');}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{}),first=adapter.setData('layout',{n:1}),second=adapter.setData('layout',{n:2});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(writes,[]);
+ release({found:true,value:{tabs:['original']}});assert.deepEqual(await read,{tabs:['original']});await Promise.all([first,second]);await adapter.flush();assert.deepEqual(writes,[{n:1},{n:2}]);
+});
+test('native close waits for an in-flight layout read and retains its failure',async()=>{
+ let release,flushes=0;const reading=new Promise(resolve=>{release=resolve;}),adapter=new LocalWorkbenchStorage({},{getData:()=>reading,async flush(){flushes++;}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{}),closing=adapter.flush();let ended=false;closing.then(()=>{ended=true;},()=>{ended=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(ended,false);assert.equal(flushes,0);
+ release({});await assert.rejects(read,/layout.*receipt/i);await assert.rejects(closing,/layout.*receipt/i);assert.equal(flushes,0);
+});
