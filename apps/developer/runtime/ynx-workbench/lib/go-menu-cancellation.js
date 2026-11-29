@@ -3,13 +3,13 @@ function installOn(prototype) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
   const original = prototype.kill;
-  prototype.cancelOriginalGoMenu = async function (id, runId) {
+  prototype.cancelOriginalGoMenu = async function (id, runId, instance) {
     const tasks = await this.getRunningTasks(), matches = tasks.filter(task => task.taskId === id);
     const config = matches[0]?.config;
-    if (matches.length !== 1 || config?.type !== 'ynx-go-menu' || config._source !== 'YNX Go Build' || config.runId !== runId ||
-        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runId || ''))
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+    if (matches.length !== 1 || config?.type !== 'ynx-go-menu' || config._source !== 'YNX Go Build' || config.runId !== runId || config.__ynxGoMenuExecution !== instance || !uuid.test(runId || '') || !uuid.test(instance || ''))
       throw Error('The original Go task controller identity is unavailable.');
-    const accepted = await this.commands.executeCommand('ynx.go.cancelMenu', runId);
+    const accepted = await this.commands.executeCommand('ynx.go.cancelMenu', runId, instance);
     if (accepted !== true) throw Error('The original Go task controller is unavailable. The task remains unconfirmed.');
     return true;
   };
@@ -20,9 +20,10 @@ function installOn(prototype) {
     if (!matches.length) throw Error('The original task identity is unavailable. Its state remains unconfirmed.');
     const config = matches[0]?.config;
     if (config?.type !== 'ynx-go-menu') return original.call(this, id);
-    if (config._source !== 'YNX Go Build' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(config.runId || ''))
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+    if (config._source !== 'YNX Go Build' || !uuid.test(config.runId || '') || !uuid.test(config.__ynxGoMenuExecution || ''))
       throw Error('The original Go task controller identity is unavailable.');
-    const accepted = await this.commands.executeCommand('ynx.go.cancelMenu', config.runId);
+    const accepted = await this.commands.executeCommand('ynx.go.cancelMenu', config.runId, config.__ynxGoMenuExecution);
     if (accepted !== true) throw Error('The original Go task controller is unavailable. The task remains unconfirmed.');
   };
 }

@@ -46,6 +46,14 @@ function install(prototype, options = {}) {
     if (journal.finish(request)) sessions.get(server)?.delete(request);
   }
   if (typeof originalRun === 'function') prototype.run = async function (config, ...args) {
+    if (config?.type === 'ynx-go-menu' && config._source === 'YNX Go Build') {
+      let scope;
+      try { scope = typeof config._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
+      if (Object.hasOwn(config, '__ynxGoMenuExecution') || typeof root !== 'string' || scope !== root ||
+          typeof config.runId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(config.runId))
+        throw Error('Original Go task controller identity is unavailable.');
+      return originalRun.call(this, { ...config, __ynxGoMenuExecution: randomUUID() }, ...args);
+    }
     if (config?.type === 'ynx-go' && config._source === 'YNX Go') {
       let scope;
       try { scope = typeof config._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}

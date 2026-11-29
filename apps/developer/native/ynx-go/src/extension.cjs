@@ -4,7 +4,7 @@ const {createGoTasks}=require('./go-tasks.cjs');
 const t=(message,...args)=>vscode.l10n?.t ? vscode.l10n.t(message,...args) : message.replace(/\{(\d+)\}/g,(match,index)=>args[index]===undefined?match:String(args[index]));
 function activate(context) {
  const workflow=createGoTasks(vscode,context,process.env,t);
- context.subscriptions.push(vscode.commands.registerCommand('ynx.go.cancelMenu',id=>workflow.cancelMenu(id)));
+ context.subscriptions.push(vscode.commands.registerCommand('ynx.go.cancelMenu',(id,instance)=>workflow.cancelMenu(id,instance)));
  const notice=(method,message,...args)=>{
   // Informational UI completion is not task execution or cleanup authority.
   try {Promise.resolve(vscode.window[method](t(message,...args))).catch(()=>undefined);}

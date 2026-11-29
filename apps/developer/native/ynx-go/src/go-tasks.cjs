@@ -344,7 +344,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id){const terminal=menuControllers.get(id);if(!terminal)return false;terminal.close();return true;},cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{recoveryCancellation?.cancelController.abort();if(active || configurationAbort)lifetime.cancel();}));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
@@ -353,15 +353,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
   const configuration=JSON.stringify(config);
   await tasks(binding,config,randomUUID(),false);
   const definition={type:'ynx-go-menu',target:config.target,runId:randomUUID()};
-  const execution=new api.CustomExecution(async()=>{
-   if(menuControllers.has(definition.runId))throw Error('The original Go build controller is already active.');
+  const execution=new api.CustomExecution(async resolved=>{
+   const instance=resolved?.__ynxGoMenuExecution;
+   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||'') || menuControllers.has(instance))throw Error('The original Go build controller identity is unavailable.');
    const owner={binding,configuration};
    const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}
     catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:error?.message || 'Go build failed.'};}
    },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
-   menuControllers.set(definition.runId,terminal);
-   terminal.onDidClose(()=>{if(menuControllers.get(definition.runId)===terminal)menuControllers.delete(definition.runId);});
+   const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);
+   terminal.onDidClose(()=>{if(menuControllers.get(instance)===entry)menuControllers.delete(instance);});
    return terminal;
   });
   const task=new api.Task(definition,binding.folder,t('Build Go package'),'YNX Go Build',execution,[]);

@@ -66,7 +66,7 @@ class TasksExtImpl {
                 if (execution.task?.type === 'ynx-go' && execution.task?.source === 'YNX Go')
                     return this.proxy.$terminateTask(executionId, { kind: 'ynx-go', runId: execution.task.runId, stage: execution.task.stage, execution: execution.task.__ynxGoExecution });
                 if (execution.task?.type === 'ynx-go-menu' && execution.task?.source === 'YNX Go Build')
-                    return this.proxy.$terminateTask(executionId, { kind: 'ynx-go-menu', runId: execution.task.runId });
+                    return this.proxy.$terminateTask(executionId, { kind: 'ynx-go-menu', runId: execution.task.runId, instance: execution.task.__ynxGoMenuExecution });
                 this.proxy.$terminateTask(executionId);
             }`).replace(needle,`return taskDtos.map(dto => {
             const task = converter.toTask(dto);

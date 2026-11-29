@@ -31,6 +31,13 @@ test('Go backend issues distinct markers and rejects caller supplied or wrong-sc
   await assert.rejects(server.run({ ...config, _scope: pathToFileURL('/private/tmp/other').toString() }), /identity is unavailable/);
   assert.equal(seen.length, 2);
 });
+test('Go list backend creates a distinct controller identity for every task execution',async()=>{
+ const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),root='/private/tmp/ynx-original-project';
+ const prototype={fireTaskExitedEvent(){},async run(config){return config;}};install(prototype,{env:{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}});
+ const server=Object.create(prototype),config={type:'ynx-go-menu',_source:'YNX Go Build',_scope:pathToFileURL(root).toString(),runId:randomUUID()};
+ const first=await server.run(config),second=await server.run(config);assert.notEqual(first.__ynxGoMenuExecution,second.__ynxGoMenuExecution);assert.equal(Object.hasOwn(config,'__ynxGoMenuExecution'),false);
+ await assert.rejects(server.run({...config,__ynxGoMenuExecution:first.__ynxGoMenuExecution}),/identity/i);
+});
 test('compiled plugin host delivers observed Go exit only to the same execution identity',async t=>{
  const {Host}=await compiled(t),ext=new Host({getProxy:()=>({})},{}),events=[],marker=randomUUID(),other=randomUUID();let completed;
  const task={type:'ynx-go',source:'YNX Go',scope:'file:///project',label:'Go',runId:randomUUID(),stage:'run',executionType:'process',command:'/usr/bin/true',args:[],__ynxGoExecution:marker};
@@ -162,34 +169,34 @@ test('compiled termination rejects a mismatched task and leaves ordinary tasks o
   assert.equal(execution.terminate(), undefined); assert.deepEqual(calls, [[8]]);
 });
 test('compiled plugin termination sends the exact Go task-list identity and waits for its receipt',async t=>{
- const {Host,Main}=await compiled(t),request=randomUUID(),calls=[];let release;
- const main={taskService:{cancelOriginalGoMenu(id,runId){calls.push([id,runId]);return new Promise(resolve=>{release=resolve;});}}};
+ const {Host,Main}=await compiled(t),request=randomUUID(),instance=randomUUID(),calls=[];let release;
+ const main={taskService:{cancelOriginalGoMenu(id,runId,execution){calls.push([id,runId,execution]);return new Promise(resolve=>{release=resolve;});}}};
  const host=new Host({getProxy:()=>({$terminateTask:(...args)=>Main.prototype.$terminateTask.call(main,...args)})},{});
- const execution=host.getTaskExecution({id:19,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,executionType:'customExecution'}});
- const receipt=execution.terminate();assert.equal(typeof receipt?.then,'function');assert.deepEqual(calls,[[19,request]]);let settled=false;receipt.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);release(true);assert.equal(await receipt,true);
+ const execution=host.getTaskExecution({id:19,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,__ynxGoMenuExecution:instance,executionType:'customExecution'}});
+ const receipt=execution.terminate();assert.equal(typeof receipt?.then,'function');assert.deepEqual(calls,[[19,request,instance]]);let settled=false;receipt.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);release(true);assert.equal(await receipt,true);
  await assert.rejects(Main.prototype.$terminateTask.call(main,19,{kind:'ynx-go-menu',runId:'invalid'}),/identity/i);assert.equal(calls.length,1);
 });
 test('compiled plugin Go list termination reaches the original controller and child',async t=>{
- const {Host,Main}=await compiled(t),request=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ const {Host,Main}=await compiled(t),request=randomUUID(),instance=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
  const ended=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
  try{
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
   const {TaskService}=require('@theia/task/lib/browser/task-service'),{installOn}=require('../../ynx-workbench/lib/go-menu-cancellation'),prototype=Object.create(TaskService.prototype);installOn(prototype);const service=Object.create(prototype);let calls=0;
-  service.getRunningTasks=async()=>[{taskId:20,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:request}}];
-  service.commands={async executeCommand(id,runId){assert.equal(id,'ynx.go.cancelMenu');assert.equal(runId,request);calls++;assert.equal(child.kill('SIGTERM'),true);return true;}};
+  service.getRunningTasks=async()=>[{taskId:20,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:request,__ynxGoMenuExecution:instance}}];
+  service.commands={async executeCommand(id,runId,marker){assert.equal(id,'ynx.go.cancelMenu');assert.equal(runId,request);assert.equal(marker,instance);calls++;assert.equal(child.kill('SIGTERM'),true);return true;}};
   const main={taskService:service},host=new Host({getProxy:()=>({$terminateTask:(...args)=>Main.prototype.$terminateTask.call(main,...args)})},{});
-  const execution=host.getTaskExecution({id:20,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,executionType:'customExecution'}});
+  const execution=host.getTaskExecution({id:20,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,__ynxGoMenuExecution:instance,executionType:'customExecution'}});
   assert.equal(await execution.terminate(),true);assert.equal((await ended).signal,'SIGTERM');assert.equal(calls,1);
  }finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await ended;}}
 });
 test('actual Theia task service terminates the matching Go list controller',async()=>{
- const {TaskService}=require('@theia/task/lib/browser/task-service'),{installOn}=require('../../ynx-workbench/lib/go-menu-cancellation'),request=randomUUID();
+ const {TaskService}=require('@theia/task/lib/browser/task-service'),{installOn}=require('../../ynx-workbench/lib/go-menu-cancellation'),request=randomUUID(),instance=randomUUID();
  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),ended=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
  try{
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
   const prototype=Object.create(TaskService.prototype);installOn(prototype);const service=Object.create(prototype);let calls=0;
-  service.getRunningTasks=async()=>[{taskId:21,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:request}}];
-  service.commands={async executeCommand(id,runId){assert.equal(id,'ynx.go.cancelMenu');assert.equal(runId,request);calls++;assert.equal(child.kill('SIGTERM'),true);return true;}};
+  service.getRunningTasks=async()=>[{taskId:21,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:request,__ynxGoMenuExecution:instance}}];
+  service.commands={async executeCommand(id,runId,marker){assert.equal(id,'ynx.go.cancelMenu');assert.equal(runId,request);assert.equal(marker,instance);calls++;assert.equal(child.kill('SIGTERM'),true);return true;}};
   await service.terminateTask({taskId:21});assert.equal((await ended).signal,'SIGTERM');assert.equal(calls,1);
  }finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await ended;}}
 });

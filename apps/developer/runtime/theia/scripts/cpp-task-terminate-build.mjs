@@ -13,8 +13,9 @@ export function transformCppTaskTerminate(source) {
   return source.replace(needle, `    $terminateTask(id, request) {
         if (request === undefined) { this.taskService.kill(id); return; }
         if (request && typeof request === 'object' && request.kind === 'ynx-go-menu') {
-            if (typeof request.runId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request.runId))
-                return this.taskService.cancelOriginalGoMenu(id, request.runId);
+            if (typeof request.runId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request.runId) &&
+                typeof request.instance === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request.instance))
+                return this.taskService.cancelOriginalGoMenu(id, request.runId, request.instance);
             return Promise.reject(Error('Original Go task controller identity is unavailable.'));
         }
         if (request && typeof request === 'object' && request.kind === 'ynx-go') {

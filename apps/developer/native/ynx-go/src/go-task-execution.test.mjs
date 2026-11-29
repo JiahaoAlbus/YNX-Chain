@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
 import {execFileSync,spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {createGoMenuTerminal}=createRequire(import.meta.url)('./go-menu-terminal.cjs');
@@ -97,7 +98,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const executions=[],submitted=[];
  class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
  class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
- class CustomExecution {constructor(callback){this.callback=callback;}}
+ class CustomExecution {constructor(callback){this.callback=definition=>{this.instance=randomUUID();return callback({...definition,__ynxGoMenuExecution:this.instance});};}}
  class EventEmitter {listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],onDidChangeWorkspaceFolders:fn=>{workspaceListeners.add(fn);return{dispose:()=>workspaceListeners.delete(fn)};},getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;await hooks.update?.();}})},
   window:{activeTextEditor:{document},onDidChangeActiveTextEditor:fn=>{editorListeners.add(fn);return{dispose:()=>editorListeners.delete(fn)};},showQuickPick:async items=>{picks++;return hooks.pick?hooks.pick(items):items[0];},showInformationMessage:()=>{notices++;hooks.notice?.();return new Promise(()=>{});}},
@@ -188,6 +189,10 @@ test('saved Go task configuration resolves to the guarded build for its original
   assert.equal(await f.provider.resolveTask({...saved,scope:{uri:{scheme:'file',fsPath:'/other'}}}),undefined);
  }finally{await f.close();}
 });
+test('Go list callback refuses a missing backend execution identity before dispatch',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{CustomExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),f=await requestFixture();
+ try{await f.workflow.configure();f.api.CustomExecution=CustomExecution;const [task]=await f.provider.provideTasks();await assert.rejects(task.execution.callback(task.definition),/identity.*unavailable/i);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
 test('real Theia task provider starts the guarded Go build and reports its exit',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
@@ -197,6 +202,8 @@ test('real Theia task provider starts the guarded Go build and reports its exit'
   let handle,complete;const finished=new Promise(resolve=>{complete=resolve;});
   const ext=new TasksExtImpl({getProxy:()=>({$registerTaskProvider(id,type){handle=id;assert.equal(type,'ynx-go-menu');},$customExecutionComplete(id,code){complete({id,code});},$unregister(){}})},{attachPtyToTerminal(_id,terminal){terminal.open();}});
   ext.registerTaskProvider('ynx-go-menu',f.provider);const [dto]=await ext.$provideTasks(handle);assert.equal(dto.executionType,'customExecution');assert.ok(dto.executionId);
+  const backend={fireTaskExitedEvent(){},async run(config){return config;}};createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/cpp-task-end-reconciliation').install(backend,{env:f.environment});
+  const admitted=await backend.run({...dto,_scope:folder.uri.toString(),_source:dto.source});dto.__ynxGoMenuExecution=admitted.__ynxGoMenuExecution;
   Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});await ext.$onDidStartTask({id:701,task:dto},701);
   assert.deepEqual(await finished,{id:701,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
@@ -212,7 +219,7 @@ test('real Theia task resolver restores a saved Go build into the guarded lifecy
   ext.registerTaskProvider('ynx-go-menu',f.provider);
   const dto=await ext.$resolveTask(handle,{type:'ynx-go-menu',target:'.',label:'Build Go package',source:'YNX Go Build',scope:folder.uri.toString(),runOptions:{}},{});
   assert.equal(dto.executionType,'customExecution');assert.ok(dto.executionId);Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});
-  await ext.$onDidStartTask({id:702,task:dto},702);assert.deepEqual(await finished,{id:702,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+  dto.__ynxGoMenuExecution=randomUUID();await ext.$onDidStartTask({id:702,task:dto},702);assert.deepEqual(await finished,{id:702,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
 test('Go task-list build rejects configuration changed after task enumeration',async()=>{
@@ -235,9 +242,9 @@ test('Go task-list cancellation identifies the original controller and waits for
   await f.workflow.configure();const [task]=await f.provider.provideTasks(),[other]=await f.provider.provideTasks();let release,terminations=0;
   f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};release=()=>{for(const listener of listeners)listener({execution,exitCode:143});};return execution;};
   const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let closed=false;done.then(()=>{closed=true;});terminal.open();while(!release)await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(f.workflow.cancelMenu(other.definition.runId),false);assert.equal(terminations,0);
-  assert.equal(f.workflow.cancelMenu(task.definition.runId),true);assert.equal(f.workflow.cancelMenu(task.definition.runId),true);await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
-  release();assert.equal(await done,130);assert.equal(f.workflow.cancelMenu(task.definition.runId),false);
+  assert.equal(f.workflow.cancelMenu(other.definition.runId,task.execution.instance),false);assert.equal(terminations,0);
+  assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),true);assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),true);await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
+  release();assert.equal(await done,130);assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),false);
  }finally{await f.close();}
 });
 test('Theia terminate task cancels only its original Go list build and waits for end',async()=>{
@@ -251,8 +258,8 @@ test('Theia terminate task cancels only its original Go list build and waits for
   f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};release=()=>{for(const listener of listeners)listener({execution,exitCode:143});};return execution;};
   const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let closed=false;done.then(()=>{closed=true;});terminal.open();while(!release)await new Promise(resolve=>setImmediate(resolve));
   const prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
-  service.getRunningTasks=async()=>[{taskId:91,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId}}];
-  service.commands={executeCommand:async(id,request)=>{assert.equal(id,'ynx.go.cancelMenu');return f.workflow.cancelMenu(request);}};
+  service.getRunningTasks=async()=>[{taskId:91,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId,__ynxGoMenuExecution:task.execution.instance}}];
+  service.commands={executeCommand:async(id,request,instance)=>{assert.equal(id,'ynx.go.cancelMenu');return f.workflow.cancelMenu(request,instance);}};
   await terminate.call(service,{taskId:91});await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
   release();assert.equal(await done,130);
  }finally{await f.close();}
@@ -268,7 +275,7 @@ test('Go task-list termination waits for the real compiler process to exit',{ski
   };
   const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let completed=false;done.then(()=>{completed=true;});terminal.open();await running;
   const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation'),prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
-  service.getRunningTasks=async()=>[{taskId:911,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId}}];service.commands={executeCommand:async(_id,request)=>f.workflow.cancelMenu(request)};
+  service.getRunningTasks=async()=>[{taskId:911,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId,__ynxGoMenuExecution:task.execution.instance}}];service.commands={executeCommand:async(_id,request,instance)=>f.workflow.cancelMenu(request,instance)};
   await service.kill(911);assert.equal(signalSent,1);assert.equal(completed,false);assert.equal(await done,130);assert.equal(child.signalCode,'SIGTERM');
  }finally{if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('close',resolve));}await f.close();}
 });
@@ -276,10 +283,23 @@ test('Go list cancellation rejects missing ownership and leaves ordinary task ca
  const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation');let original=0,command=0;
  const prototype={async kill(){original++;}};installOn(prototype);const service=Object.create(prototype);service.commands={async executeCommand(){command++;return false;}};
  service.getRunningTasks=async()=>[{taskId:2,config:{type:'process'}}];await service.kill(2);assert.equal(original,1);assert.equal(command,0);
- service.getRunningTasks=async()=>[{taskId:3,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555'}}];
- await assert.rejects(service.cancelOriginalGoMenu(3,'11111111-2222-4333-8444-000000000000'),/identity/i);assert.equal(command,0);
+ service.getRunningTasks=async()=>[{taskId:3,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555',__ynxGoMenuExecution:'22222222-2222-4333-8444-555555555555'}}];
+ await assert.rejects(service.cancelOriginalGoMenu(3,'11111111-2222-4333-8444-000000000000','22222222-2222-4333-8444-555555555555'),/identity/i);assert.equal(command,0);
  await assert.rejects(service.kill(3),/unavailable/);assert.equal(original,1);assert.equal(command,1);
  service.getRunningTasks=async()=>[];await assert.rejects(service.kill(3),/identity.*unavailable/i);assert.equal(original,1);assert.equal(command,1);
+});
+test('a delayed cancellation never terminates a later execution of the same listed task',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks(),releases=[];let stops=0,entered,allow;
+  f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{stops++;return Promise.resolve();};releases.push(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;};
+  const first=await task.execution.callback(task.definition),firstDone=new Promise(resolve=>first.onDidClose(resolve));first.open();while(releases.length<1)await new Promise(resolve=>setImmediate(resolve));
+  const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation'),prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
+  const firstInstance=task.execution.instance;service.getRunningTasks=async()=>[{taskId:61,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId,__ynxGoMenuExecution:firstInstance}}];
+  service.commands={executeCommand:async(_id,request,instance)=>{entered=true;await new Promise(resolve=>{allow=resolve;});return f.workflow.cancelMenu(request,instance);}};
+  const cancellation=service.kill(61);while(!entered)await new Promise(resolve=>setImmediate(resolve));releases[0]();assert.equal(await firstDone,0);
+  const second=await task.execution.callback(task.definition),secondDone=new Promise(resolve=>second.onDidClose(resolve));second.open();while(releases.length<2)await new Promise(resolve=>setImmediate(resolve));
+  allow();await assert.rejects(cancellation,/unavailable|identity/i);assert.equal(stops,0);releases[1]();assert.equal(await secondDone,0);
+ }finally{await f.close();}
 });
 test('closing the Go task-list terminal before dispatch never cancels restored tasks',async()=>{
  const f=await requestFixture();try{
