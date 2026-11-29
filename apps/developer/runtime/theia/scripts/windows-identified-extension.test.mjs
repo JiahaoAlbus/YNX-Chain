@@ -71,6 +71,11 @@ test('missing original and invalid project context cannot fall through to an ord
  const undo2=install(FileSystemMainImpl.prototype,{async getContext(){return{mode:'local',platform:'win32'};}},f.rpc,helpers);
  try{await assert.rejects(f.obj.$writeFile(rawUri,BinaryBuffer.wrap(Buffer.from('edited'))),/binding is unavailable/);assert.equal(f.fallback,0);}finally{undo2();}
 });
+test('ambiguous Unicode root casing cannot fall through to a path-only extension write',async()=>{
+ const f=fixture(),uri=VSCodeURI.parse('file:///C:/k/main.cpp').toJSON();
+ const undo=install(FileSystemMainImpl.prototype,{async getContext(){return{mode:'local',platform:'win32',workspaceUri:'file:///C:/%E2%84%AA'};}},f.rpc,helpers);
+ try{await assert.rejects(f.obj.$writeFile(uri,BinaryBuffer.wrap(Buffer.from('edited'))),/casing cannot be confirmed/);assert.equal(f.fallback,0);assert.equal(f.reads,0);assert.equal(f.saves,0);}finally{undo();}
+});
 test('hosted extension file writes retain the original framework path',async()=>{
  const f=fixture(),undo=install(FileSystemMainImpl.prototype,{async getContext(){return{mode:'hosted'};}},f.rpc,helpers);
  try{await f.obj.$writeFile(rawUri,BinaryBuffer.wrap(Buffer.from('edited')));assert.equal(f.fallback,1);assert.equal(f.reads,0);}finally{undo();}

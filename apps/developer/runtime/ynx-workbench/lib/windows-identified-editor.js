@@ -11,7 +11,19 @@ function projectRelative(uri, context) {
   if (target.protocol !== 'file:' || root.protocol !== 'file:' || root.search || root.hash || target.search || target.hash) throw Error('The original Windows project binding is invalid.');
   if (target.host.toLowerCase() !== root.host.toLowerCase()) return null;
   let a, b; try { a = decodeURIComponent(target.pathname); b = decodeURIComponent(root.pathname).replace(/\/+$/, ''); } catch { throw Error('The original Windows project binding is invalid.'); }
-  if (!a.toLowerCase().startsWith(b.toLowerCase() + '/')) return null;
+  if (a.length <= b.length || a[b.length] !== '/') return null;
+  // JavaScript's Unicode case folding is not Windows filesystem identity.
+  // Accept ASCII drive/path case changes, but require exact non-ASCII root
+  // characters until the native owner can compare those names directly.
+  for (let i = 0; i < b.length; i++) {
+    const actual = a[i], expected = b[i];
+    if (actual === expected) continue;
+    if (actual.charCodeAt(0) < 128 && expected.charCodeAt(0) < 128) {
+      if (actual.toLowerCase() === expected.toLowerCase()) continue;
+      return null;
+    }
+    throw Error('The original Windows project path casing cannot be confirmed.');
+  }
   const relative = a.slice(b.length + 1);
   if (!relative || relative.includes('\\') || relative.split('/').some(part => !part || part === '.' || part === '..')) throw Error('The original project file path is invalid.');
   return relative;

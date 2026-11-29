@@ -98,6 +98,12 @@ test('only Windows local project files are routed and resolver installation can 
  let original=0;const resolver={async resolve(){original++;return{sentinel:true};}},undo=install(resolver,{async getContext(){return{mode:'hosted'};}},{},helpers);
  assert.deepEqual(await resolver.resolve(new URI('file:///C:/project/main.cpp')),{sentinel:true});undo();await resolver.resolve(new URI('file:///C:/other/a'));assert.equal(original,2);
 });
+test('project-root matching never treats JavaScript Unicode folding as Windows file identity',()=>{
+ const context={mode:'local',platform:'win32',workspaceUri:'file:///C:/%E9%A1%B9%E7%9B%AE'};
+ assert.equal(projectRelative(new URI('file:///c:/%E9%A1%B9%E7%9B%AE/main.cpp'),context),'main.cpp');
+ const uncertain={mode:'local',platform:'win32',workspaceUri:'file:///C:/%E2%84%AA'};
+ assert.throws(()=>projectRelative(new URI('file:///C:/k/main.cpp'),uncertain),/casing cannot be confirmed/);
+});
 test('resolver installs the identity-backed path before the real resource reads or writes',async()=>{
  const f=fixture();let calls=0;const resolver={async resolve(){calls++;return f.raw();}},context={mode:'local',platform:'win32',workspaceUri:'file:///C:/project'};
  const undo=install(resolver,{async getContext(){return context;}},f.rpc,helpers);
