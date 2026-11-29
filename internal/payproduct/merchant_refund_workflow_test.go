@@ -44,6 +44,10 @@ func TestMerchantAnalyticsRejectsMissingOrChangedPaymentEvidence(t *testing.T) {
 			if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_TOTALS_UNAVAILABLE"`) || strings.Contains(w.Body.String(), `"grossYnxt"`) {
 				t.Fatalf("unverified totals HTTP: %d %s", w.Code, w.Body)
 			}
+			w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
+			if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_TOTALS_UNAVAILABLE"`) || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
+				t.Fatalf("unverified reconciliation CSV: %d %s", w.Code, w.Body)
+			}
 		})
 	}
 }

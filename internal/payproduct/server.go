@@ -504,10 +504,18 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, invoice := range items {
+		if invoice.Status == "committed" && invoice.Settlement == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_TOTALS_UNAVAILABLE", "code": "MERCHANT_TOTALS_UNAVAILABLE"})
+			return
+		}
 		value, err := paymentFinancials(state, invoice)
 		if err != nil {
 			if errors.Is(err, errOriginalRefundEvidence) {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
+				return
+			}
+			if errors.Is(err, errOriginalPaymentEvidence) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_TOTALS_UNAVAILABLE", "code": "MERCHANT_TOTALS_UNAVAILABLE"})
 				return
 			}
 			respond(w, 0, nil, err)
