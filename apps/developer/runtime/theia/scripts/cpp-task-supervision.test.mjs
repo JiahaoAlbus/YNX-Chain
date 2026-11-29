@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access, cp, lstat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, cp, lstat, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,7 +13,7 @@ const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-in
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
 async function fixture(t) {
- const base=await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-')),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
+ const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-'))),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
  await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});let retain=false;t.after(()=>retain?undefined:rm(base,{recursive:true,force:true}));
  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile};
  return {env,workspace,profile,journal:createCppTaskIntent(env),retain:()=>{retain=true;}};
@@ -83,7 +83,7 @@ test('the actual Theia shell resolver preserves argument quoting and the visible
 });
 test('supervised task runs under the local sandbox with the host Node closure',{skip:process.platform!=='darwin'},async t=>{
  const {localProjectContext,localWorkbenchEnvironment,localWorkbenchSandboxPolicy}=await import('../../../desktop/local-workbench.mjs');
- const base=await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-sandbox-')),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
+ const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-sandbox-'))),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
  const context=await localProjectContext({supportRoot:join(base,'support'),projectDirectory:workspace}),worker=join(workspace,'cpp-task-supervisor.cjs'),intent=join(workspace,'cpp-task-intent.cjs');
  const ipcRoot=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(ipcRoot,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}context.ipcTemporary=await mkdtemp(join(ipcRoot,'1234abcd-'));t.after(()=>rm(context.ipcTemporary,{recursive:true,force:true}));
  await writeFile(worker,await readFile(supervisor));await writeFile(intent,await readFile(require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs')));await cp(require.resolve('../../ynx-workbench/lib/cpp-pty-owner.cjs'),join(workspace,'cpp-pty-owner.cjs'));

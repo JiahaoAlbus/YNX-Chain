@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 const require = createRequire(import.meta.url);
 const { createPtyOwner } = require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+const { terminalResizeFrame } = require('../../ynx-workbench/lib/cpp-task-supervisor.cjs');
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const pty = require('node-pty');
 async function waitFor(check) { const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for original terminal');await new Promise(resolve=>setTimeout(resolve,20));} }
@@ -55,6 +56,18 @@ test('original PTY accepts input after authenticated detach and reattach without
   second.send({op:'resize',cols:100,rows:31});second.send({op:'input',data:'two\n'});await waitFor(()=>second.frames.some(frame=>frame.op==='exit'));
   assert.match(second.text(),/SECOND/);assert.deepEqual(result,{code:4,signal:null});assert.equal(owner.pid>1,true);second.socket.destroy();
  } finally { if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown(); }
+});
+test('oversized outer terminal resize keeps the original PTY attached and interactive',{skip:process.platform==='win32',timeout:10000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-resize-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',"process.stdout.write('READY\\n');process.stdin.once('data',()=>{process.stdout.write('DONE\\n');process.exit(0)})"],cwd:dir,env:process.env,request,token,socket});await owner.start();
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));await waitFor(()=>session.text().includes('READY'));
+  session.send(terminalResizeFrame({columns:1200,rows:24}));await new Promise(resolve=>setTimeout(resolve,80));assert.equal(session.socket.destroyed,false);
+  session.send({op:'input',data:'go\n'});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.match(session.text(),/DONE/);session.socket.destroy();
+ }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('outer PTY resize ignores transient invalid dimensions and bounds large dimensions',()=>{
+ for(const dimensions of [{columns:0,rows:24},{columns:80,rows:0},{columns:-1,rows:24},{columns:80.5,rows:24},{columns:undefined,rows:24}])assert.equal(terminalResizeFrame(dimensions),undefined);
+ assert.deepEqual(terminalResizeFrame({columns:1200,rows:1500}),{op:'resize',cols:1000,rows:1000});assert.deepEqual(terminalResizeFrame({columns:80,rows:24}),{op:'resize',cols:80,rows:24});
 });
 test('a bounded replay reports a gap and authenticated cancellation waits for the original PTY exit',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;

@@ -7,6 +7,10 @@ const { randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const { createPtyOwner } = require('./cpp-pty-owner.cjs');
+function terminalResizeFrame(output) {
+  const {columns,rows}=output;
+  if(Number.isInteger(columns)&&columns>0&&Number.isInteger(rows)&&rows>0)return {op:'resize',cols:Math.min(columns,1000),rows:Math.min(rows,1000)};
+}
 
 async function superviseReconnectable({ binding, request, command, args, targetEnv, journal, ptyEntry, liveness, runtime }) {
   // Opening a dead controlling TTY can block in Node's lazy stream setup.
@@ -35,8 +39,9 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       backendConnection.setTimeout(8000, () => backendConnection.destroy());
       backendConnection.on('end', detach); backendConnection.on('error', error => finish(error)); backendConnection.on('close', () => { detach(); finish(Error('Original C/C++ backend connection closed.')); });
     });
+    const initialSize=terminalResizeFrame(runtime.stdout);
     owner = createPtyOwner({ pty, command, args, cwd: runtime.cwd(), env: targetEnv, request, token, socket,
-      cols: runtime.stdout.columns || 80, rows: runtime.stdout.rows || 24,
+      cols: initialSize?.cols ?? 80, rows: initialSize?.rows ?? 24,
       onListening: () => journal.publishTerminal(request, { ipc, socketName, token }),
       onStarted: pid => journal.recordSupervisedTarget(request, pid),
       onExit: value => { result = value; if (!journal.finish(request, value)) throw Error('Original C/C++ task completion could not be recorded.'); },
@@ -76,7 +81,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
       for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; send({ op: 'input', data: text.slice(index, end) }); index = end; }
     }; runtime.stdin.on('data', onInput);
-    onResize = () => { if (outerAlive && runtime.stdout.columns && runtime.stdout.rows) send({ op: 'resize', cols: runtime.stdout.columns, rows: runtime.stdout.rows }); }; runtime.stdout.on('resize', onResize);
+    onResize = () => { const frame=terminalResizeFrame(runtime.stdout);if (outerAlive && frame) send(frame); }; runtime.stdout.on('resize', onResize);
   } catch (error) {
     // Once the child exists, a failed outer PTY must not strand the control
     // socket or tear down its witness. Its output remains recoverable.
@@ -139,4 +144,4 @@ if (require.main === module) {
   try { const result = supervise(process.argv.slice(2), process, () => { ownsClaim = true; }); if (result && typeof result.then === 'function') result.catch(fail); }
   catch (error) { fail(error); }
 }
-module.exports = { supervise };
+module.exports = { supervise, terminalResizeFrame };
