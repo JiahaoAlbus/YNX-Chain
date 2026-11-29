@@ -356,6 +356,13 @@ test('closed or still dirty saved document blocks compilation and retry can ente
  }
  f.document.isClosed=false;f.document.isDirty=false;f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
 }));
+test('a falsy rejected TypeScript save remains a failure and never starts compilation', () => lifecycle(async f => {
+ for(const cause of [undefined,null,false,0,'']){
+  f.document.save=async()=>{throw cause;};const outcome=await f.runner.start().then(value=>({resolved:true,value}),error=>({resolved:false,error}));
+  assert.equal(outcome.resolved,false);assert.equal(outcome.error,cause);assert.equal(f.calls.length,0);
+ }
+ f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(f.calls.length,0);
+}));
 test('late reply from a cancelled save cannot release or cancel a newer compile', () => lifecycle(async f => {
  let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const first=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>reply);f.runner.cancel();assert.match(await first,/cancelled/);
  f.document.save=async()=>true;const retry=f.runner.start();const observed=retry.then(()=> 'unexpected',error=>error.message);const task=await f.waitTask();reply(true);await new Promise(resolve=>setImmediate(resolve));

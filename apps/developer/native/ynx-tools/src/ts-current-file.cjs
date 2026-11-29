@@ -51,18 +51,18 @@ function createTsCurrentFile(api, context, environment = process.env) {
   function saveDocument(document, request, validate) {
     return new Promise((resolve, reject) => {
       let settled = false;
-      const finish = (error, value) => {
+      const finish = (failed, value) => {
         if (settled) return;
         settled = true;
         if (request.cancelSave === cancelled) request.cancelSave = undefined;
-        error ? reject(error) : resolve(value);
+        failed ? reject(value) : resolve(value);
       };
-      const cancelled = () => finish(Error('TypeScript run was cancelled.'));
+      const cancelled = () => finish(true, Error('TypeScript run was cancelled.'));
       request.cancelSave = cancelled;
       Promise.resolve().then(() => {
         validate(); // A queued RPC must still belong to this original request.
         return document.save();
-      }).then(value => finish(undefined, value), error => finish(error));
+      }).then(value => finish(false, value), error => finish(true, error));
     });
   }
   const ended = api.tasks.onDidEndTaskProcess(event => {
@@ -213,7 +213,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       }
       return true;
     } catch (error) {
-      failure = error.code === 'ENOENT'
+      failure = error?.code === 'ENOENT'
         ? Error('The packaged TypeScript compiler or selected source is unavailable. Repair the IDE installation and retry.') : error;
       throw failure;
     } finally {
