@@ -1,6 +1,7 @@
 'use strict';
 const SHELL_ARGS_PREFERENCE = 'terminal.integrated.shellArgs.osx';
 const QUIET_BASH_ARGS = Object.freeze(['--noprofile', '--norc']);
+const { readProjectContext } = require('./bounded-project-context');
 
 function ownRegistration(schema, args, nativeRegistration) {
   const overrides = schema.defaultOverrides.get(SHELL_ARGS_PREFERENCE);
@@ -31,35 +32,38 @@ function ownRegistration(schema, args, nativeRegistration) {
 }
 
 class LocalTerminalDefaults {
-  constructor(contextApi, preferenceSchemaService) {
+  constructor(contextApi, preferenceSchemaService, options = {}) {
     this.contextApi = contextApi; this.schema = preferenceSchemaService;
-    this.stopped = false;
+    this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000;
   }
   initialize() {
+    if (this.stopped) return Promise.resolve();
     if (this.initialization) return this.initialization;
-    this.initialization = (async () => {
-      let context;
-      try { context = await this.contextApi.getContext(); }
-      catch {
-        if (this.stopped) return;
-        try { context = await this.contextApi.getContext(); } catch { return; }
-      }
-      if (this.stopped || context?.mode !== 'local') return;
-      await this.schema.ready;
+    const current = this.initializeOnce().then(result => { if (result === false && this.initialization === current) this.initialization = undefined; });
+    this.initialization = current; return current;
+  }
+  onStart() { return this.initialize(); }
+  async initializeOnce() {
+    let context;
+    try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); }
+    catch {
       if (this.stopped) return;
-      if (!(this.schema.defaultOverrides instanceof Map) || typeof this.schema.getDefaultValue !== 'function'
-        || typeof this.schema.changeFor !== 'function' || typeof this.schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the retained terminal default cleanup contract.');
-      // Default scope only. User/workspace/folder/session settings remain
-      // authoritative, and no settings file or shell initialization is read.
-      const args = Object.freeze([...QUIET_BASH_ARGS]);
-      const nativeRegistration = this.schema.registerOverride(SHELL_ARGS_PREFERENCE, undefined, args);
-      const registration = ownRegistration(this.schema, args, nativeRegistration);
-      // Real registerOverride emits synchronously; a shutdown listener may run
-      // before it returns the disposable. Do not leak that late registration.
-      if (this.stopped) registration.dispose();
-      else this.registration = registration;
-    })();
-    return this.initialization;
+      try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
+    }
+    if (this.stopped || context?.mode !== 'local') return;
+    await this.schema.ready;
+    if (this.stopped) return;
+    if (!(this.schema.defaultOverrides instanceof Map) || typeof this.schema.getDefaultValue !== 'function'
+      || typeof this.schema.changeFor !== 'function' || typeof this.schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the retained terminal default cleanup contract.');
+    // Default scope only. User/workspace/folder/session settings remain
+    // authoritative, and no settings file or shell initialization is read.
+    const args = Object.freeze([...QUIET_BASH_ARGS]);
+    const nativeRegistration = this.schema.registerOverride(SHELL_ARGS_PREFERENCE, undefined, args);
+    const registration = ownRegistration(this.schema, args, nativeRegistration);
+    // Real registerOverride emits synchronously; a shutdown listener may run
+    // before it returns the disposable. Do not leak that late registration.
+    if (this.stopped) registration.dispose();
+    else this.registration = registration;
   }
   onStop() {
     this.stopped = true;

@@ -107,3 +107,8 @@ test('terminal default context retries are bounded and stop prevents late regist
  let rejectRetry;calls=0;const stopped=new LocalTerminalDefaults({getContext:async()=>{if(++calls===1)throw Error('temporary');return new Promise((_,reject)=>{rejectRetry=reject;});}},f.schema);
  const starting=stopped.initialize();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);stopped.onStop();rejectRetry(Error('late unavailable'));await starting;assert.deepEqual(f.preferences.get(key),['-l']);assert.equal(stopped.registration,undefined);
 });
+test('an unresponsive context cannot hang terminal startup and a later frontend start restores defaults',async t=>{
+ const f=await fixture(t);let calls=0;const late=[];const contribution=new LocalTerminalDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local'});}},f.schema,{contextTimeoutMs:10});
+ await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),['-l']);await contribution.onStart();assert.equal(calls,3);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+ for(const resolve of late)resolve({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
+});

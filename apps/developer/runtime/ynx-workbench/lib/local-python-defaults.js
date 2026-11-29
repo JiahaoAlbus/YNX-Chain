@@ -1,5 +1,6 @@
 const CLT = '/Library/Developer/CommandLineTools/';
 const KEY = 'python.defaultInterpreterPath';
+const { readProjectContext } = require('./bounded-project-context');
 class LocalPythonDefaults {
   constructor(contextApi, schema, options = {}) { this.contextApi = contextApi; this.schema = schema; this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
   initialize() {
@@ -14,14 +15,7 @@ class LocalPythonDefaults {
   // Theia starts contributions after initialization. Retry a context outage
   // once at that real lifecycle boundary without failing application startup.
   onStart() { return this.initialize(); }
-  readContext() {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Python project context timed out.')), this.contextTimeoutMs);
-      let result;
-      try { result = this.contextApi.getContext(); } catch (error) { clearTimeout(timer); reject(error); return; }
-      Promise.resolve(result).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
-    });
-  }
+  readContext() { return readProjectContext(this.contextApi, this.contextTimeoutMs); }
   async initializeOnce() {
     let context;
     try { context = await this.readContext(); }
