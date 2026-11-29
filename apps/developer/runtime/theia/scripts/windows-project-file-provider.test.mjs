@@ -148,6 +148,34 @@ test('nonrecursive project watches ignore nested paths and preserve direct chang
  const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project/src'),{recursive:false});
  try{await waitFor(()=>events.length);assert.deepEqual(events.map(value=>[value.resource.toString(),value.type]),[[new URI('file:///C:/project/src/direct.cpp').toString(),1]]);}finally{watch.dispose();provider.dispose();}
 });
+test('an external project change invalidates an in-flight older read and its save baseline',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let finishRead,releasePoll,reads=0,events=0,saves=0;
+ const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},read(){if(++reads===1)return Promise.resolve({content:Buffer.from('old'),sha256:digestOf('old')});return new Promise(resolve=>finishRead=resolve);},async save(){saves++;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10}),uri=new URI('file:///C:/project/main.cpp');provider.onDidChangeFile(()=>events++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await provider.readFile(uri);const stale=provider.readFile(uri);await waitFor(()=>releasePoll);releasePoll({overflow:false,changes:[{path:'main.cpp',type:0}]});await waitFor(()=>events===1);finishRead({content:Buffer.from('old'),sha256:digestOf('old')});await assert.rejects(stale,/changed during reading/);await assert.rejects(provider.writeFile(uri,Buffer.from('edit'),{}),/read before saving/);assert.equal(saves,0);}
+ finally{watch.dispose();provider.dispose();}
+});
+test('a monitor overflow invalidates old project baselines even without an event path',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let releasePoll,errors=0,saves=0;
+ const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},async read(){return{content:Buffer.from('old'),sha256:digestOf('old')};},async save(){saves++;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10}),uri=new URI('file:///C:/project/main.cpp');provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await provider.readFile(uri);await waitFor(()=>releasePoll);releasePoll({overflow:true,changes:[]});await waitFor(()=>errors===1);await assert.rejects(provider.writeFile(uri,Buffer.from('edit'),{}),/read before saving/);assert.equal(saves,0);}
+ finally{watch.dispose();provider.dispose();}
+});
+test('the real Theia server rejects a stale read after its project directory changes',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider'),disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})};
+ let releasePoll,finishRead,events=0,reads=0;const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},read(){if(++reads===1)return Promise.resolve({content:Buffer.from('old'),sha256:digestOf('old')});return new Promise(resolve=>finishRead=resolve);}};
+ const server=new FileSystemProviderServer();server.provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});server.setClient({notifyDidChangeFile(){events++;},notifyFileWatchError(){}});server.init();
+ try{await server.watch(1,'file:///C:/project',{recursive:true});const uri='file:///C:/project/src/main.cpp';await server.readFile(uri);const stale=server.readFile(uri);await waitFor(()=>releasePoll&&finishRead);releasePoll({overflow:false,changes:[{path:'src',type:2}]});await waitFor(()=>events===1);finishRead({content:Buffer.from('old'),sha256:digestOf('old')});await assert.rejects(stale,/changed during reading/);}
+ finally{server.dispose();}
+});
+test('an external change during a confirmed save requires a fresh read before another save',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let releasePoll,finishSave,events=0,saves=0;
+ const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},async read(){return{content:Buffer.from('old'),sha256:digestOf('old')};},save(_path,_expected,bytes){saves++;return new Promise(resolve=>finishSave=()=>resolve({sha256:digestOf(bytes)}));}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10}),uri=new URI('file:///C:/project/main.cpp');provider.onDidChangeFile(()=>events++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await provider.readFile(uri);const save=provider.writeFile(uri,Buffer.from('edit'),{});await waitFor(()=>releasePoll&&finishSave);releasePoll({overflow:false,changes:[{path:'main.cpp',type:0}]});await waitFor(()=>events===1);finishSave();await save;await assert.rejects(provider.writeFile(uri,Buffer.from('edit again'),{}),/read before saving/);assert.equal(saves,1);}
+ finally{watch.dispose();provider.dispose();}
+});
 test('monitor overflow or lost polling reports an error without inventing file deletions',async()=>{
  const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let polls=0,errors=0;const events=[];
  const channel={async watchStart(){},async watchPoll(){if(++polls===1)return{overflow:true,changes:[]};throw Error('lost monitor');},async watchStop(){}};

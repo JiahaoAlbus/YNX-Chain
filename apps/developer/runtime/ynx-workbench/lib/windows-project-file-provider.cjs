@@ -9,7 +9,16 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set(), watchErrors = new Set(), watches = new Set();
   let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, disposed = false;
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
-  const reportWatchError = () => emit(watchErrors, undefined);
+  const reportWatchError = () => { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); };
+  function invalidateChanges(batch) {
+    const paths = new Set(batch.changes.map(change => change.path.toLowerCase()));
+    const known = new Set([...versions.keys(), ...readSequences.keys(), ...saving.keys()]);
+    for (const key of known) {
+      let candidate = key, changed = batch.overflow;
+      while (!changed && candidate) { changed = paths.has(candidate); const slash = candidate.lastIndexOf('/'); candidate = slash < 0 ? '' : candidate.slice(0, slash); }
+      if (changed) { versions.delete(key); generations.set(key, (generations.get(key) || 0) + 1); }
+    }
+  }
   function eventSubscription(set, originalEvent, listener, thisArg, disposables) {
     const callback = value => listener.call(thisArg, value);
     const original = typeof originalEvent === 'function' ? originalEvent.call(disk, callback) : undefined;
@@ -37,6 +46,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     monitorQueue = monitorQueue.then(async () => {
       if (disposed || !watches.size || monitor !== 'running') return;
       const batch = await channel.watchPoll();
+      invalidateChanges(batch);
       if (batch.overflow) reportWatchError();
       const changes = [], seen = new Set();
       for (const change of batch.changes) for (const watch of watches) {
@@ -107,11 +117,13 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       versions.delete(key); // A lost acknowledgement must never trigger an automatic replay.
       let finish, success = false, failure;
       saving.set(key, new Promise(resolve => { finish = resolve; })); generations.set(key, generation(key) + 1);
+      const saveGeneration = generation(key);
       try {
         const bytes = Buffer.from(content), digest = createHash('sha256').update(bytes).digest('hex');
         const result = await channel.save(r, expected, bytes);
         if (!result || result.sha256 !== digest) throw Error('The original project save is unresolved.');
-        versions.set(key, result.sha256); success = true;
+        if (generation(key) === saveGeneration) versions.set(key, result.sha256);
+        success = true;
       } catch (error) { failure = error; throw error; }
       finally { generations.set(key, generation(key) + 1); saving.delete(key); finish({ success, error: failure }); }
       // The isolated backend cannot receive the host disk watch event. Publish
