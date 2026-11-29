@@ -272,10 +272,10 @@ func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 		expectedParent = next.LastBlockHash
 		expectedHeight = next.LastIndexedHeight + 1
 	}
-	validatedTransactions := make(map[string]chain.Transaction, len(next.Transactions)+len(blocks))
-	for hash, transaction := range next.Transactions {
-		validatedTransactions[hash] = transaction
-	}
+	// The published candidate's historical map is read-only during validation.
+	// Keep only earlier blocks in this batch in the overlay; they must shadow
+	// historical entries exactly as they did in the former copied map.
+	validatedTransactions := make(map[string]chain.Transaction, len(blocks))
 	recordedAt := make([]time.Time, len(blocks))
 	for position, block := range blocks {
 		// Bound the exact format and timestamp that will be appended, before
@@ -303,7 +303,7 @@ func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 				return Database{}, fmt.Errorf("indexer block batch parent mismatch at height %d", block.Height)
 			}
 		}
-		if err := validateBlockTransactions(block, validatedTransactions); err != nil {
+		if err := validateBlockTransactions(block, validatedTransactions, next.Transactions); err != nil {
 			return Database{}, err
 		}
 		for _, transaction := range block.Transactions {
@@ -1651,7 +1651,7 @@ func (s *Store) replayWALLocked(db *Database) (int, error) {
 	return pending, nil
 }
 
-func validateBlockTransactions(block chain.Block, indexed map[string]chain.Transaction) error {
+func validateBlockTransactions(block chain.Block, indexed map[string]chain.Transaction, fallback ...map[string]chain.Transaction) error {
 	seen := make(map[string]struct{}, len(block.Transactions))
 	for position, tx := range block.Transactions {
 		if strings.TrimSpace(tx.Hash) == "" {
@@ -1667,7 +1667,15 @@ func validateBlockTransactions(block chain.Block, indexed map[string]chain.Trans
 			return fmt.Errorf("source block %d contains duplicate transaction hash %s", block.Height, tx.Hash)
 		}
 		seen[tx.Hash] = struct{}{}
-		if previous, ok := indexed[tx.Hash]; ok && (previous.BlockNum != block.Height || previous.BlockHash != tx.BlockHash) {
+		previous, ok := indexed[tx.Hash]
+		if !ok {
+			for _, historical := range fallback {
+				if previous, ok = historical[tx.Hash]; ok {
+					break
+				}
+			}
+		}
+		if ok && (previous.BlockNum != block.Height || previous.BlockHash != tx.BlockHash) {
 			return fmt.Errorf("source transaction hash %s conflicts with indexed block %d; indexer rebuild required", tx.Hash, previous.BlockNum)
 		}
 	}
