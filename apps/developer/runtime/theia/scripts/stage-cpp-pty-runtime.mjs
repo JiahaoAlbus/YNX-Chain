@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { composedTreeDigest } from '../../../services/codeoss-service/src/composed-runtime.mjs';
 import { transformConptyReady } from './cpp-conpty-ready.mjs';
+import { transformUnixWriteError } from './cpp-unix-write-error.mjs';
 
 // Reuse the exact Theia node-pty JS closure and its already-built native
 // prebuilds. This does not download, compile, sign or substitute a PTY binary.
@@ -20,6 +21,11 @@ export async function stageCppPtyRuntime(runtime, { platform = process.platform,
     const terminal = join(target, 'windowsTerminal.js'), transformed = transformConptyReady(await readFile(terminal, 'utf8'));
     await writeFile(terminal, transformed);
     assert.equal(await readFile(terminal, 'utf8'), transformed, 'The staged ConPTY readiness fix changed.');
+  }
+  if (platform === 'darwin') {
+    const terminal=join(target,'unixTerminal.js'),transformed=transformUnixWriteError(await readFile(terminal,'utf8'));
+    await writeFile(terminal,transformed);
+    assert.equal(await readFile(terminal,'utf8'),transformed,'The staged Unix PTY write reporting changed.');
   }
   const names = platform === 'win32' ? ['conpty.node', 'conpty_console_list.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe'] : ['pty.node', 'spawn-helper'];
   for (const name of names) {

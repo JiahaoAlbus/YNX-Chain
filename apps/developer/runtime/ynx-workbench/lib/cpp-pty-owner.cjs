@@ -42,7 +42,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
             (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000)) {
           if (controlFailure) { send({op:'error',message:controlFailure,controlUnknown:true});continue; }
           try { if(frame.op==='input')child.write(frame.data);else child.resize(frame.cols,frame.rows); }
-          catch(error) { controlFailure='Original terminal control outcome is unknown: '+(error?.message || 'control failed');send({op:'error',message:controlFailure,controlUnknown:true}); }
+          catch(error) { failControl(error); }
         }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
@@ -71,6 +71,11 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     if (identityRecorded || identityError || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
     try { onStarted?.(child.pid); identityRecorded = true; } catch (error) { identityError = error; }
   }
+  function failControl(error) {
+    if(controlFailure)return;
+    controlFailure='Original terminal control outcome is unknown: '+(error?.message || 'control failed');
+    if(controller&&!controller.destroyed)controller.write(JSON.stringify({op:'error',message:controlFailure,controlUnknown:true})+'\n');
+  }
   function signalName(number) { return Object.entries(constants.signals).find(([, value]) => value === number)?.[0] || null; }
   async function start() {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.removeListener('error', reject); resolve(); }); });
@@ -79,6 +84,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     // ConPTY exposes its original child PID only after the data pipe is ready.
     // Never invent a PID or treat its initial absence as a completed task.
     rememberIdentity();
+    if (platform === 'darwin' && typeof child.on === 'function') child.on('ynxWriteError',failControl);
     if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', rememberIdentity);
     child.onData(data => { rememberIdentity(); push(data); });
     child.onExit(event => {

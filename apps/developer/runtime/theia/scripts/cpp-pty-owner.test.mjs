@@ -89,6 +89,29 @@ test('a real PTY continues output and records its natural exit after an input co
   await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.match(session.text(),/STILL_RUNNING/);assert.deepEqual(result,{code:7,signal:null});session.socket.destroy();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });
+test('a staged real PTY reports an asynchronous original write failure without replay',{skip:process.platform!=='darwin',timeout:10000},async t=>{
+ const root=await mkdtemp('/private/tmp/ynxpty-async-write-');t.after(()=>rm(root,{recursive:true,force:true}));const packageRoot=dirname(dirname(require.resolve('node-pty'))),metadata=JSON.parse(await readFile(join(packageRoot,'package.json'),'utf8'));
+ await mkdir(join(root,'node_modules/node-pty'),{recursive:true});await mkdir(join(root,'lib/prebuilds',process.platform+'-'+process.arch),{recursive:true});
+ await cp(join(packageRoot,'package.json'),join(root,'node_modules/node-pty/package.json'));await cp(join(packageRoot,'lib'),join(root,'node_modules/node-pty/lib'),{recursive:true});await cp(join(packageRoot,'prebuilds',process.platform+'-'+process.arch),join(root,'node_modules/node-pty/prebuilds',process.platform+'-'+process.arch),{recursive:true});
+ for(const name of ['pty.node','spawn-helper'])await cp(join(packageRoot,'prebuilds',process.platform+'-'+process.arch,name),join(root,'lib/prebuilds',process.platform+'-'+process.arch,name));await writeFile(join(root,'package-lock.json'),JSON.stringify({packages:{'node_modules/node-pty':{version:metadata.version}}}));
+ const {stageCppPtyRuntime}=await import('./stage-cpp-pty-runtime.mjs');await stageCppPtyRuntime(root);const staged=createRequire(join(root,'lib/node-pty-js/index.js'))('./index.js'),request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(root,'task.sock');let terminal,writes=0;
+ const owner=createPtyOwner({pty:{spawn(...args){terminal=staged.spawn(...args);return terminal;}},command:process.execPath,args:['-e','setInterval(()=>{},1000)'],cwd:root,env:process.env,request,token,socket});await owner.start();
+ const io=require('node:fs'),originalWrite=io.write;io.write=function(fd,...args){if(fd===terminal._writeStream._fd){writes++;const callback=args.at(-1);setImmediate(()=>callback(Object.assign(Error('original asynchronous write failed'),{code:'EIO'})));return;}return originalWrite.call(this,fd,...args);};
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',data:'first'});await new Promise(resolve=>setTimeout(resolve,150));
+  assert.ok(session.frames.some(frame=>frame.op==='error'&&frame.controlUnknown===true));session.send({op:'input',data:'second'});await new Promise(resolve=>setTimeout(resolve,60));assert.equal(writes,1);assert.equal(owner.exited,undefined);session.socket.destroy();
+ }finally{io.write=originalWrite;if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('only the exact retained Unix PTY source accepts write-error instrumentation',async()=>{
+ const source=await readFile(require.resolve('node-pty/lib/unixTerminal'),'utf8'),{transformUnixWriteError}=await import('./cpp-unix-write-error.mjs');
+ assert.match(transformUnixWriteError(source),/ynxWriteError/);assert.throws(()=>transformUnixWriteError(source+'\n'),/source changed/);
+});
+test('an asynchronous write failure while detached is reported to the next original controller',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-async-detached-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,calls=0;
+ const terminal=new EventEmitter();Object.assign(terminal,{pid:12345,onData(){},onExit(fn){onExit=fn;},write(){calls++;},resize(){},kill(){}});
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,platform:'darwin'});await owner.start();
+ try{terminal.emit('ynxWriteError',Error('original write failed'));const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='error'));assert.equal(session.frames.find(frame=>frame.op==='error').controlUnknown,true);session.send({op:'input',data:'do not replay'});await new Promise(resolve=>setTimeout(resolve,40));assert.equal(calls,0);session.socket.destroy();}
+ finally{onExit({exitCode:0});await owner.shutdown();}
+});
 test('a bounded replay reports a gap and authenticated cancellation waits for the original PTY exit',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const code=`process.stdout.write('X'.repeat(6000));setTimeout(()=>{},30000);`;
