@@ -24,6 +24,11 @@ import (
 
 func bootstrapStartupFixture(t *testing.T, f *cometJournalFixture, layout string) (*cfg.Config, pqOptions) {
 	t.Helper()
+	return bootstrapStartupFixtureWithHRS(t, f, layout, true)
+}
+
+func bootstrapStartupFixtureWithHRS(t *testing.T, f *cometJournalFixture, layout string, initialVote bool) (*cfg.Config, pqOptions) {
+	t.Helper()
 	c := cfg.DefaultConfig().SetRoot(t.TempDir())
 	c.TxIndex.Indexer, c.RPC.ListenAddress, c.RPC.PprofListenAddress = "null", "", ""
 	c.P2P.PexReactor = false
@@ -62,9 +67,11 @@ func bootstrapStartupFixture(t *testing.T, f *cometJournalFixture, layout string
 	defer clear(key)
 	pv := privval.NewFilePV(key, c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
 	pv.Save()
-	// Preserve a real, nonempty original HRS; construction must not reset it.
-	if err = pv.SignVote(f.doc.ChainID, &proto.Vote{Type: proto.PrevoteType, Height: f.doc.InitialHeight, Round: 0, Timestamp: f.doc.GenesisTime}); err != nil {
-		t.Fatal(err)
+	if initialVote {
+		// Preserve a real, nonempty original HRS; construction must not reset it.
+		if err = pv.SignVote(f.doc.ChainID, &proto.Vote{Type: proto.PrevoteType, Height: f.doc.InitialHeight, Round: 0, Timestamp: f.doc.GenesisTime}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	nodeKey := &p2p.NodeKey{PrivKey: cmted.GenPrivKey()}
 	nodeWire, err := cmtjson.Marshal(nodeKey)
