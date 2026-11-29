@@ -84,6 +84,13 @@ test('read-only Python exit status confirms only the exact completed terminal an
  assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,17),true);assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,0),false);assert.equal(await f.registry.executeCommand(COMMANDS.status,'other',17),false);
  widget.close();assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,17),false);f.lifecycle.onStop();
 });
+test('Python signalled-exit status survives the actual plugin RPC codec',async()=>{
+ const {defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder'),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const finishArgs=round([cap,undefined]);assert.equal(finishArgs[1],undefined);assert.equal(await f.registry.executeCommand(COMMANDS.finish,...finishArgs),true);
+ const statusArgs=round([cap,undefined]);assert.equal(await f.registry.executeCommand(COMMANDS.status,...statusArgs),true);assert.equal(await f.registry.executeCommand(COMMANDS.status,...round([cap,0])),false);
+ widget.close();assert.equal(widget.killCalls||0,0);f.lifecycle.onStop();
+});
 test('an unconfirmed Python exit notification retains its first error and is never replayed',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('exit notification outcome unknown');let deliveries=0;
  await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
