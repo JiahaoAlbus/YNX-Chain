@@ -316,6 +316,23 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 				return errors.New("private producer returned a different original invoice projection")
 			}
 		}
+		operations, ok := view.Invoice["operations"].(map[string]any)
+		termsOp, present := operations[view.TermsNativeHash].(map[string]any)
+		if !ok || !present || !nativePayHTTPHash(view.TermsNativeHash) || !nativePayHTTPHash(view.TermsABCIHash) {
+			return errors.New("private invoice original terms operation unavailable")
+		}
+		for name, expected := range map[string]string{
+			"merchant": view.Merchant, "invoiceId": view.Terms.InvoiceID,
+			"nativeHash": view.TermsNativeHash, "abciHash": view.TermsABCIHash,
+			"kind": "invoice_terms", "owner": view.Merchant, "status": view.Phase,
+		} {
+			if actual, ok := termsOp[name].(string); !ok || actual != expected {
+				return errors.New("private invoice original terms operation changed")
+			}
+		}
+		if (view.Phase != "unknown" && view.Phase != "submitted" && view.Phase != "confirmed" && view.Phase != "confirmed_failed") || (view.State == "ISSUED") != (view.Phase == "confirmed") {
+			return errors.New("private invoice original terms status invalid")
+		}
 		amounts := make(map[string]uint64, 3)
 		for _, name := range []string{"paidAtoms", "refundedAtoms", "netPaidAtoms"} {
 			value, ok := view.Invoice[name].(string)

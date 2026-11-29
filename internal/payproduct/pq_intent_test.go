@@ -132,6 +132,19 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 			t.Fatalf("accepted inconsistent %s=%s", field, value)
 		}
 	}
+	for _, field := range []string{"merchant", "invoiceId", "nativeHash", "abciHash", "kind", "owner", "status"} {
+		other := restored
+		raw, _ := json.Marshal(restored.Invoice)
+		if err := json.Unmarshal(raw, &other.Invoice); err != nil {
+			t.Fatal(err)
+		}
+		ops := other.Invoice["operations"].(map[string]any)
+		operation := ops[restored.TermsNativeHash].(map[string]any)
+		operation[field] = "different-original"
+		if err := validateNativeIntentReply(request, other); err == nil {
+			t.Fatalf("accepted mismatched original terms operation %s", field)
+		}
+	}
 	if _, err = client.CreateInvoiceIntent(ctx, request, current); err != nil || f.writes != 1 {
 		t.Fatal("same product key replanned or resubmitted unknown", err, f.writes)
 	}
