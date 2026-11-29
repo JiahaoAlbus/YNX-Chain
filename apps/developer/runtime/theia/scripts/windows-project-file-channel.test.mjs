@@ -65,6 +65,18 @@ test('an unresolved write cannot dispatch a later queued write',async()=>{
   assert.equal((await first).code,'PROJECT_WRITE_UNKNOWN');assert.equal((await second).sent,false);assert.equal(requests.length,1);
  } finally {channel.close();}
 });
+test('an unsent queue-limit rejection does not interrupt the original save',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const first=channel.save('first',hash('old'),Buffer.from('new')).then(result=>({result}),error=>({error}));
+ const waiting=Array.from({length:256},(_,i)=>channel.save('queued'+i,hash('old'),Buffer.from('next')).catch(error=>error));
+ try {
+  const overflow=[()=>channel.save('overflow',hash('old'),Buffer.from('next')),()=>channel.saveIdentified('overflow',hash('old'),'11111111-1111-4111-8111-111111111111',Buffer.from('next')),()=>channel.releaseIdentified('11111111-1111-4111-8111-111111111111'),()=>channel.restore('record',hash('old')),()=>channel.reconcile('record',hash('old')),()=>channel.uiSet('layout',{},false),()=>channel.draftCommit('a.json','record',Buffer.from('{}'),[]),()=>channel.watchStart(),()=>channel.watchPoll(),()=>channel.watchStop()];
+  for(const invoke of overflow)assert.equal((await invoke().catch(error=>error)).sent,false);
+  assert.equal(requests.length,1);
+  output.write(JSON.stringify({id:requests[0].id,ok:true,result:{sha256:hash('new')}})+'\n');
+  assert.deepEqual(await first,{result:{sha256:hash('new')}});
+ } finally {channel.close();await Promise.all(waiting);}
+});
 test('reads remain concurrent and writes wait for validated earlier receipts',async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
  const reads=[channel.read('one'),channel.read('two')];

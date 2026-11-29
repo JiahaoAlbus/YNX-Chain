@@ -64,10 +64,10 @@ function createProjectFileClient(stream) {
     }
   }
   function request(op, fields = {}) {
-    if (closed) return Promise.reject(fail('Project channel is unavailable.'));
+    if (closed) return Promise.reject(Object.assign(fail('Project channel is unavailable.'), { sent: false }));
     const id = randomUUID(), frame = JSON.stringify({ id, op, ...fields }) + '\n';
     const size = Buffer.byteLength(frame);
-    if (size > MAX_FRAME || queue.length >= 256 || queuedBytes + size > 32 * 1024 * 1024 || stream.writableLength > MAX_FRAME) return Promise.reject(fail('Project request exceeds its limit.'));
+    if (size > MAX_FRAME || queue.length >= 256 || queuedBytes + size > 32 * 1024 * 1024 || stream.writableLength > MAX_FRAME) return Promise.reject(Object.assign(fail('Project request exceeds its limit.'), { sent: false }));
     return new Promise((resolve, reject) => {
       queue.push({ id, frame, size, resolve, reject, sent: false, barrier: BARRIERS.has(op) }); queuedBytes += size; drain();
     });
@@ -83,7 +83,7 @@ function createProjectFileClient(stream) {
     },
     async watchStart() {
       try { const row = await request('watch-start'); if (!row || Object.keys(row).join() !== 'watching' || row.watching !== true) throw fail('Original project monitor did not start.'); }
-      catch (error) { if (error?.code !== 'PROJECT_REQUEST_FAILED') close(); throw error; }
+      catch (error) { if (error?.sent !== false && error?.code !== 'PROJECT_REQUEST_FAILED') close(); throw error; }
     },
     async watchPoll() {
       try {
@@ -91,11 +91,11 @@ function createProjectFileClient(stream) {
         if (!row || Object.keys(row).sort().join() !== 'changes,overflow' || typeof row.overflow !== 'boolean' || !Array.isArray(row.changes) || row.changes.length > 2048 || row.overflow && row.changes.length) throw fail('Invalid original project monitor response.');
         for (const change of row.changes) if (!change || Object.keys(change).sort().join() !== 'path,type' || typeof change.path !== 'string' || !change.path || change.path.length > 32760 || change.path.includes('\\') || change.path.split('/').some(part => !part || part === '.' || part === '..') || ![0, 1, 2].includes(change.type)) throw fail('Invalid original project change.');
         return row;
-      } catch (error) { if (error?.code !== 'PROJECT_REQUEST_FAILED') close(); throw error; }
+      } catch (error) { if (error?.sent !== false && error?.code !== 'PROJECT_REQUEST_FAILED') close(); throw error; }
     },
     async watchStop() {
       try { const row = await request('watch-stop'); if (!row || Object.keys(row).join() !== 'stopped' || row.stopped !== true) throw fail('Original project monitor did not stop.'); }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async read(path) {
       const value = await request('read', { path });
@@ -122,12 +122,12 @@ function createProjectFileClient(stream) {
         const row = await request('save-identified', { path, expected, lease, content: content.toString('base64') });
         if (!row || Object.keys(row).sort().join() !== 'lease,sha256' || !leaseId(row.lease) || row.lease === lease || row.sha256 !== digest) throw fail('Original identified save is unresolved.');
         return row;
-      } catch (error) { if (!['PROJECT_CONFLICT', 'PROJECT_NO_PERMISSIONS'].includes(error?.code)) close(); throw error; }
+      } catch (error) { if (error?.sent !== false && !['PROJECT_CONFLICT', 'PROJECT_NO_PERMISSIONS'].includes(error?.code)) close(); throw error; }
     },
     async releaseIdentified(lease) {
       if (!leaseId(lease)) throw fail('Invalid original file identity.');
       try { const row = await request('release-identified', { lease }); if (!row || Object.keys(row).join() !== 'released' || row.released !== true) throw fail('Original file identity release is unresolved.'); }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async save(path, expected, content) {
       if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) throw fail('Invalid project save.');
@@ -136,7 +136,7 @@ function createProjectFileClient(stream) {
         const row = await request('save', { path, expected, content: content.toString('base64') });
         if (!row || Object.keys(row).join() !== 'sha256' || row.sha256 !== digest) throw fail('Original project save is unresolved.');
         return row;
-      } catch (error) { close(); throw error; }
+      } catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async pending() {
       const rows = await request('pending');
@@ -168,11 +168,11 @@ function createProjectFileClient(stream) {
     },
     async reconcile(record, expected) {
       try { const row = await request('reconcile', { record, expected }); if (!row || Object.keys(row).join() !== 'reconciled' || row.reconciled !== true) throw fail('Original reconciliation is unresolved.'); return row; }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async restore(record, expected) {
       try { const row = await request('restore', { record, expected }); if (typeof row !== 'string' || !/^[a-f0-9]{64}$/.test(row)) throw fail('Original restore is unresolved.'); return row; }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async uiGet(key) {
       const row = await request('ui-get', { key });
@@ -183,7 +183,7 @@ function createProjectFileClient(stream) {
     },
     async uiSet(key, value, remove) {
       try { const row = await request('ui-set', { key, value, remove }); if (!row || Object.keys(row).join() !== 'saved' || row.saved !== true) throw fail('Original UI save is unresolved.'); }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     async uiFlush() {
       const row = await request('ui-flush');
@@ -214,7 +214,7 @@ function createProjectFileClient(stream) {
     async draftCommit(target, record, content, expected) {
       if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !Array.isArray(expected)) throw fail('Invalid original draft write.');
       try { const row = await request('draft-commit', { target, record, content: content.toString('base64'), expected }); if (!row || Object.keys(row).sort().join() !== 'generation,saved,sha256' || row.saved !== true || !Number.isSafeInteger(row.generation) || row.sha256 !== createHash('sha256').update(content).digest('hex')) throw fail('Original draft write is unresolved.'); return row; }
-      catch (error) { close(); throw error; }
+      catch (error) { if (error?.sent !== false) close(); throw error; }
     },
     close,
   };
