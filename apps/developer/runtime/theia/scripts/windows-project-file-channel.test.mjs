@@ -125,6 +125,13 @@ test('a malformed identified save receipt retires the channel without replay',as
  await assert.rejects(channel.saveIdentified('main.cpp',hash('old'),token,Buffer.from('new')),/unresolved/);
  await assert.rejects(channel.readIdentified('main.cpp'),/unavailable/);assert.equal(calls,1);
 });
+test('a proven prewrite identity conflict consumes the token without closing project reads',async()=>{
+ const token='11111111-1111-4111-8111-111111111111',calls=[];
+ const {channel}=fixture((frame,output)=>{calls.push(frame.op);const response=frame.op==='save-identified'?{id:frame.id,ok:false,code:'PROJECT_CONFLICT'}:
+  {id:frame.id,ok:true,result:{content:Buffer.from('newer').toString('base64'),sha256:hash('newer')}};output.write(JSON.stringify(response)+'\n');});
+ try{await assert.rejects(channel.saveIdentified('main.cpp',hash('old'),token,Buffer.from('edit')),{code:'PROJECT_CONFLICT'});
+  assert.equal((await channel.read('main.cpp')).content.toString(),'newer');assert.deepEqual(calls,['save-identified','read']);}finally{channel.close();}
+});
 test('identified file RPC carries the original capability and rejects invalid content before dispatch',async()=>{
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{identifiedFileRpc}=require('../../ynx-workbench/lib/windows-identified-file-rpc.cjs');
  const token='11111111-1111-4111-8111-111111111111',next='22222222-2222-4222-8222-222222222222',writes=[];
@@ -134,6 +141,14 @@ test('identified file RPC carries the original capability and rejects invalid co
  await assert.rejects(api.onRequest('save','main.cpp',original.sha256,token,'YQ'),/Invalid/);assert.equal(writes.length,0);
  const receipt=await api.onRequest('save','main.cpp',original.sha256,token,Buffer.from('new').toString('base64'));
  assert.equal(receipt.lease,next);assert.deepEqual(writes,[{path:'main.cpp',expected:hash('old'),lease:token,content:'new'}]);
+});
+test('identified file RPC distinguishes a confirmed missing file from an unknown read failure',async()=>{
+ const {ApplicationError}=require('@theia/core/lib/common/application-error');
+ const {identifiedFileRpc,IDENTIFIED_NOT_FOUND}=require('../../ynx-workbench/lib/windows-identified-file-rpc.cjs');
+ const missing=identifiedFileRpc({async readIdentified(){throw Object.assign(Error('missing'),{code:'PROJECT_NOT_FOUND'});}},error=>ApplicationError.fromJson(IDENTIFIED_NOT_FOUND,{message:error.message}));
+ await assert.rejects(missing.read('missing.cpp'),error=>ApplicationError.is(error)&&error.code===IDENTIFIED_NOT_FOUND);
+ const unknown=Error('access denied');const denied=identifiedFileRpc({async readIdentified(){throw unknown;}},()=>{throw Error('not a confirmed absence');});
+ await assert.rejects(denied.read('file.cpp'),error=>error===unknown);
 });
 for(const [label,invoke,invalid] of [
  ['metadata',c=>c.stat('file'),{}], ['directory',c=>c.list(''),{}],

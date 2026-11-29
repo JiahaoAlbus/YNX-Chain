@@ -11,6 +11,20 @@ if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
+    var identityConflictCalls = 0; var identityConflictContent = Encoding.UTF8.GetBytes("original");
+    var conflictBroker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(identityConflictContent, new string('a', 64)), _ => throw new IOException(), _ => throw new IOException(),
+        (_, _, _) => throw new IOException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(),
+        saveIdentified: (_, _, _, _) => { identityConflictCalls++; throw new WindowsProjectConflictException("replaced"); });
+    var conflictFrames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save-identified", path = "file", expected = new string('a', 64), lease = Guid.NewGuid().ToString("D"), content = "" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "file" }) };
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", conflictFrames) + "\n")); using var output = new MemoryStream();
+    await conflictBroker.RunAsync(input, output, CancellationToken.None);
+    var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    using var identityFirstReply = JsonDocument.Parse(replies[0]); using var identitySecondReply = JsonDocument.Parse(replies[1]);
+    Check(identityConflictCalls == 1 && identityFirstReply.RootElement.GetProperty("code").GetString() == "PROJECT_CONFLICT" && identitySecondReply.RootElement.GetProperty("ok").GetBoolean() && Encoding.UTF8.GetString(identityConflictContent) == "original", "A proven prewrite conflict was confused with an unknown write or closed reads.");
+    Console.WriteLine("Original file identity conflict remained prewrite and left project reads available.");
+}
+{
     using var pool = new WindowsFileLeases<MemoryStream>(1); var first = new MemoryStream(); var token = pool.Add(first);
     try { _ = pool.Add(new MemoryStream()); throw new Exception("Identity capacity was exceeded."); } catch (IOException) { }
     Check(ReferenceEquals(pool.Take(token), first), "Original identity was not returned.");

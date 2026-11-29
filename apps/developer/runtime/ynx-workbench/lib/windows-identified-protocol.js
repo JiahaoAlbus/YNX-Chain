@@ -1,0 +1,2 @@
+'use strict';
+module.exports = { IDENTIFIED_NOT_FOUND: 19430201, IDENTIFIED_CONFLICT: 19430202 };

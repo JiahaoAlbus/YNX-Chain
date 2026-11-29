@@ -67,7 +67,7 @@ internal sealed class WindowsProjectFiles
     {
         using var lease = identifiedFiles.Take(token);
         if (!string.Equals(relative, lease.Path, StringComparison.OrdinalIgnoreCase) || expectedSha256 != lease.Sha256)
-            throw new IOException("The original project file version changed.");
+            throw new WindowsProjectConflictException("The original project file version changed.");
         var sha = SaveExistingCore(relative, expectedSha256, content, null, lease);
         // Transfer ownership only after the confirmed write. A lost receipt
         // leaves the consumed token unusable and the result unresolved.
@@ -138,9 +138,12 @@ internal sealed class WindowsProjectFiles
         if (content.Length > MaximumBytes || !Digest(expectedSha256)) throw new ArgumentException("Invalid project save input.");
         using var file = Open(relative, true);
         if (identified != null && (IdentityOf(identified.Handle) != identified.Identity || IdentityOf(file.Stream.SafeFileHandle) != identified.Identity))
-            throw new IOException("The original project file was replaced; editor changes were retained.");
+            throw new WindowsProjectConflictException("The original project file was replaced; editor changes were retained.");
         var original = SnapshotOf(file.Stream);
-        if (original.Sha256 != expectedSha256) throw new IOException("Project file changed; the original and editor contents were retained.");
+        if (original.Sha256 != expectedSha256) {
+            if (identified != null) throw new WindowsProjectConflictException("Project file changed; the original and editor contents were retained.");
+            throw new IOException("Project file changed; the original and editor contents were retained.");
+        }
         using var privateProfile = LockAncestors(project.Profile);
         _ = WindowsTaskJournal.OpenExisting(project.Profile, project.Workspace, project.ProjectId);
         var owner = WindowsIdentity.GetCurrent().User ?? throw new IOException("OS user identity unavailable.");
@@ -417,4 +420,8 @@ internal sealed class WindowsFileLeases<T> : IDisposable where T : IDisposable
         lock (entries) { if (closed || token == null || !entries.Remove(token, out var entry)) throw new IOException("Original file identity is unavailable."); return entry; }
     }
     public void Dispose() { lock (entries) { if (closed) return; closed = true; foreach (var entry in entries.Values) entry.Dispose(); entries.Clear(); } }
+}
+internal sealed class WindowsProjectConflictException : IOException
+{
+    internal WindowsProjectConflictException(string message) : base(message) { }
 }

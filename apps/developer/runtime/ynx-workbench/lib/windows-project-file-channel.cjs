@@ -118,7 +118,7 @@ function createProjectFileClient(stream) {
         const row = await request('save-identified', { path, expected, lease, content: content.toString('base64') });
         if (!row || Object.keys(row).sort().join() !== 'lease,sha256' || !leaseId(row.lease) || row.lease === lease || row.sha256 !== digest) throw fail('Original identified save is unresolved.');
         return row;
-      } catch (error) { close(); throw error; }
+      } catch (error) { if (error?.code !== 'PROJECT_CONFLICT') close(); throw error; }
     },
     async releaseIdentified(lease) {
       if (!leaseId(lease)) throw fail('Invalid original file identity.');

@@ -44,7 +44,11 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-save-recovery', () => Object.freeze({
       list: () => channel.pending(), backup: async (id, expected) => (await channel.saveBackup(id, expected)).toString('base64'),
     })));
-    bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-identified-file', () => require('./windows-identified-file-rpc.cjs').identifiedFileRpc(channel)));
+    const identifiedRpc = require('./windows-identified-file-rpc.cjs');
+    const { ApplicationError } = require('@theia/core/lib/common/application-error');
+    bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-identified-file', () => identifiedRpc.identifiedFileRpc(channel,
+      error => ApplicationError.fromJson(identifiedRpc.IDENTIFIED_NOT_FOUND, { message: error.message }),
+      error => ApplicationError.fromJson(require('./windows-identified-protocol').IDENTIFIED_CONFLICT, { message: error.message }))));
     const fileErrors = require('@theia/filesystem/lib/common/files');
     const { FileSystemProvider } = fileErrors;
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');

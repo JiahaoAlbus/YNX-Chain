@@ -1,0 +1,134 @@
+'use strict';
+const { readProjectContext } = require('./bounded-project-context');
+
+// Derive only a relative project path. The native owner validates it again.
+function projectRelative(uri, context) {
+  if (!context || !['hosted', 'core', 'local'].includes(context.mode) || context.mode === 'local' && typeof context.platform !== 'string') throw Error('The original project context is unavailable.');
+  if (context.mode !== 'local' || context.platform !== 'win32' || uri.scheme !== 'file') return null;
+  if (!context.workspaceUri) throw Error('The original Windows project binding is unavailable.');
+  let target, root;
+  try { target = new URL(uri.toString()); root = new URL(context.workspaceUri); } catch { throw Error('The original Windows project binding is invalid.'); }
+  if (target.protocol !== 'file:' || root.protocol !== 'file:' || root.search || root.hash || target.search || target.hash) throw Error('The original Windows project binding is invalid.');
+  if (target.host.toLowerCase() !== root.host.toLowerCase()) return null;
+  let a, b; try { a = decodeURIComponent(target.pathname); b = decodeURIComponent(root.pathname).replace(/\/+$/, ''); } catch { throw Error('The original Windows project binding is invalid.'); }
+  if (!a.toLowerCase().startsWith(b.toLowerCase() + '/')) return null;
+  const relative = a.slice(b.length + 1);
+  if (!relative || relative.includes('\\') || relative.split('/').some(part => !part || part === '.' || part === '..')) throw Error('The original project file path is invalid.');
+  return relative;
+}
+function canonicalBytes(encoded) {
+  if (typeof encoded !== 'string' || encoded.length % 4 || encoded.length > Math.ceil(16 * 1024 * 1024 / 3) * 4) throw Error('Invalid original file content.');
+  const raw = atob(encoded); if (btoa(raw) !== encoded) throw Error('Invalid original file content.');
+  const bytes = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i); return bytes;
+}
+function base64(bytes) {
+  let value = ''; for (let offset = 0; offset < bytes.length; offset += 8192) value += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  return btoa(value);
+}
+const validDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const validLease = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+
+// Attach the capability to this particular FileResource, not to a path-global
+// map: another editor's read must never authorize this editor's save.
+function protectResource(resource, relative, rpc, helpers) {
+  let lease, digest, bytes, encoding, uncertain = false, closed = false;
+  const service = resource.fileService, originalDispose = resource.dispose.bind(resource), originalUpdate = resource.updateSavingContentChanges.bind(resource);
+  const hash = async value => Array.from(new Uint8Array(await helpers.crypto.subtle.digest('SHA-256', value)), b => b.toString(16).padStart(2, '0')).join('');
+  async function release(token) { if (token) await rpc.release(token); }
+  async function metadata() {
+    let timer;
+    try {
+      const stat = await Promise.race([service.resolve(resource.uri, { resolveMetadata: true }), new Promise(resolve => { timer = setTimeout(() => resolve(undefined), 1000); })]);
+      return Number.isFinite(stat?.mtime) ? stat.mtime : 0;
+    } catch { return 0; } finally { clearTimeout(timer); }
+  }
+  async function read(options, asStream) {
+    const unlock = await resource.writingLock.acquire(); let acquired;
+    try {
+      if (closed || uncertain) throw Error('The original project file is unavailable; review the retained save before retrying.');
+      let row;
+      try { row = await rpc.read(relative); }
+      catch (error) { if (helpers.isNotFound?.(error)) throw helpers.notFound(resource.uri, error); throw error; }
+      acquired = row?.lease;
+      if (!row || !validLease(acquired) || !validDigest(row.sha256)) throw Error('The original file identity is invalid.');
+      const content = canonicalBytes(row.content);
+      if (await hash(content) !== row.sha256) throw Error('The original file content does not match its identity receipt.');
+      const binary = helpers.BinaryBuffer.wrap(content);
+      const detected = await service.encodingService.detectEncoding(binary, !!service.preferences?.['files.autoGuessEncoding']);
+      if (resource.acceptTextOnly && detected.seemsBinary) {
+        if (!await resource.shouldOpenAsText('The file is either binary or uses an unsupported text encoding.')) throw Error('The original file was not opened as text.');
+        resource.acceptTextOnly = false;
+      }
+      const chosen = await service.getReadEncoding(resource.uri, { encoding: options?.encoding || encoding }, detected.encoding);
+      const text = service.encodingService.decode(binary, chosen);
+      const modified = await metadata();
+      if (closed) throw Error('The original editor closed while reading.');
+      if (lease) await release(lease);
+      lease = acquired; acquired = undefined; digest = row.sha256; bytes = content; encoding = chosen;
+      resource._version = { etag: `ynx:${lease}`, mtime: modified, encoding };
+      return asStream ? helpers.toStream(text, parts => parts.join('')) : text;
+    } finally {
+      if (acquired && validLease(acquired)) try { await release(acquired); } catch {}
+      unlock();
+    }
+  }
+  async function write(content, options) {
+    const unlock = await resource.writingLock.acquire();
+    try {
+      if (closed || uncertain || !lease || !digest) throw Error('The original project file must be read before saving.');
+      if (options?.version && options.version.etag !== resource._version?.etag) throw Error('The original editor version changed.');
+      const wanted = await service.getEncodingForResource(resource.uri, options?.encoding || encoding);
+      const outputEncoding = await service.encodingService.toResourceEncoding(wanted, { overwriteEncoding: options?.overwriteEncoding, read: async length => bytes.subarray(0, length) });
+      const encoded = await service.encodingService.encodeStream(content, outputEncoding);
+      const output = encoded instanceof helpers.BinaryBuffer ? encoded : helpers.BinaryBufferReadable.toBuffer(encoded);
+      if (output.byteLength > 16 * 1024 * 1024) throw Error('The original project file exceeds its size limit.');
+      const contentBytes = new Uint8Array(output.buffer), expectedOutput = await hash(contentBytes), oldLease = lease;
+      // Once sent, the previous one-use capability must never be replayed.
+      lease = undefined; uncertain = true;
+      let receipt;
+      try { receipt = await rpc.save(relative, digest, oldLease, base64(contentBytes)); }
+      catch (error) {
+        if (helpers.isConflict?.(error)) { uncertain = false; throw Error('The project file changed. Your editor changes remain open; review the original file before saving again.', { cause: error }); }
+        throw error;
+      }
+      if (!receipt || !validLease(receipt.lease) || receipt.lease === oldLease || receipt.sha256 !== expectedOutput) throw Error('The original identified save is unresolved.');
+      lease = receipt.lease; digest = receipt.sha256; bytes = contentBytes; encoding = outputEncoding.encoding; uncertain = false;
+      resource._version = { etag: `ynx:${lease}`, mtime: await metadata(), encoding };
+    } finally { unlock(); }
+  }
+  resource.readContents = options => read(options, false);
+  resource.readStream = options => read(options, true);
+  resource.doWrite = write;
+  resource.updateSavingContentChanges = () => { originalUpdate(); delete resource.saveContentChanges; };
+  resource.updateSavingContentChanges();
+  resource.dispose = () => {
+    if (closed) return; closed = true; originalDispose();
+    void resource.writingLock.acquire().then(async unlock => { try { const token = lease; lease = undefined; await release(token); } catch {} finally { unlock(); } });
+  };
+  return resource;
+}
+// Theia tries another resolver when one throws. Return a blocked resource
+// instead when project binding is unknown, so it cannot silently choose a
+// different path-only resource for a potentially local project file.
+function blockResource(resource, reason) {
+  const update = resource.updateSavingContentChanges.bind(resource);
+  const blocked = async () => { throw Error('The original project binding is unavailable; file access was not attempted.', { cause: reason }); };
+  resource.readContents = blocked; resource.readStream = blocked; resource.doWrite = blocked;
+  resource.updateSavingContentChanges = () => { update(); delete resource.saveContentChanges; };
+  resource.updateSavingContentChanges();
+  return resource;
+}
+function install(resolver, context, rpc, helpers) {
+  const original = resolver.resolve.bind(resolver);
+  const wrapped = async uri => {
+    if (uri.scheme !== 'file') return original(uri);
+    let relative;
+    try { relative = projectRelative(uri, await readProjectContext(context, 1000)); }
+    catch (error) { return blockResource(await original(uri), error); }
+    const resource = await original(uri);
+    return relative === null ? resource : protectResource(resource, relative, rpc, helpers);
+  };
+  resolver.resolve = wrapped;
+  return () => { if (resolver.resolve === wrapped) resolver.resolve = original; };
+}
+module.exports = { projectRelative, protectResource, blockResource, install };
