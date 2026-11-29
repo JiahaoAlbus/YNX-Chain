@@ -15,7 +15,7 @@ namespace YNXDeveloper;
 
 internal interface IWindowsDraftFiles
 {
-    string[] List(); byte[] Read(string name); object Check(string uri, bool target); object Baseline(string uri, string text);
+    string[] List(); byte[] Read(string name); object Manifest(); object Check(string uri, bool target); object Baseline(string uri, string text);
     object Commit(string target, string request, byte[] bytes, JsonElement expected);
 }
 
@@ -56,6 +56,12 @@ internal sealed class WindowsDraftFiles : IWindowsDraftFiles
         return names.OrderBy(name => name, StringComparer.Ordinal).ToArray();
     }
     public string[] List() => InDirectory(Names);
+    public object Manifest() => InDirectory(dir => {
+        using var commitLease = AcquireCommitLease(dir);
+        var names = Names(dir);
+        if (names.Count(name => Pending.IsMatch(name)) > 8) throw new IOException("Interrupted draft backups were kept for review.");
+        return new { records = names.Select(name => new { name, sha256 = WindowsDraftSnapshot.Hash(ReadCore(Path.Combine(dir, name))) }).ToArray() };
+    });
     public byte[] Read(string name)
     {
         if (!ValidName(name)) throw new ArgumentException("Invalid original draft record name.");

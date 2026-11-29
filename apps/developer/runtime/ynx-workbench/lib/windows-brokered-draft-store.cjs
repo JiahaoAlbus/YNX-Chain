@@ -36,7 +36,7 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
     await this.scope(); return this.call(() => this.channel.draftBaseline(uri, loadedText));
   }
   async load() {
-    const scope = await this.scope(), names = await this.call(() => this.channel.draftList()), valid = [], damaged = [], expected = [];
+    const scope = await this.scope(), expected = await this.call(() => this.channel.draftManifest()), names = expected.map(row => row.name), valid = [], damaged = [];
     const pending = names.filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
     if (pending.length > 8) throw fault('RECOVERY_DAMAGED', 'Interrupted draft backups were kept for review.');
     for (const name of ['a.json', 'b.json', ...pending]) {
@@ -44,8 +44,8 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
       // A failed broker read is not evidence that this snapshot is damaged.
       // In particular, showing an older snapshot would hide a newer draft.
       const bytes = await this.call(() => this.channel.draftRead(name));
+      if (hash(bytes) !== expected.find(row => row.name === name).sha256) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
       try {
-        expected.push({ name, sha256: hash(bytes) });
         if (bytes.length > MAX_ARCHIVE) throw Error('Oversized archive');
         const envelope = JSON.parse(bytes.toString('utf8')), data = envelope.data;
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 ||
@@ -57,14 +57,6 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
         if (typeof error?.code === 'string' && error.code.startsWith('PROJECT_')) throw error;
         damaged.push(name);
       }
-    }
-    // A different workbench can commit between inventory and individual reads.
-    // Do not present a partial observation as the newest recoverable draft.
-    const currentNames = await this.call(() => this.channel.draftList());
-    if (JSON.stringify([...names].sort()) !== JSON.stringify([...currentNames].sort())) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
-    for (const row of expected) {
-      const current = await this.call(() => this.channel.draftRead(row.name));
-      if (hash(current) !== row.sha256) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
     }
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');

@@ -86,6 +86,7 @@ internal sealed class WindowsProjectFileBroker
                     "ui-set" when Keys(frame, "id", "key", "op", "remove", "value") && uiSet != null => SetUi(frame),
                     "ui-flush" when Keys(frame, "id", "op") && uiFlush != null => FlushUi(),
                     "draft-list" when Keys(frame, "id", "op") && drafts != null => new { names = drafts.List() },
+                    "draft-manifest" when Keys(frame, "id", "op") && drafts != null => drafts.Manifest(),
                     "draft-read" when Keys(frame, "id", "name", "op") && drafts != null => new { content = Convert.ToBase64String(drafts.Read(frame.GetProperty("name").GetString()!)) },
                     "draft-check" when Keys(frame, "id", "op", "target", "uri") && drafts != null => drafts.Check(frame.GetProperty("uri").GetString()!, frame.GetProperty("target").GetBoolean()),
                     "draft-baseline" when Keys(frame, "id", "op", "text", "uri") && drafts != null => drafts.Baseline(frame.GetProperty("uri").GetString()!, frame.GetProperty("text").GetString()!),

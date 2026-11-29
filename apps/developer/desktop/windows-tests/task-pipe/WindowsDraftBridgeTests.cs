@@ -124,6 +124,7 @@ internal static class WindowsDraftBridgeTests
         readonly Dictionary<string, byte[]> snapshots = new(StringComparer.Ordinal); internal int Commits; internal bool FailAfterCommit;
         const string Workspace = "C:\\project";
         public string[] List() => snapshots.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        public object Manifest() => new { records = List().Select(name => new { name, sha256 = WindowsDraftSnapshot.Hash(snapshots[name]) }).ToArray() };
         public byte[] Read(string name) => snapshots.TryGetValue(name, out var value) ? value : throw new IOException();
         public object Check(string uri, bool target) { if (!uri.StartsWith("untitled:", StringComparison.Ordinal)) throw new IOException(); return new { valid = true }; }
         public object Baseline(string uri, string text) { _ = Check(uri, true); return new { hash = (string?)null, exists = false }; }

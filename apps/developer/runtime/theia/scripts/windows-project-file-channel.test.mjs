@@ -213,7 +213,7 @@ for(const [label,invoke,invalid] of [
  ['metadata',c=>c.stat('file'),{}], ['directory',c=>c.list(''),{}],
  ['save recovery inventory',c=>c.pending(),{}],
  ['UI state',c=>c.uiGet('layout'),{}], ['UI flush',c=>c.uiFlush(),{}],
- ['draft inventory',c=>c.draftList(),{}], ['draft content',c=>c.draftRead('a.json'),{content:'YQ'}],
+ ['draft inventory',c=>c.draftList(),{}], ['draft manifest',c=>c.draftManifest(),{records:[{name:'a.json',sha256:'bad'}]}], ['draft content',c=>c.draftRead('a.json'),{content:'YQ'}],
  ['draft location',c=>c.draftCheck('file:///project/a',true),{}], ['draft baseline',c=>c.draftBaseline('file:///project/a','text'),{}],
 ]) test(`invalid ${label} receipt retires queued writes`,async()=>{
  const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});

@@ -197,6 +197,18 @@ function createProjectFileClient(stream) {
         return row.names;
       });
     },
+    async draftManifest() {
+      const row = await request('draft-manifest');
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).join() !== 'records' || !Array.isArray(row.records) || row.records.length > 10) throw fail('Invalid original draft manifest.');
+        const names = new Set();
+        for (const record of row.records) {
+          if (!record || Object.keys(record).sort().join() !== 'name,sha256' || typeof record.name !== 'string' || !(record.name === 'a.json' || record.name === 'b.json' || /^\.pending-[a-f0-9-]+$/.test(record.name)) || record.name.length > 255 || names.has(record.name) || !/^[a-f0-9]{64}$/.test(record.sha256 || '')) throw fail('Invalid original draft manifest.');
+          names.add(record.name);
+        }
+        return row.records;
+      });
+    },
     async draftRead(name) {
       const row = await request('draft-read', { name });
       return validateReceipt(() => {

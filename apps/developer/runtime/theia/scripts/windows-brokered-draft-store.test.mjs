@@ -13,6 +13,7 @@ function fixture() {
  const records=new Map(), files=new Map([[uri,Buffer.from('before\r\n')]]);let commits=0,closed=false;
  const channel={
   async draftList(){return [...records.keys()].sort();},
+  async draftManifest(){return [...records.keys()].sort().map(name=>({name,sha256:hash(records.get(name))}));},
   async draftRead(name){if(!records.has(name))throw Error('missing');return Buffer.from(records.get(name));},
   async draftCheck(value){const u=new URL(value);if(u.protocol==='untitled:')return;const p=fileURLToPath(u,{windows:true}),r=win32.relative(env.YNX_LOCAL_WORKSPACE,p);if(!r||r==='..'||r.startsWith('..\\')||win32.isAbsolute(r))throw Error('outside');},
   async draftBaseline(value,text){await this.draftCheck(value);const data=files.get(value);if(!data)return {hash:null,exists:false};const normalize=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');return {hash:normalize(data.toString())===normalize(text)?hash(data):null,exists:true};},
@@ -66,23 +67,22 @@ test('a transient snapshot read failure does not present an older draft as recov
  assert.deepEqual([...f.records],before);assert.equal(f.commits,2);
  const recovered=await store.list();assert.equal(recovered.status,'ready');assert.equal(recovered.entries[0].text,'newer');
 });
-test('a draft committed after inventory is not hidden by an empty recovery result',async()=>{
- const f=fixture(),list=f.channel.draftList.bind(f.channel);let inserted=false;
- f.channel.draftList=async()=>{
+test('a commit after the captured manifest appears on the next recovery',async()=>{
+ const f=fixture(),list=f.channel.draftManifest.bind(f.channel);let inserted=false;
+ f.channel.draftManifest=async()=>{
   const names=await list();
   if(!inserted){inserted=true;const data={schema:1,workspaceHash:hash(env.YNX_LOCAL_WORKSPACE),generation:1,entries:[{uri:'untitled:one',text:'new draft',baseHash:null}]};f.records.set('a.json',Buffer.from(JSON.stringify({data,sha256:hash(JSON.stringify(data))})));}
   return names;
  };
- const store=f.store(),first=await store.list();assert.equal(first.status,'unavailable');assert.deepEqual(first.entries,[]);
+ const store=f.store(),first=await store.list();assert.equal(first.status,'ready');assert.deepEqual(first.entries,[]);
  const next=await store.list();assert.equal(next.status,'ready');assert.equal(next.entries[0].text,'new draft');
 });
 test('an existing snapshot replaced while reading is not shown as the newest draft',async()=>{
  const f=fixture(),store=f.store();await store.upsert({uri:'untitled:one',text:'older',baseHash:null});
  const read=f.channel.draftRead.bind(f.channel);let replaced=false;
  f.channel.draftRead=async name=>{
-  const bytes=await read(name);
-  if(!replaced){replaced=true;const data=JSON.parse(bytes).data;data.generation=3;data.entries[0].text='newer';f.records.set(name,Buffer.from(JSON.stringify({data,sha256:hash(JSON.stringify(data))})));}
-  return bytes;
+  if(!replaced){replaced=true;const data=JSON.parse(f.records.get(name)).data;data.generation=3;data.entries[0].text='newer';f.records.set(name,Buffer.from(JSON.stringify({data,sha256:hash(JSON.stringify(data))})));}
+  return read(name);
  };
  const first=await store.list();assert.equal(first.status,'unavailable');assert.deepEqual(first.entries,[]);
  const next=await store.list();assert.equal(next.status,'ready');assert.equal(next.entries[0].text,'newer');
