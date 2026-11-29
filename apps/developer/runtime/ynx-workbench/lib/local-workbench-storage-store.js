@@ -17,12 +17,15 @@ class LocalWorkbenchStorageStore {
     if(value.schemaVersion!==1||value.projectId!==this.projectId||value.workspace!==this.workspace||value.profile!==this.profile)throw fail('Local layout project binding changed.');
     return join(this.profile,'ynx-workbench-ui-v1.json');
   }
-  async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);let canonical;try{canonical=await fs.realpath(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during validation.');throw error;}if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||s.size>limit||canonical!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
+  async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);let canonical;try{canonical=await fs.realpath(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during validation.');throw error;}if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||!Number.isSafeInteger(s.size)||s.size<0||s.size>limit||canonical!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
   async readRegular(path,limit=MAX_FILE,allowBindingLinks=false) {
     const before=await this.regular(path,limit,allowBindingLinks),flags=require('node:fs').constants;let handle;
     try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);}catch(error){if(['ENOENT','ELOOP'].includes(error.code))throw fail('Local layout file changed during reading.');throw error;}
     try{const same=s=>s.isFile()&&s.uid===before.uid&&s.uid===process.getuid()&&!(s.mode&0o077)&&(allowBindingLinks||s.nlink===1)&&['dev','ino','mode','nlink','size','mtimeMs','ctimeMs'].every(key=>s[key]===before[key])&&s.size<=limit;
-      if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');const bytes=await handle.readFile('utf8');if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');return bytes;
+      if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');
+      const bytes=Buffer.alloc(before.size+1);let used=0;
+      while(used<bytes.length){const {bytesRead}=await handle.read(bytes,used,bytes.length-used,null);if(!bytesRead)break;used+=bytesRead;}
+      if(used!==before.size||!same(await handle.stat()))throw fail('Local layout file changed during reading.');return bytes.subarray(0,used).toString('utf8');
     }finally{await handle.close();}
   }
   key(key) {

@@ -30,6 +30,21 @@ test('damaged saved UI archive is reported and remains byte-identical',async()=>
  const path=join(profile,'ynx-workbench-ui-v1.json');await writeFile(path,'damaged-user-record',{mode:0o600});
  await assert.rejects(store.getData('layout'),/damaged/);await assert.rejects(store.setData('layout',{}),/damaged/);assert.equal(await readFile(path,'utf8'),'damaged-user-record');
 }));
+test('growing layout and binding files are bounded and retained during reads',async()=>{
+ for(const name of ['ynx-workbench-ui-v1.json','ynx-local-project.json'])await fixture(async({store,profile,env})=>{
+  await store.setData('layout',{tabs:['original.cpp']});const file=join(profile,name),before=await readFile(file),io=require('node:fs/promises'),open=io.open;let raced=false;
+  try{io.open=async(path,...args)=>{const handle=await open(path,...args);if(path===file){handle.readFile=async()=>{throw Error('unbounded read');};const read=handle.read.bind(handle);handle.read=async(...values)=>{const result=await read(...values);if(!raced){raced=true;await io.appendFile(file,'growth');}return result;};}return handle;};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/);assert.equal(raced,true);}
+  finally{io.open=open;}
+  assert.deepEqual(await readFile(file),Buffer.concat([before,Buffer.from('growth')]));
+ });
+});
+test('layout reading continues through partial reads and refuses premature EOF',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const file=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(file),io=require('node:fs/promises'),open=io.open;let truncate=false,reads=0;
+ try{io.open=async(path,...args)=>{const handle=await open(path,...args);if(path===file){const read=handle.read.bind(handle);handle.read=async(buffer,offset,length,position)=>{reads++;if(truncate&&reads>1)return {bytesRead:0,buffer};return read(buffer,offset,Math.min(length,3),position);};}return handle;};
+  assert.deepEqual(await new LocalWorkbenchStorageStore(env).getData('layout'),{found:true,value:{tabs:['original.cpp']}});assert.ok(reads>2);truncate=true;reads=0;await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/);assert.equal(reads,2);
+ }finally{io.open=open;}
+ assert.deepEqual(await readFile(file),before);
+}));
 test('a layout archive removed after admission is not treated as an empty history',async()=>fixture(async({store,profile,env})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open;let raced=false;
  try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed|ENOENT/i);assert.equal(raced,true);}
