@@ -17,7 +17,8 @@ class DraftRecoveryStore {
     this.inputs = { workspace, profile, localProjectId }; this.processLease = processLease;
   }
   async scope() {
-    if (!this.scopePromise) this.scopePromise = (async () => {
+    if (!this.scopePromise) {
+      const pending = (async () => {
       const { workspace, profile, localProjectId } = this.inputs;
       for (const path of [workspace, profile]) if (typeof path !== 'string' || !isAbsolute(path) || resolve(path) !== path || await fs.realpath(path) !== path) throw fault('RECOVERY_UNBOUND', 'Draft recovery profile is unavailable.');
       if (workspace === profile) throw fault('RECOVERY_UNBOUND', 'Draft recovery profile must belong to this project.');
@@ -32,7 +33,12 @@ class DraftRecoveryStore {
       await fs.mkdir(directory, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
       if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== directory) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
       return { workspace, profile, directory, workspaceHash: hash(workspace) };
-    })();
+      })();
+      this.scopePromise = pending;
+      // A failed read-only initialization is not a committed draft mutation.
+      // Recheck the same binding on the next call if the original path returns.
+      pending.catch(() => { if (this.scopePromise === pending) this.scopePromise = undefined; });
+    }
     const scope = await this.scopePromise;
     if (await fs.realpath(this.inputs.profile) !== this.inputs.profile || await fs.realpath(scope.directory) !== scope.directory) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
     if (this.inputs.localProjectId !== undefined) {

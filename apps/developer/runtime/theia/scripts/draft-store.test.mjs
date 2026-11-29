@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, symlink, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -266,4 +266,19 @@ test('a confirmed prewrite capacity limit permits the user to reduce drafts', as
   await assert.rejects(f.store.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), { code: 'RECOVERY_LIMIT' });
   const current=await f.store.list();await f.store.remove('untitled:original',{entry:current.entries[0],generation:current.generation});
   assert.deepEqual((await f.store.list()).entries, []);
+});
+
+test('the same backend reads original drafts after a temporarily missing profile returns',async()=>{
+ const f=await fixture(),offline=f.profile+'-offline';try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'retained original'},null);const before=await readFile(join(f.archive,'a.json'));await rename(f.profile,offline);
+  const retry=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await retry.list()).status,'unavailable');await rename(offline,f.profile);
+  const result=await retry.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'retained original');assert.deepEqual(await readFile(join(f.archive,'a.json')),before);assert.equal(await readFile(f.path,'utf8'),f.original);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('profile recovery rechecks project binding before returning original drafts',async()=>{
+ const f=await fixture(),offline=f.profile+'-offline',projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json');try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'retained original'},null);const valid={schemaVersion:1,projectId,workspace:f.workspace,profile:f.profile};await writeFile(binding,JSON.stringify(valid));await rename(f.profile,offline);
+  const retry=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId,processLease:async(_directory,task)=>task()});assert.equal((await retry.list()).status,'unavailable');await writeFile(join(offline,'ynx-local-project.json'),JSON.stringify({...valid,workspace:f.other}));await rename(offline,f.profile);
+  assert.equal((await retry.list()).status,'unavailable');await writeFile(binding,JSON.stringify(valid));const result=await retry.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'retained original');
+ }finally{await rm(f.root,{recursive:true,force:true});}
 });

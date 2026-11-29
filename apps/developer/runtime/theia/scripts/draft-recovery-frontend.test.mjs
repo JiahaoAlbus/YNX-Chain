@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp,mkdir,writeFile,readFile,realpath,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,realpath,rename,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
@@ -777,4 +777,11 @@ test('a file disappearing during baseline admission does not migrate its origina
  try{io.stat=async(path,...args)=>{if(path===file&&!raced){raced=true;await io.rename(file,file+'-retained');}return oldStat(path,...args);};await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed/);assert.equal(raced,true);}
  finally{io.stat=oldStat;}
  assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');
+});
+
+test('a reloaded workbench restores its original draft after the same backend profile returns',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-retry-ui-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),offline=profile+'-offline',file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),lease=async(_directory,task)=>task(),seed=new DraftRecoveryStore({workspace,profile,processLease:lease}),uri=require('node:url').pathToFileURL(file).toString(),base=(await seed.getBaseline(uri,'disk')).hash;await seed.upsertSnapshot({uri,text:'unsaved draft',baseHash:base},null);const original=await readFile(join(profile,'ynx-draft-recovery-v1','a.json'));await rename(profile,offline);
+ const backend=new DraftRecoveryStore({workspace,profile,processLease:lease}),service=rpcModule.exports.createDraftApi(backend),state={reachedState:async()=>{}};const unavailable=new DraftRecoveryContribution({all:[],onCreated(){}},service,{warn(){}},state);unavailable.onStart();await assert.rejects(unavailable.whenRestored(),/unavailable/);await rename(offline,profile);
+ const document={dirty:false,version:1,text:'disk',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}},editors={all:[],onCreated(){},async open(){return {editor:{document}};}};const reloaded=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},state);reloaded.onStart();await reloaded.whenRestored();assert.equal(document.text,'unsaved draft');assert.equal(document.dirty,true);assert.equal(await readFile(file,'utf8'),'disk');assert.deepEqual(await readFile(join(profile,'ynx-draft-recovery-v1','a.json')),original);
 });
