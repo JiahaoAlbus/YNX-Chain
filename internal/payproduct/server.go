@@ -476,15 +476,35 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := s.service.Export(p.Merchant.ID)
-	if err != nil {
-		respond(w, 0, nil, err)
-		return
-	}
 	state, err := s.service.SnapshotForMerchant(p.Merchant.ID)
 	if err != nil {
 		respond(w, 0, nil, err)
 		return
+	}
+	items := make([]Invoice, 0, len(state.Invoices))
+	for _, invoice := range state.Invoices {
+		items = append(items, invoice)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	for _, refund := range state.Refunds {
+		if refund.Status == "refunded" && refund.Evidence != nil {
+			invoice, ok := state.Invoices[refund.InvoiceID]
+			if !ok || invoice.Settlement == nil {
+				respond(w, 0, nil, errors.New("original refund invoice requires reconciliation"))
+				return
+			}
+		}
+	}
+	for _, invoice := range items {
+		value, err := paymentFinancials(state, invoice)
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		if value.RefundStatus == "unknown" {
+			respond(w, 0, nil, errors.New("original refund outcome requires reconciliation"))
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=ynx-pay-reconciliation.csv")

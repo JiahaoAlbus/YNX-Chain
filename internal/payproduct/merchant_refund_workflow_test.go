@@ -1,6 +1,7 @@
 package payproduct
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -55,6 +56,10 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	}
 	s.store = coldBefore
 	server = newMerchantBusinessServer(s, verifier)
+	w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
+		t.Fatal("unknown refund exported as final net", w.Code, w.Body)
+	}
 	w = merchantQARequest(server, "POST", "/v1/merchant/refunds/"+request.ID+"/refresh", `{}`, carrier.Token, "")
 	var recovered RefundRequest
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &recovered) != nil || recovered.Status != "submitted" || recovered.CentralRefundID != submitted.CentralRefundID || provider.createCalls != 1 {
@@ -80,6 +85,11 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	if err != nil || totals.PaidPrincipal != 100 || totals.RefundedPrincipal != 30 || totals.NetPrincipal != 70 || totals.RefundStatus != "partial_refund" || totals.ActualFeeKnown {
 		t.Fatal("partial principal/fee accounting failed", err, totals)
 	}
+	w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
+	rows, e := csv.NewReader(strings.NewReader(w.Body.String())).ReadAll()
+	if w.Code != 200 || e != nil || len(rows) != 2 || rows[1][0] != invoice.ID || rows[1][5] != "30" || rows[1][6] != "70" || rows[1][10] != provider.evidence.ReceiptID {
+		t.Fatal("same original CSV readback failed", w.Code, w.Body, e)
+	}
 	if _, err = s.CreateRefundRequest(WalletSession{Account: payment.Payer}, invoice.ID, 80, "exceeds remaining seventy", "merchant-flow-refund-eighty"); err == nil {
 		t.Fatal("refund exceeded original remaining principal")
 	}
@@ -96,6 +106,10 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	w = merchantQARequest(server, "POST", "/v1/merchant/refunds/"+request.ID+"/refresh", `{}`, carrier.Token, "")
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_ORIGINAL_CHANGED"`) || strings.Contains(w.Body.String(), `"status":"refunded"`) || provider.createCalls != 1 {
 		t.Fatal("cold mismatched refund returned success or resent", w.Code, w.Body, provider.createCalls)
+	}
+	w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
+		t.Fatal("wrong refund evidence exported as CSV", w.Code, w.Body)
 	}
 	verifier.active.Store(false)
 	w = merchantQARequest(server, "GET", "/v1/merchant/state", "", carrier.Token, "")

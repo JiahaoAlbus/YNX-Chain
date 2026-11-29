@@ -270,6 +270,9 @@ func TestSettlementMismatchExpiryAndWebhookRetry(t *testing.T) {
 	}))
 	defer receiver.Close()
 	merchant.WebhookURL = strings.Replace(receiver.URL, "http://", "https://", 1)
+	if err := service.SetWebhook(merchant, merchant.WebhookURL); err != nil {
+		t.Fatal(err)
+	}
 	service.client = receiver.Client()
 	service.client.Transport = roundTripRewrite{target: receiver.URL}
 	if err := service.queueWebhook(merchant, "invoice.expired", invoice.ID); err != nil {
@@ -314,6 +317,8 @@ func TestGatewayBoundPaymentCreatesPayerCases(t *testing.T) {
 	session := WalletSession{ID: "gateway-pay-session-123456", Account: account, ProductClientID: walletProductClientID, BundleID: walletBundleID, ProductDeviceAlgorithm: walletDeviceAlgorithm, SessionBinding: strings.Repeat("a", 64), Scopes: append([]string(nil), walletScopes...), ExpiresAt: now.Add(3 * time.Minute)}
 	pay.settlement = chain.PaySettlement{ID: "fedcba9876543210fedcba98", IntentID: invoice.IntentID, InvoiceID: invoice.CentralID, Merchant: merchant.ID, PayoutAddress: merchant.PayoutAddress, Payer: account, Amount: 11, Currency: NativeAsset, TransactionHash: "0x" + strings.Repeat("e", 64), BlockNumber: 3, Status: "paid", IdempotencyKey: "wallet-settle-01", AuditHash: strings.Repeat("f", 64), CreatedAt: now}
 	intent, result := signedPaymentFixture(t, now, invoice, session, accountKey)
+	pay.settlement.TransactionHash = result.TransactionHash
+	pay.settlement.IdempotencyKey = "settle-key-03"
 	if _, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, intent, result, "settle-key-03"); err != nil {
 		t.Fatal(err)
 	}
