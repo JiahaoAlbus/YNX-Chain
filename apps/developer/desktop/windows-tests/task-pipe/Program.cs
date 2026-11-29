@@ -138,6 +138,9 @@ Check(name.Length == 56 && capability.Length == 64, "Invalid generated channel i
 try { await using var rejected = WindowsTaskPipe.Restore(name, capability.ToUpperInvariant()); throw new Exception("Invalid capability accepted."); }
 catch (ArgumentException) { }
 var accept = pipe.AcceptAsync(deadline.Token);
+await using (var partial = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)) {
+    await partial.ConnectAsync(deadline.Token); await partial.WriteAsync(Encoding.ASCII.GetBytes("partial"), deadline.Token); await partial.FlushAsync(deadline.Token);
+}
 await using (var wrong = await Connect(name, new string('0', 64))) { }
 await using (var client = await Connect(name, capability, "ping"))
 await using (var session = await accept)

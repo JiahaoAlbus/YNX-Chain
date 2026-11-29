@@ -57,22 +57,28 @@ internal sealed class WindowsTaskPipe : IAsyncDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown.Token);
         await gate.WaitAsync(linked.Token).ConfigureAwait(false);
+        var hasConnection = false;
         try
         {
             if (disposed) throw new ObjectDisposedException(nameof(WindowsTaskPipe));
             for (;;)
             {
                 await server.WaitForConnectionAsync(linked.Token).ConfigureAwait(false);
+                hasConnection = true;
                 bool authenticated;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(linked.Token); deadline.CancelAfter(authenticationTimeout);
                 try { authenticated = await AuthenticateAsync(server, capability, deadline.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!linked.IsCancellationRequested) { authenticated = false; }
                 catch (IOException) { authenticated = false; }
                 if (authenticated) return new Session(this, server);
-                if (server.IsConnected) server.Disconnect();
+                // A peer can close after connecting, leaving the pipe broken
+                // and IsConnected false. Disconnect still resets that server
+                // instance so that the original owner can accept a reconnect.
+                server.Disconnect();
+                hasConnection = false;
             }
         }
-        catch { try { if (server.IsConnected) server.Disconnect(); } finally { gate.Release(); } throw; }
+        catch { try { if (hasConnection) server.Disconnect(); } finally { gate.Release(); } throw; }
     }
 
     static async Task<bool> AuthenticateAsync(Stream stream, byte[] expected, CancellationToken cancellationToken)
@@ -96,7 +102,7 @@ internal sealed class WindowsTaskPipe : IAsyncDisposable
 
     void Release()
     {
-        try { if (server.IsConnected) server.Disconnect(); }
+        try { server.Disconnect(); }
         finally { gate.Release(); }
     }
 

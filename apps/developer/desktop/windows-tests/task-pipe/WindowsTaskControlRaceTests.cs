@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using YNXDeveloper;
@@ -64,6 +65,43 @@ internal static class WindowsTaskControlRaceTests
             if (cancelWorker.Writes != 2 || cancelOwner.Inspect(cancelRequest, 0).Ended || cancelOwner.Inspect(cancelRequest, 0).Unknown) throw new IOException("Repeated cancellation was redispatched or falsely proved completion.");
             Console.WriteLine("Concurrent and reconnected cancellation shared the original dispatch.");
         } finally { cancelWorker?.Dispose(); }
+
+        var pipeJournal = new FixtureJournal(); var pipeRequest = Guid.NewGuid().ToString("D"); FaultWorker? pipeWorker = null;
+        var pipeOwner = WindowsTaskSupervisor.WithWorker(pipeJournal, Environment.CurrentDirectory, _ => pipeWorker = FaultWorker.Start(node, false), allowNewTasks: true);
+        await using (var pipe = WindowsTaskPipe.Create())
+        using (var pipeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20))) {
+            var server = new WindowsTaskSupervisorServer(pipe, pipeOwner).RunAsync(pipeDeadline.Token);
+            try {
+                pipeOwner.Prepare(pipeRequest);
+                var startFrame = JsonSerializer.Serialize(new { op = "start", request = pipeRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+                await pipeOwner.StartAsync(pipeRequest, startFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                while (pipeOwner.Inspect(pipeRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Original pipe fixture did not become ready."); await Task.Delay(10); }
+                var cancelFrame = JsonSerializer.Serialize(new { op = "cancel", request = pipeRequest });
+                async Task<NamedPipeClientStream> Connect() {
+                    var client = new NamedPipeClientStream(".", pipe.Name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                    await client.ConnectAsync(pipeDeadline.Token);
+                    await client.WriteAsync(Encoding.ASCII.GetBytes(pipe.Capability + "\n"), pipeDeadline.Token); await client.FlushAsync(pipeDeadline.Token);
+                    return client;
+                }
+                await using (var first = await Connect()) {
+                    await first.WriteAsync(Encoding.UTF8.GetBytes(cancelFrame + "\n"), pipeDeadline.Token); await first.FlushAsync(pipeDeadline.Token);
+                    await pipeWorker!.ControlEntered.Task.WaitAsync(pipeDeadline.Token);
+                }
+                pipeWorker!.ReleaseControl.TrySetResult(true);
+                await using (var reconnected = await Connect())
+                using (var reader = new StreamReader(reconnected, Encoding.UTF8, false, 1024, true)) {
+                    await reconnected.WriteAsync(Encoding.UTF8.GetBytes(cancelFrame + "\n"), pipeDeadline.Token); await reconnected.FlushAsync(pipeDeadline.Token);
+                    using var receipt = JsonDocument.Parse(await reader.ReadLineAsync(pipeDeadline.Token) ?? throw new IOException("Original cancellation receipt was lost again."));
+                    if (receipt.RootElement.GetProperty("op").GetString() != "control-accepted" || receipt.RootElement.GetProperty("request").GetString() != pipeRequest) throw new IOException("Reconnected cancellation receipt changed its original identity.");
+                }
+                if (pipeWorker.Writes != 2 || pipeOwner.Inspect(pipeRequest, 0).Ended || pipeOwner.Inspect(pipeRequest, 0).Unknown) throw new IOException("Pipe reconnect replayed cancellation or falsely proved completion.");
+                Console.WriteLine("Authenticated pipe reconnect recovered a lost original cancellation receipt without replay.");
+            } finally {
+                pipeWorker?.ReleaseControl.TrySetResult(true); pipeDeadline.Cancel();
+                try { await server; } catch (OperationCanceledException) { }
+                pipeWorker?.Dispose();
+            }
+        }
 
         var failedCancelJournal = new FixtureJournal(); var failedCancelRequest = Guid.NewGuid().ToString("D"); FaultWorker? failedCancelWorker = null;
         var failedCancelOwner = WindowsTaskSupervisor.WithWorker(failedCancelJournal, Environment.CurrentDirectory, _ => failedCancelWorker = FaultWorker.Start(node), allowNewTasks: true);
