@@ -10,6 +10,33 @@ if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
     transcript.Append(Encoding.UTF8.GetBytes("cross-process output")); transcript.Complete(); return;
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+{
+    var before = new string('a', 64); var after = new string('b', 64);
+    foreach (Exception missing in new Exception[] { new FileNotFoundException(), new DirectoryNotFoundException(), new System.ComponentModel.Win32Exception(2), new System.ComponentModel.Win32Exception(3) })
+    {
+        var result = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => throw missing);
+        Check(result.State == "missing" && result.CurrentSha256 == null && result.OriginalSha256 == before && result.ReplacementSha256 == after, "Missing save target did not retain the original unresolved record.");
+    }
+    var present = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => new WindowsProjectFiles.Snapshot(Array.Empty<byte>(), after));
+    Check(present.State == "replacement" && present.CurrentSha256 == after, "Observed save target was not classified.");
+    try { _ = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => throw new UnauthorizedAccessException()); throw new Exception("Inaccessible save target was reported missing."); } catch (UnauthorizedAccessException) { }
+    Console.WriteLine("Missing original save targets remain visible and unresolved; access errors remain errors.");
+}
+{
+    var original = new string('a', 64); var replacement = new string('b', 64);
+    var saveRecoveryRecords = new[] {
+        WindowsProjectFiles.InspectPendingRecord(new string('1', 32), "missing.cpp", original, replacement, _ => throw new FileNotFoundException()),
+        WindowsProjectFiles.InspectPendingRecord(new string('2', 32), "existing.cpp", original, replacement, _ => new WindowsProjectFiles.Snapshot(Array.Empty<byte>(), original)),
+    };
+    var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+        () => saveRecoveryRecords, (_, _) => throw new IOException(), (_, _) => throw new IOException());
+    var saveRecoveryRequest = JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "pending" }) + "\n";
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(saveRecoveryRequest)); using var output = new MemoryStream();
+    await broker.RunAsync(input, output, CancellationToken.None);
+    using var reply = JsonDocument.Parse(output.ToArray()); var result = reply.RootElement.GetProperty("result");
+    Check(result.GetArrayLength() == 2 && result[0].GetProperty("State").GetString() == "missing" && result[0].GetProperty("CurrentSha256").ValueKind == JsonValueKind.Null && result[1].GetProperty("State").GetString() == "original", "Broker did not preserve both original recovery records.");
+    Console.WriteLine("Original project broker returns missing and observed save records together.");
+}
 await WindowsLocalStartupCleanupTests.RunAsync();
 await WindowsProjectChangeJournalTests.RunAsync();
 WindowsTaskTranscriptTests.Run();
@@ -338,6 +365,13 @@ if (OperatingSystem.IsWindows())
         projectFiles.ReconcilePending(completedButUnacknowledged.Id, completedButUnacknowledged.CurrentSha256);
         projectFiles.SaveExisting("fixture.txt", savedHash, Encoding.UTF8.GetBytes("finish"));
         var secondDone = Directory.GetFiles(backupDirectory, "*.done").Single(path => path != firstDone); File.Delete(secondDone);
+        var movedFixture = Path.Combine(testWorkspace, "retained-fixture.txt"); File.Move(fixtureFile, movedFixture);
+        var missingSave = projectFiles.InspectPending().Single();
+        Check(missingSave.State == "missing" && missingSave.CurrentSha256 == null && File.ReadAllText(movedFixture) == "finish", "Missing target hid or changed its original save record.");
+        try { projectFiles.ReconcilePending(missingSave.Id, savedHash); throw new Exception("Missing target was reconciled."); } catch (IOException) { }
+        try { projectFiles.RestorePending(missingSave.Id, savedHash); throw new Exception("Missing target was recreated."); } catch (IOException) { }
+        Check(!File.Exists(fixtureFile) && File.ReadAllText(movedFixture) == "finish" && projectFiles.InspectPending().Single().Id == missingSave.Id, "Missing target recovery changed retained data.");
+        File.Move(movedFixture, fixtureFile);
         File.WriteAllText(fixtureFile, "partial"); var unresolved = projectFiles.InspectPending().Single();
         Check(unresolved.State == "unknown", "Interrupted save was incorrectly resolved.");
         try { projectFiles.SaveExisting("fixture.txt", unresolved.CurrentSha256, Encoding.UTF8.GetBytes("new")); throw new Exception("Pending save did not block an overwrite."); } catch (IOException) { }

@@ -110,7 +110,24 @@ function createProjectFileClient(stream) {
         return row;
       } catch (error) { close(); throw error; }
     },
-    pending() { return request('pending'); },
+    async pending() {
+      const rows = await request('pending');
+      return validateReceipt(() => {
+        const ids = new Set(), digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+        if (!Array.isArray(rows) || rows.length > 10000) throw fail('Invalid original save recovery inventory.');
+        for (const row of rows) {
+          if (!row || Object.keys(row).sort().join() !== 'CurrentSha256,Id,OriginalSha256,Path,ReplacementSha256,State' ||
+              typeof row.Id !== 'string' || !/^[a-f0-9]{32}$/.test(row.Id) || ids.has(row.Id) ||
+              typeof row.Path !== 'string' || !row.Path || row.Path.length > 32760 || row.Path.includes('\\') || row.Path.split('/').some(part => !part || part === '.' || part === '..') ||
+              !digest(row.OriginalSha256) || !digest(row.ReplacementSha256)) throw fail('Invalid original save recovery record.');
+          ids.add(row.Id);
+          const expected = row.CurrentSha256 === null ? 'missing' : !digest(row.CurrentSha256) ? null :
+            row.CurrentSha256 === row.OriginalSha256 ? 'original' : row.CurrentSha256 === row.ReplacementSha256 ? 'replacement' : 'unknown';
+          if (!expected || row.State !== expected) throw fail('Invalid original save recovery state.');
+        }
+        return rows;
+      });
+    },
     async reconcile(record, expected) {
       try { const row = await request('reconcile', { record, expected }); if (!row || Object.keys(row).join() !== 'reconciled' || row.reconciled !== true) throw fail('Original reconciliation is unresolved.'); return row; }
       catch (error) { close(); throw error; }

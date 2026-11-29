@@ -28,7 +28,7 @@ internal sealed class WindowsProjectFiles
     internal sealed record Snapshot(byte[] Content, string Sha256);
     internal sealed record FileStat(bool Directory, long Size, long Ctime, long Mtime);
     internal sealed record DirectoryEntry(string Name, FileStat Stat);
-    internal sealed record PendingSave(string Id, string Path, string OriginalSha256, string ReplacementSha256, string CurrentSha256, string State);
+    internal sealed record PendingSave(string Id, string Path, string OriginalSha256, string ReplacementSha256, string? CurrentSha256, string State);
     sealed record SaveRecord(int Version, string ProjectId, string Path, string OriginalSha256, string ReplacementSha256, string Backup);
     [SupportedOSPlatform("windows")]
     internal WindowsProjectFiles(WindowsLocalProject project)
@@ -130,12 +130,20 @@ internal sealed class WindowsProjectFiles
         using var backupsLease = OpenHandle(backups, true, false);
         var result = new List<PendingSave>();
         foreach (var pending in PendingRecords(backups))
-        {
-            var current = ReadExisting(pending.Record.Path).Sha256;
-            var state = ClassifyPending(current, pending.Record.OriginalSha256, pending.Record.ReplacementSha256);
-            result.Add(new PendingSave(pending.Id, pending.Record.Path, pending.Record.OriginalSha256, pending.Record.ReplacementSha256, current, state));
-        }
+            result.Add(InspectPendingRecord(pending.Id, pending.Record.Path, pending.Record.OriginalSha256, pending.Record.ReplacementSha256, ReadExisting));
         return result;
+    }
+    internal static PendingSave InspectPendingRecord(string id, string path, string original, string replacement, Func<string, Snapshot> read)
+    {
+        try
+        {
+            var current = read(path).Sha256;
+            return new PendingSave(id, path, original, replacement, current, ClassifyPending(current, original, replacement));
+        }
+        // Missing is an observation only. The backup and unresolved record
+        // remain intact; it never authorizes a new file or reconciliation.
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException || error is Win32Exception win && win.NativeErrorCode is 2 or 3)
+        { return new PendingSave(id, path, original, replacement, null, "missing"); }
     }
     internal static string ClassifyPending(string current, string original, string replacement)
         => current == original ? "original" : current == replacement ? "replacement" : "unknown";
@@ -145,7 +153,7 @@ internal sealed class WindowsProjectFiles
     internal void ReconcilePending(string id, string expectedCurrentSha256)
     {
         var pending = InspectPending().SingleOrDefault(item => item.Id == id) ?? throw new IOException("Original save record is unavailable.");
-        if (pending.CurrentSha256 != expectedCurrentSha256 || pending.State == "unknown") throw new IOException("Original save remains unresolved.");
+        if (!Digest(expectedCurrentSha256) || pending.CurrentSha256 != expectedCurrentSha256 || pending.State is "unknown" or "missing") throw new IOException("Original save remains unresolved.");
         using var file = Open(pending.Path, false);
         if (SnapshotOf(file.Stream).Sha256 != expectedCurrentSha256) throw new IOException("Project file changed during reconciliation.");
         using var profile = LockAncestors(project.Profile); var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); ValidateBackups(backups);
@@ -160,7 +168,7 @@ internal sealed class WindowsProjectFiles
     internal string RestorePending(string id, string expectedCurrentSha256)
     {
         var pending = InspectPending().SingleOrDefault(item => item.Id == id) ?? throw new IOException("Original save record is unavailable.");
-        if (pending.CurrentSha256 != expectedCurrentSha256) throw new IOException("Project file changed before recovery.");
+        if (!Digest(expectedCurrentSha256) || pending.CurrentSha256 != expectedCurrentSha256 || pending.State == "missing") throw new IOException("Project file changed before recovery.");
         byte[] backup;
         using (var profile = LockAncestors(project.Profile))
         {
@@ -214,7 +222,7 @@ internal sealed class WindowsProjectFiles
         using var done = new FileStream(Path.Combine(backups, id + ".done"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
         done.Write(bytes); done.Flush(true);
     }
-    static bool Digest(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    static bool Digest(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static string Hash(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
     static Snapshot SnapshotOf(FileStream file)
     {

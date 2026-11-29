@@ -107,6 +107,7 @@ test('a confirmed missing project file leaves the channel usable',async()=>{
 });
 for(const [label,invoke,invalid] of [
  ['metadata',c=>c.stat('file'),{}], ['directory',c=>c.list(''),{}],
+ ['save recovery inventory',c=>c.pending(),{}],
  ['UI state',c=>c.uiGet('layout'),{}], ['UI flush',c=>c.uiFlush(),{}],
  ['draft inventory',c=>c.draftList(),{}], ['draft content',c=>c.draftRead('a.json'),{content:'YQ'}],
  ['draft location',c=>c.draftCheck('file:///project/a',true),{}], ['draft baseline',c=>c.draftBaseline('file:///project/a','text'),{}],
@@ -121,6 +122,18 @@ for(const [label,invoke,invalid] of [
   assert.ok((await first) instanceof Error);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,8);assert.equal((await queued).sent,false);await Promise.all(other);
  } finally {channel.close();}
+});
+test('save recovery inventory preserves a missing target beside an observed original',async()=>{
+ const original=hash('original'),replacement=hash('replacement');
+ const rows=[{Id:'a'.repeat(32),Path:'missing.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:null,State:'missing'},
+  {Id:'b'.repeat(32),Path:'src/main.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:original,State:'original'}];
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:rows})+'\n'));
+ try{assert.deepEqual(await channel.pending(),rows);}finally{channel.close();}
+});
+test('save recovery inventory rejects a missing target mislabeled as completed',async()=>{
+ const row={Id:'a'.repeat(32),Path:'missing.cpp',OriginalSha256:hash('original'),ReplacementSha256:hash('replacement'),CurrentSha256:null,State:'replacement'};
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:[row]})+'\n'));
+ await assert.rejects(channel.pending(),/Invalid original save recovery state/);await assert.rejects(channel.read('file'),/unavailable/);
 });
 test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
  const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));

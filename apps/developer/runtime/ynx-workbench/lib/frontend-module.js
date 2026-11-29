@@ -385,6 +385,12 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     context.container.get(MessageService), context.container.get(FrontendApplicationStateService),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toService(DraftRecoveryContribution);
+  const WindowsSaveRecovery = Symbol('YNXWindowsSaveRecovery');
+  bind(WindowsSaveRecovery).toDynamicValue(context => new (require('./windows-save-recovery').WindowsSaveRecovery)(
+    context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-save-recovery'), context.container.get(MessageService),
+  )).inSingletonScope();
+  bind(FrontendApplicationContribution).toService(WindowsSaveRecovery);
+  bind(CommandContribution).toService(WindowsSaveRecovery);
   bind(FrontendApplicationContribution).toDynamicValue(context => new (require('./windows-local-readiness').WindowsLocalReadiness)(
     context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-draft-recovery'),
     context.container.get(FrontendApplicationStateService), window, context.container.get(DraftRecoveryContribution),
