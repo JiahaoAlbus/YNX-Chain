@@ -102,9 +102,10 @@ type Store struct {
 	ready           atomic.Bool
 	// cleanupErr preserves an ambiguous post-publication cleanup failure in this
 	// instance. It does not attest what a later process will recover.
-	cleanupErr     error
-	db             Database
-	journalRecords uint64
+	cleanupErr            error
+	snapshotDirectorySync func(string) error
+	db                    Database
+	journalRecords        uint64
 }
 
 func NewStore(path string) *Store {
@@ -587,7 +588,24 @@ func (s *Store) saveSnapshotLocked(db Database) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, payload)
+	return writeFileAtomicWithSync(s.path, payload, s.syncCheckpointDirectory)
+}
+
+// The atomic writer calls this only after the checkpoint rename succeeded.
+// A failure leaves durability unresolved; preserve the original error and
+// prohibit this Store instance from silently reloading or writing again.
+// This does not establish what another process will recover after restart.
+func (s *Store) syncCheckpointDirectory(directory string) error {
+	syncDir := s.snapshotDirectorySync
+	if syncDir == nil {
+		syncDir = syncDirectory
+	}
+	if err := syncDir(directory); err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
+		return err
+	}
+	return nil
 }
 
 func (s *Store) appendJournalLocked(record storeJournalRecord) error {
@@ -1191,7 +1209,7 @@ func (s *Store) saveLocked(db Database) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.path, payload); err != nil {
+	if err := writeFileAtomicWithSync(s.path, payload, s.syncCheckpointDirectory); err != nil {
 		return err
 	}
 	s.db = db
@@ -1200,6 +1218,10 @@ func (s *Store) saveLocked(db Database) error {
 }
 
 func writeFileAtomic(path string, payload []byte) error {
+	return writeFileAtomicWithSync(path, payload, nil)
+}
+
+func writeFileAtomicWithSync(path string, payload []byte, directorySync func(string) error) error {
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
@@ -1237,7 +1259,10 @@ func writeFileAtomic(path string, payload []byte) error {
 		return err
 	}
 	cleanup = false
-	return syncDirectory(directory)
+	if directorySync == nil {
+		directorySync = syncDirectory
+	}
+	return directorySync(directory)
 }
 
 func syncDirectory(path string) error {
