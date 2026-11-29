@@ -85,6 +85,14 @@ test('an unconfirmed Python exit notification retains its first error and is nev
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.deepEqual(widget.exitStatus,{code:17,reason:2});
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.equal(deliveries,1);f.lifecycle.onStop();
 });
+test('unconfirmed Python exit zero cannot be abandoned or killed by lifecycle shutdown',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('zero exit outcome unknown');
+ widget.closeOnDispose=true;await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){original().onTerminalExitChanged(event);throw failure;}});
+ assert.throws(()=>f.lifecycle.finish(cap,0),error=>error===failure);assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);
+ assert.equal(widget.isDisposed,false);assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.has(cap),true);
+ f.lifecycle.onStop();assert.equal(widget.isDisposed,false);assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.has(cap),true);
+});
 test('a stopped Python terminal lifecycle never registers a new listener or requests context',async()=>{
  let listeners=0,lookups=0;const lifecycle=new PythonTerminalLifecycle({async getContext(){lookups++;return {mode:'local',workspace:'/tmp/project'};}},{onDidCreateTerminal(){listeners++;return {dispose(){}};}},{},{getSession(){}});
  lifecycle.onStop();lifecycle.initialize();await assert.rejects(lifecycle.prepare('one'),/retired|stopped/i);assert.equal(listeners,0);assert.equal(lookups,0);

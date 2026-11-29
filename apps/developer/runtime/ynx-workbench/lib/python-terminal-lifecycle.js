@@ -150,6 +150,10 @@ class PythonTerminalLifecycle {
   }
   abandon(capability) {
     const entry = this.entries.get(capability); if (!entry) return;
+    // A failed exit acknowledgement may have already reached the widget.
+    // Disposing it can issue a second backend close, especially for code 0.
+    // Keep the original widget and error until its own disposal resolves it.
+    if (entry.phase === 'finish-unknown') throw entry.finishError;
     const widget = entry.widget;
     this.release(capability);
     if (entry.phase !== 'completed' && widget && !widget.isDisposed) widget.dispose();
@@ -157,7 +161,7 @@ class PythonTerminalLifecycle {
   onStop() {
     this.stopped = true; this.creationListener?.dispose();
     for (const session of [...this.threadLifecycles.keys()]) this.releaseThreadLifecycle(session);
-    for (const capability of [...this.entries.keys()]) this.abandon(capability);
+    for (const [capability, entry] of this.entries) if (entry.phase !== 'finish-unknown') this.abandon(capability);
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 }
