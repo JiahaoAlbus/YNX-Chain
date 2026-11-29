@@ -368,6 +368,28 @@ for(const kind of ['process','end'])test('a foreign TypeScript '+kind+' event ca
  f.emit(kind,kind==='process'?{execution:foreign,exitCode:1}:{execution:foreign});await Promise.race([result,new Promise(resolve=>setTimeout(resolve,100))]);assert.equal(finished,false);assert.equal(await f.runner.start(),false);
  f.emit('process',{execution:owned,exitCode:1});assert.match(await result,/compilation failed/);
 }));
+test('events before a compile receipt wait for exact execution identity', () => lifecycle(async f => {
+ let release,owned,finished=false;const gate=new Promise(resolve=>release=resolve);f.api.tasks.executeTask=async task=>{owned={task,terminate(){}};await gate;return owned;};
+ const running=f.runner.start(),result=running.then(()=>{finished=true;return 'unexpected';},error=>{finished=true;return error.message;});await waitUntil(()=>owned);
+ f.emit('process',{execution:{task:owned.task},exitCode:0});release();await new Promise(resolve=>setTimeout(resolve,100));assert.equal(finished,false);
+ f.emit('process',{execution:owned,exitCode:1});assert.match(await result,/compilation failed/);
+}));
+test('an original fast compile end before its receipt is replayed after identity is known', () => lifecycle(async f => {
+ let release,owned;const gate=new Promise(resolve=>release=resolve);f.api.tasks.executeTask=async task=>{owned={task,terminate(){}};await gate;return owned;};
+ const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message);await waitUntil(()=>owned);f.emit('process',{execution:owned,exitCode:1});release();assert.match(await result,/compilation failed/);
+}));
+test('a compile without its original receipt cannot be retired by a token-only end', () => lifecycle(async f => {
+ const lost=Error('original receipt unknown');let task,dispatches=0;f.api.tasks.executeTask=async value=>{dispatches++;task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);
+ f.emit('end',{execution:{task}});await new Promise(resolve=>setTimeout(resolve,100));await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);await fs.access(task.execution.args[3]);
+}));
+test('invalid compile receipts cannot authorize token-only retirement or another dispatch', () => lifecycle(async f => {
+ let task,dispatches=0;f.api.tasks.executeTask=async value=>{dispatches++;task=value;return undefined;};await assert.rejects(f.runner.start(),/receipt is unavailable/);
+ f.emit('end',{execution:{task}});await new Promise(resolve=>setTimeout(resolve,100));await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);await fs.access(task.execution.args[3]);
+}));
+test('too many early task events leave the original compile unresolved', () => lifecycle(async f => {
+ let execution;f.api.tasks.executeTask=async task=>{execution={task,terminate(){}};for(let i=0;i<65;i++)f.emit('process',{execution:{task},exitCode:0});return execution;};
+ await assert.rejects(f.runner.start(),/events exceeded/);await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(execution.task.execution.args[3]);
+}));
 for(const kind of ['throw','reject'])test('TypeScript cancellation retains its task after termination '+kind, () => lifecycle(async f => {
  const warnings=[],failure=Error('original termination not confirmed');f.api.window.showWarningMessage=value=>{warnings.push(value);};
  const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message),task=await f.waitTask();let stops=0;

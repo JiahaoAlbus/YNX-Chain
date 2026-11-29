@@ -74,17 +74,26 @@ function createTsCurrentFile(api, context, environment = process.env) {
       }).then(value => finish(false, value), error => finish(true, error));
     });
   }
-  const matchesExecution = (job, execution) => typeof job?.token === 'string' && execution?.task?.definition?.ynxTsRequest === job.token && (!job.ownedExecution || job.ownedExecution === execution);
+  function taskEvent(job, event, kind) {
+    const execution=event?.execution;
+    if(typeof job?.token !== 'string' || execution?.task?.definition?.ynxTsRequest !== job.token) return;
+    if(!job.ownedExecution) {
+      if(job.awaitingExecution) {
+        if(job.earlyEvents.length<64) job.earlyEvents.push({event,kind}); else job.eventOverflow=true;
+      }
+      return;
+    }
+    if(job.ownedExecution!==execution) return;
+    if(kind==='process') { job.finish(event.exitCode); return; }
+    job.taskEnded = true; job.finish(undefined);
+    if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
+  }
   const ended = api.tasks.onDidEndTaskProcess(event => {
-    const job = pending;
-    if (matchesExecution(job, event.execution)) job.finish(event.exitCode);
+    taskEvent(pending,event,'process');
   });
   const taskEnded = api.tasks.onDidEndTask(event => {
-    const job = [pending, unresolved].find(value => matchesExecution(value, event.execution));
-    if (job) {
-      job.taskEnded = true; job.finish(undefined);
-      if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
-    }
+    const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event?.execution?.task?.definition?.ynxTsRequest === value.token);
+    if(job) taskEvent(job,event,'end');
   });
   const debugEnded = api.debug.onDidTerminateDebugSession(session => {
     const token = session.configuration.ynxTsRequest, job = sessions.get(token);
@@ -183,16 +192,24 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const outputIdentity = await fs.lstat(output, { bigint: true });
       if (!outputIdentity.isDirectory() || outputIdentity.isSymbolicLink()) throw Error('Original TypeScript output changed. Existing data was retained.');
       let resolve; const completion = new Promise(done => { resolve = done; }); let settled = false;
-      job = { output, outputIdentity, epoch, token: path.basename(output), finish(code) { if (!settled) { settled = true; resolve(code); } } };
+      job = { output, outputIdentity, epoch, token: path.basename(output), awaitingExecution: true, earlyEvents: [], finish(code) { if (!settled) { settled = true; resolve(code); } } };
       pending = job;
       validate();
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output], { cwd: location.realWorkspace }), ['$tsc']);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
-      try { job.execution = await api.tasks.executeTask(task); job.ownedExecution = job.execution; }
+      try {
+        const execution = await api.tasks.executeTask(task);
+        if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
+        job.execution = execution; job.ownedExecution = execution; job.awaitingExecution = false;
+        if(job.eventOverflow) throw Error('Original TypeScript task events exceeded their safe limit.');
+        for(const item of job.earlyEvents) taskEvent(job,item.event,item.kind);
+        job.earlyEvents = [];
+      }
       catch (error) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.
+        job.awaitingExecution = false; job.earlyEvents = [];
         if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; }
         throw error;
       }
