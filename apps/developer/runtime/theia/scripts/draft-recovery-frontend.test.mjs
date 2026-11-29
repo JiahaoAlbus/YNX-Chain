@@ -14,6 +14,19 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('a new workbench never asks a legacy RPC server to remove a draft by URI',async()=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory');let legacyRemovals=0;
+ const legacy=new RpcProxyFactory({async getBaseline(){return {hash:null};},async upsert(){return {status:'saved',generation:1};},async remove(){legacyRemovals++;}});
+ const service=Object.fromEntries(['getBaseline','upsert','remove','removeSnapshot'].map(method=>[method,(...args)=>legacy.onRequest(method,...args)]));
+ const uri='untitled:legacy',document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(){}},{});contribution.track(widget);await contribution.flush();document.dirty=false;document.version++;
+ await assert.rejects(contribution.flush());assert.equal(legacyRemovals,0);
+});
+test('a legacy workbench cannot remove a draft through the new RPC server',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-old-client-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),entry={uri:'untitled:legacy',text:'retained',baseHash:null};await store.upsert(entry);
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),server=new RpcProxyFactory(rpcModule.exports.createDraftApi(store));await assert.rejects(server.onRequest('remove',entry.uri),/changed/);assert.deepEqual((await store.list()).entries,[entry]);
+});
 test('an older workbench cannot remove a newer workbench draft on save',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-two-windows-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
@@ -43,7 +56,7 @@ test('close flush detects an editor becoming dirty before its delayed event',asy
  let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),writes=[];
  const document={dirty:false,version:1,getText:()=> 'new unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);},async remove(){writes.push('removed');}},{warn(){}},{});contribution.track(widget);
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){writes.push(entry.text);},async removeSnapshot(){writes.push('removed');}},{warn(){}},{});contribution.track(widget);
  contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;const closing=contribution.flush();document.dirty=true;document.version++;release();
  await closing;assert.deepEqual(writes,['new unsaved']);document.dirty=false;await contribution.flush();assert.deepEqual(writes,['new unsaved','removed']);
 });
@@ -51,7 +64,7 @@ test('close flush removes a saved draft when its clean event is delayed during b
  let release;const baseline=new Promise(resolve=>release=resolve),actions=[];
  const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:()=>baseline,async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});contribution.track(widget);
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:()=>baseline,async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});contribution.track(widget);
  const closing=contribution.flush();await Promise.resolve();document.dirty=false;release({hash:null});await closing;assert.deepEqual(actions,['remove']);
 });
 test('close flush checkpoints a newer model version even before its change event',async()=>{
@@ -87,7 +100,7 @@ test('a dirty editor cannot overwrite an original draft while startup restoratio
  const widget={editor:{document},getResourceUri:()=>({toString:()=>source}),onDispose(){},isDisposed:false};
  const editors={all:[widget],onCreated(){},async open(uri){if(uri.scheme==='file')return widget;return {editor:{document:{dirty:false,applySnapshot(value){actions.push(['apply',value.value]);}}}};}};
  const service={async list(){actions.push(['list']);return {status:'ready',entries:[{uri:source,text:'older draft',baseHash:'a'.repeat(64)}]};},
-  async getBaseline(){return {hash:'a'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.uri,entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+  async getBaseline(){return {hash:'a'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.uri,entry.text]);},async removeSnapshot(uri){actions.push(['remove',uri]);}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{reachedState:()=>ready});contribution.onStart();
  await new Promise(resolve=>setTimeout(resolve,230));assert.deepEqual(actions,[]);
  markReady();await contribution.whenRestored();await contribution.flush();
@@ -110,7 +123,7 @@ test('two conflicting drafts with the same basename never share a recovered copy
  const editors={all:[],async open(uri){const key=uri.toString();if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};
   return {editor:{document:{dirty:false,applySnapshot(value){applied.set(key,value.value);}}}};}};
  const service={async list(){return {status:'ready',entries:[...state.values()]};},async getBaseline(){return {hash:'b'.repeat(64)};},
-  async upsert(entry){state.set(entry.uri,entry);},async remove(uri){state.delete(uri);}};
+  async upsert(entry){state.set(entry.uri,entry);},async removeSnapshot(uri){state.delete(uri);}};
  const realNow=Date.now;Date.now=()=>12345;
  try {const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});assert.equal(await contribution.restore(),'ready');}
  finally {Date.now=realNow;}
@@ -119,21 +132,21 @@ test('two conflicting drafts with the same basename never share a recovered copy
 test('a failed recovered-copy notification does not stop remaining original drafts',async()=>{
  const entries=['one','two'].map(dir=>({uri:`file:///project/${dir}.cpp`,text:dir,baseHash:'a'.repeat(64)})),actions=[];
  const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:false,applySnapshot(value){actions.push(['apply',value.value]);}}}};}};
- const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+ const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){actions.push(['upsert',entry.text]);},async removeSnapshot(uri){actions.push(['remove',uri]);}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){throw Error('notification unavailable');}},{});
  assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions.map(row=>row[0]),['apply','upsert','remove','apply','upsert','remove']);
 });
 test('a recovered filename with a hash is encoded as a path and never a URI fragment',async()=>{
  const source='file:///project/a%23b.cpp',entries=[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}],writes=[];
  const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:false,applySnapshot(){}}}};}};
- const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){writes.push(entry);},async remove(){}};
+ const service={async list(){return {status:'ready',entries};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(entry){writes.push(entry);},async removeSnapshot(){}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});await contribution.restore();
  const restored=new URL(writes[0].uri);assert.equal(restored.hash,'');assert.match(restored.pathname,/%23/);
 });
 test('a preexisting dirty recovered editor is never overwritten or used to retire the original',async()=>{
  const source='file:///project/main.cpp',actions=[];
  const editors={all:[],async open(uri){if(uri.scheme==='file')return {editor:{document:{dirty:false,version:1,getText:()=> 'changed'}}};return {editor:{document:{dirty:true,applySnapshot(){actions.push('overwrite');}}}};}};
- const service={async list(){return {status:'ready',entries:[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}]};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const service={async list(){return {status:'ready',entries:[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}]};},async getBaseline(){return {hash:'b'.repeat(64)};},async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
  await assert.rejects(contribution.restore(),/already open/);assert.deepEqual(actions,[]);
 });
@@ -142,19 +155,19 @@ test('a confirmed deleted original is recovered as a backed-up untitled draft',a
  const source='file:///project/deleted.cpp',copy={applySnapshot(value){actions.push(['apply',value.value]);}};
  const editors={async open(uri){if(uri.scheme==='file')throw new FileOperationError('confirmed missing',1);return {editor:{document:copy}};}};
  const service={async list(){return {status:'ready',entries:[{uri:source,text:'unsaved',baseHash:'a'.repeat(64)}]};},
-  async upsert(entry){actions.push(['upsert',entry.text]);},async remove(uri){actions.push(['remove',uri]);}};
+  async upsert(entry){actions.push(['upsert',entry.text]);},async removeSnapshot(uri){actions.push(['remove',uri]);}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
  assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions,[['apply','unsaved'],['upsert','unsaved'],['remove',source]]);
 });
 test('a missing-looking untyped error never authorizes replacing an original draft',async()=>{
  const failure=Object.assign(Error('not found'),{fileOperationResult:1}),actions=[];
- const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution({async open(){throw failure;}},service,{warn(){},info(){}},{});
  await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
 });
 test('a deleted original remains recorded if its recovered copy cannot be backed up',async()=>{
  const {FileOperationError}=require('@theia/filesystem/lib/common/files'),failure=Error('backup outcome unknown'),actions=[];
- const service={async list(){return {status:'ready',entries:[{uri:'file:///project/deleted.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){throw failure;},async remove(){actions.push('remove');}};
+ const service={async list(){return {status:'ready',entries:[{uri:'file:///project/deleted.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},async upsert(){throw failure;},async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution({async open(uri){if(uri.scheme==='file')throw new FileOperationError('confirmed missing',1);return {editor:{document:{applySnapshot(){}}}};}},service,{warn(){},info(){}},{});
  await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
 });
@@ -279,7 +292,7 @@ test('editing a recovered copy during a busy write never gets overwritten on ret
 test('saving different reopened text first preserves the earlier closed snapshot',async()=>{
  const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let close,dirtyChanged;
  const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors=recoveredCopyEditors();let attempts=0;
- const contribution=new DraftRecoveryContribution(editors,{list:async()=>({status:'ready',entries:[]}),getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);if(++attempts===1)throw busy;},async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution(editors,{list:async()=>({status:'ready',entries:[]}),getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);if(++attempts===1)throw busy;},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  const firstDocument={dirty:true,version:1,getText:()=> 'old unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[first];contribution.track(first);close();await contribution.serial;
  const secondDocument={dirty:true,version:2,getText:()=> 'different saved text',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
@@ -321,7 +334,7 @@ test('a late unknown disposed checkpoint retains a newer capture without dispatc
 test('a late successful clean removal cannot erase a newer disposed capture',async()=>{
  const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let close,dirtyChanged,release,entered,attempts=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),editors={all:[]};
- const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);if(++attempts===1)throw busy;},async remove(){actions.push('remove');entered();await gate;}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution(editors,{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);if(++attempts===1)throw busy;},async removeSnapshot(){actions.push('remove');entered();await gate;}},{warn(){}},{});
  const firstDocument={dirty:true,version:1,getText:()=> 'old',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){close=fn;}};editors.all=[first];contribution.track(first);close();await contribution.serial;
  const secondDocument={dirty:true,version:2,text:'old',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
@@ -338,7 +351,7 @@ test('a disposed editor prewrite read failure clears after a reopened document i
  const failure=Error('temporary disposed editor read failed'),actions=[];let closeFirst,dirtyChanged,fail=false;
  const firstDocument={dirty:true,version:1,getText(){if(fail)throw failure;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){closeFirst=fn;}};
- const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}};
+ const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});contribution.track(first);fail=true;closeFirst();await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
  const secondDocument={dirty:false,version:2,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(){}};editors.all=[second];contribution.track(second);secondDocument.dirty=true;dirtyChanged();secondDocument.dirty=false;dirtyChanged();
@@ -348,7 +361,7 @@ test('a disposed editor read failure cannot clear an earlier unknown draft write
  const unknown=Error('original draft write unknown'),later=Error('later disposed editor read failed'),actions=[];let closeFirst,dirtyChanged,fail=false;
  const firstDocument={dirty:true,version:1,getText(){if(fail)throw later;return 'original';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const uri='file:///project/a.cpp',resource=()=>({toString:()=>uri}),first={editor:{document:firstDocument},getResourceUri:resource,onDispose(fn){closeFirst=fn;}};
- const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async remove(){actions.push('remove');}};
+ const editors={all:[first]},service={getBaseline:async()=>({hash:null}),async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});contribution.track(first);contribution.enqueue(uri,async()=>{throw unknown;});await contribution.serial;fail=true;closeFirst();await contribution.serial;
  const secondDocument={dirty:false,version:2,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const second={editor:{document:secondDocument},getResourceUri:resource,onDispose(){}};editors.all=[second];contribution.track(second);secondDocument.dirty=true;dirtyChanged();secondDocument.dirty=false;dirtyChanged();
@@ -366,7 +379,7 @@ test('a prewrite editor read failure clears after the user saves the document',a
  const failure=Error('temporary editor read failed'),actions=[];let fail=false,dirtyChanged;
  const document={dirty:true,version:1,getText(){if(fail)throw failure;return 'saved';},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);fail=true;contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;await assert.rejects(contribution.flush(),error=>error===failure);
  fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
 });
@@ -374,7 +387,7 @@ test('a prewrite baseline failure clears after the user saves the document',asyn
  const failure=Error('temporary baseline read failed'),actions=[];let fail=true,dirtyChanged;
  const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(fail)throw failure;return Promise.resolve({hash:null});},async upsert(){actions.push('upsert');},async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){if(fail)throw failure;return Promise.resolve({hash:null});},async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
 });
 test('a transient baseline read failure can retry and back up the still-dirty document',async()=>{
@@ -409,7 +422,7 @@ test('a late failed baseline cannot replace the baseline from a completed save',
  let rejectBaseline,dirtyChanged,reads=0;const failure=Error('old baseline failed'),writes=[],hash='a'.repeat(64);
  const old=new Promise((_,reject)=>rejectBaseline=reject),document={dirty:true,version:1,getText:()=> 'text',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){return ++reads===1?old:Promise.resolve({hash});},async upsert(entry){writes.push(entry.baseHash);},async remove(){}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline(){return ++reads===1?old:Promise.resolve({hash});},async upsert(entry){writes.push(entry.baseHash);},async removeSnapshot(){}},{warn(){}},{});
  contribution.track(widget);const first=contribution.flush().catch(()=>{});document.dirty=false;dirtyChanged();rejectBaseline(failure);await first;await contribution.serial;
  document.dirty=true;document.version++;dirtyChanged();await contribution.flush();assert.equal(reads,2);assert.deepEqual(writes,[hash]);
 });
@@ -424,7 +437,7 @@ test('an unknown write following a prewrite read failure remains locked after sa
  const readFailure=Error('temporary read failed'),unknown=Error('original draft write unknown'),actions=[];let fail=false,dirtyChanged;
  const document={dirty:true,version:1,getText(){if(fail)throw readFailure;return 'edit';},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');throw unknown;},async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');throw unknown;},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);fail=true;await assert.rejects(contribution.flush(),error=>error===readFailure);fail=false;
  await assert.rejects(contribution.flush(),error=>error===unknown);document.dirty=false;dirtyChanged();await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,['upsert']);
 });
@@ -432,7 +445,7 @@ test('a later prewrite read failure cannot replace an earlier unknown draft writ
  const unknown=Error('original write unknown'),readFailure=Error('later read failed'),actions=[];
  const document={dirty:false,version:1,getText(){throw readFailure;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const uri='file:///project/a.cpp',widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);contribution.enqueue(uri,async()=>{throw unknown;});await contribution.serial;document.dirty=true;contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;
  contribution.enqueue(uri,async()=>actions.push('replay'));await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.deepEqual(actions,[]);
 });
@@ -472,7 +485,7 @@ test('failed original file open or baseline lookup preserves the original draft 
   const document={dirty:false,version:1,getText:()=> 'disk'};
   const editors={async open(uri){actions.push(['open',uri.toString()]);if(failAt==='open')throw failure;return {editor:{document}};}};
   const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
-   async getBaseline(){throw failure;},async upsert(){actions.push(['upsert']);},async remove(){actions.push(['remove']);}};
+   async getBaseline(){throw failure;},async upsert(){actions.push(['upsert']);},async removeSnapshot(){actions.push(['remove']);}};
   const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
   await assert.rejects(contribution.restore(),error=>error===failure);
   assert.deepEqual(actions.map(row=>row[0]),['open']);
@@ -481,7 +494,7 @@ test('failed original file open or baseline lookup preserves the original draft 
 test('matching original baseline restores the unsaved text without retiring the original draft',async()=>{
  const actions=[],document={dirty:false,version:1,getText:()=> 'disk',applySnapshot(value){actions.push(['apply',value.value]);}};
  const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
-  async getBaseline(){return {hash:'a'.repeat(64),exists:true};},async remove(){actions.push(['remove']);},async upsert(){actions.push(['upsert']);}};
+  async getBaseline(){return {hash:'a'.repeat(64),exists:true};},async removeSnapshot(){actions.push(['remove']);},async upsert(){actions.push(['upsert']);}};
  const contribution=new DraftRecoveryContribution({async open(){return {editor:{document}};}},service,{warn(){},info(){}},{});
  assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions,[['apply','unsaved']]);
 });
@@ -489,7 +502,7 @@ test('confirmed changed file retains its original draft until the recovered copy
  const actions=[],document={dirty:false,version:1,getText:()=> 'new disk'},copy={applySnapshot(value){actions.push(['apply',value.value]);}};
  const editors={async open(uri){actions.push(['open',uri.scheme]);return {editor:{document:uri.scheme==='untitled'?copy:document}};}};
  const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
-  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(value){actions.push(['upsert',value.text]);},async remove(uri){actions.push(['remove',uri]);}};
+  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(value){actions.push(['upsert',value.text]);},async removeSnapshot(uri){actions.push(['remove',uri]);}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
  assert.equal(await contribution.restore(),'ready');assert.deepEqual(actions.map(row=>row[0]),['open','open','apply','upsert','remove']);
  assert.equal(actions.at(-1)[1],'file:///project/a.cpp');
@@ -497,7 +510,7 @@ test('confirmed changed file retains its original draft until the recovered copy
 test('failed recovered-copy backup never retires the original draft',async()=>{
  const failure=Error('backup unknown'),actions=[],document={dirty:false,version:1,getText:()=> 'new disk'},copy={applySnapshot(){}};
  const service={async list(){return {status:'ready',entries:[{uri:'file:///project/a.cpp',text:'unsaved',baseHash:'a'.repeat(64)}]};},
-  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(){throw failure;},async remove(){actions.push('remove');}};
+  async getBaseline(){return {hash:'b'.repeat(64),exists:true};},async upsert(){throw failure;},async removeSnapshot(){actions.push('remove');}};
  const contribution=new DraftRecoveryContribution({async open(uri){return {editor:{document:uri.scheme==='untitled'?copy:document}};}},service,{warn(){},info(){}},{});
  await assert.rejects(contribution.restore(),error=>error===failure);assert.deepEqual(actions,[]);
 });
@@ -527,14 +540,14 @@ test('an edit arriving during draft flush is checkpointed before close completes
 test('close flush retires the original draft after a confirmed clean editor even if its event is delayed',async()=>{
  const removed=[];const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),upsert:async()=>{},remove:async uri=>removed.push(uri)},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),upsert:async()=>{},removeSnapshot:async uri=>removed.push(uri)},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;await contribution.flush();assert.deepEqual(removed,['file:///project/a.cpp']);
 });
 test('a saved document retries draft removal after a confirmed busy lease',async()=>{
  const busy=Object.assign(Error('original draft lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let dirtyChanged,removes=0;
  const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;
  await contribution.flush();assert.deepEqual(actions,['upsert','remove','remove']);
 });
@@ -542,34 +555,34 @@ test('a closed saved editor retains its busy removal for the next close flush',a
  const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let close,removes=0;
  const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(fn){close=fn;}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async remove(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){actions.push('upsert');},async removeSnapshot(){actions.push('remove');if(++removes===1)throw busy;}},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;close();await contribution.serial;await contribution.flush();assert.deepEqual(actions,['upsert','remove','remove']);
 });
 test('an unknown draft removal is never retried by a later close flush',async()=>{
  const unknown=Error('original removal outcome unknown');let dirtyChanged,removes=0;
  const document={dirty:true,version:1,getText:()=> 'saved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){},async remove(){removes++;throw unknown;}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(){},async removeSnapshot(){removes++;throw unknown;}},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;await assert.rejects(contribution.flush(),error=>error===unknown);assert.equal(removes,1);
 });
 test('an editor dirtied again does not retry an obsolete busy draft removal',async()=>{
  const busy=Object.assign(Error('original lease busy'),{code:'RECOVERY_BUSY'}),actions=[];let dirtyChanged;
  const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async remove(){actions.push('remove');throw busy;}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async removeSnapshot(){actions.push('remove');throw busy;}},{warn(){}},{});
  contribution.track(widget);await contribution.flush();document.dirty=false;dirtyChanged();await contribution.serial;document.dirty=true;document.version++;document.text='second';dirtyChanged();await contribution.flush();assert.deepEqual(actions,['first','remove','second']);
 });
 test('queued clean removal does not delete a draft after the editor becomes dirty again',async()=>{
  let release,entered,dirtyChanged;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),actions=[];
  const document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'file:///project/a.cpp'}),onDispose(){}};
- const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async remove(){actions.push('remove');}},{warn(){}},{});
+ const contribution=new DraftRecoveryContribution({all:[widget]},{getBaseline:async()=>({hash:null}),async upsert(entry){actions.push(entry.text);},async removeSnapshot(){actions.push('remove');}},{warn(){}},{});
  contribution.track(widget);await contribution.flush();contribution.enqueue('file:///project/other.cpp',async()=>{entered();await gate;});await started;
  document.dirty=false;dirtyChanged();document.dirty=true;document.version++;document.text='second';release();await contribution.serial;await contribution.flush();assert.deepEqual(actions,['first','second']);
 });
 test('unavailable empty backup archive warns the user without opening or deleting drafts',async()=>{
  const warnings=[],actions=[];
- const contribution=new DraftRecoveryContribution({open:async()=>actions.push('open')},{list:async()=>({status:'unavailable',entries:[],warning:'Draft backups need review. Existing backups have been kept.'}),remove:async()=>actions.push('remove')},{warn:message=>warnings.push(message)},{});
+ const contribution=new DraftRecoveryContribution({open:async()=>actions.push('open')},{list:async()=>({status:'unavailable',entries:[],warning:'Draft backups need review. Existing backups have been kept.'}),removeSnapshot:async()=>actions.push('remove')},{warn:message=>warnings.push(message)},{});
  await contribution.restore();assert.equal(warnings.length,1);assert.match(warnings[0],/backups need review/);assert.deepEqual(actions,[]);
 });
 test('a falsy baseline failure is reported and never used to write a replacement draft',async()=>{
@@ -615,8 +628,8 @@ test('changed-file recovery checkpoints the copy through Theia RPC before retiri
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'unsaved original draft'});await writeFile(file,'changed on disk');
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');let copyAtRemoval;
- const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async remove(value,expected){copyAtRemoval=(await store.list()).entries.find(entry=>entry.uri.startsWith('untitled:'));return bound.remove(value,expected);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
- const service=Object.fromEntries(['list','getBaseline','upsert','remove'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...roundTrip(args))).then(result=>result===undefined?undefined:roundTrip(result))]));
+ const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async removeSnapshot(value,expected){copyAtRemoval=(await store.list()).entries.find(entry=>entry.uri.startsWith('untitled:'));return bound.removeSnapshot(value,expected);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ const service=Object.fromEntries(['list','getBaseline','upsert','removeSnapshot'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...roundTrip(args))).then(result=>result===undefined?undefined:roundTrip(result))]));
  const opened=[],applied=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(value){applied.push(value.value);}}}};}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});assert.equal(await contribution.restore(),'ready');assert.deepEqual(applied,['unsaved original draft']);assert.equal(opened.length,2);assert.equal(copyAtRemoval?.text,'unsaved original draft');
  const reopened=await new DraftRecoveryStore({workspace,profile}).list();assert.equal(reopened.status,'ready');assert.equal(reopened.entries.length,1);assert.equal(reopened.entries[0].uri,opened[1]);assert.equal(reopened.entries[0].text,'unsaved original draft');assert.equal(await readFile(file,'utf8'),'changed on disk');
@@ -626,7 +639,7 @@ for(const lostReply of [false,true])test('atomic draft relocation through Theia 
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'unsaved draft'});await writeFile(file,'changed on disk');
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');let calls=0;const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async relocate(...args){calls++;const receipt=await bound.relocate(...args);if(lostReply)throw Error('atomic relocation reply lost');return receipt;}}),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
- const service=Object.fromEntries(['list','getBaseline','upsert','remove','relocate'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...round(args))).then(result=>result===undefined?undefined:round(result))]));const opened=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(){}}}};}};
+ const service=Object.fromEntries(['list','getBaseline','upsert','removeSnapshot','relocate'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...round(args))).then(result=>result===undefined?undefined:round(result))]));const opened=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(){}}}};}};
  const restoring=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore();if(lostReply)await assert.rejects(restoring,/reply lost/);else assert.equal(await restoring,'ready');assert.equal(calls,1);
  const after=await new DraftRecoveryStore({workspace,profile}).list();assert.equal(after.status,'ready');assert.equal(after.entries.length,1);assert.equal(after.entries[0].uri,opened[1]);assert.equal(after.entries[0].text,'unsaved draft');assert.equal(await readFile(file,'utf8'),'changed on disk');
  if(lostReply){const values=[],restartEditors={all:[],async open(resource){assert.equal(resource.scheme,'untitled');return {editor:{document:{dirty:false,version:1,getText:()=>'',applySnapshot(value){values.push(value.value);}}}};}};assert.equal(await new DraftRecoveryContribution(restartEditors,service,{warn(){},info(){}},{}).restore(),'ready');assert.deepEqual(values,['unsaved draft']);assert.equal(calls,1);}
@@ -636,7 +649,7 @@ test('atomic recovery rejects an original snapshot changed before relocation eve
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk'),entry={uri,baseHash:base.hash,text:'unsaved draft'};await store.upsert(entry);await writeFile(file,'changed on disk');
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder'),bound=rpcModule.exports.createDraftApi(store);let calls=0;
- const factory=new RpcProxyFactory({...bound,async relocate(...args){calls++;await store.upsert(entry);return bound.relocate(...args);}}),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value)),service=Object.fromEntries(['list','getBaseline','upsert','remove','relocate'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...round(args))).then(result=>result===undefined?undefined:round(result))]));
+ const factory=new RpcProxyFactory({...bound,async relocate(...args){calls++;await store.upsert(entry);return bound.relocate(...args);}}),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value)),service=Object.fromEntries(['list','getBaseline','upsert','removeSnapshot','relocate'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...round(args))).then(result=>result===undefined?undefined:round(result))]));
  const editors={all:[],async open(resource){return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(){}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed/);assert.equal(calls,1);const after=await new DraftRecoveryStore({workspace,profile}).list();assert.deepEqual(after.entries,[entry]);assert.equal(await readFile(file,'utf8'),'changed on disk');
 });
@@ -645,12 +658,12 @@ test('a lost copy checkpoint acknowledgement retains both the original and actua
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'unsaved original draft'});await writeFile(file,'changed on disk');
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');let removes=0;const lost=Error('original copy acknowledgement lost');
- const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async upsert(entry){await bound.upsert(entry);throw lost;},async remove(value){removes++;return bound.remove(value);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
- const service=Object.fromEntries(['list','getBaseline','upsert','remove'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...roundTrip(args))).then(result=>result===undefined?undefined:roundTrip(result))]));
+ const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async upsert(entry){await bound.upsert(entry);throw lost;},async removeSnapshot(value){removes++;return bound.removeSnapshot(value);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ const service=Object.fromEntries(['list','getBaseline','upsert','removeSnapshot'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...roundTrip(args))).then(result=>result===undefined?undefined:roundTrip(result))]));
  const opened=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(){}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/acknowledgement lost/);assert.equal(removes,0);
  const reopened=await new DraftRecoveryStore({workspace,profile}).list();assert.equal(reopened.status,'ready');assert.deepEqual(new Set(reopened.entries.map(entry=>entry.uri)),new Set([uri,opened[1]]));assert.ok(reopened.entries.every(entry=>entry.text==='unsaved original draft'));assert.equal(await readFile(file,'utf8'),'changed on disk');
- let replayWrites=0;const secondStore=new DraftRecoveryStore({workspace,profile}),secondService={list:()=>secondStore.list(),getBaseline:(...args)=>secondStore.getBaseline(...args),async upsert(...args){replayWrites++;return secondStore.upsert(...args);},async remove(...args){replayWrites++;return secondStore.remove(...args);}},warnings=[];
+ let replayWrites=0;const secondStore=new DraftRecoveryStore({workspace,profile}),secondService={list:()=>secondStore.list(),getBaseline:(...args)=>secondStore.getBaseline(...args),async upsert(...args){replayWrites++;return secondStore.upsert(...args);},async removeSnapshot(...args){replayWrites++;return secondStore.remove(...args);}},warnings=[];
  const secondEditors={all:[],async open(resource){return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,version:1,getText:()=>'',applySnapshot(){}}}};}};
  const resumed=new DraftRecoveryContribution(secondEditors,secondService,{warn:message=>warnings.push(message),info(){}},{});resumed.restoration=resumed.restore();assert.equal(await resumed.restoration,'read-only');await assert.rejects(resumed.whenRestored(),/unavailable/);assert.equal(replayWrites,0);assert.ok(warnings.length);assert.deepEqual(new Set((await secondStore.list()).entries.map(entry=>entry.uri)),new Set([uri,opened[1]]));
 });
@@ -662,20 +675,20 @@ test('identical unrelated drafts do not block recovery when the file baseline is
 });
 test('a baseline change after matching-draft preflight never migrates or overwrites drafts',async()=>{
  const source='file:///project/main.js',entries=[{uri:source,baseHash:'a'.repeat(64),text:'same draft'},{uri:'untitled:Independent',baseHash:null,text:'same draft'}];let reads=0,writes=0,applied=0;
- const service={async list(){return {status:'ready',generation:2,entries};},async getBaseline(){return {hash:++reads===1?'a'.repeat(64):'b'.repeat(64)};},async relocate(){writes++;},async upsert(){writes++;},async remove(){writes++;}};
+ const service={async list(){return {status:'ready',generation:2,entries};},async getBaseline(){return {hash:++reads===1?'a'.repeat(64):'b'.repeat(64)};},async relocate(){writes++;},async upsert(){writes++;},async removeSnapshot(){writes++;}};
  const editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'disk',applySnapshot(){applied++;}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed during recovery/);assert.equal(reads,2);assert.equal(writes,0);assert.equal(applied,0);
 });
 test('a FIFO substituted for the original file blocks recovery without retiring its draft',{skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-recover-fifo-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'saved'),entry={uri,baseHash:base.hash,text:'unsaved draft'};await store.upsert(entry);const archive=join(profile,'ynx-draft-recovery-v1','a.json'),before=await readFile(archive),io=require('node:fs/promises');await io.rename(file,file+'-retained');execFileSync('/usr/bin/mkfifo',[file]);
- let writes=0;const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async remove(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
+ let writes=0;const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async removeSnapshot(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/regular file/);assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');
 });
 test('a file disappearing during baseline admission does not migrate its original draft',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-recover-vanished-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'saved'),entry={uri,baseHash:base.hash,text:'unsaved draft'};await store.upsert(entry);const archive=join(profile,'ynx-draft-recovery-v1','a.json'),before=await readFile(archive),io=require('node:fs/promises'),oldStat=io.stat;let raced=false,writes=0;
- const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async remove(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
+ const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async removeSnapshot(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
  try{io.stat=async(path,...args)=>{if(path===file&&!raced){raced=true;await io.rename(file,file+'-retained');}return oldStat(path,...args);};await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed/);assert.equal(raced,true);}
  finally{io.stat=oldStat;}
  assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');

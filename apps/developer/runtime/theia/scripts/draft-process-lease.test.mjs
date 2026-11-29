@@ -54,7 +54,8 @@ test('saved draft retries after a real independent backend releases its lease',{
  const {DraftRecoveryContribution}=frontend.exports;
  const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'untitled:Draft-Real-Lock'}),onDispose(){}};
- const recovery=new DraftRecoveryContribution({all:[widget]},store,{warn(){}},{});recovery.track(widget);await recovery.flush();assert.equal((await store.list()).entries.length,1);
+ const service={list:store.list.bind(store),getBaseline:store.getBaseline.bind(store),upsert:store.upsert.bind(store),removeSnapshot:store.remove.bind(store)};
+ const recovery=new DraftRecoveryContribution({all:[widget]},service,{warn(){}},{});recovery.track(widget);await recovery.flush();assert.equal((await store.list()).entries.length,1);
  const leasePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url)),dir=join(profile,'ynx-draft-recovery-v1');
  const code=`const {withDraftProcessLease}=require(process.argv[1]);withDraftProcessLease(process.argv[2],async()=>{process.send('locked');await new Promise(resolve=>process.once('message',resolve));},process.argv[3]).then(()=>process.disconnect(),e=>{console.error(e);process.exitCode=1;process.disconnect();});`;
  const holder=spawn(process.execPath,['-e',code,leasePath,dir,helper],{stdio:['ignore','ignore','inherit','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));

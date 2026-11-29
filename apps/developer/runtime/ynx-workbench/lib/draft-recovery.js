@@ -73,7 +73,7 @@ class DraftRecoveryContribution {
           }
         }
         const expected=this.snapshots.get(uri) || null;
-        const receipt=await this.service.remove(uri, expected);
+        const receipt=await this.service.removeSnapshot(uri, expected);
         this.advanceGeneration(receipt); if(this.snapshots.get(uri)===expected)this.snapshots.delete(uri);
         if (!this.tracked.get(uri)?.document.dirty) this.forgetDetached(uri, predecessors);
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
@@ -384,7 +384,7 @@ class DraftRecoveryContribution {
           if (!receipt || receipt.status!=='saved' || receipt.generation!==generation+1) throw Error('Original draft relocation acknowledgement is unavailable. Existing backups were kept.');
           this.advanceGeneration(receipt);this.snapshots.delete(entry.uri);this.snapshots.set(recoveredEntry.uri,{entry:recoveredEntry,generation:receipt.generation});generation=receipt.generation;
         }
-        else { const copied=await this.service.upsert(recoveredEntry);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.remove(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
+        else { const copied=await this.service.upsert(recoveredEntry);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.removeSnapshot(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }
