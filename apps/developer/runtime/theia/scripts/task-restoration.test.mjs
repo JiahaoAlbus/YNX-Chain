@@ -408,6 +408,15 @@ test('the real Go workflow refuses duplicate dispatch when a refreshed snapshot 
  visible=true;await assert.rejects(workflow.run(),/already running/);assert.equal(dispatches,0);assert.deepEqual([...f.ext.executions.keys()],[115]);
  visible=false;f.client.onTaskExit({taskId:115});await f.restoration.wait();assert.equal(workflow.status().running,false);assert.equal(dispatches,0);
 });
+test('the real C/C++ restoration guard blocks a task found after its start event was lost',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-restoration-live-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const task=config('original C++ build',{type:'cppbuild',_source:'YNX C/C++',_scope:'file://'+root,__ynxExecutionRequest:'11111111-2222-4333-8444-555555555555'});let visible=false;
+ const f=fixture({query:()=>Promise.resolve(visible?[{taskId:121,config:task}]:[])});t.after(f.close);await f.restoration.wait();
+ const api={commands:{executeCommand:(_id,expected)=>f.restoration.wait(expected)},tasks:{get taskExecutions(){return f.ext.taskExecutions;}}};
+ const {createCppRestorationGuard}=require('../../../native/ynx-cpp/src/cpp-task-restoration.cjs'),guard=createCppRestorationGuard(api,root,new Set());
+ visible=true;await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);assert.deepEqual([...f.ext.executions.keys()],[121]);
+ visible=false;f.client.onTaskExit({taskId:121});await guard.verify();assert.doesNotThrow(()=>guard.assertCurrent());assert.equal(f.ext.taskExecutions.length,0);
+});
 test('a stale refreshed snapshot cannot revive a task ended while the query was pending',async t=>{
  const pending=deferred();let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):pending.promise});t.after(f.close);
  const generation=await f.restoration.wait(),barrier=f.restoration.wait(generation);await tick();f.client.onTaskExit({taskId:112});
