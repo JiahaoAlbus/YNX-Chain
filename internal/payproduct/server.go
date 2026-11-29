@@ -614,10 +614,31 @@ func decodeBytes(w http.ResponseWriter, raw []byte, out any) bool {
 	}
 	return true
 }
+func invoiceHTTPProjection(invoice Invoice) any {
+	if invoice.Version >= 3 && invoice.TipAmount == 0 {
+		return struct {
+			Invoice
+			TipAmount int64 `json:"tipAmount"`
+		}{Invoice: invoice, TipAmount: 0}
+	}
+	return invoice
+}
 func respond(w http.ResponseWriter, status int, value any, err error) {
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
+	}
+	// V3 and later sign tipAmount even when it is zero. The stored Invoice
+	// intentionally omits a zero value; expose that signed zero in invoice and
+	// payment-outcome responses without changing Store bytes or signing material.
+	switch invoice := value.(type) {
+	case Invoice:
+		value = invoiceHTTPProjection(invoice)
+	case PaymentOutcome:
+		value = struct {
+			PaymentOutcome
+			Invoice any `json:"invoice"`
+		}{PaymentOutcome: invoice, Invoice: invoiceHTTPProjection(invoice.Invoice)}
 	}
 	writeJSON(w, status, value)
 }

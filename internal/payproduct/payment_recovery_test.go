@@ -306,6 +306,12 @@ func TestPaymentOutcomeHTTPRequiresFreshOriginalPayerProof(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &outcome) != nil || outcome.Status != "committed" || p.writes != 1 {
 		t.Fatal("HTTP original readback failed or resubmitted", w.Code, w.Body)
 	}
+	var wire struct {
+		Invoice map[string]json.RawMessage `json:"invoice"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &wire) != nil || string(wire.Invoice["tipAmount"]) != "0" {
+		t.Fatal("original payment outcome omitted signed zero tip", w.Body)
+	}
 	if err := s.store.Update(func(data *Snapshot) error {
 		slot := paymentDispatchSlot(invoice.ID)
 		record := data.BusinessDispatches[slot]

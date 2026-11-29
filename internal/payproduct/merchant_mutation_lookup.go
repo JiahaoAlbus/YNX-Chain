@@ -32,6 +32,9 @@ func (s *Server) merchantMutationLookup(w http.ResponseWriter, r *http.Request) 
 		businessError(w, err)
 		return
 	}
+	if invoice, ok := out["result"].(Invoice); ok {
+		out["result"] = invoiceHTTPProjection(invoice)
+	}
 	writeJSON(w, 200, out)
 }
 func (s *Service) lookupMerchantMutation(p MerchantPrincipal, in merchantMutationLookupInput) (map[string]any, error) {
