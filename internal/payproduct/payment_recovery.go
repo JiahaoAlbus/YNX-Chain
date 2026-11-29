@@ -147,6 +147,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 		if currentErr := ctx.Err(); currentErr != nil {
 			return PaymentOutcome{}, currentErr
 		}
+		if !s.now().Before(session.ExpiresAt) {
+			return PaymentOutcome{}, errors.New("active payer session required")
+		}
 		if err == nil {
 			var merchant Merchant
 			if err = s.store.View(func(data Snapshot) error { merchant = data.Merchants[invoice.MerchantID]; return nil }); err != nil {
@@ -171,6 +174,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !s.now().Before(session.ExpiresAt) {
+			return errors.New("active payer session required")
+		}
 		current, currentRecord, found, err := s.paymentDispatch(data, invoiceID)
 		if err != nil || !found || hashJSON(current) != hashJSON(p) || currentRecord.Phase != record.Phase || currentRecord.MerchantID != record.MerchantID || currentRecord.SessionBinding != record.SessionBinding || hashJSON(data.Invoices[invoiceID]) != hashJSON(invoice) {
 			return errors.New("original payment or invoice changed during readback")
@@ -182,6 +188,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 	}
 	if err := ctx.Err(); err != nil {
 		return PaymentOutcome{}, err
+	}
+	if !s.now().Before(session.ExpiresAt) {
+		return PaymentOutcome{}, errors.New("active payer session required")
 	}
 	return PaymentOutcome{Financials: financials, InvoiceID: invoiceID, Status: status, TransactionHash: p.TransactionHash, Invoice: publicInvoice(invoice)}, nil
 }
