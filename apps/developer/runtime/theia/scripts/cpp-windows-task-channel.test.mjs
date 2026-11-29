@@ -49,6 +49,16 @@ test('an owner-reported unknown blocks input before warning while original outpu
  const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect'){polls++;if(polls===1)return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(polls===2)return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:false};return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:false,outputUnavailable:false};}if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
  assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0,sleep:()=>new Promise(resolve=>setImmediate(resolve))}),0);assert.equal(calls.filter(frame=>frame.op==='input').length,0);input.end();output.end();
 });
+test('an ended snapshot with unknown outcome is retained and never acknowledged',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[];let text='';output.on('data',chunk=>text+=chunk.toString());
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:true,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);assert.match(text,/unknown/);input.end();output.end();
+});
+test('an incomplete task output snapshot is not partially displayed or acknowledged',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[],bytes=Buffer.from('UNVERIFIED OUTPUT');let text='';output.on('data',chunk=>text+=chunk.toString());
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:bytes.length+1,output:[{offset:0,data:bytes.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.doesNotMatch(text,/UNVERIFIED OUTPUT/);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);input.end();output.end();
+});
 test('an output gap retains the original exit for explicit review',async()=>{
  const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[],remaining=Buffer.from('tail');let text='';output.on('data',chunk=>text+=chunk.toString());
  const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:10,next:14,output:[{offset:10,data:remaining.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};

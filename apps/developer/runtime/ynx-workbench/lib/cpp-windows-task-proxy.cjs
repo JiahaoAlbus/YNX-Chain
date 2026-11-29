@@ -43,21 +43,28 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       catch { active = false; decoder = new StringDecoder('utf8'); if (++failures >= 30) { note('Original task status is unavailable; its record was retained.'); return 1; } await sleep(intervalMs); continue; }
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') { note('Original task status is invalid; its record was retained.'); return 1; }
       if (state.outputUnavailable) { note('Original task output is unavailable; its record was retained.'); return 1; }
+      if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) { note('Original task exit is unknown; its record was retained.'); return 1; }
+      let nextCursor = Math.max(cursor, state.first); const pieces = [];
+      for (const chunk of state.output) {
+        if (!chunk || chunk.offset !== nextCursor || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) { note('Original task output is invalid; its record was retained.'); return 1; }
+        const bytes = Buffer.from(chunk.data, 'base64'); nextCursor += bytes.length;
+        if (!Number.isSafeInteger(nextCursor) || nextCursor > state.next) { note('Original task output is invalid; its record was retained.'); return 1; }
+        pieces.push(bytes);
+      }
+      if (nextCursor !== state.next) { note('Original task output is incomplete; its record was retained.'); return 1; }
       if (state.unknown) { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); if (!unknownWarned) { unknownWarned = true; note('Original task outcome is unknown; observing the original task.'); } }
       active = !controlUncertain && !state.ended; warned = false;
       if (cursor < state.first) { outputGap = true; note('Earlier original task output is unavailable.'); cursor = state.first; }
-      for (const chunk of state.output) {
-        if (!chunk || chunk.offset !== cursor || typeof chunk.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.data)) { note('Original task output is invalid; its record was retained.'); return 1; }
-        const bytes = Buffer.from(chunk.data, 'base64'); cursor += bytes.length;
+      for (const bytes of pieces) {
+        cursor += bytes.length;
         if (!output.write(bytes)) await new Promise(resolve => { const done = () => { output.removeListener('drain', done); output.removeListener('close', done); output.removeListener('error', done); resolve(); }; output.once('drain', done); output.once('close', done); output.once('error', done); });
         if (outputFailed || output.destroyed) return 1;
       }
-      if (cursor !== state.next) { note('Original task output is incomplete; its record was retained.'); return 1; }
       if (state.ended) {
-        if (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff) { note('Original task exit is unknown; its record was retained.'); return 1; }
         complete = true; active = false;
         await new Promise(resolve => output.write('', resolve));
         if (outputFailed) return 1;
+        if (state.unknown) { note('Original task outcome is unknown; its record was retained for review.'); return 1; }
         if (outputGap) { note('Original task record was retained for review in the recovery terminal.'); return state.code; }
         try { const ack = await rpc({ op: 'ack', request }); if (ack.op !== 'acknowledged' || ack.request !== request) throw Error(); }
         catch { note('Original task acknowledgement is unknown; its record was retained.'); }
