@@ -191,7 +191,11 @@ func (g *Gateway) lookupPQEthereumABCI(ctx context.Context, hash string) (PQEthe
 	if err != nil {
 		return v, err
 	}
-	return g.projectPQEthereum(ctx, indexed, nil, 0)
+	projected, err := g.projectPQEthereum(ctx, indexed, nil, 0)
+	if err != nil {
+		return v, err
+	}
+	return projected, nil
 }
 
 func (g *Gateway) lookupPQEthereumOriginal(ctx context.Context, hash string) (PQEthereumValueView, error) {
@@ -211,10 +215,13 @@ func (g *Gateway) lookupPQEthereumOriginal(ctx context.Context, hash string) (PQ
 		return v, err
 	}
 	confirmed, err := g.projectPQEthereum(ctx, indexed, &original, h)
-	if err == nil && !confirmed.Committed {
-		err = errors.New("PQ Ethereum committed original disagrees with indexed rejection")
+	if err != nil {
+		return v, err
 	}
-	return confirmed, err
+	if !confirmed.Committed {
+		return v, errors.New("PQ Ethereum committed original disagrees with indexed rejection")
+	}
+	return confirmed, nil
 }
 
 func (g *Gateway) handlePQEthereumBroadcast(w http.ResponseWriter, r *http.Request) {

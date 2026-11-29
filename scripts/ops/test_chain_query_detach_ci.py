@@ -1,4 +1,5 @@
 """Controls for the original ledger return-value isolation CI stream."""
+import ast
 import copy
 import json
 from pathlib import Path
@@ -73,6 +74,43 @@ class ChainQueryDetachCIControls(unittest.TestCase):
         check.validate(stream(rows), package, names)
         with self.assertRaises(ValueError):
             check.validate(stream(rows), check.PACKAGE, names)
+
+    def test_ethereum_original_identity_ci_requires_every_route_and_response(self):
+        raw = (ROOT / '.github/workflows/chain-core.yml').read_text()
+        job = raw.split('  integration-ide-fee:\n', 1)[1].split('\n  contract-tooling-scope:', 1)[0]
+        self.assertEqual(job.count('      - name: Verify PQ Ethereum original read identity\n'), 1)
+        step = job.split('      - name: Verify PQ Ethereum original read identity\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertNotIn('if:', step)
+        self.assertNotIn('continue-on-error:', step)
+        self.assertIn('-run "$tests" ./internal/bftgateway', step)
+        self.assertIn('from chain_query_detach_check import validate', step)
+        package = 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway'
+        parent = 'TestPQEthereumUnknownPreservesRequestedReadIdentity'
+        for name in (parent, 'TestPQEthereumGatewayFullMemberTypesOriginalAndColdRead',
+                     'TestPQEthereumGatewayUnknownReadsOriginalWithoutResubmission',
+                     'TestPQEthereumGatewayRejectsChangedIndexGasTypeAndFee'):
+            self.assertEqual(step.count(name), 2)
+        cases = tuple(kind + '_' + route for kind in ('empty', 'malformed', 'other-valid-envelope') for route in ('native', 'abci'))
+        for case in cases:
+            self.assertIn("'" + case + "'", step)
+        expected = {parent: cases, 'TestPQEthereumGatewayFullMemberTypesOriginalAndColdRead': (),
+                    'TestPQEthereumGatewayUnknownReadsOriginalWithoutResubmission': (),
+                    'TestPQEthereumGatewayRejectsChangedIndexGasTypeAndFee': (
+                        'original-index', 'block-order', 'block-gas', 'type', 'fee', 'missing-original')}
+        assignment = step.split('          children = ', 1)[1].split('\n          validate(', 1)[0]
+        self.assertEqual(ast.literal_eval(assignment), expected)
+        rows = [{'Action': 'start', 'Package': package}]
+        for name, children in expected.items():
+            rows.append({'Action': 'run', 'Package': package, 'Test': name})
+            for child in children:
+                rows.extend({'Action': action, 'Package': package, 'Test': name + '/' + child} for action in ('run', 'pass'))
+            rows.append({'Action': 'pass', 'Package': package, 'Test': name})
+        rows.append({'Action': 'pass', 'Package': package})
+        check.validate(stream(rows), package, expected)
+        for changed in (rows[:3] + rows[4:], rows[:-1] + [rows[2]] + rows[-1:],
+                        rows[:-1] + [{'Action': 'skip', 'Package': package, 'Test': parent + '/extra'}] + rows[-1:]):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                check.validate(stream(changed), package, expected)
 
 
 if __name__ == '__main__':

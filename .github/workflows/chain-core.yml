@@ -192,6 +192,32 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
+      - name: Verify PQ Ethereum original read identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tests='^(TestPQEthereumUnknownPreservesRequestedReadIdentity|TestPQEthereumGatewayFullMemberTypesOriginalAndColdRead|TestPQEthereumGatewayUnknownReadsOriginalWithoutResubmission|TestPQEthereumGatewayRejectsChangedIndexGasTypeAndFee)$'
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/bftgateway > "$RUNNER_TEMP/ynx-pq-ethereum-unknown.jsonl"; then
+            cat "$RUNNER_TEMP/ynx-pq-ethereum-unknown.jsonl"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ynx-pq-ethereum-unknown.jsonl"
+          python3 -B - "$RUNNER_TEMP/ynx-pq-ethereum-unknown.jsonl" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/verify')
+          from chain_query_detach_check import validate
+          children = {
+              'TestPQEthereumUnknownPreservesRequestedReadIdentity': (
+                  'empty_native', 'empty_abci', 'malformed_native', 'malformed_abci',
+                  'other-valid-envelope_native', 'other-valid-envelope_abci'),
+              'TestPQEthereumGatewayFullMemberTypesOriginalAndColdRead': (),
+              'TestPQEthereumGatewayUnknownReadsOriginalWithoutResubmission': (),
+              'TestPQEthereumGatewayRejectsChangedIndexGasTypeAndFee': (
+                  'original-index', 'block-order', 'block-gas', 'type', 'fee', 'missing-original'),
+          }
+          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', children)
+          PY
       - name: Set up the original contract toolchain
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
