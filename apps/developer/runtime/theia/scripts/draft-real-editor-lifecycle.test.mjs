@@ -47,3 +47,19 @@ test('real editor close persists a draft that a fresh store restores without cha
  const recovery=new DraftRecoveryContribution({all:[],async open(){return{editor:{document:restored}};}},createDraftApi(restarted),{warn(){},info(){}},{});
  assert.equal(await recovery.restore(),'ready');assert.equal(restored.text,'unsaved changes');assert.equal(restored.dirty,true);assert.equal(await readFile(file,'utf8'),'disk contents');
 });
+test('real editor views preserve both sides when a user opens a conflict recovery copy',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-conflict-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri='untitled:original';await store.upsertSnapshot({uri,text:'other window',baseHash:null},null);
+ const documents=new Map(),views=[],event=new Emitter();let recovery,choose,copy;
+ function makeView(resource,text,dirty){
+  const changes=new Emitter(),document={dirty,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event,applySnapshot({value}){this.text=value;this.dirty=true;this.version++;changes.fire();}};
+  const editor={node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:event.event,onFocusChanged:event.event,onDidChangeReadOnly:event.event,dispose(){}};
+  const widget=new EditorWidget(editor,{});documents.set(resource.toString(),document);views.push(widget);return widget;
+ }
+ const original=makeView({toString:()=>uri},'my work',true),editors={all:views,async open(resource){copy=makeView(resource,'',false);recovery.track(copy);return copy;}};
+ recovery=new DraftRecoveryContribution(editors,createDraftApi(store),{warn(_text,action){return new Promise(resolve=>choose=()=>resolve(action));},info(){}},{});recovery.track(original);
+ await assert.rejects(recovery.flush(),/changed/);choose();await new Promise(resolve=>setImmediate(resolve));await recovery.serial;await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+ const records=await store.list(),copyUri=copy.getResourceUri().toString();assert.equal(records.entries.find(entry=>entry.uri===uri).text,'other window');assert.equal(records.entries.find(entry=>entry.uri===copyUri).text,'my work');
+ assert.equal(documents.get(uri).dirty,true);assert.equal(documents.get(uri).text,'my work');assert.equal(documents.get(copyUri).text,'my work');
+});
