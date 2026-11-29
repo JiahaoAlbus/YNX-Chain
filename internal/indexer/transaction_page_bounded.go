@@ -11,52 +11,71 @@ import (
 // and exact-account predicates. The generic filteredTransactionsPage remains
 // unchanged for arbitrary callers and for noncanonical in-memory databases.
 func boundedTransactionPage(db Database, limit int, after string, account *string) ([]chain.Transaction, string, error) {
-	include := func(tx chain.Transaction) bool {
-		return account == nil || tx.From == *account || tx.To == *account || tx.Sponsor == *account
-	}
-	// Only included rows participate in the original sort and cursor lookup.
-	// A mismatched included key can hide duplicate hashes; an included
-	// monotonic time can make mixed-time ordering differ from wall-only
-	// ordering. Keep the original algorithm for either case, which Store.Save
-	// accepts. The all-feed predicate includes every row.
-	for key, tx := range db.Transactions {
-		if !include(tx) {
-			continue
-		}
-		if key != tx.Hash || tx.Timestamp != tx.Timestamp.Round(0) {
-			return filteredTransactionsPage(db, limit, after, include)
-		}
-	}
 	limit = normalizePageLimit(limit)
 	anchor, anchorExists := db.Transactions[after]
-	found := after == ""
-	candidates := make([]chain.Transaction, 0, limit+1)
-	for _, tx := range db.Transactions {
-		if !include(tx) {
-			continue
+	scan := transactionPageScan{account: account, after: after, anchor: anchor, anchorExists: anchorExists, found: after == "", candidates: make([]chain.Transaction, 0, limit+1)}
+	for key, tx := range db.Transactions {
+		if !scan.visit(key, tx, limit+1) {
+			break
 		}
-		if after != "" {
-			if tx.Hash == after {
-				found = true
-				continue
-			}
-			if !anchorExists || !transactionPageBefore(anchor, tx) {
-				continue
-			}
-		}
-		candidates = transactionPageHeapAdd(candidates, tx, limit+1)
 	}
-	if !found {
+	return scan.result(db, limit)
+}
+
+// Only the fixed all-feed and exact-account predicates reach this scan. The
+// public/generic callback path retains its original single-call behavior.
+type transactionPageScan struct {
+	account      *string
+	after        string
+	anchor       chain.Transaction
+	anchorExists bool
+	found        bool
+	invalid      bool
+	candidates   []chain.Transaction
+}
+
+func (s *transactionPageScan) includes(tx chain.Transaction) bool {
+	return s.account == nil || tx.From == *s.account || tx.To == *s.account || tx.Sponsor == *s.account
+}
+
+// A mismatched included key or monotonic timestamp requires the legacy sort.
+// A false return discards any partial heap through result's fallback.
+func (s *transactionPageScan) visit(key string, tx chain.Transaction, capacity int) bool {
+	if !s.includes(tx) {
+		return true
+	}
+	if key != tx.Hash || tx.Timestamp != tx.Timestamp.Round(0) {
+		s.invalid = true
+		return false
+	}
+	if s.after != "" {
+		if tx.Hash == s.after {
+			s.found = true
+			return true
+		}
+		if !s.anchorExists || !transactionPageBefore(s.anchor, tx) {
+			return true
+		}
+	}
+	s.candidates = transactionPageHeapAdd(s.candidates, tx, capacity)
+	return true
+}
+
+func (s *transactionPageScan) result(db Database, limit int) ([]chain.Transaction, string, error) {
+	if s.invalid {
+		return filteredTransactionsPage(db, limit, s.after, s.includes)
+	}
+	if !s.found {
 		return nil, "", fmt.Errorf("transaction cursor position is no longer retained")
 	}
-	sort.Slice(candidates, func(i, j int) bool { return transactionPageBefore(candidates[i], candidates[j]) })
+	sort.Slice(s.candidates, func(i, j int) bool { return transactionPageBefore(s.candidates[i], s.candidates[j]) })
 	next := ""
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-		next = candidates[len(candidates)-1].Hash
+	if len(s.candidates) > limit {
+		s.candidates = s.candidates[:limit]
+		next = s.candidates[len(s.candidates)-1].Hash
 	}
 	// Preserve the legacy nil empty page and detach nested fields under View.
-	page := append([]chain.Transaction(nil), candidates...)
+	page := append([]chain.Transaction(nil), s.candidates...)
 	for i := range page {
 		page[i] = cloneTransactionForRead(page[i])
 	}
