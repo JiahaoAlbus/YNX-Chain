@@ -35,6 +35,10 @@ test('Go task-list recovery requires a real process exit and handles it before t
  let rejectAgain;const early=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise((_resolve,fail)=>{rejectAgain=fail;}),()=>{}),earlyExits=[];early.onDidClose(value=>earlyExits.push(value));early.open();await new Promise(resolve=>setImmediate(resolve));
  early.confirmOriginalExit(0);assert.deepEqual(earlyExits,[]);rejectAgain(Error('late reply failure'));await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(earlyExits,[1]);
 });
+test('Go task-list unknown result reconciles only after a proven original exit',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ for(const early of [false,true]){let resolve;const terminal=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise(done=>{resolve=done;}),()=>{}),exits=[];terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(done=>setImmediate(done));if(early)terminal.confirmOriginalExit(7);resolve({unknown:true});await new Promise(done=>setImmediate(done));if(!early){assert.deepEqual(exits,[]);terminal.confirmOriginalExit(undefined);assert.deepEqual(exits,[]);terminal.confirmOriginalExit(7);}assert.deepEqual(exits,[1]);}
+});
 test('first-use Go uses native admission without granting or launching in the old sandbox',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-native-first-use-')));
  try {
