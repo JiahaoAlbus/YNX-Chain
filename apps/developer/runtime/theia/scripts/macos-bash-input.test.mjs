@@ -49,3 +49,19 @@ test('real macOS Bash PTY cancels queued input before the original command can e
  });
  terminal.write("stty -echo; printf '__YNX_READY__\\n'\n");await completion;assert.equal(cancelledCommandRan,false);
 });
+test('retained Theia terminal process sends paced input through a real macOS PTY',{skip:process.platform!=='darwin',timeout:12000},async t=>{
+ const {createRequire}=await import('node:module'),require=createRequire(import.meta.url);require('reflect-metadata');
+ const {TerminalProcess}=require('@theia/process/lib/node/terminal-process');adapter.install(TerminalProcess.prototype,'darwin');
+ const receiver=Object.assign(Object.create(TerminalProcess.prototype),{emitOnStarted(){},emitOnClose(){},onTerminalExit(){}});
+ const payload='a'.repeat(127)+'中文🙂'.repeat(35)+'-theia-end';let received='',state='ready',matched=false,exited=false;
+ const result=receiver.createPseudoTerminal('/bin/bash',{args:['--noprofile','--norc'],options:{name:'xterm',cols:120,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm',PS1:'',LC_ALL:'en_US.UTF-8'}}},{enq(data){
+  received+=data;
+  if(state==='ready'&&/(?:^|\r?\n)__YNX_READY__\r?\n/.test(received)){
+   state='output';received='';receiver.write("printf '%s\\n' '"+payload+"'; printf '__YNX_DONE__\\n'\n");
+  }else if(state==='output'&&/(?:^|\r?\n)__YNX_DONE__\r?\n/.test(received)){
+   matched=received.replace(/\r/g,'').split('\n').includes(payload);state='exit';receiver.write('exit\n');
+  }
+ }});receiver.terminal=result.terminal;t.after(()=>{result.inputStream.destroy();if(!exited)result.terminal.kill();});
+ const completion=new Promise((resolve,reject)=>result.terminal.onExit(({exitCode,signal})=>{exited=true;if(state!=='exit'||exitCode!==0)reject(Error(`Unexpected PTY exit: ${exitCode}, ${signal}, ${state}`));else resolve();}));
+ receiver.write("stty -echo; printf '__YNX_READY__\\n'\n");await completion;assert.equal(matched,true);
+});
