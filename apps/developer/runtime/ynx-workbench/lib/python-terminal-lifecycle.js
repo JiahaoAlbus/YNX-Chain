@@ -1,7 +1,7 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
-const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', abandon: 'ynx.debug.terminal.abandon' });
+const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
   const explicit = session.options?.workspaceFolderUri;
@@ -141,8 +141,13 @@ class PythonTerminalLifecycle {
     try {
       this.watcher.getTerminalClient().onTerminalExitChanged({ terminalId: widget.terminalId, code, reason: 2, attached: false });
       if (widget.exitStatus?.code !== code || widget.exitStatus?.reason !== 2) throw Error('The native Python terminal did not accept its exit status.');
-      widget.sealOwnedPythonResult(capability); entry.phase = 'completed'; return true;
+      widget.sealOwnedPythonResult(capability); entry.completedCode = code; entry.phase = 'completed'; return true;
     } catch (error) { entry.phase = 'finish-unknown'; entry.finishError = error; throw error; }
+  }
+  status(capability, code) {
+    const entry = this.entries.get(capability), widget = entry?.widget;
+    return !this.stopped && entry?.phase === 'completed' && entry.completedCode === code && !!widget && !widget.isDisposed &&
+      widget.ownedPythonCreation === capability && this.terminals.getById(widget.id) === widget && widget.exitStatus?.reason === 2 && widget.exitStatus?.code === code;
   }
   release(capability) {
     const entry = this.entries.get(capability); if (!entry) return;

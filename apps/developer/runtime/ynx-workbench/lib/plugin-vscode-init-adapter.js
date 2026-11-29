@@ -228,10 +228,30 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   // Older hosts can send node-pty's exitCode 0 with a signal.
                   // A signalled process has no observed ordinary exit code.
                   const signalled = message.signal !== undefined && message.signal !== null && message.signal !== 0;
+                  const exitCode = signalled ? undefined : message.exitCode;
                   terminalFinishDispatched = true;
-                  const accepted = await api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, signalled ? undefined : message.exitCode);
-                  if (accepted !== true) throw Error('Python terminal exit acknowledgement is unconfirmed.');
+                  let accepted, failed = false, originalError, finishTimer;
+                  try {
+                    accepted = await Promise.race([
+                      Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, exitCode)),
+                      new Promise(resolve => { finishTimer = setTimeout(() => resolve(false), 1500); }),
+                    ]);
+                  }
+                  catch (error) { failed = true; originalError = error; }
+                  finally { clearTimeout(finishTimer); }
                   if (disposed) return;
+                  if (accepted !== true) {
+                    let timer;
+                    try {
+                      accepted = await Promise.race([
+                        Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.status', terminalCapability, exitCode)),
+                        new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); }),
+                      ]);
+                    } catch { accepted = false; }
+                    finally { clearTimeout(timer); }
+                  }
+                  if (disposed) return;
+                  if (accepted !== true) { if (failed) throw originalError; throw Error('Python terminal exit acknowledgement is unconfirmed.'); }
                   terminalResultPublished = true;
                 }
                 if (deferredTermination) { const event = deferredTermination; deferredTermination = undefined; emitter.fire(event); }

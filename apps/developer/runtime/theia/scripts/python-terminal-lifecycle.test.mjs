@@ -78,6 +78,12 @@ test('real native watcher and widget close retain actual Process exit0 and exit1
   widget.close();assert.equal(widget.isDisposed,true);assert.deepEqual(close,{code,reason:2});assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
  }
 });
+test('read-only Python exit status confirms only the exact completed terminal and code',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,17),false);await f.registry.executeCommand(COMMANDS.finish,cap,17);
+ assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,17),true);assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,0),false);assert.equal(await f.registry.executeCommand(COMMANDS.status,'other',17),false);
+ widget.close();assert.equal(await f.registry.executeCommand(COMMANDS.status,cap,17),false);f.lifecycle.onStop();
+});
 test('an unconfirmed Python exit notification retains its first error and is never replayed',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('exit notification outcome unknown');let deliveries=0;
  await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
@@ -382,18 +388,52 @@ test('Python graceful debugger termination still drains real terminal tail and i
  }finally{f.dispose();}
 });
 test('a falsy Python terminal finish failure ends the debug session and preserves its original failure',async()=>{
- const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.reject(null):undefined});
+ const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.reject(null):id===COMMANDS.status?Promise.resolve(false):undefined});
  try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
   assert.ok(messages.some(value=>value.event==='output' && /unconfirmed/i.test(value.body.output)));assert.ok(messages.some(value=>value.event==='terminated'));assert.ok(f.errors.some(args=>args.includes(null)));assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);
  }finally{f.dispose();}
 });
 test('Python terminal exit requires an explicit acknowledgement and never abandons an unknown outcome',async()=>{
  for(const receipt of [false,undefined]){
-  const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.resolve(receipt):undefined});
+  const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.resolve(receipt):id===COMMANDS.status?Promise.resolve(false):undefined});
   try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
    assert.ok(messages.some(value=>value.event==='output' && /unconfirmed|not.*confirm/i.test(value.body.output)));assert.ok(messages.some(value=>value.event==='terminated'));assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
   }finally{f.dispose();}
  }
+});
+test('lost Python finish reply is reconciled by a read-only exact-terminal status without replay',async()=>{
+ const cap='44444444-4444-4444-8444-444444444444',lost=Error('original reply lost');let completed=false;
+ const f=await asyncPythonAdapterFixture({command(id,args){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.finish){completed=true;return Promise.reject(lost);}if(id===COMMANDS.status){assert.deepEqual(args,[cap,17]);return Promise.resolve(completed);}}});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n'+JSON.stringify({kind:'terminalExit',exitCode:17})+'\n');await flushPythonCallbacks();
+  assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);assert.ok(messages.some(value=>value.event==='terminated'));assert.equal(messages.some(value=>value.event==='output' && /unconfirmed/i.test(value.body.output)),false);
+ }finally{f.dispose();}
+});
+test('actual Python widget recovers a lost finish reply through the lifecycle status command',async()=>{
+ const owner=fixture(),lost=Error('finish reply lost');let cap,widget;
+ const f=await asyncPythonAdapterFixture({openImmediately:true,idPromise:Promise.resolve('plugin-terminal-1'),onPty(){widget=owner.create(cap);},command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.bind)return owner.lifecycle.bind(...args);
+  if(id===COMMANDS.activate)return owner.lifecycle.activate(...args);
+  if(id===COMMANDS.finish){owner.lifecycle.finish(...args);return Promise.reject(lost);}
+  if(id===COMMANDS.status)return Promise.resolve(owner.lifecycle.status(...args));
+ }});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();
+  run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n'+JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
+  assert.deepEqual(widget.exitStatus,{code:0,reason:2});assert.equal(owner.lifecycle.status(cap,0),true);assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);assert.ok(messages.some(value=>value.event==='terminated'));
+  widget.close();assert.equal(widget.killCalls||0,0);
+ }finally{f.dispose();owner.lifecycle.onStop();}
+});
+test('a stalled Python status query reports an unconfirmed outcome without replay', {timeout:4000},async()=>{
+ const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.resolve(false):id===COMMANDS.status?new Promise(()=>{}):undefined});
+ try{const run=await f.open();let completed;const ended=new Promise(resolve=>completed=resolve);run.adapter.onDidSendMessage(value=>{if(value.event==='terminated')completed();});run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await ended;
+  assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
+ }finally{f.dispose();}
+});
+test('a stalled Python finish reply can be checked once without replaying it', {timeout:4000},async()=>{
+ const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?new Promise(()=>{}):id===COMMANDS.status?Promise.resolve(true):undefined});
+ try{const run=await f.open();let completed;const ended=new Promise(resolve=>completed=resolve);run.adapter.onDidSendMessage(value=>{if(value.event==='terminated')completed();});run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n'+JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await ended;
+  assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
+ }finally{f.dispose();}
 });
 test('disposing during Python exit acknowledgement does not abandon or resend the original finish',async()=>{
  let resolve,entered;const waiting=new Promise(ok=>entered=ok),cap='44444444-4444-4444-8444-444444444444';
