@@ -68,6 +68,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       for (let at; (at = pending.indexOf('\n')) >= 0;) {
         if (Buffer.byteLength(pending.slice(0, at)) > 256 * 1024) { detach(); return; }
         let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame) || (frame.op === 'output' && (typeof frame.data !== 'string' || Buffer.from(frame.data, 'base64').toString('base64') !== frame.data))) { detach(); return; }
         if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
         else if (frame.op === 'gap' && outerAlive) { outputGap = true; runtime.stdout.write('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
         else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)controlUncertain=true;if(frame.retirementUnknown===true)retirementUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }

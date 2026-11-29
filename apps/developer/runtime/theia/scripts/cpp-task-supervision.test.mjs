@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
-test('reconnectable supervisor accepts coalesced output frames and acknowledges after delivery',async()=>{
+async function reconnectableSupervisorFixture(){
  class Socket extends EventEmitter {
   constructor(backend){super();this.backend=backend;this.destroyed=false;this.writes=[];}
   setEncoding(){return this;} setTimeout(){return this;}
@@ -32,13 +32,24 @@ test('reconnectable supervisor accepts coalesced output frames and acknowledges 
  const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){}};
  await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime});
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
+ return {bridge,runtime,getOutputBytes:()=>outputBytes,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
+}
+test('reconnectable supervisor accepts coalesced output frames and acknowledges after delivery',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge}=f;
  const output={op:'output',data:Buffer.alloc(16384,65).toString('base64')};
  bridge.emit('data',Array.from({length:20},()=>JSON.stringify(output)+'\n').join('')+JSON.stringify({op:'exit',code:0,signal:null})+'\n');
  await new Promise(resolve=>setImmediate(resolve));
- assert.equal(outputBytes,20*16384);assert.equal(bridge.destroyed,false);assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='ack'));
+ assert.equal(f.getOutputBytes(),20*16384);assert.equal(bridge.destroyed,false);assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='ack'));
  bridge.emit('data',JSON.stringify({op:'output',data:'A'.repeat(256*1024)})+'\n'+JSON.stringify(output)+'\n');
- assert.equal(bridge.destroyed,true);assert.equal(outputBytes,20*16384);
- sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();
+ assert.equal(bridge.destroyed,true);assert.equal(f.getOutputBytes(),20*16384);f.close();
+});
+test('reconnectable supervisor retains the original task on invalid output frames',async()=>{
+ for(const frame of [null,[],{op:'output'},{op:'output',data:12},{op:'output',data:'invalid!'}]){
+  const f=await reconnectableSupervisorFixture();
+  assert.doesNotThrow(()=>f.bridge.emit('data',JSON.stringify(frame)+'\n'+JSON.stringify({op:'exit',code:0})+'\n'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.bridge.destroyed,true);assert.equal(f.getOutputBytes(),0);assert.equal(f.bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);f.close();
+ }
 });
 async function fixture(t) {
  const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-'))),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
