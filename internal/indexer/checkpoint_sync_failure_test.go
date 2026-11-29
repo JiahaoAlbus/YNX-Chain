@@ -21,7 +21,7 @@ func TestCheckpointDirectorySyncFailurePreservesFirstCause(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "index.json")
 			store := NewStore(path)
-			initial := Database{Version: 2, LastIndexedHeight: 2, LastBlockHash: "two", Blocks: map[string]chain.Block{
+			initial := Database{Version: 2, ChainID: 6423, NativeSymbol: "YNXT", LastSourceHeight: 2, LastIndexedHeight: 2, LastBlockHash: "two", Blocks: map[string]chain.Block{
 				"1": {Height: 1, Hash: "one"}, "2": {Height: 2, Hash: "two", ParentHash: "one"},
 			}, Transactions: map[string]chain.Transaction{}}
 			if mode != "wal-checkpoint" {
@@ -78,7 +78,10 @@ func TestCheckpointDirectorySyncFailurePreservesFirstCause(t *testing.T) {
 			var err error
 			switch mode {
 			case "save":
+				initial.LastSourceHeight = 3
+				initial.LastIndexedHeight = 3
 				initial.LastBlockHash = "three"
+				initial.Blocks["3"] = chain.Block{Height: 3, Hash: "three", ParentHash: "two"}
 				err = store.Save(initial)
 			case "rollback":
 				_, _, _, err = store.RollbackTo(1)
