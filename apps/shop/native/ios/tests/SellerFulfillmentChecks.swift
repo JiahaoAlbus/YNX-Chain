@@ -78,14 +78,14 @@ final class FulfillmentHTTP:URLProtocol,@unchecked Sendable {
         var storage=["original-Pay-UNKNOWN":Data("preserve original financial operation".utf8)],allowWrite=true
         let sentinel=storage["original-Pay-UNKNOWN"]
         let journal=SellerMutationJournal(read:{storage[$0]},write:{guard allowWrite else{throw ShopError.security};storage[$0]=$1})
-        var pending:[FulfillmentHTTP]=[],sent:[String]=[],permissions=["seller.read","fulfillment.write","inventory.write","returns.resolve","team.read","audit.read","finance.read"]
+        var pending:[FulfillmentHTTP]=[],sent:[String]=[],permissions=["seller.read","fulfillment.write","inventory.write","returns.resolve","team.read","audit.read","finance.read"],duplicateAcrossStores=false
         FulfillmentHTTP.handler={request in
             let path=request.request.url!.path
             if request.request.httpMethod != "GET"{sent.append(path);pending.append(request);return}
             switch path{
             case "/api/seller/stores":try! request.respond(["stores":[["ID":store,"Owner":account,"Name":"Original store","Description":"","Policy":"Original","TrustURL":"","SettlementAccount":account,"Status":"active"]],"access":[store:["role":"owner","permissions":permissions]]])
             case "/api/seller/products":try! request.respond(["products":[]])
-            case "/api/seller/orders":try! request.respond(["orders":[first,second,nativeOrder]])
+            case "/api/seller/orders":var rows=[first,second,nativeOrder];if duplicateAcrossStores{var duplicate=first;duplicate["StoreID"]="other_store";rows.append(duplicate)};try! request.respond(["orders":rows])
             case "/api/seller/orders/order_native_terms", "/api/seller/orders/order_first":sent.append(path);pending.append(request)
             case "/api/seller/stores/"+store+"/roles":try! request.respond(["roles":[account:"owner"],"revocations":[],"invitations":[]])
             case "/api/seller/audit":try! request.respond(["events":[]])
@@ -108,6 +108,8 @@ final class FulfillmentHTTP:URLProtocol,@unchecked Sendable {
         func take(_ path:String)async throws->FulfillmentHTTP{try await until{!pending.isEmpty};let request=pending.removeFirst();try check(request.request.url?.path=="/api/"+path,"original signed Seller route "+path);return request}
         func lookup(_ request:FulfillmentHTTP,_ record:SellerMutationJournal.Record,_ result:[String:Any])throws{let input=try JSONSerialization.jsonObject(with:request.body()) as! [String:Any];try check(input["OriginalBody"] as? String==String(data:record.body,encoding:.utf8),"lookup retains original exact body and key");try request.respond(["Actor":account,"Method":record.method,"Path":record.path,"IdempotencyKey":record.key,"Result":result])}
         model.connect();try await until{model.signedIn && !model.busy && model.orders.count==3}
+        duplicateAcrossStores=true;model.refresh();try await until{!model.busy};try check(model.orders.isEmpty && model.sectionUnavailable.contains("orders"),"duplicate original order across stores refuses ambiguous list")
+        duplicateAcrossStores=false;model.refresh();try await until{!model.busy};try check(model.orders.count==3 && !model.sectionUnavailable.contains("orders"),"valid seller orders recover after ambiguous list")
         let native=model.orders.first(where:{$0.ID=="order_native_terms"})!
         let ordinary=model.orders.first(where:{$0.ID=="order_first"})!
         model.readOriginalOrder(ordinary)
