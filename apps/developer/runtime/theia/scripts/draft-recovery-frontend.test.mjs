@@ -14,6 +14,24 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('a confirmed prewrite busy checkpoint offers an explicit retry for the current edit',async()=>{
+ const uri='untitled:busy',busy=Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'}),writes=[];let choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const service={async getBaseline(){return{hash:null};},async upsertSnapshot(entry){attempts++;if(attempts===1)throw busy;writes.push(entry.text);return{status:'saved',generation:1};}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{});
+ contribution.track(widget);contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;
+ assert.equal(offered,'Retry draft backup');choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.deepEqual(writes,['unsaved']);assert.equal(attempts,2);assert.equal(contribution.errors.has(uri),false);
+ clearTimeout(contribution.tracked.get(uri).timer);
+});
+test('a delayed busy retry cannot replay a superseding unknown write',async()=>{
+ const uri='untitled:busy-unknown',busy=Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'}),unknown=Error('original write unknown');let choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return{hash:null};},async upsertSnapshot(){attempts++;throw busy;}},{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{ });
+ contribution.track(widget);contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;
+ assert.equal(offered,'Retry draft backup');contribution.errors.set(uri,unknown);choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.equal(attempts,1);assert.equal(contribution.errors.get(uri),unknown);clearTimeout(contribution.tracked.get(uri).timer);
+});
 test('a recovered save backup is durably recorded before its editor is opened',async()=>{
  const events=[];let snapshot;
  const contribution=new DraftRecoveryContribution({async open(uri){events.push('open');return {editor:{document:{dirty:false,applySnapshot(value){snapshot=value.value;events.push('apply');}}}}; }},

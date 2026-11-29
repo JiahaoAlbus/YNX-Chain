@@ -67,11 +67,20 @@ class DraftRecoveryContribution {
     if (this.warned.has(uri)) return;
     this.warned.add(uri);
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
-    const action = 'Open recovery copy', conflict = isConflictError(error) && this.tracked.get(uri)?.document.dirty;
+    const record = this.tracked.get(uri), conflict = isConflictError(error) && record?.document.dirty;
+    const retry = isRetryableError(error) && record?.document.dirty;
+    const action = conflict ? 'Open recovery copy' : retry ? 'Retry draft backup' : undefined;
     try {
-      Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`, ...(conflict ? [action] : [])))
-        .then(choice => { if(choice===action && conflict)return this.recoverOpenConflict(uri); })
-        .catch(error => { try { Promise.resolve(this.messages.error?.(`Could not confirm the recovery copy. ${error?.message || 'Keep the original editor open.'}`)).catch(()=>{}); } catch {} });
+      Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`, ...(action ? [action] : [])))
+        .then(choice => {
+          if (choice !== action || !action) return;
+          if (conflict) return this.recoverOpenConflict(uri);
+          // The warning can outlive its original editor or be superseded by
+          // an unknown write. Only retry the exact confirmed prewrite failure.
+          if (this.tracked.get(uri) !== record || !record.document.dirty || this.errors.get(uri) !== error || !isRetryableError(error)) return;
+          this.warned.delete(uri); this.checkpoint(uri, record);
+        })
+        .catch(error => { try { Promise.resolve(this.messages.error?.(`Could not complete the requested draft action. ${error?.message || 'Keep the original editor open.'}`)).catch(()=>{}); } catch {} });
     } catch {}
   }
   recoverOpenConflict(uri) {
