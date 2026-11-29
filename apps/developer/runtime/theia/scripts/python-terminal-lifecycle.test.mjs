@@ -411,3 +411,11 @@ test('Python PTY can start with no valid initial size and accepts a later resize
  let pty;const messages=[],cap='abcdefab-abcd-4abc-8abc-123456fedcba',f=await asyncPythonAdapterFixture({onPty:value=>pty=value,onWrite:message=>{if(message.op==='resize')messages.push(message);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
  try{const run=await f.open();run.request();await flushPythonCallbacks();pty.open({columns:0,rows:0});await flushPythonCallbacks();assert.equal(f.calls.filter(x=>x.id==='terminal').length,1);assert.deepEqual(messages,[]);pty.setDimensions({columns:90,rows:25});assert.deepEqual(messages,[{op:'resize',columns:90,rows:25}]);run.cancel();}finally{f.dispose();}
 });
+test('Python terminal adapter and host controls drive a real macOS PTY',{skip:process.platform!=='darwin',timeout:10000},async t=>{
+ const {forwardDebugTerminalControl}=await import('../../../desktop/local-debug-session.mjs'),native=require('node-pty'),cap='12345678-abcd-4abc-8abc-123456abcdef';let ended=false,output='',pty;const sizes=[];
+ const child=native.spawn(process.execPath,['-e',"process.stdin.once('data',d=>{process.stdout.write('PTY_RESULT '+process.stdout.columns+' '+process.stdout.rows+' '+d.toString().trim(),()=>process.exit(7));});"],{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}});t.after(()=>{if(!ended)child.kill();});child.onData(data=>{output+=data;});const exited=new Promise(resolve=>child.onExit(event=>{ended=true;resolve(event);}));
+ const f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,onWrite(message){if(message.op==='resize')sizes.push([message.columns,message.rows]);if(message.op==='resize'||message.op==='input')forwardDebugTerminalControl(message,child,ended);},command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();pty.setDimensions({columns:0,rows:24});pty.setDimensions({columns:1400,rows:1200});pty.setDimensions({columns:101,rows:37});pty.handleInput('hello\n');const result=await exited;
+  assert.equal(result.exitCode,7);assert.match(output,/PTY_RESULT 101 37 hello/);assert.deepEqual(sizes,[[80,24],[1000,1000],[101,37]]);assert.equal(forwardDebugTerminalControl({op:'resize',columns:80,rows:24},child,true),true);run.cancel();
+ }finally{f.dispose();}
+});
