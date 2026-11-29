@@ -22,6 +22,63 @@ func copyWholeCommittedState(t *testing.T, state CommittedState) CommittedState 
 	return out
 }
 
+func TestPQProofHistoryWholeCarriesNativeAccountDelta(t *testing.T) {
+	f := activeABCIWholeFixture(t)
+	blockTime := time.Unix(3, 0).UTC()
+	single := mustPQEnvelope(t, PQTransferType, f.transfer(t, false, 2, 3))
+	prior, _, err := f.a.applyTransaction(f.a.committedExecutionStateView(), single, 3, blockTime)
+	if err != nil || prior.nativeAccounts == nil {
+		t.Fatalf("preceding single transfer must leave a native account delta: %v", err)
+	}
+	before := batchCandidateJSON(t, prior)
+	whole := mustPQEnvelope(t, PQWholeType, abciWhole(t, f,
+		f.transferMessage(t, false, 3, 4),
+		f.transferMessage(t, false, 4, 999),
+		f.transferMessage(t, false, 4, 2),
+		f.transferMessage(t, false, 6, 1),
+	))
+	next, result, err := f.a.applyTransaction(prior, whole, 3, blockTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	materialized := prior
+	materialized.accounts = cloneExecutionAccounts(prior)
+	materialized.nativeAccounts = nil
+	expected, expectedResult, err := f.a.applyTransaction(materialized, whole, 3, blockTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result, expectedResult) || !bytes.Equal(batchCandidateJSON(t, next), batchCandidateJSON(t, expected)) {
+		t.Fatal("incoming native account delta changed the Whole execution or results")
+	}
+	var execution PQBatchExecutionResult
+	if err := json.Unmarshal(result.resultData, &execution); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcomes := []string{"admitted", "rejected", "admitted", "rejected"}
+	if len(execution.Results) != len(wantOutcomes) {
+		t.Fatalf("unexpected member count: %d", len(execution.Results))
+	}
+	for i, outcome := range wantOutcomes {
+		if execution.Results[i].Outcome != outcome {
+			t.Fatalf("member %d outcome = %q, want %q", i, execution.Results[i].Outcome, outcome)
+		}
+	}
+	originalOwner, _ := nativeAccountAt(prior, f.owner)
+	ownerIndex, found := accountIndex(next.accounts, f.owner)
+	if !found || next.nativeAccounts != nil || next.accounts[ownerIndex].Nonce != 4 || next.accounts[ownerIndex].Balance != originalOwner.account.Balance-8 {
+		t.Fatal("Whole failed to materialize both successful account updates")
+	}
+	for i := range next.accounts {
+		for id := range next.accounts[i].Lots {
+			next.accounts[i].Lots[id]++
+		}
+	}
+	if !bytes.Equal(batchCandidateJSON(t, prior), before) {
+		t.Fatal("Whole account output aliases the preceding candidate")
+	}
+}
+
 func TestABCIWholeHistoryProofEffectsAndAppendOnlyCoverage(t *testing.T) {
 	f := activeABCIWholeFixture(t)
 	wire := abciWhole(t, f, f.transferMessage(t, false, 2, 2), f.transferMessage(t, false, 4, 2), f.transferMessage(t, false, 3, 2), f.transferMessage(t, false, 5, 2))

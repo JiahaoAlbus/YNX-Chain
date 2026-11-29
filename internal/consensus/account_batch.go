@@ -145,12 +145,10 @@ func parseConsensusBatchMemberMemo(memo string) (string, uint32, error) {
 	return hash, uint32(index), nil
 }
 
-// Detach every branch transfer admission can write. All other business modules
-// remain untouched. A failed member cannot contaminate the preceding successes
-// or its caller, even if a slice happens to have spare backing capacity.
+// Detach mutable history and trace data for a member attempt. Native account
+// updates already own the paths they change, so the next member can read the
+// preceding delta without materializing the full account table.
 func cloneBatchTransferCandidate(state executionState) executionState {
-	state.accounts = cloneExecutionAccounts(state)
-	state.nativeAccounts = nil
 	state.traceLots = cloneTraceLots(state.traceLots)
 	state.nativeTransfers = append([]BFTNativeTransfer(nil), state.nativeTransfers...)
 	state.pqHistory = clonePQHistory(state.pqHistory)
