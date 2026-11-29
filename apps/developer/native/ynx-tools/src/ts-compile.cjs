@@ -55,7 +55,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // Preserve the configured language/type semantics; only generated debugger
   // artifacts go into this request's new directory, never the user's outDir.
   options = { ...options, rootDir: root, outDir: output, sourceMap: true, inlineSourceMap: false,
-    inlineSources: true, noEmitOnError: true, incremental: false, composite: false,
+    sourceRoot: undefined, mapRoot: undefined, inlineSources: true, noEmitOnError: true, incremental: false, composite: false,
     declaration: false, declarationMap: false, tsBuildInfoFile: undefined };
   const compilerHost = ts.createCompilerHost(options);
   compilerHost.readFile = host.readFile; compilerHost.fileExists = host.fileExists;
