@@ -200,7 +200,11 @@ def seal(checkout, event_path, output_dir, environ=None):
                  os.listdir(directory) == [], 'empty caller-owned private output required')
             try:
                 pins = {}
-                for name, data in (('fixture.json', fixture), ('receipt.json', encoded)):
+                # Retain the original checked event stream itself so the DATA
+                # receiver can independently re-parse the exact receipt input.
+                # Receipt still says eventSourceBinding UNKNOWN: retaining bytes
+                # does not authenticate their producer or CI context.
+                for name, data in (('go-events.jsonl', events), ('fixture.json', fixture), ('receipt.json', encoded)):
                     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
                     with owned_fd(fd) as target:
                         view = memoryview(data)
@@ -235,7 +239,7 @@ def seal(checkout, event_path, output_dir, environ=None):
                 current = output.lstat()
                 need((info.st_dev, info.st_ino) == (current.st_dev, current.st_ino) ==
                      (os.fstat(directory).st_dev, os.fstat(directory).st_ino) and
-                     set(os.listdir(directory)) == {'fixture.json', 'receipt.json'}, 'sealed DATA directory differs')
+                     set(os.listdir(directory)) == {'go-events.jsonl', 'fixture.json', 'receipt.json'}, 'sealed DATA directory differs')
             except BaseException as error:
                 note_original(error, 'partial synthetic DATA retained; output state UNKNOWN')
                 raise

@@ -343,6 +343,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/fixture.json
             ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/receipt.json
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/go-events.jsonl
           if-no-files-found: error
           retention-days: 7
 

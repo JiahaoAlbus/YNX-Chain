@@ -118,10 +118,28 @@ class WalletGatewayArtifactControls(unittest.TestCase):
                 self.assertEqual(receipt['githubJobKey'], 'integration-ide-fee')
                 self.assertIs(receipt['authorityGranted'], False)
                 self.assertEqual((output / 'fixture.json').read_bytes(), data)
+                self.assertEqual((output / 'go-events.jsonl').read_bytes(), event_path.read_bytes())
+                self.assertEqual(receipt['events'], {'bytes': event_path.stat().st_size,
+                                                     'sha256': hashlib.sha256(event_path.read_bytes()).hexdigest()})
+                self.assertEqual(set(os.listdir(output)), {'go-events.jsonl', 'fixture.json', 'receipt.json'})
                 saved = (output / 'receipt.json').read_bytes()
                 with self.assertRaises(ValueError):
                     artifact.seal(checkout, event_path, output, env)
                 self.assertEqual((output / 'receipt.json').read_bytes(), saved)
+                # An existing event leaf must not be overwritten, even when
+                # no other output was produced in this invocation.
+                preexisting = root / 'preexisting'; preexisting.mkdir(mode=0o700)
+                (preexisting / 'go-events.jsonl').write_bytes(b'original')
+                with self.assertRaises(ValueError):
+                    artifact.seal(checkout, event_path, preexisting, env)
+                self.assertEqual((preexisting / 'go-events.jsonl').read_bytes(), b'original')
+                self.assertEqual(set(os.listdir(preexisting)), {'go-events.jsonl'})
+                # Truncated source cannot be sealed or labelled complete.
+                truncated = root / 'truncated'; truncated.mkdir(mode=0o700)
+                truncated_events = root / 'truncated.jsonl'; truncated_events.write_bytes(event_path.read_bytes()[:-1])
+                with self.assertRaises(ValueError):
+                    artifact.seal(checkout, truncated_events, truncated, env)
+                self.assertEqual(os.listdir(truncated), [])
 
     def test_partial_write_preserves_first_error_and_never_deletes(self):
         data = fixture(); real_open = os.open
@@ -144,8 +162,36 @@ class WalletGatewayArtifactControls(unittest.TestCase):
                 with self.assertRaises(OSError) as observed:
                     artifact.seal(checkout, event_path, output, env)
             self.assertIs(observed.exception, first)
+            self.assertEqual((output / 'go-events.jsonl').read_bytes(), event_path.read_bytes())
             self.assertEqual((output / 'fixture.json').read_bytes(), data)
             self.assertFalse((output / 'receipt.json').exists())
+            self.assertTrue(any('UNKNOWN' in note for note in getattr(first, '__notes__', [])))
+
+        # A failure after a short write of the event leaf retains that partial
+        # leaf and the first error; no receipt may claim completed output.
+        real_write = os.write
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); checkout = root / 'checkout'; checkout.mkdir()
+            output = root / 'sealed'; output.mkdir(mode=0o700)
+            event_path = root / 'events.jsonl'; event_path.write_bytes(encode(events(data)))
+            env = {'RUNNER_TEMP': str(root), 'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '12',
+                   'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_JOB': 'integration-ide-fee'}
+            first = OSError('original controlled event write failure'); calls = []
+            def short_then_fail(fd, chunk):
+                calls.append(fd)
+                if len(calls) == 1:
+                    return real_write(fd, chunk[:1])
+                raise first
+            with patch.object(artifact, 'FIXTURE_SHA256', hashlib.sha256(data).hexdigest()), \
+                 patch.object(artifact, 'checkout_identity', return_value=source), \
+                 patch.object(artifact, 'go_version', return_value='go version go1.26.11 linux/amd64'), \
+                 patch.object(artifact.os, 'write', side_effect=short_then_fail):
+                with self.assertRaises(OSError) as observed:
+                    artifact.seal(checkout, event_path, output, env)
+            self.assertIs(observed.exception, first)
+            self.assertEqual((output / 'go-events.jsonl').read_bytes(), event_path.read_bytes()[:1])
+            self.assertEqual(set(os.listdir(output)), {'go-events.jsonl'})
+            self.assertEqual(len(calls), 2)
             self.assertTrue(any('UNKNOWN' in note for note in getattr(first, '__notes__', [])))
 
     def test_close_note_failure_marks_unknown_without_retry(self):
@@ -193,6 +239,7 @@ class WalletGatewayArtifactControls(unittest.TestCase):
                     artifact.seal(checkout, event_path, output, env)
             self.assertIs(observed.exception, first)
             self.assertEqual(attempts, seen)
+            self.assertEqual((output / 'go-events.jsonl').read_bytes(), event_path.read_bytes())
             self.assertEqual((output / 'fixture.json').read_bytes(), data)
             self.assertTrue(any('UNKNOWN' in note for note in getattr(first, '__notes__', [])))
 
