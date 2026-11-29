@@ -27,7 +27,7 @@ public final class BuyerJourneyTest {
  @Test public void originalQueuedNativeCheckoutOnlyUsesExplicitOriginalTargetReadback()throws Exception{
   Memory m=new Memory();cart(m);ProductSession current=session("a".repeat(64));CheckoutIntent.Prepared checkout=CheckoutIntent.prepareSyncedCart(m,current,new JSONObject().put("Line1","original"),id->"store_original");CheckoutIntent.markDispatched(m,current,checkout.body);
   JSONObject item=new JSONObject().put("id","old-original-queue-id").put("account",A).put("privacyGeneration",0).put("method","POST").put("path","/orders").put("body",checkout.body);m.put("offline_mutations",new JSONArray().put(item).toString());AtomicInteger reads=new AtomicInteger();
-  int count=new OfflineMutationQueue(m).flush(new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation)throws Exception{assertEquals("POST",method);assertEquals("/orders/intent-lookup",path);assertEquals(1,body.length());assertEquals(checkout.body.getString("IdempotencyKey"),body.getString("IdempotencyKey"));reads.incrementAndGet();return order().put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed-revision"));}},current,0);
+  int count=new OfflineMutationQueue(m).flush(new OfflineMutationQueue.Sender(){public ProductSession session(){return current;}public JSONObject requestForSession(String method,String path,JSONObject body,ProductSession expected,long generation)throws Exception{assertEquals("POST",method);assertEquals("/orders/intent-lookup",path);assertEquals(1,body.length());assertEquals(checkout.body.getString("IdempotencyKey"),body.getString("IdempotencyKey"));reads.incrementAndGet();return order().put("Address",NativeCartTest.receiptAddress(checkout.body)).put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed-revision"));}},current,0);
   assertEquals(1,count);assertEquals(1,reads.get());assertEquals("",m.get("checkout:"+A));assertEquals(0,new JSONArray(m.get("offline_mutations")).length());
  }
  @Test public void unknownCheckoutColdCartMutationsPreserveOriginalBytesAndSendNothing()throws Exception{
@@ -41,7 +41,7 @@ public final class BuyerJourneyTest {
    assertThrows(CheckoutIntent.UnresolvedException.class,()->NativeCart.sync(m,sender,current,0));assertEquals(original,m.data);
    NativeCart.Conflict conflict=new NativeCart.Conflict(new JSONObject().put("Buyer",A).put("Revision","another-device").put("Items",new JSONArray()),"original-stamp");
    assertThrows(CheckoutIntent.UnresolvedException.class,()->NativeCart.resolve(m,sender,current,0,conflict,true));assertEquals(original,m.data);assertEquals(0,sends.get());
-   JSONObject receipt=order().put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed"));assertTrue(CheckoutIntent.confirmedReceipt(m,A,checkout.body,receipt));NativeCart.edit(m,A,new JSONArray());assertEquals("",m.get("checkout:"+A));
+   JSONObject receipt=order().put("Address",NativeCartTest.receiptAddress(checkout.body)).put("CartConsumption",new JSONObject().put("PreviousRevision","original-cart-revision").put("Revision","consumed"));assertTrue(CheckoutIntent.confirmedReceipt(m,A,checkout.body,receipt));NativeCart.edit(m,A,new JSONArray());assertEquals("",m.get("checkout:"+A));
   }
  }
 

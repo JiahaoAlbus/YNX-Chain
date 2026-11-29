@@ -70,6 +70,11 @@ final class CheckoutIntent {
       if(!BuyerReceipt.owned(order,account)||order.optString("ID").isEmpty())throw new SecurityException("Invalid order receipt");
       String merchant=request.optString("StoreID");
       if(merchant.isEmpty()||!merchant.equals(order.optString("StoreID")))throw new SecurityException("Mismatched order store");
+      JSONObject address=request.getJSONObject("Address"),delivered=order.getJSONObject("Address");
+      for(String field:new String[]{"Recipient","Line1","City","Region","PostalCode","Country"}){
+        Object requested=address.opt(field),actual=delivered.opt(field);
+        if((requested!=null&&!(requested instanceof String))||!(actual instanceof String)||!((String)actual).equals(requested==null?"":requested))throw new SecurityException("Mismatched order address");
+      }
       JSONArray items=request.getJSONArray("Items"),lines=order.getJSONArray("Lines");
       if(items.length()==0||items.length()!=lines.length())throw new SecurityException("Mismatched order lines");
       java.util.Map<String,Long> expected=new java.util.HashMap<>();
