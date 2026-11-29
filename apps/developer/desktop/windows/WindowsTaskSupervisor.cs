@@ -153,7 +153,7 @@ internal sealed class WindowsTaskSupervisor
             await state.Worker.WaitForExitAsync().ConfigureAwait(false);
             lock (gate) if (!state.Ended) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
         }
-        catch (Exception error) { lock (gate) { state.Unknown = true; try { journal.RecordFailure(state.Request, error.Message); } catch { } } }
+        catch (Exception error) { lock (gate) if (operation == state) { state.Unknown = true; try { journal.RecordFailure(state.Request, error.Message); } catch { } } }
     }
     void HandleWorkerFrame(Operation state, byte[] bytes)
     {
@@ -188,7 +188,7 @@ internal sealed class WindowsTaskSupervisor
         lock (gate)
         {
             if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), false, null, true, true);
-            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, false, true);
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, journal.RetirementPending(request), true);
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
             var output = new List<Chunk>();
@@ -207,10 +207,14 @@ internal sealed class WindowsTaskSupervisor
     {
         lock (gate)
         {
-            if (operation == null && journal.UnreviewedExit(request) != null) { journal.Acknowledge(request); return; }
+            if (operation == null && journal.UnreviewedExit(request) != null) { if (journal.RetirementPending(request)) throw new IOException("Original task retirement remains unresolved."); journal.Acknowledge(request); return; }
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || !state.Ended || state.Unknown || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
-            journal.Acknowledge(request); state.Worker?.Dispose(); operation = null;
+            try {
+                // Commit intent before touching the worker. If this owner
+                // crashes or cleanup fails, cold recovery must retain UNKNOWN.
+                journal.BeginRetirement(request); state.Worker?.Dispose(); journal.Acknowledge(request); operation = null;
+            } catch (Exception error) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } throw; }
         }
     }
 }

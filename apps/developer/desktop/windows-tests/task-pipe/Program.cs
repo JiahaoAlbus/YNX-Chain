@@ -172,6 +172,7 @@ Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Active == request, 
 try { WindowsTaskJournal.Decode(Bytes()[..^1], project, workspace); throw new Exception("Incomplete record was accepted."); } catch (IOException) { }
 try { WindowsTaskJournal.Decode(Bytes(), Guid.NewGuid().ToString("D"), workspace); throw new Exception("Foreign project was accepted."); } catch (IOException) { }
 Add("finish", request, null, 0xc000013a); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed[request] == 0xc000013a, "Original exit was not retained for review.");
+Add("retire", request); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Retiring.Contains(request), "Interrupted retirement was not retained.");
 Add("ack", request); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed.Count == 0, "Original acknowledgement was not retained.");
 Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Original request was replayed."); } catch (IOException) { }
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("abandon", request);
@@ -179,6 +180,10 @@ Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Active == null, "Pr
 Add("prepare", request); try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Abandoned request was reused."); } catch (IOException) { }
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("claim", request, 124);
 try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate owner claim was accepted."); } catch (IOException) { }
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("target", request, 456); Add("finish", request, null, 7); Add("ack", request);
+Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed.Count == 0, "Historical direct acknowledgement no longer replays.");
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("target", request, 456); Add("finish", request, null, 7); Add("retire", request); Add("retire", request);
+try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate retirement was accepted."); } catch (IOException) { }
 Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
 {
     var closedJournal = new FixtureJournal(); var deniedId = Guid.NewGuid().ToString("D");
@@ -545,7 +550,7 @@ else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal 
 
 sealed class FixtureJournal : IWindowsTaskJournal
 {
-    string? active; readonly Dictionary<string, uint> unreviewed = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
+    string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
     public string? ActiveRequest() => active;
     public void Prepare(string request) { if (active != null) throw new IOException(); active = request; Starts++; }
     public void Claim(string request, int ownerPid) { if (active != request || ownerPid <= 1) throw new IOException(); }
@@ -553,7 +558,9 @@ sealed class FixtureJournal : IWindowsTaskJournal
     public void Finish(string request, uint code) { if (active != request || Targets != 1) throw new IOException(); active = null; unreviewed.Add(request, code); Finishes++; }
     public uint? UnreviewedExit(string request) => unreviewed.TryGetValue(request, out var code) ? code : null;
     public IReadOnlyDictionary<string, uint> Unreviewed() => new Dictionary<string, uint>(unreviewed);
-    public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); }
+    public void BeginRetirement(string request) { if (!unreviewed.ContainsKey(request) || !retiring.Add(request)) throw new IOException(); }
+    public bool RetirementPending(string request) => retiring.Contains(request);
+    public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
     public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
     public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }
 }

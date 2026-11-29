@@ -34,6 +34,20 @@ internal static class WindowsTaskControlRaceTests
             if (!uncertainOwner.Inspect(uncertainRequest, 0).Unknown || uncertainJournal.ActiveRequest() != uncertainRequest || faultWorker?.Writes != 2) throw new IOException("Dispatched control failure lost its unknown outcome.");
             Console.WriteLine("A dispatched control failure retained the original unknown task.");
         } finally { faultWorker?.Dispose(); }
+
+        var retireJournal = new FixtureJournal(); var retireRequest = Guid.NewGuid().ToString("D");
+        var retireOwner = WindowsTaskSupervisor.WithWorker(retireJournal, Environment.CurrentDirectory, _ => DisposeFailureWorker.Start(node), allowNewTasks: true);
+        retireOwner.Prepare(retireRequest);
+        var retireFrame = JsonSerializer.Serialize(new { op = "start", request = retireRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await retireOwner.StartAsync(retireRequest, retireFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!retireOwner.Inspect(retireRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Original fixture did not complete."); await Task.Delay(10); }
+        try { retireOwner.Acknowledge(retireRequest); throw new Exception("Failed original retirement was accepted."); } catch (IOException) { }
+        if (retireJournal.UnreviewedExit(retireRequest) != 0 || !retireJournal.RetirementPending(retireRequest) || !retireOwner.Inspect(retireRequest, 0).Unknown) throw new IOException("Failed retirement erased the original completion record.");
+        var coldOwner = new WindowsTaskSupervisor(retireJournal, Environment.CurrentDirectory, () => throw new IOException("A previous worker must not be started."));
+        var cold = coldOwner.Inspect(retireRequest, 0); if (!cold.Ended || !cold.Unknown || !cold.OutputUnavailable || cold.ExitCode != 0) throw new IOException("Cold recovery lost the unfinished retirement.");
+        try { coldOwner.Acknowledge(retireRequest); throw new Exception("Cold recovery accepted an unfinished retirement."); } catch (IOException) { }
+        if (retireJournal.UnreviewedExit(retireRequest) != 0) throw new IOException("Cold recovery erased the original completion.");
+        Console.WriteLine("A failed worker retirement retained the original completion record.");
     }
 
     sealed class FaultWorker : IWindowsTaskWorker
@@ -59,5 +73,21 @@ internal static class WindowsTaskControlRaceTests
         internal int Writes;
         internal FaultWriter(Stream stream) : base(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { }
         public override Task WriteLineAsync(string? value) => ++Writes == 1 ? base.WriteLineAsync(value) : Task.FromException(new IOException("Fixture control write failed."));
+    }
+    sealed class DisposeFailureWorker : IWindowsTaskWorker
+    {
+        readonly Process process; DisposeFailureWorker(Process process) { this.process = process; }
+        internal static DisposeFailureWorker Start(string node)
+        {
+            var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'exit',code:0}));process.stdin.resume()});");
+            return new DisposeFailureWorker(Process.Start(start) ?? throw new IOException("Fixture worker did not start."));
+        }
+        public StreamWriter StandardInput => process.StandardInput;
+        public StreamReader StandardOutput => process.StandardOutput;
+        public StreamReader StandardError => process.StandardError;
+        public Task WaitForExitAsync() => process.WaitForExitAsync();
+        public void VerifyTarget(int pid) { if (pid != process.Id) throw new IOException("Fixture target changed."); }
+        public void Dispose() { process.WaitForExit(); process.Dispose(); throw new IOException("Fixture worker retirement failed."); }
     }
 }

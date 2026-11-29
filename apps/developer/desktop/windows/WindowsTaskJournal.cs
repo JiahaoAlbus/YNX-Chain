@@ -25,6 +25,8 @@ internal interface IWindowsTaskJournal
     string? ActiveRequest();
     uint? UnreviewedExit(string request);
     IReadOnlyDictionary<string, uint> Unreviewed();
+    void BeginRetirement(string request);
+    bool RetirementPending(string request);
     void Acknowledge(string request);
     void RecordFailure(string request, string message);
     void AbandonPrepared(string request);
@@ -126,7 +128,7 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     }
 
     internal sealed record Record(int Version, string Project, string Workspace, string Request, string Kind, int? Pid, uint? ExitCode, string Previous, string? Message = null);
-    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(); public string Last = Zero; }
+    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(), Retiring = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(); public string Last = Zero; }
     static string Hash(string line) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
     static bool Request(string value) => Guid.TryParseExact(value, "D", out var parsed) && parsed.ToString("D") == value;
     internal static State Decode(byte[] bytes, string project, string workspace)
@@ -146,7 +148,8 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
             else if (record.Kind == "abandon" && state.Active == record.Request && !state.Claimed && record.Pid == null && record.ExitCode == null) state.Active = null;
             else if (record.Kind == "target" && state.Active == record.Request && state.Claimed && !state.Target && record.Pid > 1 && record.ExitCode == null) state.Target = true;
             else if (record.Kind == "finish" && state.Active == record.Request && state.Claimed && state.Target && record.Pid == null && record.ExitCode != null) { state.Unreviewed.Add(record.Request, record.ExitCode.Value); state.Active = null; state.Claimed = false; state.Target = false; }
-            else if (record.Kind == "ack" && record.Pid == null && record.ExitCode == null && state.Unreviewed.Remove(record.Request)) { }
+            else if (record.Kind == "retire" && record.Pid == null && record.ExitCode == null && state.Unreviewed.ContainsKey(record.Request) && state.Retiring.Add(record.Request)) { }
+            else if (record.Kind == "ack" && record.Pid == null && record.ExitCode == null && state.Unreviewed.Remove(record.Request)) { state.Retiring.Remove(record.Request); }
             else if (record.Kind == "failure" && state.Seen.Contains(record.Request) && record.Pid == null && record.ExitCode == null && record.Message != null && record.Message.Length <= 2048 && state.Failures.TryAdd(record.Request, record.Message)) { }
             else throw new IOException("Original task journal transition is invalid.");
             state.Last = Hash(line);
@@ -188,6 +191,10 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     public uint? UnreviewedExit(string request) { using var stream = Open(); return Replay(stream).Unreviewed.TryGetValue(request, out var code) ? code : null; }
     [SupportedOSPlatform("windows")]
     public IReadOnlyDictionary<string, uint> Unreviewed() { using var stream = Open(); return new Dictionary<string, uint>(Replay(stream).Unreviewed); }
+    [SupportedOSPlatform("windows")]
+    public void BeginRetirement(string request) => Transition(request, "retire");
+    [SupportedOSPlatform("windows")]
+    public bool RetirementPending(string request) { using var stream = Open(); return Replay(stream).Retiring.Contains(request); }
     [SupportedOSPlatform("windows")]
     public void Acknowledge(string request) => Transition(request, "ack");
     [SupportedOSPlatform("windows")]
