@@ -29,6 +29,7 @@ internal sealed class WindowsTaskSupervisor
     {
         public required string Request;
         public IWindowsTaskWorker? Worker;
+        public WindowsTaskTranscript? Transcript;
         public bool TargetRecorded, ExitObserved, Ended, Unknown;
         public uint? ExitCode;
         public long First, Next;
@@ -93,6 +94,7 @@ internal sealed class WindowsTaskSupervisor
             try
             {
                 journal.Claim(request, Environment.ProcessId);
+                state.Transcript = journal.BeginTranscript(request);
                 state.Worker = workerFactory(request);
                 _ = DrainErrorsAsync(state.Worker);
                 _ = ReadWorkerAsync(state);
@@ -152,7 +154,7 @@ internal sealed class WindowsTaskSupervisor
             if (line.Length != 0) throw new IOException("Original worker frame was truncated.");
             await state.Worker.WaitForExitAsync().ConfigureAwait(false);
             lock (gate) if (operation == state) {
-                if (state.ExitObserved && !state.Unknown) state.Ended = true;
+                if (state.ExitObserved && !state.Unknown) { var digest = state.Transcript!.Complete(); state.Transcript.Dispose(); state.Transcript = null; journal.SealTranscript(state.Request, digest); state.Ended = true; }
                 else if (!state.ExitObserved) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
             }
         }
@@ -173,7 +175,7 @@ internal sealed class WindowsTaskSupervisor
             else if (op == "output")
             {
                 var data = Convert.FromBase64String(frame.GetProperty("data").GetString() ?? ""); if (data.Length > 16384) throw new IOException("Original output frame exceeds its limit.");
-                state.Output.Enqueue(new Chunk(state.Next, data)); state.Next += data.Length; state.Size += data.Length;
+                state.Transcript!.Append(data); state.Output.Enqueue(new Chunk(state.Next, data)); state.Next += data.Length; state.Size += data.Length;
                 while (state.Size > ReplayLimit) { var removed = state.Output.Dequeue(); state.Size -= removed.Bytes.Length; state.First = removed.Offset + removed.Bytes.Length; }
             }
             else if (op == "exit")
@@ -190,8 +192,8 @@ internal sealed class WindowsTaskSupervisor
     {
         lock (gate)
         {
-            if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), false, null, true, true, false);
-            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, journal.RetirementPending(request), true, false);
+            if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return ColdSnapshot(request, cursor, false, null, true);
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request));
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
             var output = new List<Chunk>();
@@ -203,6 +205,17 @@ internal sealed class WindowsTaskSupervisor
             return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
         }
     }
+    Snapshot ColdSnapshot(string request, long cursor, bool ended, uint? code, bool unknown)
+    {
+        WindowsTaskTranscript.Capture? capture;
+        try { capture = journal.ReadTranscript(request); }
+        catch (IOException) { return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, true, true, false); }
+        if (capture == null) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown, true, false);
+        var incomplete = !capture.Complete || !capture.Sealed; var unavailable = incomplete || capture.Truncated;
+        if (cursor > capture.Bytes.Length) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown || incomplete, true, false);
+        var output = cursor == capture.Bytes.Length ? Array.Empty<Chunk>() : new[] { new Chunk(cursor, capture.Bytes[(int)cursor..]) };
+        return new Snapshot(request, 0, capture.Bytes.Length, output, ended, code, unknown || incomplete, unavailable, false);
+    }
     public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
     { lock (gate) return (journal.ActiveRequest(), journal.Unreviewed()); }
     public void RecordFailure(string request, string message) { lock (gate) journal.RecordFailure(request, message); }
@@ -210,7 +223,12 @@ internal sealed class WindowsTaskSupervisor
     {
         lock (gate)
         {
-            if (operation == null && journal.UnreviewedExit(request) != null) { if (journal.RetirementPending(request)) throw new IOException("Original task retirement remains unresolved."); journal.Acknowledge(request); return; }
+            if (operation == null && journal.UnreviewedExit(request) != null) {
+                if (journal.RetirementPending(request)) throw new IOException("Original task retirement remains unresolved.");
+                var transcript = journal.ReadTranscript(request);
+                if (transcript != null && (!transcript.Complete || !transcript.Sealed)) throw new IOException("Original task output completion remains unresolved.");
+                journal.Acknowledge(request); return;
+            }
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || !state.Ended || state.Unknown || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
             try {

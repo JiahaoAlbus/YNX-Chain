@@ -21,6 +21,9 @@ internal interface IWindowsTaskJournal
     void Prepare(string request);
     void Claim(string request, int ownerPid);
     void RecordTarget(string request, int targetPid);
+    WindowsTaskTranscript BeginTranscript(string request);
+    void SealTranscript(string request, string digest);
+    WindowsTaskTranscript.Capture? ReadTranscript(string request);
     void Finish(string request, uint exitCode);
     string? ActiveRequest();
     uint? UnreviewedExit(string request);
@@ -128,7 +131,7 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     }
 
     internal sealed record Record(int Version, string Project, string Workspace, string Request, string Kind, int? Pid, uint? ExitCode, string Previous, string? Message = null);
-    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(), Retiring = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(); public string Last = Zero; }
+    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(), Retiring = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(), Transcripts = new(), SealedTranscripts = new(); public string Last = Zero; }
     static string Hash(string line) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
     static bool Request(string value) => Guid.TryParseExact(value, "D", out var parsed) && parsed.ToString("D") == value;
     internal static State Decode(byte[] bytes, string project, string workspace)
@@ -140,14 +143,16 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
             var line = lines[index]; if (line.Length == 0 || Encoding.UTF8.GetByteCount(line) > 16384) throw new IOException("Original task journal record is invalid.");
             var record = JsonSerializer.Deserialize<Record>(line) ?? throw new IOException("Original task journal record is invalid.");
             if (record.Version != 1 || record.Project != project || !Same(record.Workspace, workspace) || record.Previous != state.Last) throw new IOException("Original task journal binding or chain changed.");
-            if (record.Kind != "failure" && record.Message != null) throw new IOException("Original task journal record has unexpected failure data.");
+            if (record.Kind != "failure" && record.Kind != "transcript" && record.Kind != "transcript-sealed" && record.Message != null) throw new IOException("Original task journal record has unexpected failure data.");
             if (index == 0) { if (record.Kind != "binding" || record.Request != "" || record.Pid != null || record.ExitCode != null) throw new IOException("Original task journal binding is invalid."); }
             else if (!Request(record.Request)) throw new IOException("Original task request identity is invalid.");
             else if (record.Kind == "prepare" && state.Active == null && state.Seen.Add(record.Request) && record.Pid == null && record.ExitCode == null) { state.Active = record.Request; state.Claimed = false; state.Target = false; }
             else if (record.Kind == "claim" && state.Active == record.Request && !state.Claimed && record.Pid > 1 && record.ExitCode == null) state.Claimed = true;
+            else if (record.Kind == "transcript" && state.Active == record.Request && state.Claimed && record.Pid == null && record.ExitCode == null && ValidFileIdentity(record.Message) && state.Transcripts.TryAdd(record.Request, record.Message!)) { }
             else if (record.Kind == "abandon" && state.Active == record.Request && !state.Claimed && record.Pid == null && record.ExitCode == null) state.Active = null;
             else if (record.Kind == "target" && state.Active == record.Request && state.Claimed && !state.Target && record.Pid > 1 && record.ExitCode == null) state.Target = true;
             else if (record.Kind == "finish" && state.Active == record.Request && state.Claimed && state.Target && record.Pid == null && record.ExitCode != null) { state.Unreviewed.Add(record.Request, record.ExitCode.Value); state.Active = null; state.Claimed = false; state.Target = false; }
+            else if (record.Kind == "transcript-sealed" && record.Pid == null && record.ExitCode == null && state.Unreviewed.ContainsKey(record.Request) && state.Transcripts.ContainsKey(record.Request) && ValidDigest(record.Message) && state.SealedTranscripts.TryAdd(record.Request, record.Message!)) { }
             else if (record.Kind == "retire" && record.Pid == null && record.ExitCode == null && state.Unreviewed.ContainsKey(record.Request) && state.Retiring.Add(record.Request)) { }
             else if (record.Kind == "ack" && record.Pid == null && record.ExitCode == null && state.Unreviewed.Remove(record.Request)) { state.Retiring.Remove(record.Request); }
             else if (record.Kind == "failure" && state.Seen.Contains(record.Request) && record.Pid == null && record.ExitCode == null && record.Message != null && record.Message.Length <= 2048 && state.Failures.TryAdd(record.Request, record.Message)) { }
@@ -167,15 +172,26 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
         if (stream.Length + bytes.Length > Limit) throw new IOException("Original task journal exceeds its limit; existing records were retained.");
         stream.Position = stream.Length; stream.Write(bytes); stream.Flush(true);
     }
+    static bool ValidFileIdentity(string? value) => value is { Length: 25 } && value[8] == ':' && value.Where((_, index) => index != 8).All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    static bool ValidDigest(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    static string FileIdentity(FileStream stream)
+    {
+        if (!GetFileInformationByHandle(stream.SafeFileHandle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.VolumeSerialNumber.ToString("x8") + ":" + (((ulong)info.FileIndexHigh << 32) | info.FileIndexLow).ToString("x16");
+    }
+    void AppendValidated(FileStream stream, Record record)
+    {
+        stream.Position = 0; var previous = new byte[checked((int)stream.Length)]; stream.ReadExactly(previous);
+        var next = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record) + "\n"); var combined = new byte[previous.Length + next.Length]; Buffer.BlockCopy(previous, 0, combined, 0, previous.Length); Buffer.BlockCopy(next, 0, combined, previous.Length, next.Length); Decode(combined, project, workspace);
+        Append(stream, record);
+    }
     [SupportedOSPlatform("windows")]
     void Transition(string request, string kind, int? pid = null, uint? code = null, string? message = null)
     {
         if (!Request(request)) throw new ArgumentException("Invalid original task request.");
         using var stream = Open(); var state = Replay(stream); if (kind == "failure" && state.Failures.ContainsKey(request)) return; var record = new Record(1, project, workspace, request, kind, pid, code, state.Last, message);
         // Validate the transition against the exact bytes before writing them.
-        stream.Position = 0; var previous = new byte[checked((int)stream.Length)]; stream.ReadExactly(previous);
-        var next = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record) + "\n"); var combined = new byte[previous.Length + next.Length]; Buffer.BlockCopy(previous, 0, combined, 0, previous.Length); Buffer.BlockCopy(next, 0, combined, previous.Length, next.Length); Decode(combined, project, workspace);
-        Append(stream, record);
+        AppendValidated(stream, record);
     }
     [SupportedOSPlatform("windows")]
     public void Prepare(string request) => Transition(request, "prepare");
@@ -183,6 +199,38 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     public void Claim(string request, int ownerPid) => Transition(request, "claim", ownerPid);
     [SupportedOSPlatform("windows")]
     public void RecordTarget(string request, int targetPid) => Transition(request, "target", targetPid);
+    [SupportedOSPlatform("windows")]
+    public WindowsTaskTranscript BeginTranscript(string request)
+    {
+        if (!Request(request)) throw new ArgumentException("Invalid original task request.");
+        using var ledger = Open(); var state = Replay(ledger);
+        if (state.Active != request || !state.Claimed || state.Transcripts.ContainsKey(request)) throw new IOException("Original task transcript admission is unavailable.");
+        var path = Path.Combine(root, "output-" + request + ".jsonl");
+        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+        try {
+            CheckFile(file); var identity = FileIdentity(file); var transcript = new WindowsTaskTranscript(file, project, workspace, request);
+            AppendValidated(ledger, new Record(1, project, workspace, request, "transcript", null, null, state.Last, identity));
+            return transcript;
+        } catch { file.Dispose(); throw; }
+    }
+    [SupportedOSPlatform("windows")]
+    public WindowsTaskTranscript.Capture? ReadTranscript(string request)
+    {
+        if (!Request(request)) throw new ArgumentException("Invalid original task request.");
+        using var ledger = Open(); var state = Replay(ledger);
+        if (state.Active != request && !state.Unreviewed.ContainsKey(request)) throw new IOException("Original task transcript is unavailable.");
+        if (!state.Transcripts.TryGetValue(request, out var identity)) return null;
+        var path = Path.Combine(root, "output-" + request + ".jsonl");
+        try {
+            using var stream = new FileStream(WindowsProjectFiles.OpenHandle(path, false, false), FileAccess.Read);
+            CheckFile(stream); if (FileIdentity(stream) != identity) throw new IOException("Original task transcript file identity changed.");
+            var capture = WindowsTaskTranscript.Read(stream, project, workspace, request);
+            if (state.SealedTranscripts.TryGetValue(request, out var seal) && (!capture.Complete || capture.Digest != seal)) throw new IOException("Original task transcript seal changed.");
+            return capture with { Sealed = state.SealedTranscripts.ContainsKey(request) };
+        } catch (Exception error) when (error is Win32Exception or UnauthorizedAccessException) { throw new IOException("Original task transcript cannot be verified; its data was retained.", error); }
+    }
+    [SupportedOSPlatform("windows")]
+    public void SealTranscript(string request, string digest) => Transition(request, "transcript-sealed", message: digest);
     [SupportedOSPlatform("windows")]
     public void Finish(string request, uint exitCode) => Transition(request, "finish", null, exitCode);
     [SupportedOSPlatform("windows")]

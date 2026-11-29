@@ -44,7 +44,7 @@ internal static class WindowsTaskControlRaceTests
         try { retireOwner.Acknowledge(retireRequest); throw new Exception("Failed original retirement was accepted."); } catch (IOException) { }
         if (retireJournal.UnreviewedExit(retireRequest) != 0 || !retireJournal.RetirementPending(retireRequest) || !retireOwner.Inspect(retireRequest, 0).Unknown) throw new IOException("Failed retirement erased the original completion record.");
         var coldOwner = new WindowsTaskSupervisor(retireJournal, Environment.CurrentDirectory, () => throw new IOException("A previous worker must not be started."));
-        var cold = coldOwner.Inspect(retireRequest, 0); if (!cold.Ended || !cold.Unknown || !cold.OutputUnavailable || cold.ExitCode != 0) throw new IOException("Cold recovery lost the unfinished retirement.");
+        var cold = coldOwner.Inspect(retireRequest, 0); if (!cold.Ended || !cold.Unknown || cold.OutputUnavailable || cold.ExitCode != 0) throw new IOException("Cold recovery lost the unfinished retirement or its verified output.");
         try { coldOwner.Acknowledge(retireRequest); throw new Exception("Cold recovery accepted an unfinished retirement."); } catch (IOException) { }
         if (retireJournal.UnreviewedExit(retireRequest) != 0) throw new IOException("Cold recovery erased the original completion.");
         Console.WriteLine("A failed worker retirement retained the original completion record.");
@@ -62,7 +62,22 @@ internal static class WindowsTaskControlRaceTests
         if (drainJournal.UnreviewedExit(drainRequest) != 7) throw new IOException("Original completion disappeared while output was draining.");
         while (!drainOwner.Inspect(drainRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Original output did not finish draining."); await Task.Delay(10); }
         var drained = drainOwner.Inspect(drainRequest, 0); if (drained.Unknown || Encoding.UTF8.GetString(drained.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "FIRSTTAIL") throw new IOException("Original output was lost after its exit frame.");
+        var coldDrainOwner = new WindowsTaskSupervisor(drainJournal, Environment.CurrentDirectory, () => throw new IOException("A previous task must not be replayed."));
+        var coldDrain = coldDrainOwner.Inspect(drainRequest, 0); if (!coldDrain.Ended || coldDrain.Unknown || coldDrain.OutputUnavailable || coldDrain.ExitCode != 7 || Encoding.UTF8.GetString(coldDrain.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "FIRSTTAIL") throw new IOException("Cold recovery lost the original verified transcript.");
         drainOwner.Acknowledge(drainRequest); Console.WriteLine("Original output drained after its exit frame before acknowledgement.");
+
+        var partialJournal = new FixtureJournal(); var partialRequest = Guid.NewGuid().ToString("D"); partialJournal.Prepare(partialRequest); partialJournal.Claim(partialRequest, 123);
+        using (var partial = partialJournal.BeginTranscript(partialRequest)) partial.Append(Encoding.UTF8.GetBytes("partial"));
+        partialJournal.RecordTarget(partialRequest, 456); partialJournal.Finish(partialRequest, 3);
+        var partialOwner = new WindowsTaskSupervisor(partialJournal, Environment.CurrentDirectory, () => throw new IOException("A previous task must not be replayed.")); var partialSnapshot = partialOwner.Inspect(partialRequest, 0);
+        if (!partialSnapshot.Unknown || !partialSnapshot.OutputUnavailable || Encoding.UTF8.GetString(partialSnapshot.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "partial") throw new IOException("Interrupted original transcript was misreported.");
+        try { partialOwner.Acknowledge(partialRequest); throw new Exception("Interrupted original transcript was acknowledged."); } catch (IOException) { }
+        var mismatchedJournal = new FixtureJournal(); var mismatchRequest = Guid.NewGuid().ToString("D"); mismatchedJournal.Prepare(mismatchRequest); mismatchedJournal.Claim(mismatchRequest, 123);
+        using (var mismatch = mismatchedJournal.BeginTranscript(mismatchRequest)) { mismatchedJournal.RecordTarget(mismatchRequest, 456); mismatch.Append(Encoding.UTF8.GetBytes("retained evidence")); mismatchedJournal.Finish(mismatchRequest, 0); mismatch.Complete(); }
+        mismatchedJournal.SealTranscript(mismatchRequest, new string('f', 64)); var mismatchedOwner = new WindowsTaskSupervisor(mismatchedJournal, Environment.CurrentDirectory, () => throw new IOException("A previous task must not be replayed."));
+        var mismatched = mismatchedOwner.Inspect(mismatchRequest, 0); if (!mismatched.Unknown || !mismatched.OutputUnavailable || mismatched.Output.Count != 0) throw new IOException("A mismatched original transcript seal was accepted.");
+        try { mismatchedOwner.Acknowledge(mismatchRequest); throw new Exception("A mismatched original transcript was acknowledged."); } catch (IOException) { }
+        Console.WriteLine("Cold recovery retained the original completed and interrupted transcripts.");
     }
 
     sealed class FaultWorker : IWindowsTaskWorker

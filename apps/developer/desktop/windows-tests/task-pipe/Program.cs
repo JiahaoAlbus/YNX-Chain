@@ -5,9 +5,14 @@ using System.Security.Cryptography;
 using System.Diagnostics;
 using YNXDeveloper;
 
+if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
+    using var transcript = new WindowsTaskTranscript(new FileStream(args[1], FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None), args[2], args[3], args[4]);
+    transcript.Append(Encoding.UTF8.GetBytes("cross-process output")); transcript.Complete(); return;
+}
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 await WindowsLocalStartupCleanupTests.RunAsync();
 await WindowsProjectChangeJournalTests.RunAsync();
+WindowsTaskTranscriptTests.Run();
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string controlTestNode) await WindowsTaskControlRaceTests.RunAsync(controlTestNode);
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
@@ -42,6 +47,11 @@ if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string d
     await WindowsDraftBridgeTests.RunAsync(draftTestNode, draftTestChannel, draftTestStore);
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel)
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string transcriptTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string transcriptTestChannel)
+{
+    var workbench = Path.GetDirectoryName(transcriptTestChannel)!;
+    await WindowsTaskTranscriptBridgeTests.RunAsync(transcriptTestNode, Path.Combine(workbench, "cpp-windows-task-relay-channel.cjs"), Path.GetFullPath(Path.Combine(workbench, "..", "..", "..", "native", "ynx-cpp", "src", "cpp-windows-terminal-recovery.cjs")));
+}
 {
     var id = Guid.NewGuid().ToString("D"); var uri = "file:///C:/Users/Example/Project";
     var journal = new WindowsWorkbenchUiJournal(id, uri); using var file = new MemoryStream();
@@ -161,9 +171,9 @@ await using (var bounded = WindowsTaskPipe.Create(TimeSpan.FromMilliseconds(50))
 
 var project = Guid.NewGuid().ToString("D"); var request = Guid.NewGuid().ToString("D"); const string workspace = "C:\\project";
 var records = new List<string>(); var previous = new string('0', 64);
-void Add(string kind, string id, int? pid = null, uint? code = null)
+void Add(string kind, string id, int? pid = null, uint? code = null, string? message = null)
 {
-    var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, project, workspace, id, kind, pid, code, previous)); records.Add(line);
+    var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, project, workspace, id, kind, pid, code, previous, message)); records.Add(line);
     previous = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
 }
 byte[] Bytes() => Encoding.UTF8.GetBytes(string.Join("\n", records) + "\n");
@@ -184,6 +194,13 @@ records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepar
 Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Unreviewed.Count == 0, "Historical direct acknowledgement no longer replays.");
 records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("target", request, 456); Add("finish", request, null, 7); Add("retire", request); Add("retire", request);
 try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Duplicate retirement was accepted."); } catch (IOException) { }
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("transcript", request, message: "12345678:1234567890abcdef"); Add("target", request, 456); Add("finish", request, null, 7);
+Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).Transcripts[request] == "12345678:1234567890abcdef" && !WindowsTaskJournal.Decode(Bytes(), project, workspace).SealedTranscripts.ContainsKey(request), "Unsealed original transcript was lost.");
+Add("transcript-sealed", request, message: new string('a', 64)); Check(WindowsTaskJournal.Decode(Bytes(), project, workspace).SealedTranscripts[request] == new string('a', 64), "Original transcript seal was lost.");
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("transcript", request, message: "12345678:1234567890abcdef"); Add("target", request, 456); Add("finish", request, null, 7); Add("transcript-sealed", request, message: "invalid");
+try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Invalid original transcript seal was accepted."); } catch (IOException) { }
+records.Clear(); previous = new string('0', 64); Add("binding", ""); Add("prepare", request); Add("claim", request, 123); Add("transcript", request, message: "invalid");
+try { WindowsTaskJournal.Decode(Bytes(), project, workspace); throw new Exception("Invalid original transcript file identity was accepted."); } catch (IOException) { }
 Console.WriteLine("Original task journal transitions, identity and incomplete records passed.");
 {
     var closedJournal = new FixtureJournal(); var deniedId = Guid.NewGuid().ToString("D");
@@ -324,6 +341,23 @@ if (OperatingSystem.IsWindows())
         var originalRequest = Guid.NewGuid().ToString("D"); originalJournal.Prepare(originalRequest);
         Check(WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId).ActiveRequest() == originalRequest,
             "Reopening lost the original pending task.");
+        originalJournal.Claim(originalRequest, Environment.ProcessId);
+        string transcriptDigest; using (var transcript = originalJournal.BeginTranscript(originalRequest)) { originalJournal.RecordTarget(originalRequest, Environment.ProcessId); transcript.Append(Encoding.UTF8.GetBytes("original output")); originalJournal.Finish(originalRequest, 7); transcriptDigest = transcript.Complete(); }
+        originalJournal.SealTranscript(originalRequest, transcriptDigest);
+        var reopenedJournal = WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId); var originalTranscript = reopenedJournal.ReadTranscript(originalRequest);
+        Check(originalTranscript is { Complete: true, Sealed: true, Truncated: false } && Encoding.UTF8.GetString(originalTranscript.Bytes) == "original output", "Protected original transcript did not survive reopen.");
+        var transcriptPath = Path.Combine(reopened.Profile, "ynx-cpp-task-intent-windows-v1", "output-" + originalRequest + ".jsonl"); var retainedPath = transcriptPath + ".fixture-original";
+        File.Move(transcriptPath, retainedPath); File.Copy(retainedPath, transcriptPath);
+        try { reopenedJournal.ReadTranscript(originalRequest); throw new Exception("Replacement transcript file was accepted."); } catch (IOException) { }
+        File.Delete(transcriptPath); File.Move(retainedPath, transcriptPath);
+        Check(Encoding.UTF8.GetString(reopenedJournal.ReadTranscript(originalRequest)!.Bytes) == "original output", "Original transcript was not retained after replacement rejection.");
+        var transcriptBytes = File.ReadAllBytes(transcriptPath);
+        try {
+            using (var rewritten = new WindowsTaskTranscript(new FileStream(transcriptPath, FileMode.Truncate, FileAccess.ReadWrite, FileShare.None), reopened.ProjectId, reopened.Workspace, originalRequest)) { rewritten.Append(Encoding.UTF8.GetBytes("different output")); rewritten.Complete(); }
+            try { reopenedJournal.ReadTranscript(originalRequest); throw new Exception("Rewritten transcript bypassed the journal seal."); } catch (IOException) { }
+        } finally { File.WriteAllBytes(transcriptPath, transcriptBytes); }
+        Check(Encoding.UTF8.GetString(reopenedJournal.ReadTranscript(originalRequest)!.Bytes) == "original output", "Original sealed transcript was not restored in the fixture.");
+        Console.WriteLine("Windows protected task transcript reopens and rejects replacement identity.");
         Console.WriteLine("Private Windows project identity and original task recovery passed.");
     }
     finally
@@ -550,11 +584,14 @@ else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal 
 
 sealed class FixtureJournal : IWindowsTaskJournal
 {
-    string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
+    string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); readonly Dictionary<string, string> sealedTranscripts = new(); readonly Dictionary<string, MemoryStream> transcripts = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
     public string? ActiveRequest() => active;
     public void Prepare(string request) { if (active != null) throw new IOException(); active = request; Starts++; }
     public void Claim(string request, int ownerPid) { if (active != request || ownerPid <= 1) throw new IOException(); }
     public void RecordTarget(string request, int targetPid) { if (active != request || targetPid <= 1) throw new IOException(); Targets++; }
+    public WindowsTaskTranscript BeginTranscript(string request) { if (active != request || transcripts.ContainsKey(request)) throw new IOException(); var stream = new MemoryStream(); transcripts.Add(request, stream); return new WindowsTaskTranscript(stream, "fixture", "/fixture", request); }
+    public void SealTranscript(string request, string digest) { if (!unreviewed.ContainsKey(request) || !transcripts.ContainsKey(request) || !sealedTranscripts.TryAdd(request, digest)) throw new IOException(); }
+    public WindowsTaskTranscript.Capture? ReadTranscript(string request) { if (!transcripts.TryGetValue(request, out var stream)) return null; using var copy = new MemoryStream(stream.ToArray()); var capture = WindowsTaskTranscript.Read(copy, "fixture", "/fixture", request); if (sealedTranscripts.TryGetValue(request, out var seal) && (!capture.Complete || capture.Digest != seal)) throw new IOException(); return capture with { Sealed = sealedTranscripts.ContainsKey(request) }; }
     public void Finish(string request, uint code) { if (active != request || Targets != 1) throw new IOException(); active = null; unreviewed.Add(request, code); Finishes++; }
     public uint? UnreviewedExit(string request) => unreviewed.TryGetValue(request, out var code) ? code : null;
     public IReadOnlyDictionary<string, uint> Unreviewed() => new Dictionary<string, uint>(unreviewed);

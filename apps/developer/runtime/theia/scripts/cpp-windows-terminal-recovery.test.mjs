@@ -45,6 +45,12 @@ test('a draining original task rejects input until its tail and confirmed exit a
  try{await waitFor(()=>calls.some(frame=>frame.op==='inspect'));view.pty.handleInput('do not send');assert.equal(await view.acknowledge(),false);drained=true;await waitFor(()=>view.ended);assert.match(viewUi.text(),/TAIL/);assert.equal(await view.acknowledge(),true);assert.equal(calls.filter(frame=>frame.op==='input'||frame.op==='resize').length,0);}
  finally{view.pty.close();}
 });
+test('a bounded cold transcript displays retained output and warns that some output is unavailable',async()=>{
+ const request=randomUUID(),calls=[],data=Buffer.from('retained');const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:data.length,output:[{offset:0,data:data.toString('base64')}],ended:true,code:7,unknown:false,outputUnavailable:true,draining:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected control');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>view.ended);assert.match(viewUi.text(),/retained/);assert.match(viewUi.text(),/Some original task output is unavailable/);assert.equal(await view.acknowledge(),true);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);}
+ finally{view.pty.close();}
+});
 test('an incomplete snapshot cannot advance the original output cursor or display partial output',async()=>{
  const request=randomUUID(),calls=[],bytes=Buffer.from('ORIGINAL OUTPUT'),uiState=ui();let polls=0;
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:polls===1?bytes.length+1:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:polls>1,...(polls>1?{code:0}:{}),unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};

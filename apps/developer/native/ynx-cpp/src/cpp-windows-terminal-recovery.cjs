@@ -45,7 +45,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) pendingHigh = '';
       if (ready) unavailable = false;
-      if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and earlier output is unavailable.' : 'Earlier original task output is unavailable.');
+      if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and some output is unavailable.' : 'Some original task output is unavailable.');
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
       for (const bytes of pieces) { cursor += bytes.length; write(decoder.write(bytes)); }
       if (state.unknown) warning('Original task outcome remains unknown.');
