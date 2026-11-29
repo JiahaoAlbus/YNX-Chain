@@ -294,7 +294,14 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // program or bypass the first-use save/configuration checks to test.
    if(kind==='test') {
     const exitCode=await executeGoTask(api,prepared.test,operation);await binding.verify();
-    return operation.cancelled ? {cancelled:true} : exitCode===undefined ? {unknown:true} : {exitCode};
+    if(operation.cancelled)return {cancelled:true};
+    if(exitCode===undefined)return {unknown:true};
+    try { await operation.verify(); }
+    catch(cause) {
+     const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
+     error.exitCode=exitCode;throw error;
+    }
+    return {exitCode};
    }
    const buildExit=await executeGoTask(api,prepared.build,operation);await binding.verify();
    if(operation.cancelled)return {cancelled:true};

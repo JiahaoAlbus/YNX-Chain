@@ -1040,3 +1040,9 @@ test('Go source race: external source replacement during build blocks program la
 test('Go source save may atomically replace its own previous file',async()=>{
  const f=await requestFixture();try{f.document.save=async()=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\nfunc main() {}\n');await rename(next,f.document.uri.fsPath);return true;};await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
 });
+test('Go Test reports changed source after its original process ends',async()=>{
+ const f=await requestFixture();try{f.hooks.execute=async(task,execution,listeners)=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\n// changed during test\n');await rename(next,f.document.uri.fsPath);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.test(),error=>error.exitCode===0 && /Save the Go sources/.test(error.cause?.message));assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);}finally{await f.close();}
+});
+test('Go Test reports changed module descriptor after its original process ends',async()=>{
+ const f=await moduleSaveFixture('go.sum');try{f.hooks.execute=async(task,execution,listeners)=>{await writeFile(f.descriptor.uri.fsPath,'changed during test');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;};await assert.rejects(f.workflow.test(),error=>error.exitCode===1 && /Save the Go sources/.test(error.cause?.message));assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);}finally{await f.close();}
+});
