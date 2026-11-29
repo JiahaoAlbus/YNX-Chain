@@ -199,6 +199,32 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 	if outcome.Invoice.Settlement.IntentDigest != result.IntentDigest || outcome.Invoice.Settlement.RequestNonce != result.RequestID {
 		t.Fatal("original Wallet proof lost on recovery")
 	}
+	// An inconsistent local journal must not return an UNKNOWN operation next
+	// to a completed invoice when the original provider cannot be read.
+	if err = s.store.Update(func(data *Snapshot) error {
+		record := data.BusinessDispatches[slot]
+		record.Phase = "unknown"
+		data.BusinessDispatches[slot] = record
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.ready = false
+	if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil || err.Error() != "original payment and saved settlement require reconciliation" {
+		t.Fatalf("contradictory saved outcome returned: %v", err)
+	}
+	if p.writes != 1 {
+		t.Fatal("inconsistent readback resent original payment")
+	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		record := data.BusinessDispatches[slot]
+		record.Phase = "confirmed"
+		data.BusinessDispatches[slot] = record
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.ready = true
 	originalInvoice := outcome.Invoice
 	for _, change := range []func(*SettlementEvidence){func(e *SettlementEvidence) { e.Amount++ }, func(e *SettlementEvidence) { e.IntentID = "foreign" }, func(e *SettlementEvidence) { e.CentralInvoiceID = "foreign" }, func(e *SettlementEvidence) { e.RequestNonce = "foreign" }, func(e *SettlementEvidence) { e.PayoutAddress = "foreign" }} {
 		if err = s.store.Update(func(data *Snapshot) error {

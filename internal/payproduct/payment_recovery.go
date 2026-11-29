@@ -157,6 +157,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 			record.Phase = "confirmed"
 		}
 	}
+	if record.Phase != "confirmed" && (invoice.Status == "committed" || invoice.Status == "late_payment_review" || invoice.Settlement != nil) {
+		return PaymentOutcome{}, errors.New("original payment and saved settlement require reconciliation")
+	}
 	status := "unknown"
 	if record.Phase == "confirmed" {
 		status = invoice.Status
