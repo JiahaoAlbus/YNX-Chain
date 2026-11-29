@@ -386,6 +386,20 @@ test('invalid compile receipts cannot authorize token-only retirement or another
  let task,dispatches=0;f.api.tasks.executeTask=async value=>{dispatches++;task=value;return undefined;};await assert.rejects(f.runner.start(),/receipt is unavailable/);
  f.emit('end',{execution:{task}});await new Promise(resolve=>setTimeout(resolve,100));await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);await fs.access(task.execution.args[3]);
 }));
+test('a compile receipt for another task is never used or terminated', () => lifecycle(async f => {
+ let foreign,stops=0,dispatches=0;f.api.tasks.executeTask=async task=>{dispatches++;foreign={task:{...task,definition:{...task.definition,ynxTsRequest:'foreign'}},terminate(){stops++;}};return foreign;};
+ const running=f.runner.start().then(()=>({success:true}),error=>({error}));const result=await Promise.race([running,new Promise(resolve=>setTimeout(()=>resolve({timedOut:true}),100))]);
+ assert.equal(result.timedOut,undefined);assert.match(result.error?.message||'',/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);
+}));
+for(const field of ['type','source','scope'])test('a compile receipt with a different '+field+' stays unresolved', () => lifecycle(async f => {
+ let stops=0;f.api.tasks.executeTask=async task=>{const returned={...task,definition:{...task.definition}};if(field==='type')returned.definition.type='foreign';if(field==='source')returned.source='foreign';if(field==='scope')returned.scope={uri:{scheme:'file',fsPath:'/foreign'}};return {task:returned,terminate(){stops++;}};};
+ await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
+}));
+test('actual Theia task conversion preserves the TypeScript receipt identity fields',()=>{
+ const theiaRequire=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));theiaRequire('reflect-metadata');const {Task,ProcessExecution}=theiaRequire('@theia/plugin-ext/lib/plugin/types-impl'),converter=theiaRequire('@theia/plugin-ext/lib/plugin/type-converters'),{URI}=theiaRequire('vscode-uri');
+ const folder={uri:URI.file('/private/tmp/ynx-ts-contract'),name:'test',index:0},task=new Task({type:'ynx-typescript',ynxTsRequest:'token'},folder,'Compile TypeScript File','YNX',new ProcessExecution(process.execPath,['compiler','root','file','output'],{cwd:folder.uri.fsPath}),[]),result=converter.toTask(converter.fromTask(task));
+ assert.equal(result.definition.type,task.definition.type);assert.equal(result.definition.ynxTsRequest,task.definition.ynxTsRequest);assert.equal(result.source,task.source);assert.equal(result.scope.uri.scheme,folder.uri.scheme);assert.equal(result.scope.uri.fsPath,folder.uri.fsPath);
+});
 test('too many early task events leave the original compile unresolved', () => lifecycle(async f => {
  let execution;f.api.tasks.executeTask=async task=>{execution={task,terminate(){}};for(let i=0;i<65;i++)f.emit('process',{execution:{task},exitCode:0});return execution;};
  await assert.rejects(f.runner.start(),/events exceeded/);await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(execution.task.execution.args[3]);

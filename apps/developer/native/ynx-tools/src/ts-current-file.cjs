@@ -201,6 +201,9 @@ function createTsCurrentFile(api, context, environment = process.env) {
       try {
         const execution = await api.tasks.executeTask(task);
         if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
+        const returned=execution.task;
+        if(returned?.definition?.type!==task.definition.type || returned.definition.ynxTsRequest!==job.token || returned.source!==task.source || returned.scope?.uri?.scheme!==folder.uri.scheme || returned.scope?.uri?.fsPath!==folder.uri.fsPath)
+          throw Error('Original TypeScript task receipt does not match the requested task.');
         job.execution = execution; job.ownedExecution = execution; job.awaitingExecution = false;
         if(job.eventOverflow) throw Error('Original TypeScript task events exceeded their safe limit.');
         for(const item of job.earlyEvents) taskEvent(job,item.event,item.kind);
