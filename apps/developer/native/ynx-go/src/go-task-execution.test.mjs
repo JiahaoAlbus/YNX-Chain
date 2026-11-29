@@ -842,6 +842,13 @@ test('Go module save: a newly opened nearer module cannot be skipped during disp
   await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+test('Go module save: a nearer manifest created during build prevents program dispatch',async()=>{
+ const f=await moduleSaveFixture();try{
+  const nested=join(f.root,'nested');await mkdir(nested);await writeFile(join(nested,'main.go'),'package main\n');f.document.uri.fsPath=join(nested,'main.go');
+  f.hooks.execute=async(task,execution,listeners)=>{if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);await writeFile(join(nested,'go.mod'),'module example.test/new\n');}setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
 test('Go module save: saves owning module before dispatch and leaves unrelated modules alone',async()=>{
  const f=await moduleSaveFixture();try{
   const child=join(f.root,'other');await mkdir(child);await writeFile(join(child,'go.mod'),'module other\n');

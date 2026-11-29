@@ -293,6 +293,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // new module does not silently authorize changing either during this run.
    if((savedDescriptors.size?'module':'package')!==configuredMode || [...descriptors].some(file=>!savedDescriptors.has(file)))throw Error(t('The Go project configuration is invalid. Configure Go for this project again.'));
    for(const file of savedDescriptors)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file,true));
+   for(const file of operation.inputDescriptors)if(!operation.descriptorProofs.has(file)) {
+    const identity=await descriptorIdentity(file,true);
+    if(identity!=='absent')throw Error(t('Save the Go sources before running.'));
+    operation.descriptorProofs.set(file,identity);
+   }
    await operation.verify();
    operation.preparing=false;
    // Tests compile their own test binary, including library packages. Reuse
