@@ -37,4 +37,5 @@
     <string name="native_net_atoms">Paiement net (atomes YNXT)</string>
     <string name="native_history_pending">L’historique initial est incomplet. Actualisez uniquement, sans renvoyer.</string>
     <string name="native_reconcile_required">Le paiement initial doit être rapproché.</string>
+    <string name="product_details">Détails du produit</string>
 </resources>

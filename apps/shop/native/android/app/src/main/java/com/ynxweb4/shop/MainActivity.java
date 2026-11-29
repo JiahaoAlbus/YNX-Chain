@@ -139,7 +139,8 @@ public final class MainActivity extends Activity {
         }));
     }
 
-    private View productCard(JSONObject product)throws Exception{
+    private View productCard(JSONObject product)throws Exception{return productCard(product,true);}
+    private View productCard(JSONObject product,boolean showDetails)throws Exception{
         LinearLayout card=column();card.setPadding(dp(16),dp(16),dp(16),dp(16));card.setBackground(border());
         JSONArray media=product.optJSONArray("Media");
         if(media!=null&&media.length()>0){JSONObject asset=media.optJSONObject(0);if(asset!=null){ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackgroundColor(Color.rgb(244,246,250));image.setContentDescription(asset.optString("AltText",product.getString("Title")));card.addView(image,new LinearLayout.LayoutParams(-1,dp(190)));images.load(asset.optString("URL"),image);}}
@@ -151,7 +152,22 @@ public final class MainActivity extends Activity {
         Runnable refreshAvailability=()->{int position=picker.getSelectedItemPosition();add.setEnabled(position>=0&&position<available.size()&&canAddVariant(available.get(position)));};
         picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int position,long id){refreshAvailability.run();}public void onNothingSelected(AdapterView<?> parent){add.setEnabled(false);}});
         refreshAvailability.run();add.setOnClickListener(v->{try{JSONObject variant=available.get(picker.getSelectedItemPosition());addCart(product,variant);}catch(Exception error){status.setText(message(error));}});card.addView(add);
+        if(showDetails){Button details=button(getString(R.string.product_details));details.setOnClickListener(v->showProductDetails(product.optString("ID")));card.addView(details);}
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.setMargins(0,dp(10),0,dp(10));card.setLayoutParams(params);return card;
+    }
+
+    private void showProductDetails(String id){
+        if(!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")){status.setText(getString(R.string.security_error));return;}
+        cancelOrderAction();viewRevision++;paymentReadbackWork=null;cancelPayPresentation();clearAI();
+        final long view=viewRevision;final Object work=new Object();catalogWork=work;
+        content.removeAllViews();content.addView(text(getString(R.string.product_details),24,true));content.addView(action(getString(R.string.nav_catalog),this::showCatalog));
+        LinearLayout details=column();content.addView(details);status.setText(getString(R.string.loading));
+        api.request("GET","/products/"+id,null,()->view==viewRevision && catalogWork==work,(value,error)->runOnUiThread(()->{
+            if(view!=viewRevision || catalogWork!=work)return;
+            if(error!=null){status.setText(message(error));return;}
+            try{if(value==null||!id.equals(value.getString("ID")))throw new SecurityException("Original product changed");details.addView(productCard(value,false));status.setText("");}
+            catch(Exception invalid){details.removeAllViews();status.setText(getString(R.string.security_error));}
+        }));
     }
 
     private JSONArray addedCart(JSONArray source,JSONObject product,JSONObject variant)throws Exception{
@@ -178,10 +194,10 @@ public final class MainActivity extends Activity {
         }
         if(recoveryRequired)content.addView(text(getString(R.string.cart_checkout_unconfirmed),14,false));
         if(cart.length()==0){content.addView(text(getString(R.string.cart_empty),15,false));return;}
-        long total=0;for(int i=0;i<cart.length();i++){
-            JSONObject item=cart.optJSONObject(i);if(item==null)continue;
-            try{JSONObject p=findProduct(item.getString("ProductID")),variant=findVariant(p,item.getString("VariantID"));long line=variant.getLong("PriceYNXT")*item.getLong("Quantity");total+=line;content.addView(text(p.getString("Title")+" × "+item.getLong("Quantity")+" · "+formatYNXT(line),15,false));}
-            catch(Exception error){content.addView(text(getString(R.string.unavailable),14,false));}
+        long total=0;boolean completeTotal=true;for(int i=0;i<cart.length();i++){
+            JSONObject item=cart.optJSONObject(i);if(item==null){completeTotal=false;continue;}
+            try{JSONObject p=findProduct(item.getString("ProductID")),variant=findVariant(p,item.getString("VariantID"));long price=variant.getLong("PriceYNXT"),count=item.getLong("Quantity");if(price<=0||count<1||count>20)throw new SecurityException("Invalid cart amount");long line=Math.multiplyExact(price,count);total=Math.addExact(total,line);content.addView(text(p.getString("Title")+" × "+count+" · "+formatYNXT(line),15,false));}
+            catch(Exception error){completeTotal=false;content.addView(text(getString(R.string.unavailable),14,false));}
             String productID=item.optString("ProductID"),variantID=item.optString("VariantID");
             final int shownQuantity=item.optInt("Quantity");final String shownCartKey=loadedCartKey;final long shownView=viewRevision;
             LinearLayout quantity=row();Button less=button("−"),more=button("+");TextView count=text(getString(R.string.cart_quantity)+" "+shownQuantity,15,true);
@@ -191,11 +207,11 @@ public final class MainActivity extends Activity {
             quantity.addView(less);quantity.addView(count);quantity.addView(more);content.addView(quantity);
             Button remove=action(getString(R.string.cart_remove),()->removeCart(productID,variantID));remove.setEnabled(!recoveryRequired);content.addView(remove);
         }
-        content.addView(text(formatYNXT(total),24,true));
+        content.addView(text(completeTotal?formatYNXT(total):getString(R.string.unavailable),24,true));
         recipient=input(getString(R.string.recipient));address=input(getString(R.string.address));city=input(getString(R.string.city));country=input(getString(R.string.country));
         for(EditText field:List.of(recipient,address,city,country))content.addView(field);
         TextView unavailable=text(getString(R.string.tax_unavailable)+" · "+getString(R.string.logistics_unavailable),13,false);unavailable.setTextColor(Color.DKGRAY);content.addView(unavailable);
-        Button checkout=primary(getString(R.string.checkout));checkout.setEnabled(!recoveryRequired);checkout.setOnClickListener(v->checkout());content.addView(checkout);
+        Button checkout=primary(getString(R.string.checkout));checkout.setEnabled(!recoveryRequired&&completeTotal);checkout.setOnClickListener(v->checkout());content.addView(checkout);
     }
 
     private void confirmGuestCartImport(){

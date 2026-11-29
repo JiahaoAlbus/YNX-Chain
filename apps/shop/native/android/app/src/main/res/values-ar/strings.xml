@@ -75,4 +75,5 @@
     <string name="native_net_atoms">صافي الدفع (ذرات YNXT)</string>
     <string name="native_history_pending">سجل الدفع الأصلي غير مكتمل. حدّث فقط ولا تعِد الإرسال.</string>
     <string name="native_reconcile_required">تحتاج الدفعة الأصلية إلى تسوية.</string>
+    <string name="product_details">تفاصيل المنتج</string>
 </resources>

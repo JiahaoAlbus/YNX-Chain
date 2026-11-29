@@ -37,4 +37,5 @@
     <string name="native_net_atoms">Pembayaran bersih (atom YNXT)</string>
     <string name="native_history_pending">Riwayat asli belum lengkap. Hanya muat ulang, jangan kirim ulang.</string>
     <string name="native_reconcile_required">Pembayaran asli perlu rekonsiliasi.</string>
+    <string name="product_details">Detail produk</string>
 </resources>

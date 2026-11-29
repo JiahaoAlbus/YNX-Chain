@@ -37,4 +37,5 @@
     <string name="native_net_atoms">Nettozahlung (YNXT-Atome)</string>
     <string name="native_history_pending">Der ursprüngliche Verlauf ist unvollständig. Nur aktualisieren, nicht erneut senden.</string>
     <string name="native_reconcile_required">Die ursprüngliche Zahlung muss abgeglichen werden.</string>
+    <string name="product_details">Produktdetails</string>
 </resources>

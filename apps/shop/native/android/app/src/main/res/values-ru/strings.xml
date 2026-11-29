@@ -37,4 +37,5 @@
     <string name="native_net_atoms">Чистая оплата (атомы YNXT)</string>
     <string name="native_history_pending">Исходная история неполна. Только обновите, не отправляйте повторно.</string>
     <string name="native_reconcile_required">Требуется сверка исходного платежа.</string>
+    <string name="product_details">Описание товара</string>
 </resources>

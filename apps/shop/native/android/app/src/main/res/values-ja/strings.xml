@@ -37,4 +37,5 @@
     <string name="native_net_atoms">差引支払額（YNXT 原子単位）</string>
     <string name="native_history_pending">元の支払い履歴が未完了です。更新のみ行い、再送しないでください。</string>
     <string name="native_reconcile_required">元の支払いの照合が必要です。</string>
+    <string name="product_details">商品詳細</string>
 </resources>

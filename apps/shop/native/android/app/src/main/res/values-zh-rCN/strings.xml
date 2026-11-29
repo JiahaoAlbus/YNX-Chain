@@ -48,4 +48,5 @@
     <string name="cart_import_guest_confirm">将设备上保存的访客购物车复制到当前账户并同步？访客购物车会保留，现有账户购物车不会被覆盖。</string>
     <string name="cart_import_account_not_empty">账户购物车不为空或存在未完成的更新，请先检查。</string>
     <string name="cart_import_guest_empty">访客购物车为空。</string>
+    <string name="product_details">商品详情</string>
 </resources>

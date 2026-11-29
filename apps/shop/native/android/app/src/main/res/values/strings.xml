@@ -80,4 +80,5 @@
     <string name="native_net_atoms">Net paid (YNXT atoms)</string>
     <string name="native_history_pending">Original payment history is incomplete. Refresh only; do not resend.</string>
     <string name="native_reconcile_required">The original payment needs reconciliation.</string>
+    <string name="product_details">Product details</string>
 </resources>

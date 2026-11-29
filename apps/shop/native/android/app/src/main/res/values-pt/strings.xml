@@ -37,4 +37,5 @@
     <string name="native_net_atoms">Pagamento líquido (átomos YNXT)</string>
     <string name="native_history_pending">O histórico original está incompleto. Apenas atualize; não reenvie.</string>
     <string name="native_reconcile_required">O pagamento original precisa de conciliação.</string>
+    <string name="product_details">Detalhes do produto</string>
 </resources>

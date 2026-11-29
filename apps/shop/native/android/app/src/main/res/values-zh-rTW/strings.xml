@@ -41,4 +41,5 @@
     <string name="native_net_atoms">淨額（YNXT 原子單位）</string>
     <string name="native_history_pending">原付款歷史尚未完整。請僅重新整理，不要重送。</string>
     <string name="native_reconcile_required">原付款需要對帳。</string>
+    <string name="product_details">商品詳情</string>
 </resources>
