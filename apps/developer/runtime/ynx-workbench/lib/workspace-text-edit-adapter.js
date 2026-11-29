@@ -27,6 +27,15 @@ function failAfterReleasing(releases,error) {
   if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
   throw error;
 }
+function disposeReferences(references) {
+  const failures=[];for(const reference of references)try{reference.dispose();}catch(error){failures.push(error);}
+  return failures;
+}
+function retainReleaseFailure(transaction,failures,warn,prefix) {
+  const all=Object.hasOwn(transaction,'releaseFailure')?[transaction.releaseFailure,...failures]:failures;
+  transaction.releaseFailure=new AggregateError(all,'Workspace edit resource release is unconfirmed.');
+  try { warn(`${prefix}: ${failures[0]?.message || String(failures[0])}`); } catch {}
+}
 const fencedEditors = new WeakSet();
 function deferWorkspaceSnippetEvents(editor, controller, warn) {
   const releaseState = require('./workspace-snippet-notifications').deferSnippetNotifications(controller, warn);
@@ -196,6 +205,7 @@ function installUndoGuards(service, warn) {
       const stack = this._editStacks.get(resource);
       const element = stack?.[direction === 'undo' ? 'getClosestPastElement' : 'getClosestFutureElement']()?.actual, transaction = element?.[transactionMarker];
       if (!transaction) return original.call(this, resource, ...args);
+      if(Object.hasOwn(transaction,'releaseFailure')) { try { warn('Workspace edit reference release is unconfirmed. Existing files and history were retained.'); } catch {} return; }
       if (transaction.busy) { warn('This workspace edit is already being restored.'); return; }
       transaction.busy = true; let references = [];
       try {
@@ -204,7 +214,10 @@ function installUndoGuards(service, warn) {
         transaction.fenceRecovery={direction,history:snapshotHistory(this,historyResources(this,transaction.records.map(row=>row.resource)))};
         return await original.call(this, resource, ...args);
       } catch (error) { warn(`Cannot ${direction} the workspace edit: ${error.message} No files or undo history were changed.`); }
-      finally { transaction.fenceRecovery=undefined;for (const reference of references) reference.dispose(); transaction.busy = false; }
+      finally {
+        transaction.fenceRecovery=undefined;const failures=disposeReferences(references);transaction.busy=false;
+        if(failures.length) retainReleaseFailure(transaction,failures,warn,'Workspace edit reference release is unconfirmed');
+      }
     };
     const check = direction === 'undo' ? '_checkWorkspaceUndo' : '_checkWorkspaceRedo', originalCheck = service[check];
     service[check] = function (resource, element, ...args) {
@@ -249,7 +262,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
   const byResource = new Map();
   for (const edit of edits) { const key = edit.resource.toString(); if (!byResource.has(key)) byResource.set(key, []); byResource.get(key).push(edit); }
   if (byResource.size > 2048) throw Error('A workspace text edit exceeds 2048 resources. No files were changed.');
-  const references = [], prepared = [], snippetPlans = []; let characters = 0, resultCharacters = 0;
+  const references = [], prepared = [], snippetPlans = []; let characters = 0, resultCharacters = 0, transactionForRelease, applied=false, failed=false, originalFailure;
   try {
     // All model resolution and worker work precedes any stack or buffer edit.
     for (const [key, values] of byResource) {
@@ -320,7 +333,11 @@ async function applyTextTransaction(workspace, edits, dependencies) {
             element.setModel(model);
           }
           return acquired;
-        } catch (error) { for (const reference of acquired) reference.dispose(); throw error; }
+        } catch (error) {
+          const failures=disposeReferences(acquired);
+          if(failures.length) { this.releaseFailure=new AggregateError(failures,'Workspace edit reference release is unconfirmed.');throw new AggregateError([error,...failures],'Workspace edit preparation and reference release failed.',{cause:error}); }
+          throw error;
+        }
       },
       assertReady(direction) {
         const side = direction === 'undo' ? 'past' : 'future', expected = direction === 'undo' ? 'after' : 'before';
@@ -330,6 +347,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
         }
       },
     };
+    transactionForRelease=transaction;
     const setModel = element.setModel.bind(element);
     element.setModel = model => { setModel(model); const key = model.uri?.toString() || model.toString(), row = records.find(item => item.resource.toString() === key); if (row) row.model = model.uri ? model : undefined; };
     Object.defineProperty(element, transactionMarker, { value: transaction });
@@ -346,10 +364,19 @@ async function applyTextTransaction(workspace, edits, dependencies) {
           try { publish = deferModels(records.map(row => row.model), warn); }
           catch(error) { failAfterReleasing(releaseEditors,error); }
         } catch(error) { if(transaction.fenceRecovery)transaction.fenceRecovery.error=error;throw error; }
+        let completed=false,failed=false,originalFailure;
         try {
           if (direction === 'undo') for (const handle of snippetHandles) handle.onUndoDecision(true);
-          return original();
-        } finally { publish(); for (const release of releaseEditors) release(); }
+          const result=original();completed=true;return result;
+        } catch(error) { failed=true;originalFailure=error;throw error; }
+        finally {
+          const failures=[];try{publish();}catch(error){failures.push(error);}for(const release of releaseEditors)try{release();}catch(error){failures.push(error);}
+          if(failures.length) {
+            if(completed) retainReleaseFailure(transaction,failures,warn,`Workspace ${direction} was applied, but event release is unconfirmed`);
+            else if(failed) throw new AggregateError([originalFailure,...failures],`Workspace ${direction} and event release failed.`,{cause:originalFailure});
+            else throw new AggregateError(failures,`Workspace ${direction} event release is unconfirmed.`);
+          }
+        }
       };
     }
     const editorEvents = [];
@@ -357,7 +384,10 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     catch (error) { failAfterReleasing(editorEvents,error); }
     let restoreEvents;try { restoreEvents = deferModels(prepared.map(row => row.model), warn); }
     catch(error) { failAfterReleasing(editorEvents,error); }
-    const history = snapshotHistory(undoRedo, historyResources(undoRedo, records.map(row => row.resource)));
+    let history;
+    try { history = snapshotHistory(undoRedo, historyResources(undoRedo, records.map(row => row.resource))); }
+    catch(error) { failAfterReleasing([...editorEvents,restoreEvents],error); }
+    let mutationFailed=false,mutationFailure;
     try {
       for (let index = 0; index < prepared.length; index++) {
         const row = prepared[index], inverse = row.operations.length ? row.model.applyEdits(row.operations, true) : [];
@@ -383,21 +413,38 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       }
       undoRedo.pushElement(element, dependencies.undoRedoGroup, dependencies.undoRedoSource);
       for (const [prior, closedData] of priorTyping) prior._data = closedData;
+      applied=true;
     } catch (error) {
-      for (const handle of snippetHandles) handle.cancel();
-      for (const row of prepared) {
-        if (row.model.getValue() !== row.before.value) (dependencies.rollbackEdits || ((model, edits) => model.applyEdits(edits)))(row.model, [{ range: row.model.getFullModelRange(), text: row.before.value }]);
-        if (row.model.getEOL() !== row.before.eol) row.model.setEOL(row.before.eol === '\n' ? 0 : 1);
-        row.model._overwriteAlternativeVersionId(row.before.alternativeVersion);
-        row.model._overwriteInitialUndoRedoSnapshot(row.initialUndoRedoSnapshot);
-      }
-      restoreHistory(undoRedo, history);
+      mutationFailed=true;mutationFailure=error;
+      try {
+        for (const handle of snippetHandles) handle.cancel();
+        for (const row of prepared) {
+          if (row.model.getValue() !== row.before.value) (dependencies.rollbackEdits || ((model, edits) => model.applyEdits(edits)))(row.model, [{ range: row.model.getFullModelRange(), text: row.before.value }]);
+          if (row.model.getEOL() !== row.before.eol) row.model.setEOL(row.before.eol === '\n' ? 0 : 1);
+          row.model._overwriteAlternativeVersionId(row.before.alternativeVersion);
+          row.model._overwriteInitialUndoRedoSnapshot(row.initialUndoRedoSnapshot);
+        }
+        restoreHistory(undoRedo, history);
+      } catch(rollbackError) { mutationFailure=new AggregateError([error,rollbackError],'Workspace edit and rollback failed.',{cause:error});throw mutationFailure; }
       throw error;
-    } finally { restoreEvents(); for (const release of editorEvents) release(); }
+    } finally {
+      const failures=[];try{restoreEvents();}catch(error){failures.push(error);}for(const release of editorEvents)try{release();}catch(error){failures.push(error);}
+      if(failures.length) {
+        if(applied) retainReleaseFailure(transaction,failures,warn,'Workspace edit was applied, but event release is unconfirmed');
+        else if(mutationFailed) throw new AggregateError([mutationFailure,...failures],'Workspace edit and event release failed.',{cause:mutationFailure});
+        else throw new AggregateError(failures,'Workspace edit event release is unconfirmed.');
+      }
+    }
     return { totalEdits: prepared.reduce((count, row) => count + row.operations.length, 0), totalFiles: prepared.length };
-  } finally {
-    for (const plan of snippetPlans) plan.dispose();
-    for (const reference of references) reference.dispose();
+  } catch(error) { failed=true;originalFailure=error;throw error; }
+  finally {
+    const failures=[...disposeReferences(snippetPlans),...disposeReferences(references)];
+    if(failures.length) {
+      if(applied && transactionForRelease) {
+        retainReleaseFailure(transactionForRelease,failures,warn,'Workspace edit was applied, but reference release is unconfirmed');
+      } else if(failed) throw new AggregateError([originalFailure,...failures],'Workspace edit preparation and resource release failed.',{cause:originalFailure});
+      else throw new AggregateError(failures,'Workspace edit resource release is unconfirmed.');
+    }
   }
 }
 function install() {

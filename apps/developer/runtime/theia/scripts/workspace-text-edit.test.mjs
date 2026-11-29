@@ -49,6 +49,13 @@ test('failed event fencing releases all previously opened Monaco model notificat
  finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
  first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);
 });
+test('history snapshot failure releases every model notification before later editing',async t=>{
+ const h=fixture(t,['twice','twice']),first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),before=h.values(),failure=Error('history snapshot unavailable'),events=[];
+ const begin=first._eventEmitter.beginDeferredEmit,key=h.undoRedo.getUriComparisonKey;let fenced=false;first.onDidChangeContent(()=>events.push('first'));second.onDidChangeContent(()=>events.push('second'));
+ try{first._eventEmitter.beginDeferredEmit=function(){const value=begin.call(this);fenced=true;return value;};h.undoRedo.getUriComparisonKey=function(...args){if(fenced)throw failure;return key.apply(this,args);};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error===failure);assert.deepEqual(h.values(),before);}
+ finally{first._eventEmitter.beginDeferredEmit=begin;h.undoRedo.getUriComparisonKey=key;}
+ first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);assert.ok(h.resources.every(uri=>h.undoRedo.getElements(uri).past.length===0));
+});
 test('event fencing preserves setup and release failures while releasing other models',async t=>{
  const h=fixture(t),first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),before=h.values(),setup=Error('fence setup failed'),release=Error('fence release failed'),events=[];
  first.onDidChangeContent(()=>events.push('first'));second.onDidChangeContent(()=>events.push('second'));const firstEnd=first._eventEmitter.endDeferredEmit,secondBegin=second._onDidChangeDecorations.beginDeferredEmit;
@@ -70,6 +77,40 @@ test('a failed redo event fence preserves the whole redo and can be retried',asy
  try{second._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('redo fence unavailable');};await h.undoRedo.redo(h.resources[0]);assert.deepEqual(h.values(),before);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);}
  finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
  await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),after);
+});
+test('a failed reference release drains other models and blocks replay while its outcome is unknown',async t=>{
+ const h=fixture(t,['twice','twice']);await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const after=h.values(),service=h.workspace.textModelService,create=service.createModelReference,released=[];let count=0;
+ try{service.createModelReference=async uri=>{const ref=await create(uri),dispose=ref.dispose,index=count++;ref.dispose=()=>{released.push(index);dispose();if(index===0)throw Error('reference release failed');};return ref;};await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['twice','twice']);assert.deepEqual(released,[0,1]);assert.match(String(h.warnings.at(-1)),/reference release failed/);}
+ finally{service.createModelReference=create;}
+ await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),['twice','twice']);assert.notDeepEqual(h.values(),after);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
+test('failed model acquisition retains both its cause and an unconfirmed prior release',async t=>{
+ const h=fixture(t,['twice','twice']);await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const before=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),service=h.workspace.textModelService,create=service.createModelReference;let count=0,releases=0;
+ try{service.createModelReference=async uri=>{if(++count===2)throw Error('second model unavailable');const ref=await create(uri),dispose=ref.dispose;ref.dispose=()=>{releases++;dispose();throw Error('first release unknown');};return ref;};await h.undoRedo.undo(h.resources[0]);assert.equal(releases,1);assert.deepEqual(h.values(),before);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);assert.match(String(h.warnings.at(-1)),/preparation and reference release failed/i);}
+ finally{service.createModelReference=create;}
+ await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),before);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
+test('an applied workspace edit drains failed references and never reports the edit as unapplied',async t=>{
+ const h=fixture(t,['twice','twice']),service=h.workspace.textModelService,create=service.createModelReference,released=[];let count=0;
+ try{service.createModelReference=async uri=>{const ref=await create(uri),dispose=ref.dispose,index=count++;ref.dispose=()=>{released.push(index);dispose();if(index===0)throw Error('release unknown');};return ref;};const result=await applyTextTransaction(h.workspace,h.edits(),h.dependencies);assert.deepEqual(result,{totalEdits:2,totalFiles:2});assert.deepEqual(h.values(),['doubleValue','doubleValue']);assert.deepEqual(released,[0,1]);assert.match(String(h.warnings.at(-1)),/applied.*release.*unconfirmed/i);}
+ finally{service.createModelReference=create;}
+ await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['doubleValue','doubleValue']);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
+test('a failed release notification cannot turn an applied edit into a false failure',async t=>{
+ const h=fixture(t,['twice','twice']),service=h.workspace.textModelService,create=service.createModelReference,released=[];let count=0;h.dependencies.warn=()=>{throw Error('notification unavailable');};
+ try{service.createModelReference=async uri=>{const ref=await create(uri),dispose=ref.dispose,index=count++;ref.dispose=()=>{released.push(index);dispose();if(index===0)throw Error('release unknown');};return ref;};assert.deepEqual(await applyTextTransaction(h.workspace,h.edits(),h.dependencies),{totalEdits:2,totalFiles:2});assert.deepEqual(released,[0,1]);}
+ finally{service.createModelReference=create;}
+ await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['doubleValue','doubleValue']);
+});
+test('failed preparation preserves its cause while draining all acquired references',async t=>{
+ const h=fixture(t,['twice','twice']),service=h.workspace.textModelService,create=service.createModelReference,original=Error('second model unavailable'),release=Error('release unknown');let calls=0,releases=0;
+ try{service.createModelReference=async uri=>{if(++calls===2)throw original;const ref=await create(uri),dispose=ref.dispose;ref.dispose=()=>{releases++;dispose();throw release;};return ref;};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error instanceof AggregateError&&error.cause===original&&error.errors.includes(release));assert.equal(releases,1);assert.deepEqual(h.values(),['twice','twice']);}
+ finally{service.createModelReference=create;}
+});
+test('a failed edit and failed rollback retain both original errors',async t=>{
+ const h=fixture(t,['twice','twice']),second=h.models.get(h.resources[1].toString()),apply=second.applyEdits,original=Error('second edit failed'),rollback=Error('rollback failed');
+ try{second.applyEdits=()=>{throw original;};h.dependencies.rollbackEdits=()=>{throw rollback;};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error instanceof AggregateError&&error.cause===original&&error.errors[0]===original&&error.errors[1]===rollback);assert.deepEqual(h.values(),['doubleValue','twice']);}
+ finally{second.applyEdits=apply;}
 });
 test('a reentrant edit prevents restoring an obsolete workspace history snapshot',async t=>{
  const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);

@@ -296,6 +296,26 @@ test('failed model fencing releases the real editor and snippet notification fen
   f.caller._onDidChangeDecorations.beginDeferredEmit=original;const release=adapter.deferWorkspaceSnippetEvents(f.editor,f.controller,()=>{});release();
  }finally{f.caller._onDidChangeDecorations.beginDeferredEmit=original;f.dispose();}
 });
+test('failed history snapshot releases the real editor and snippet notification fences',async()=>{
+ const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),failure=Error('history unavailable'),begin=f.model._eventEmitter.beginDeferredEmit,key=f.undoRedo.getUriComparisonKey;let fenced=false;
+ try{const before=f.values();f.model._eventEmitter.beginDeferredEmit=function(){const value=begin.call(this);fenced=true;return value;};f.undoRedo.getUriComparisonKey=function(...args){if(fenced)throw failure;return key.apply(this,args);};await assert.rejects(adapter.applyTextTransaction(f.workspace,f.edits(),f.deps),error=>error===failure);assert.deepEqual(f.values(),before);
+  f.model._eventEmitter.beginDeferredEmit=begin;f.undoRedo.getUriComparisonKey=key;const release=adapter.deferWorkspaceSnippetEvents(f.editor,f.controller,()=>{});release();assert.ok(f.histories().every(history=>history.past.length===0));
+ }finally{f.model._eventEmitter.beginDeferredEmit=begin;f.undoRedo.getUriComparisonKey=key;f.dispose();}
+});
+test('an applied snippet edit reports uncertain event release without claiming no edit',async()=>{
+ const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),prepare=f.deps.prepareSnippet;
+ try{f.deps.prepareSnippet=async(...args)=>{const plan=await prepare(...args);if(plan){const defer=plan.deferEvents;plan.deferEvents=()=>{const release=defer();return ()=>{release();throw Error('editor release unknown');};};}return plan;};
+  const result=await adapter.applyTextTransaction(f.workspace,f.edits(),f.deps);assert.deepEqual(result,{totalEdits:4,totalFiles:2});const applied=f.values();assert.equal(f.handle.isActive,true);assert.match(f.warnings.at(-1),/applied.*release.*unconfirmed/i);
+  await f.model.undo();assert.deepEqual(f.values(),applied);assert.equal(f.handle.isActive,true);assert.match(f.warnings.at(-1),/release.*unconfirmed/i);
+ }finally{f.dispose();}
+});
+test('an applied snippet undo retains its redo history when event release is unconfirmed',async()=>{
+ const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),prepare=f.deps.prepareSnippet,{errorHandler,setUnexpectedErrorHandler}=await imp('base/common/errors.js'),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});let fences=0;
+ try{f.deps.prepareSnippet=async(...args)=>{const plan=await prepare(...args);if(plan){const defer=plan.deferEvents;plan.deferEvents=()=>{const release=defer(),current=++fences;return ()=>{release();if(current===2)throw Error('undo event release unknown');};};}return plan;};
+  const before=f.values();await adapter.applyTextTransaction(f.workspace,f.edits(),f.deps);await f.model.undo();assert.deepEqual(f.values(),before);assert.ok(f.histories().every(history=>history.future.length===1));assert.match(f.warnings.at(-1),/undo.*applied.*release.*unconfirmed/i);
+  await f.model.redo();assert.deepEqual(f.values(),before);assert.match(f.warnings.at(-1),/release.*unconfirmed/i);
+ }finally{setUnexpectedErrorHandler(previous);f.dispose();}
+});
 test('failed undo fencing retains a live snippet and can be retried',async()=>{
  const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),original=f.caller._onDidChangeDecorations.beginDeferredEmit;
  try{const before=f.values();await adapter.applyTextTransaction(f.workspace,f.edits(),f.deps);const applied=f.values(),histories=f.histories();f.caller._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('undo fence unavailable');};
