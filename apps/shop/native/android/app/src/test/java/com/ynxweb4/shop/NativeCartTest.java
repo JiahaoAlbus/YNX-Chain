@@ -14,6 +14,7 @@ public final class NativeCartTest {
         @Override public void put(String key,String value){if(failSync&&key.startsWith("cart_sync:"))throw new IllegalStateException("cart key commit failed");super.put(key,value);}
     }
     static JSONArray items(int quantity)throws Exception{return quantity==0?new JSONArray():new JSONArray().put(new JSONObject().put("ProductID","p").put("VariantID","v").put("Quantity",quantity));}
+    static JSONObject receipt(JSONObject request)throws Exception{return new JSONObject().put("Buyer",A).put("ID","order").put("StoreID",request.getString("StoreID")).put("Lines",new JSONArray(request.getJSONArray("Items").toString())).put("CartConsumption",new JSONObject().put("PreviousRevision",request.getString("CartRevision")).put("Revision","consumed"));}
     static final class Server implements NativeCart.Sender {
         final Memory store;JSONArray cloud=new JSONArray();String revision="";int updates,sequence;boolean loseNext;Runnable afterPut;final List<JSONObject> sent=new ArrayList<>();final Map<String,JSONObject> receipts=new HashMap<>();
         Server(Memory store){this.store=store;}
@@ -85,7 +86,7 @@ public final class NativeCartTest {
     @Test public void newCheckoutCarriesRevisionAndReceiptDoesNotEraseIdenticalReaddedDraft()throws Exception{
         Memory store=memory();Server server=new Server(store);ProductSession expected=session(store);NativeCart.refresh(store,server,expected,0);NativeCart.edit(store,A,items(1));NativeCart.sync(store,server,expected,0);
         JSONObject address=new JSONObject().put("Line1","address");CheckoutIntent.Prepared prepared=CheckoutIntent.prepareSyncedCart(store,BuyerJourneyTest.session("a".repeat(64)),address,id->"shop");assertEquals(server.revision,prepared.body.getString("CartRevision"));
-        NativeCart.edit(store,A,items(1));JSONObject order=new JSONObject().put("Buyer",A).put("ID","order").put("CartConsumption",new JSONObject().put("PreviousRevision",prepared.body.getString("CartRevision")).put("Revision","consumed"));assertFalse(CheckoutIntent.confirmedReceipt(store,A,prepared.body,order));assertEquals(1,new JSONArray(store.get("cart:"+A)).length());assertEquals("",store.get("checkout:"+A));
+        NativeCart.edit(store,A,items(1));JSONObject order=receipt(prepared.body);assertFalse(CheckoutIntent.confirmedReceipt(store,A,prepared.body,order));assertEquals(1,new JSONArray(store.get("cart:"+A)).length());assertEquals("",store.get("checkout:"+A));
     }
     @Test public void unresolvedCheckoutCannotRotateKeyOrAcceptForeignReceipt()throws Exception{
         Memory store=memory();Server server=new Server(store);ProductSession expected=session(store);NativeCart.refresh(store,server,expected,0);NativeCart.edit(store,A,items(1));NativeCart.sync(store,server,expected,0);
@@ -96,10 +97,18 @@ public final class NativeCartTest {
     @Test public void receiptStorageFailureRetainsCartIntentAndSyncStateTogether()throws Exception{
         Memory store=memory();Server server=new Server(store);ProductSession expected=session(store);NativeCart.refresh(store,server,expected,0);NativeCart.edit(store,A,items(1));NativeCart.sync(store,server,expected,0);
         CheckoutIntent.Prepared prepared=CheckoutIntent.prepareSyncedCart(store,new JSONObject().put("Line1","address"),id->"shop");
-        JSONObject receipt=new JSONObject().put("Buyer",A).put("ID","order").put("CartConsumption",new JSONObject().put("PreviousRevision",prepared.body.getString("CartRevision")).put("Revision","consumed"));
+        JSONObject receipt=receipt(prepared.body);
         Map<String,String> before=new HashMap<>(store.values);store.failBatch=true;
         assertThrows(IOException.class,()->CheckoutIntent.confirmedReceipt(store,A,prepared.body,receipt));assertEquals(before,store.values);
         store.failBatch=false;assertTrue(CheckoutIntent.confirmedReceipt(store,A,prepared.body,receipt));assertEquals("[]",store.get("cart:"+A));assertEquals("",store.get("checkout:"+A));assertFalse(new JSONObject(store.get(NativeCart.key(A))).getBoolean("ready"));
+    }
+    @Test public void mismatchedOrderReceiptPreservesOriginalCheckoutAndCart()throws Exception{
+        Memory store=memory();Server server=new Server(store);ProductSession expected=session(store);NativeCart.refresh(store,server,expected,0);NativeCart.edit(store,A,items(1));NativeCart.sync(store,server,expected,0);
+        CheckoutIntent.Prepared prepared=CheckoutIntent.prepareSyncedCart(store,new JSONObject().put("Line1","address"),id->"shop");Map<String,String> before=new HashMap<>(store.values);
+        JSONObject otherStore=receipt(prepared.body).put("StoreID","other");assertThrows(SecurityException.class,()->CheckoutIntent.confirmedReceipt(store,A,prepared.body,otherStore));assertEquals(before,store.values);
+        JSONObject otherItem=receipt(prepared.body);otherItem.getJSONArray("Lines").getJSONObject(0).put("VariantID","other");assertThrows(SecurityException.class,()->CheckoutIntent.confirmedReceipt(store,A,prepared.body,otherItem));assertEquals(before,store.values);
+        JSONObject otherQuantity=receipt(prepared.body);otherQuantity.getJSONArray("Lines").getJSONObject(0).put("Quantity",2);assertThrows(SecurityException.class,()->CheckoutIntent.confirmedReceipt(store,A,prepared.body,otherQuantity));assertEquals(before,store.values);
+        assertTrue(CheckoutIntent.confirmedReceipt(store,A,prepared.body,receipt(prepared.body)));
     }
     @Test public void deletionSealsUnknownCartAndArchivesStateWhilePreservingForeignAccount()throws Exception{
         Memory store=memory();Server server=new Server(store);ProductSession expected=session(store);NativeCart.refresh(store,server,expected,0);NativeCart.edit(store,A,items(1));server.loseNext=true;assertThrows(IOException.class,()->NativeCart.sync(store,server,expected,0));store.put(NativeCart.key(B),"foreign preserved");

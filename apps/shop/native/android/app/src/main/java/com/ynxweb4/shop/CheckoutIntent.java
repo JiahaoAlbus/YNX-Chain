@@ -68,6 +68,21 @@ final class CheckoutIntent {
     }
     static boolean confirmedReceipt(NativeCart.Storage store,String account,JSONObject request,JSONObject order)throws Exception{
       if(!BuyerReceipt.owned(order,account)||order.optString("ID").isEmpty())throw new SecurityException("Invalid order receipt");
+      String merchant=request.optString("StoreID");
+      if(merchant.isEmpty()||!merchant.equals(order.optString("StoreID")))throw new SecurityException("Mismatched order store");
+      JSONArray items=request.getJSONArray("Items"),lines=order.getJSONArray("Lines");
+      if(items.length()==0||items.length()!=lines.length())throw new SecurityException("Mismatched order lines");
+      java.util.Map<String,Long> expected=new java.util.HashMap<>();
+      for(int i=0;i<items.length();i++){
+        JSONObject item=items.getJSONObject(i);String product=item.getString("ProductID"),variant=item.getString("VariantID");long quantity=cartInteger(item,"Quantity");
+        String key=product.length()+":"+product+variant.length()+":"+variant;
+        if(product.isEmpty()||variant.isEmpty()||quantity<=0||expected.put(key,quantity)!=null)throw new SecurityException("Invalid original order lines");
+      }
+      for(int i=0;i<lines.length();i++){
+        JSONObject line=lines.getJSONObject(i);String product=line.getString("ProductID"),variant=line.getString("VariantID");
+        Long quantity=expected.remove(product.length()+":"+product+variant.length()+":"+variant);
+        if(quantity==null||quantity.longValue()!=cartInteger(line,"Quantity"))throw new SecurityException("Mismatched order lines");
+      }
       if(request.has("CartRevision")){JSONObject consumed=order.optJSONObject("CartConsumption");if(consumed==null||!request.getString("CartRevision").equals(consumed.optString("PreviousRevision"))||consumed.optString("Revision").isEmpty())throw new SecurityException("Mismatched cart consumption receipt");}
       synchronized(store){
         String intentKey="checkout:"+account,raw=store.get(intentKey);if(raw.isEmpty())return false;
