@@ -89,10 +89,12 @@ function createProjectFileClient(stream) {
     },
     async read(path) {
       const value = await request('read', { path });
-      if (!value || !/^[a-f0-9]{64}$/.test(value.sha256 || '')) throw fail('Invalid project read response.');
-      const content = decodeContent(value.content, 'Invalid project read response.');
-      if (createHash('sha256').update(content).digest('hex') !== value.sha256) { close(); throw fail('Original project read digest does not match its content.'); }
-      return { content, sha256: value.sha256 };
+      try {
+        if (!value || Object.keys(value).sort().join() !== 'content,sha256' || !/^[a-f0-9]{64}$/.test(value.sha256 || '')) throw fail('Invalid project read response.');
+        const content = decodeContent(value.content, 'Invalid project read response.');
+        if (createHash('sha256').update(content).digest('hex') !== value.sha256) throw fail('Original project read digest does not match its content.');
+        return { content, sha256: value.sha256 };
+      } catch (error) { close(); throw error; }
     },
     async save(path, expected, content) {
       if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) throw fail('Invalid project save.');

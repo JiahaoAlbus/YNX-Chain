@@ -83,6 +83,28 @@ test('file and draft reads reject noncanonical base64 encodings',async()=>{
   try{await assert.rejects(op==='read'?channel.read('a'):channel.draftRead('a.json'),/Invalid/);}finally{channel.close();}
  }
 });
+test('malformed project read retires the channel before a queued save can dispatch',async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const first=channel.read('file0').catch(error=>error);
+ const other=Array.from({length:7},(_,i)=>channel.read('file'+(i+1)).catch(error=>error));
+ const queued=channel.save('file0',hash('original'),Buffer.from('edit')).catch(error=>error);
+ try {
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+  output.write(JSON.stringify({id:requests[0].id,ok:true,result:{content:'YQ',sha256:hash('a')}})+'\n');
+  assert.match((await first).message,/Invalid project read response/);
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+  const error=await queued;assert.equal(error.sent,false);await Promise.all(other);
+ } finally {channel.close();}
+});
+test('a confirmed missing project file leaves the channel usable',async()=>{
+ const calls=[],{channel}=fixture((frame,output)=>{
+  calls.push(frame.path);const response=frame.path==='missing'?{id:frame.id,ok:false,code:'PROJECT_NOT_FOUND'}:
+   {id:frame.id,ok:true,result:{content:Buffer.from('original').toString('base64'),sha256:hash('original')}};
+  output.write(JSON.stringify(response)+'\n');
+ });
+ try{await assert.rejects(channel.read('missing'),{code:'PROJECT_NOT_FOUND'});assert.equal((await channel.read('existing')).content.toString(),'original');assert.deepEqual(calls,['missing','existing']);}
+ finally{channel.close();}
+});
 test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
  const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));
  const calls=Array.from({length:10},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
