@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 const require = createRequire(import.meta.url), { projectProvider } = require('../../ynx-workbench/lib/windows-project-file-provider.cjs');
 const digestOf = value => createHash('sha256').update(value).digest('hex');
+async function waitFor(check){const end=Date.now()+3000;while(!check()){if(Date.now()>end)throw Error('Original project monitor timed out');await new Promise(resolve=>setTimeout(resolve,10));}}
 test('the real Theia filesystem server reports a missing brokered project file as not found',async()=>{
  const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  const files=require('@theia/filesystem/lib/common/files');
@@ -132,6 +133,38 @@ test('file listeners cannot change a confirmed save result and can unsubscribe',
  const provider=projectProvider(disk,channel,'C:\\project'),events=[],throwing=provider.onDidChangeFile(()=>{throw Error('listener failed');}),subscription=provider.onDidChangeFile(value=>events.push(value));
  await provider.readFile('C:\\project\\a');await provider.writeFile('C:\\project\\a',Buffer.from('new'),{});assert.equal(saves,1);assert.deepEqual(events,[[{resource:'C:\\project\\a',type:0}]]);
  upstream([{resource:'C:\\outside',type:1}]);assert.deepEqual(events.at(-1),[{resource:'C:\\outside',type:1}]);subscription.dispose();subscription.dispose();throwing.dispose();assert.equal(upstreamDisposed,2);
+});
+test('the real Theia server receives scoped external changes and releases its monitor',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider'),URI=require('@theia/core/lib/common/uri').default,{minimatch}=require('minimatch');
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})};
+ let starts=0,stops=0;const batches=[{overflow:false,changes:[{path:'src/main.cpp',type:0},{path:'src/node_modules/x.js',type:1},{path:'other/foreign.txt',type:2}]}],channel={async watchStart(){starts++;},async watchPoll(){return batches.shift()||{overflow:false,changes:[]};},async watchStop(){stops++;}};
+ const server=new FileSystemProviderServer(),events=[],errors=[];server.provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,matches:(value,pattern)=>minimatch(value,pattern,{dot:true,nocase:true})});server.setClient({notifyDidChangeFile:e=>events.push(e),notifyFileWatchError:()=>errors.push(true)});server.init();
+ try{await server.watch(1,'file:///C:/project/src',{recursive:true,excludes:['**/node_modules/**']});await waitFor(()=>events.length>0);assert.deepEqual(events,[{changes:[{resource:new URI('file:///C:/project/src/main.cpp').toString(),type:0}]}]);assert.equal(starts,1);assert.deepEqual(errors,[]);await server.unwatch(1);await waitFor(()=>stops===1);}
+ finally{server.dispose();}
+});
+test('nonrecursive project watches ignore nested paths and preserve direct changes',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let polled=false;const events=[];
+ const channel={async watchStart(){},async watchStop(){},async watchPoll(){if(polled)return{overflow:false,changes:[]};polled=true;return{overflow:false,changes:[{path:'src/direct.cpp',type:1},{path:'src/nested/child.cpp',type:2},{path:'elsewhere.cpp',type:0}]};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project/src'),{recursive:false});
+ try{await waitFor(()=>events.length);assert.deepEqual(events.map(value=>[value.resource.toString(),value.type]),[[new URI('file:///C:/project/src/direct.cpp').toString(),1]]);}finally{watch.dispose();provider.dispose();}
+});
+test('monitor overflow or lost polling reports an error without inventing file deletions',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let polls=0,errors=0;const events=[];
+ const channel={async watchStart(){},async watchPoll(){if(++polls===1)return{overflow:true,changes:[]};throw Error('lost monitor');},async watchStop(){}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(value=>events.push(value));provider.onFileWatchError(()=>errors++);
+ const watcher=provider.watch(new URI('file:///C:/project'),{recursive:true});try{await waitFor(()=>errors===2);assert.deepEqual(events,[]);assert.equal(polls,2);}finally{watcher.dispose();provider.dispose();}
+});
+test('disposing the last watch during startup stops the original monitor once',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let release,starts=0,stops=0,polls=0;
+ const gate=new Promise(resolve=>release=resolve),channel={async watchStart(){starts++;await gate;},async watchPoll(){polls++;return{overflow:false,changes:[]};},async watchStop(){stops++;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10}),watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>starts===1);watch.dispose();release();await waitFor(()=>stops===1);await new Promise(resolve=>setTimeout(resolve,30));assert.equal(polls,0);assert.equal(starts,1);}finally{release();watch.dispose();provider.dispose();}
+});
+test('a watcher added while the old monitor stops is told to refresh',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let release,starts=0,stops=0,errors=0;
+ const gate=new Promise(resolve=>release=resolve),channel={async watchStart(){starts++;},async watchPoll(){return{overflow:false,changes:[]};},async watchStop(){if(++stops===1)await gate;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10000});provider.onFileWatchError(()=>errors++);const first=provider.watch(new URI('file:///C:/project'),{recursive:true});let second;
+ try{await waitFor(()=>starts===1);first.dispose();await waitFor(()=>stops===1);second=provider.watch(new URI('file:///C:/project'),{recursive:true});release();await waitFor(()=>starts===2);assert.equal(errors,1);}finally{release();second?.dispose();provider.dispose();}
 });
 test('the original Theia filesystem server waits for a save before reading the same file',async()=>{
  const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');

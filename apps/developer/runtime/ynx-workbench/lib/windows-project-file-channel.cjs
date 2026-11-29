@@ -59,6 +59,22 @@ function createProjectFileClient(stream) {
       if (!Array.isArray(rows) || rows.length > 10000) throw fail('Invalid project directory response.');
       return rows.map(row => { if (!row || typeof row.Name !== 'string' || !row.Name || row.Name.includes('/') || row.Name.includes('\\')) throw fail('Invalid project directory entry.'); return { name: row.Name, stat: checkedStat(row.Stat) }; });
     },
+    async watchStart() {
+      try { const row = await request('watch-start'); if (!row || Object.keys(row).join() !== 'watching' || row.watching !== true) throw fail('Original project monitor did not start.'); }
+      catch (error) { if (error?.code !== 'PROJECT_REQUEST_FAILED') close(); throw error; }
+    },
+    async watchPoll() {
+      try {
+        const row = await request('watch-poll');
+        if (!row || Object.keys(row).sort().join() !== 'changes,overflow' || typeof row.overflow !== 'boolean' || !Array.isArray(row.changes) || row.changes.length > 2048 || row.overflow && row.changes.length) throw fail('Invalid original project monitor response.');
+        for (const change of row.changes) if (!change || Object.keys(change).sort().join() !== 'path,type' || typeof change.path !== 'string' || !change.path || change.path.length > 32760 || change.path.includes('\\') || change.path.split('/').some(part => !part || part === '.' || part === '..') || ![0, 1, 2].includes(change.type)) throw fail('Invalid original project change.');
+        return row;
+      } catch (error) { close(); throw error; }
+    },
+    async watchStop() {
+      try { const row = await request('watch-stop'); if (!row || Object.keys(row).join() !== 'stopped' || row.stopped !== true) throw fail('Original project monitor did not stop.'); }
+      catch (error) { close(); throw error; }
+    },
     async read(path) {
       const value = await request('read', { path });
       if (!value || typeof value.content !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256 || '') || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.content)) throw fail('Invalid project read response.');

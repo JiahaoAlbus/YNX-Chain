@@ -12,6 +12,18 @@ function fixture(onRequest) {
  toHost.setEncoding('utf8'); toHost.on('data', chunk => { buffer += chunk; for (let at; (at = buffer.indexOf('\n')) >= 0;) { const frame = JSON.parse(buffer.slice(0, at)); buffer = buffer.slice(at + 1); onRequest(frame, toClient); } });
  return { channel: createProjectFileClient(stream), toHost, toClient };
 }
+test('project monitor carries bounded changes and explicit overflow through the original channel',async()=>{
+ const calls=[],{channel}=fixture((frame,output)=>{calls.push(frame.op);const result=frame.op==='watch-start'?{watching:true}:frame.op==='watch-stop'?{stopped:true}:{overflow:false,changes:[{path:'src/main.cpp',type:0}]};output.write(JSON.stringify({id:frame.id,ok:true,result})+'\n');});
+ await channel.watchStart();assert.deepEqual(await channel.watchPoll(),{overflow:false,changes:[{path:'src/main.cpp',type:0}]});await channel.watchStop();assert.deepEqual(calls,['watch-start','watch-poll','watch-stop']);channel.close();
+});
+test('invalid project monitor events retire the original channel',async()=>{
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:{overflow:false,changes:[{path:'../foreign',type:0}]}})+'\n'));
+ await assert.rejects(channel.watchPoll(),/Invalid original project change/);await assert.rejects(channel.read('a'),/unavailable/);
+});
+test('a confirmed unavailable monitor does not disable project reads',async()=>{
+ const {channel}=fixture((frame,output)=>{const response=frame.op==='watch-start'?{id:frame.id,ok:false,code:'PROJECT_REQUEST_FAILED'}:{id:frame.id,ok:true,result:{content:Buffer.from('original').toString('base64'),sha256:hash('original')}};output.write(JSON.stringify(response)+'\n');});
+ await assert.rejects(channel.watchStart(),{code:'PROJECT_REQUEST_FAILED'});assert.equal((await channel.read('a')).content.toString(),'original');channel.close();
+});
 test('a burst of project reads waits for bounded channel capacity rather than failing',async()=>{
  const requests=[];let output;
  const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});

@@ -4,9 +4,60 @@ const { createHash } = require('node:crypto');
 
 // Existing project files travel through the bound native host. Other runtime
 // resources remain subject to the AppContainer's own filesystem permissions.
-function projectProvider(disk, channel, root, fileErrors) {
+function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
-  const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set();
+  const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set(), watchErrors = new Set(), watches = new Set();
+  let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, disposed = false;
+  const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
+  const reportWatchError = () => emit(watchErrors, undefined);
+  function eventSubscription(set, originalEvent, listener, thisArg, disposables) {
+    const callback = value => listener.call(thisArg, value);
+    const original = typeof originalEvent === 'function' ? originalEvent.call(disk, callback) : undefined;
+    set.add(callback); let closed = false;
+    const subscription = { dispose() { if (closed) return; closed = true; set.delete(callback); original?.dispose(); } };
+    disposables?.push(subscription); return subscription;
+  }
+  function schedulePoll() {
+    clearTimeout(timer);
+    if (disposed || monitor !== 'running' || !watches.size) return;
+    timer = setTimeout(() => { void poll(); }, watchOptions.intervalMs || 500); timer.unref?.();
+  }
+  function reconcileMonitor() {
+    monitorQueue = monitorQueue.then(async () => {
+      if ((!watches.size || disposed) && monitor === 'running') {
+        clearTimeout(timer); monitor = 'stopping'; await channel.watchStop(); monitor = 'stopped';
+        if (!disposed && watches.size) reportWatchError(); // A new subscriber arrived while the original monitor stopped.
+      }
+      if (!disposed && watches.size && monitor === 'stopped') { monitor = 'starting'; await channel.watchStart(); monitor = 'running'; }
+      schedulePoll();
+    }).catch(() => { monitor = 'failed'; clearTimeout(timer); reportWatchError(); });
+    return monitorQueue;
+  }
+  async function poll() {
+    monitorQueue = monitorQueue.then(async () => {
+      if (disposed || !watches.size || monitor !== 'running') return;
+      const batch = await channel.watchPoll();
+      if (batch.overflow) reportWatchError();
+      const changes = [], seen = new Set();
+      for (const change of batch.changes) for (const watch of watches) {
+        const base = watch.relative.toLowerCase(), candidate = change.path.toLowerCase();
+        if (base && candidate !== base && !candidate.startsWith(base + '/')) continue;
+        const tail = base ? change.path.slice(watch.relative.length).replace(/^\//, '') : change.path;
+        if (!watch.recursive && tail.includes('/')) continue;
+        const full = path.join(root, ...change.path.split('/')).replace(/\\/g, '/');
+        if (watch.excludes.some(pattern => watchOptions.matches?.(change.path, pattern) || watchOptions.matches?.(full, pattern))) continue;
+        const resource = tail ? watch.uri.resolve(tail) : watch.uri, key = resource.toString().toLowerCase() + ':' + change.type;
+        if (!seen.has(key)) { seen.add(key); changes.push({ resource, type: change.type }); }
+      }
+      if (changes.length) emit(listeners, changes);
+    }).catch(async () => {
+      const wasRunning = monitor === 'running'; monitor = 'failed'; clearTimeout(timer); reportWatchError();
+      // A malformed event or local filtering error can leave the native
+      // monitor alive even if the project channel itself remains open.
+      if (wasRunning) try { await channel.watchStop(); } catch {}
+    });
+    await monitorQueue; void reconcileMonitor();
+  }
   const generation = key => generations.get(key) || 0;
   function relative(uri) {
     const file = disk.toFilePath(uri), candidate = path.relative(root, file);
@@ -24,12 +75,16 @@ function projectProvider(disk, channel, root, fileErrors) {
   }
   const own = {
     onDidChangeFile(listener, thisArg, disposables) {
-      const callback = changes => listener.call(thisArg, changes);
-      const original = typeof disk.onDidChangeFile === 'function' ? disk.onDidChangeFile(callback) : undefined;
-      listeners.add(callback); let disposed = false;
-      const subscription = { dispose() { if (disposed) return; disposed = true; listeners.delete(callback); original?.dispose(); } };
-      disposables?.push(subscription); return subscription;
+      return eventSubscription(listeners, disk.onDidChangeFile, listener, thisArg, disposables);
     },
+    onFileWatchError(listener, thisArg, disposables) { return eventSubscription(watchErrors, disk.onFileWatchError, listener, thisArg, disposables); },
+    watch(uri, options = {}) {
+      const r = relative(uri); if (r === null) return disk.watch(uri, options);
+      if (disposed || monitor === 'failed' || watches.size >= 64 || typeof uri.resolve !== 'function' || !Array.isArray(options.excludes || []) || (options.excludes || []).some(value => typeof value !== 'string') || (options.excludes?.length && !watchOptions.matches)) throw Error('Original project monitoring is unavailable.');
+      const watch = { uri, relative: r, recursive: !!options.recursive, excludes: [...(options.excludes || [])] }; watches.add(watch); void reconcileMonitor();
+      let closed = false; return { dispose() { if (closed) return; closed = true; watches.delete(watch); void reconcileMonitor(); } };
+    },
+    dispose() { if (disposed) return; disposed = true; watches.clear(); clearTimeout(timer); void reconcileMonitor(); disk.dispose?.(); },
     async stat(uri) { const r = relative(uri); return r === null ? disk.stat(uri) : metadata(await projectRead(() => channel.stat(r))); },
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await projectRead(() => channel.list(r))).map(row => [row.name, row.stat.directory ? 2 : 1]); },
     async readFile(uri) {
@@ -61,7 +116,7 @@ function projectProvider(disk, channel, root, fileErrors) {
       finally { generations.set(key, generation(key) + 1); saving.delete(key); finish({ success, error: failure }); }
       // The isolated backend cannot receive the host disk watch event. Publish
       // the confirmed write once; an unknown receipt must never emit success.
-      for (const listener of [...listeners]) { try { listener([{ resource: uri, type: 0 }]); } catch {} }
+      emit(listeners, [{ resource: uri, type: 0 }]);
     },
     async access(uri, mode) { const r = relative(uri); if (r === null) return disk.access(uri, mode); await projectRead(() => channel.stat(r)); },
     async delete(uri, options) { if (relative(uri) !== null) throw Error('Project deletion is unavailable through this channel.'); return disk.delete(uri, options); },
@@ -75,7 +130,7 @@ function projectProvider(disk, channel, root, fileErrors) {
     const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
   } });
 }
-function bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, root, fileErrors) {
-  rebind(FileSystemProvider).toDynamicValue(context => projectProvider(context.container.get(DiskFileSystemProvider), channel, root, fileErrors)).inSingletonScope();
+function bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, root, fileErrors, watchOptions) {
+  rebind(FileSystemProvider).toDynamicValue(context => projectProvider(context.container.get(DiskFileSystemProvider), channel, root, fileErrors, watchOptions)).inSingletonScope();
 }
 module.exports = { projectProvider, bindWindowsProjectProvider };

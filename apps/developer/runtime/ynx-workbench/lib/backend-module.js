@@ -44,7 +44,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     const fileErrors = require('@theia/filesystem/lib/common/files');
     const { FileSystemProvider } = fileErrors;
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');
-    require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE, fileErrors);
+    const minimatch = require('minimatch'); const match = typeof minimatch === 'function' ? minimatch : minimatch.minimatch;
+    require('./windows-project-file-provider.cjs').bindWindowsProjectProvider(rebind, FileSystemProvider, DiskFileSystemProvider, channel, process.env.YNX_LOCAL_WORKSPACE, fileErrors, { matches: (value, pattern) => match(value, pattern, { dot: true, nocase: true }) });
     bind(BackendApplicationContribution).toConstantValue({ onStop: () => channel.close() });
   }
   if (process.env.YNX_WORKSPACE_MODE === 'local') {

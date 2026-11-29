@@ -7,6 +7,7 @@ using YNXDeveloper;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 await WindowsLocalStartupCleanupTests.RunAsync();
+await WindowsProjectChangeJournalTests.RunAsync();
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {
@@ -38,6 +39,8 @@ if (Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_NODE") is string ht
     await WindowsHttpMuxTests.RunAsync(httpTestNode, httpTestSource);
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string draftTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string draftTestChannel && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_STORE") is string draftTestStore)
     await WindowsDraftBridgeTests.RunAsync(draftTestNode, draftTestChannel, draftTestStore);
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel)
+    await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
 {
     var id = Guid.NewGuid().ToString("D"); var uri = "file:///C:/Users/Example/Project";
     var journal = new WindowsWorkbenchUiJournal(id, uri); using var file = new MemoryStream();
@@ -247,6 +250,14 @@ if (OperatingSystem.IsWindows())
         Console.WriteLine("Windows UI state retains the original project and interrupted records.");
         var fixtureFile = Path.Combine(testWorkspace, "fixture.txt"); File.WriteAllText(fixtureFile, "before");
         var projectFiles = new WindowsProjectFiles(localProject); var snapshot = projectFiles.ReadExisting("fixture.txt");
+        using (var projectWatch = projectFiles.Watch())
+        {
+            await File.WriteAllTextAsync(fixtureFile, "external change"); var until = DateTime.UtcNow + TimeSpan.FromSeconds(10); bool observed = false;
+            while (!observed && DateTime.UtcNow < until) { var batch = projectWatch.Drain(); if (batch.overflow) throw new IOException("Original Windows project monitor overflowed."); observed = batch.changes.Any(change => change.path == "fixture.txt" && change.type == 0); if (!observed) await Task.Delay(20); }
+            Check(observed, "Original Windows project file update was not observed.");
+        }
+        await File.WriteAllTextAsync(fixtureFile, "before");
+        Console.WriteLine("Windows project-bound native monitor observed the original external file update.");
         var draftDirectory = Path.Combine(localProject.Profile, "ynx-draft-recovery-v1"); Directory.CreateDirectory(draftDirectory);
         var draftFiles = new WindowsDraftFiles(projectFiles); Check(draftFiles.List().Length == 0, "Fresh inherited-ACL draft directory was not empty.");
         var draftUri = new Uri(fixtureFile).AbsoluteUri; var baseHash = snapshot.Sha256;

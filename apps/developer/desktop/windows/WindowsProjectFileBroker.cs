@@ -25,6 +25,7 @@ internal sealed class WindowsProjectFileBroker
     readonly Action<string, JsonElement, bool>? uiSet;
     readonly Action? uiFlush;
     readonly IWindowsDraftFiles? drafts;
+    readonly Func<WindowsProjectChangeJournal>? watchFactory; WindowsProjectChangeJournal? watcher;
     internal string? ProjectId { get; }
     [SupportedOSPlatform("windows")]
     internal WindowsProjectFileBroker(WindowsProjectFiles files) : this(files.ReadExisting, files.Stat, files.List, files.SaveExisting, files.InspectPending, files.ReconcilePending, files.RestorePending)
@@ -32,14 +33,20 @@ internal sealed class WindowsProjectFileBroker
         ProjectId = files.ProjectId;
         var ui = new WindowsWorkbenchUiStore(files.Project); uiGet = ui.Get; uiSet = ui.Set; uiFlush = ui.Flush;
         drafts = new WindowsDraftFiles(files);
+        watchFactory = files.Watch;
     }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore,
-        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null)
-    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; }
+        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null, Func<WindowsProjectChangeJournal>? watchFactory = null)
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; this.watchFactory = watchFactory; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+    {
+        try { await RunCoreAsync(input, output, cancellationToken).ConfigureAwait(false); }
+        finally { watcher?.Dispose(); watcher = null; }
+    }
+    async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
         var reader = new FrameReader(input);
         for (;;)
@@ -56,6 +63,9 @@ internal sealed class WindowsProjectFileBroker
                     "read" when Keys(frame, "id", "op", "path") => Read(frame.GetProperty("path").GetString()!),
                     "stat" when Keys(frame, "id", "op", "path") => stat(frame.GetProperty("path").GetString()!),
                     "list" when Keys(frame, "id", "op", "path") => list(frame.GetProperty("path").GetString()!),
+                    "watch-start" when Keys(frame, "id", "op") && watchFactory != null => StartWatch(),
+                    "watch-poll" when Keys(frame, "id", "op") && watcher != null => watcher.Drain(),
+                    "watch-stop" when Keys(frame, "id", "op") && watcher != null => StopWatch(),
                     "save" when Keys(frame, "content", "expected", "id", "op", "path") => Save(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("content").GetString()!),
                     "pending" when Keys(frame, "id", "op") => pending(),
                     "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
@@ -87,6 +97,8 @@ internal sealed class WindowsProjectFileBroker
         }
     }
     object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
+    object StartWatch() { watcher ??= watchFactory!(); return new { watching = true }; }
+    object StopWatch() { watcher!.Dispose(); watcher = null; return new { stopped = true }; }
     object Save(string path, string expected, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); return new { sha256 = save(path, expected, bytes) }; }
     object Reconcile(string record, string expected) { reconcile(record, expected); return new { reconciled = true }; }
     object SetUi(JsonElement frame) { uiSet!(frame.GetProperty("key").GetString()!, frame.GetProperty("value"), frame.GetProperty("remove").GetBoolean()); return new { saved = true }; }

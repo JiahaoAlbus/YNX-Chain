@@ -64,6 +64,15 @@ internal sealed class WindowsProjectFiles
         }
         return result.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ToArray();
     }
+    [SupportedOSPlatform("windows")]
+    internal WindowsProjectChangeJournal Watch()
+    {
+        var root = OpenDirectory("");
+        return new WindowsProjectChangeJournal(root.Path, root, relative => {
+            var parts = Parts(relative);
+            using var parent = OpenDirectory(string.Join('/', parts.Take(parts.Length - 1)));
+        });
+    }
     static FileStat StatOf(SafeFileHandle handle, bool directory)
     {
         if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
