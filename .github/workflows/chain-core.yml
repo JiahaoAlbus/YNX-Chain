@@ -278,7 +278,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestPQHistoryHexPredicateDifferential|TestPQHistoryWireOriginalReadSyntax|TestPQHistoryWireFinalityReadOnly|TestPQHistoryWireAllKindsOriginalDifferential|TestPQFinalityStatusSameHeightHashes)$'
+          tests='^(TestPQHistoryHexPredicateDifferential|TestPQHistoryWireOriginalReadSyntax|TestPQHistoryWireFinalityReadOnly|TestPQHistoryWireAllKindsOriginalDifferential|TestPQFinalityStatusSameHeightHashes|TestPQSingleRejectedFinalityFirstIndexBinding|TestGatewayPQFinalityCollectsOriginalProofsAndRestart)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/bftgateway > "$RUNNER_TEMP/ynx-pq-history-hex.jsonl"; then
             cat "$RUNNER_TEMP/ynx-pq-history-hex.jsonl"
             exit 1
@@ -295,6 +295,8 @@ jobs:
               'TestPQHistoryWireFinalityReadOnly': (),
               'TestPQHistoryWireAllKindsOriginalDifferential': ('transfer', 'account_migration', 'account_revocation', 'account_initial', 'unsupported'),
               'TestPQFinalityStatusSameHeightHashes': ('matching', 'earliest-h-wrong', 'latest-successor-wrong', 'pending-matching', 'pending-earliest-wrong', 'pending-both-wrong', 'different-heights-not-compared'),
+              'TestPQSingleRejectedFinalityFirstIndexBinding': ('same-code', 'different-first-log', 'different-first-code', 'different-first-code-pending', 'same-code-pending', 'newer-reported-height', 'first-success-without-data'),
+              'TestGatewayPQFinalityCollectsOriginalProofsAndRestart': ('pq_transfer', 'account_migration', 'account_revocation'),
           }
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', children)
           PY

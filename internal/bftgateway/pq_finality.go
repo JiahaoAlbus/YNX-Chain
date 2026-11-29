@@ -244,7 +244,7 @@ func (g *Gateway) collectPQFinality(ctx context.Context, hash string) (PQFinalit
 	if !original.Committed {
 		return view, errors.New("successful original PQ execution unavailable")
 	}
-	return g.collectPQOriginalFinality(ctx, view, original)
+	return g.collectPQOriginalFinality(ctx, view, original, nil)
 }
 
 // An unsuccessful included transaction has no successful native PQHistory.
@@ -280,7 +280,7 @@ func (g *Gateway) collectPQABCIFinality(ctx context.Context, hash string) (PQFin
 		if err != nil {
 			return view, err
 		}
-		firstResult := &pqWholeFinalityResult{code: tx.TxResult.Code, data: bytes.Clone(tx.TxResult.Data)}
+		firstResult := &pqFirstIndexedFinalityResult{code: tx.TxResult.Code, data: bytes.Clone(tx.TxResult.Data)}
 		return g.collectPQExecutionFinality(ctx, view, consensus.PQWholeType, outcome, wire, payload, original.BatchHash, original.ABCITransactionHash, original.ExecutionHeight, *original.CometIndex, firstResult)
 	}
 	original, err := lookup.projectPQMemberWithHistory(ctx, tx, nil, 0)
@@ -290,7 +290,8 @@ func (g *Gateway) collectPQABCIFinality(ctx context.Context, hash string) (PQFin
 	if original.ABCITransactionHash != hash {
 		return view, errors.New("original single PQ ABCI lookup hash mismatch")
 	}
-	return g.collectPQOriginalFinality(ctx, view, original)
+	firstResult := &pqFirstIndexedFinalityResult{code: tx.TxResult.Code, data: bytes.Clone(tx.TxResult.Data)}
+	return g.collectPQOriginalFinality(ctx, view, original, firstResult)
 }
 
 // Whole Code0 may include rejected members. Its original canonical result is
@@ -321,15 +322,15 @@ func pqWholeFinalityOutcome(wire, payload []byte, code uint32, data []byte, heig
 	return "committed", nil
 }
 
-// This is the first indexed result used by projectPQWhole, not a new source of
-// trust. The second index read must preserve its exact outcome and member bytes
-// before any block/proof collection, even when both results remain partial.
-type pqWholeFinalityResult struct {
+// This is the first indexed result used by the original projection, not a new
+// source of trust. The second read must preserve its deterministic outcome and
+// bytes before block/proof collection, even when both outcomes are rejected.
+type pqFirstIndexedFinalityResult struct {
 	code uint32
 	data []byte
 }
 
-func (g *Gateway) collectPQOriginalFinality(ctx context.Context, view PQFinalityView, original PQMemberView) (PQFinalityView, error) {
+func (g *Gateway) collectPQOriginalFinality(ctx context.Context, view PQFinalityView, original PQMemberView, firstResult *pqFirstIndexedFinalityResult) (PQFinalityView, error) {
 	rejected := original.Status == "rejected"
 	if original.ExecutionHeight == 0 || original.ExecutionHeight >= math.MaxInt64 || original.CometIndex == nil || (!rejected && (original.Status != "committed" || !original.Committed || original.Transaction == nil)) || (rejected && (original.Committed || original.Transaction != nil)) {
 		return view, errors.New("terminal indexed PQ execution unavailable")
@@ -338,7 +339,7 @@ func (g *Gateway) collectPQOriginalFinality(ctx context.Context, view PQFinality
 	if err != nil {
 		return view, err
 	}
-	return g.collectPQExecutionFinality(ctx, view, original.Type, original.Status, original.Wire, payload, original.NativeTransactionHash, original.ABCITransactionHash, original.ExecutionHeight, *original.CometIndex, nil)
+	return g.collectPQExecutionFinality(ctx, view, original.Type, original.Status, original.Wire, payload, original.NativeTransactionHash, original.ABCITransactionHash, original.ExecutionHeight, *original.CometIndex, firstResult)
 }
 
 // Typed actions retain their complete executor transport. Re-encoding a bare
@@ -367,12 +368,12 @@ func (g *Gateway) collectPQActionFinality(ctx context.Context, hash string, abci
 	if err != nil || !bytes.Equal(wire, original.Wire) || action.Kind != original.Type || action.Owner != original.From || action.Nonce != original.Nonce || action.Fee != original.Fee {
 		return view, errors.New("indexed action differs from complete original transport")
 	}
-	var firstResult *pqWholeFinalityResult
+	var firstResult *pqFirstIndexedFinalityResult
 	if !rejected && ynxauth.IsInvoiceAction(action.Kind) {
 		if _, err = consensus.ValidatePQInvoiceEffectData(wire, original.Transport, original.ExecutionHeight, original.ExecutionData); err != nil {
 			return view, err
 		}
-		firstResult = &pqWholeFinalityResult{data: bytes.Clone(original.ExecutionData)}
+		firstResult = &pqFirstIndexedFinalityResult{data: bytes.Clone(original.ExecutionData)}
 	}
 	return g.collectPQExecutionFinality(ctx, view, consensus.PQActionType, original.Status, wire, original.Transport, original.NativeTransactionHash, original.ABCITransactionHash, original.ExecutionHeight, *original.CometIndex, firstResult)
 }
@@ -381,7 +382,7 @@ func (g *Gateway) collectPQActionFinality(ctx context.Context, hash string, abci
 // index/result proofs. It neither builds an expected transaction/trust context
 // nor verifies consensus signatures: those remain independently pinned inputs
 // to the normal VerifyPQTransactionProof/CLI, including rejected outcomes.
-func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalityView, kind, outcome string, wire, payload []byte, nativeHash, abciHash string, height uint64, index uint32, firstWholeResult *pqWholeFinalityResult) (PQFinalityView, error) {
+func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalityView, kind, outcome string, wire, payload []byte, nativeHash, abciHash string, height uint64, index uint32, firstResult *pqFirstIndexedFinalityResult) (PQFinalityView, error) {
 	if consensus.SignedTransactionHash(wire) != nativeHash || consensus.SignedTransactionHash(payload) != abciHash {
 		return view, errors.New("indexed native identity differs from exact original wire")
 	}
@@ -397,7 +398,7 @@ func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalit
 		return view, errors.New("finality indexed transaction differs from exact original")
 	}
 	if kind == consensus.PQWholeType {
-		if firstWholeResult == nil || tx.TxResult.Code != firstWholeResult.code || !bytes.Equal(tx.TxResult.Data, firstWholeResult.data) {
+		if firstResult == nil || tx.TxResult.Code != firstResult.code || !bytes.Equal(tx.TxResult.Data, firstResult.data) {
 			return view, errors.New("finality Whole execution result differs from first indexed original")
 		}
 		actualOutcome, err := pqWholeFinalityOutcome(wire, payload, tx.TxResult.Code, tx.TxResult.Data, height)
@@ -412,17 +413,20 @@ func (g *Gateway) collectPQExecutionFinality(ctx context.Context, view PQFinalit
 				return view, err
 			}
 			if !rejected && ynxauth.IsInvoiceAction(action.Kind) {
-				if firstWholeResult == nil || firstWholeResult.code != 0 {
+				if firstResult == nil || firstResult.code != 0 {
 					return view, errors.New("invoice finality lacks first validated original result")
 				}
 				if _, err = consensus.ValidatePQInvoiceEffectData(wire, payload, height, tx.TxResult.Data); err != nil {
 					return view, err
 				}
-				expectedData = firstWholeResult.data
+				expectedData = firstResult.data
 			}
 		}
 		if rejected && (tx.TxResult.Code == 0 || len(tx.TxResult.Data) != 0) || !rejected && (tx.TxResult.Code != 0 || !bytes.Equal(tx.TxResult.Data, expectedData)) {
 			return view, errors.New("finality execution outcome or data differs from indexed original")
+		}
+		if isPQSingleIngressKind(kind) && firstResult != nil && (tx.TxResult.Code != firstResult.code || !bytes.Equal(tx.TxResult.Data, firstResult.data)) {
+			return view, errors.New("finality single execution result differs from first indexed original")
 		}
 	}
 	block, first, err := g.finalityBlock(ctx, h)
