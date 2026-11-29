@@ -379,7 +379,7 @@ public final class MainActivity extends Activity {
         showDialog(dialog,()->{if(orderActionDialog==dialog)orderActionDialog=null;});dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(view!=viewRevision||!isCurrent(expected,generation)){dialog.dismiss();return;}
             try{BuyerOrderReadback.validate(order,expected);requireOrderActionAvailable(expected,order);JSONObject body=BuyerOrderActionInput.build(order.getString("Status"),action,review?(int)rating.getRating():0,resolution?reason.getText().toString():"",review||resolution?detail.getText().toString():"");body.put("IdempotencyKey",UUID.randomUUID().toString());
-                if(!isOnline()){queue.enqueueUnsentForSession(expected,generation,"POST","/orders/"+order.getString("ID")+"/transition",body);status.setText(getString(R.string.queued_offline));}
+                if(!isOnline()){queue.enqueueUnsentForSession(expected,generation,"POST","/orders/"+order.getString("ID")+"/transition",body,order);status.setText(getString(R.string.queued_offline));}
                 else api.request("POST","/orders/"+order.getString("ID")+"/transition",body,()->view==viewRevision&&isCurrent(expected,generation),(value,failure)->{status.setText(failure==null?getString(R.string.loading):message(failure));if(failure==null)showOrders();});
                 dialog.dismiss();
             }catch(IllegalArgumentException invalid){error.setText(R.string.order_input_required);}catch(IllegalStateException pending){error.setText(R.string.order_request_pending);}catch(Exception rejected){error.setText(R.string.security_error);}

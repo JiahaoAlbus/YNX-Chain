@@ -10,6 +10,7 @@ import java.util.Iterator;
 final class OfflineDraftPhase {
     static final String KEY="offline_mutation_dispatch_v1";
     private static String digest(JSONObject row)throws Exception{byte[] bytes=MessageDigest.getInstance("SHA-256").digest(WalletAuth.canonical(row).getBytes(StandardCharsets.UTF_8));StringBuilder hex=new StringBuilder();for(byte b:bytes){hex.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));}return hex.toString();}
+    static String reviewedOrderDigest(JSONObject order)throws Exception{return digest(order);}
     static JSONObject records(CheckoutIntent.Storage store)throws Exception{
         String raw=store.get(KEY);JSONObject records=raw.isEmpty()?new JSONObject():new JSONObject(raw);
         Iterator<String> ids=records.keys();while(ids.hasNext()){String id=ids.next();JSONObject record=records.getJSONObject(id);if(record.length()!=2||!record.getString("digest").matches("[a-f0-9]{64}")||!java.util.Set.of("prepared","dispatching","unknown").contains(record.getString("phase")))throw new SecurityException("Original offline phase metadata invalid");}return records;
