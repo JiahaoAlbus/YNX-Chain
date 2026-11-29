@@ -170,6 +170,9 @@ const indexHTML = `<!doctype html>
 	.flow-meter span { display:block; height:100%; border-radius:inherit; background:var(--blue); }
 	.flow-line.out .flow-meter span { background:var(--amber); }
 	.detail-notice { margin:18px 24px 0; padding:13px 15px; border-left:3px solid var(--blue); border-radius:5px; color:var(--muted); background:var(--blue-soft); font-size:12px; line-height:1.55; }
+	.activity-list { margin:18px 24px 0; }
+	.activity-entry { display:flex; align-items:start; gap:8px; margin:8px 0; }
+	.activity-open { flex:1; min-width:0; text-align:left; white-space:normal; overflow-wrap:anywhere; }
     .copy-button { width:30px; height:30px; border:0; border-radius:6px; color:var(--blue); background:var(--blue-soft); font-size:11px; }
     .toast { position:fixed; left:50%; bottom:24px; z-index:60; padding:10px 14px; border-radius:8px; color:#fff; background:rgba(29,29,31,.92); box-shadow:var(--shadow); font-size:13px; opacity:0; transform:translate(-50%,12px); pointer-events:none; transition:opacity .2s,transform .2s; }
     .toast.visible { opacity:1; transform:translate(-50%,0); }
@@ -327,7 +330,7 @@ const indexHTML = `<!doctype html>
         </article>
         <article class="panel" id="transactions">
           <div class="panel-head"><div><h2 data-i18n="latestTransactions">Live transactions</h2><p data-i18n="latestTransactionsCopy">Newest indexed transfers and actions</p></div><div class="filter-control"><input id="txQuickFind" data-i18n-placeholder="quickFindPlaceholder" data-i18n-aria="quickFindPlaceholder" placeholder="Find hash, address, amount…" aria-label="Find hash, address, amount…"><select id="txFilter" aria-label="Live transactions" data-i18n-aria="latestTransactions"><option value="all" data-i18n="all">All</option><option value="transfer" data-i18n="transfers">Transfers</option><option value="resource" data-i18n="resourcesFilter">Resources</option><option value="faucet" data-i18n="faucet">Faucet</option></select></div></div>
-		  <div class="live-list" id="txsBody"><div class="empty" data-i18n="loadingTransactions">Loading transactions...</div></div><div class="page-actions"><button class="refresh" id="olderTransactions" type="button" data-i18n="olderTransactions">Older transactions</button></div>
+		  <div class="live-list" id="txsBody"><div class="empty" data-i18n="loadingTransactions">Loading transactions...</div></div><div id="transactionScanNotice" class="detail-notice" role="status" hidden></div><div class="page-actions"><button class="refresh" id="olderTransactions" type="button" data-i18n="olderTransactions">Older transactions</button></div><div class="detail-notice" id="v4SnapshotNotice" role="status" hidden><span id="v4SnapshotText"></span> <button class="refresh" id="refreshV4Snapshot" type="button">Refresh</button></div>
         </article>
         <article class="panel network-facts-panel">
           <div class="panel-head"><div><h2 data-i18n="networkDetails">Network details</h2><p data-i18n="networkDetailsCopy">Current chain configuration</p></div></div>
@@ -386,6 +389,9 @@ const indexHTML = `<!doctype html>
     let latestTransactions = [];
 	let blockCursor = '';
 	let transactionCursor = '';
+	let transactionScanIncomplete = false;
+	let transactionSnapshot = null;
+	let v4LiveDeferred = false;
 	let blockDisplayLimit = 5;
 	let transactionDisplayLimit = 5;
     let previousHeight = 0;
@@ -397,6 +403,9 @@ const indexHTML = `<!doctype html>
 	let currentDetailQuery = '';
 	let detailGeneration = 0;
 	let accountRestartDetail = null;
+	let detailRetry = null;
+	let dashboardGeneration = 0;
+	let accountsGeneration = 0;
     const $ = (id) => document.getElementById(id);
 	const messages = {
 	  en:{brand:'Chain Explorer',navOverview:'Overview',navBlockchain:'Blockchain',navAccounts:'Accounts',navValidators:'Validators',navResources:'Resources',heroTitle:'YNX Chain network explorer',heroCopy:'Live blocks, transactions, validators, accounts, fees, and native YNXT resource economics from the public testnet.',searchPlaceholder:'Search block, transaction, ynx1 or 0x address, YNXT, or contract',search:'Search',latestBlock:'Latest block',networkTps:'Network TPS',indexedWindow:'Latest indexed window',blockTime:'Block time',observedAverage:'Observed average',indexedTxs:'Transactions indexed',verifiedIndexer:'Verified by the indexer',validators:'Validators',reportedRpc:'Reported by chain RPC',indexerSync:'Indexer sync',networkDetails:'Network details',networkDetailsCopy:'Current chain configuration',latestBlocks:'Real-time blocks',latestBlocksCopy:'Five newest finalized blocks, updated live',refresh:'Refresh',latestTransactions:'Real-time transactions',latestTransactionsCopy:'Five newest indexed transfers and actions',quickFindPlaceholder:'Find hash, address, amount…',accountLeaderboard:'YNXT account leaderboard',accountLeaderboardCopy:'Ranks full-ledger balances when available; otherwise shows a clearly labeled indexed-participant sample.',operational:'Network operational',degraded:'Upstream degraded',fullySynced:'Fully synchronized',catchingUp:'Indexer catching up',noMatching:'No matching transactions in the indexed transaction feed.',rpcResponding:'RPC and indexer are responding',live:'Live',unavailable:'Explorer data is temporarily unavailable.',reconnecting:'Reconnecting live data',fallback:'Using the ten-second snapshot fallback',historical:'Historical chain data is read-only. Viewing it cannot recreate state or submit a transaction.',economics:'A block is not a fixed YNXT reward. Fees and rewards follow chain economic parameters; this Explorer reports observed fees only.',fundsFlow:'Observed YNXT funds flow',incoming:'Incoming',outgoing:'Outgoing'},
@@ -480,9 +489,19 @@ const indexHTML = `<!doctype html>
 	  if (values.length !== fieldKeys.length) throw new Error('Incomplete Explorer detail locale: ' + locale);
 	  fieldKeys.forEach((key,index) => { messages[locale][key] = values[index]; });
 	});
-	Object.assign(messages.en,{restartHistory:'This history page is no longer available. Start again to reload indexed activity. History can change while paging.',restartAction:'Start again'});
-	Object.assign(messages['zh-CN'],{restartHistory:'此历史分页已失效，请重新开始读取索引活动。分页期间历史可能发生变化。',restartAction:'重新开始'});
-	Object.assign(messages['zh-TW'],{restartHistory:'此歷史分頁已失效，請重新開始讀取索引活動。分頁期間歷史可能發生變化。',restartAction:'重新開始'});
+	messages.en.restartHistory = 'This history page is no longer available. Refresh or reopen the account to start again.';
+	messages.en.restartAction = 'Start again';
+	messages['zh-CN'].restartAction = '重新开始';
+	messages['zh-TW'].restartAction = '重新開始';
+	messages.en.scanContinue = 'This scan segment is incomplete. Continue to search older history.';
+	messages['zh-CN'].scanContinue = '本段扫描尚未完成，可继续查找更早历史。';
+	messages['zh-TW'].scanContinue = '本段掃描尚未完成，可繼續查找更早歷史。';
+	messages.en.v4SnapshotPinned = 'This history may be out of date. Refresh to see the latest transactions.';
+	messages['zh-CN'].v4SnapshotPinned = '当前历史可能不是最新；刷新可查看最新交易。';
+	messages['zh-TW'].v4SnapshotPinned = '目前歷史可能不是最新；重新整理可查看最新交易。';
+	Object.entries({en:'Retry', 'zh-CN':'重试', 'zh-TW':'重試', ja:'再試行', ko:'다시 시도', es:'Reintentar', fr:'Réessayer', de:'Erneut versuchen', pt:'Tentar novamente', ru:'Повторить', ar:'إعادة المحاولة', id:'Coba lagi'}).forEach(([locale,label]) => { messages[locale].retryDetail = label; });
+	messages['zh-CN'].restartHistory = '此历史分页已失效，请刷新或重新打开账户后从头查看。';
+	messages['zh-TW'].restartHistory = '此歷史分頁已失效，請重新整理或重開帳戶後從頭查看。';
 	const supportedLocales = Object.keys(messages);
 	let language = localStorage.getItem('ynx-explorer-language') || 'en';
     const t = key => messages[language]?.[key] || messages.en[key] || key;
@@ -499,7 +518,55 @@ const indexHTML = `<!doctype html>
     }
     const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const compact = (value, start = 10, end = 7) => { const text = String(value ?? ''); return text.length > start + end + 3 ? text.slice(0,start) + '...' + text.slice(-end) : text || '--'; };
-	const number = (value) => new Intl.NumberFormat(language).format(Number(value || 0));
+	const number = (value) => {
+	  if (typeof value === 'string' && /^-?(0|[1-9][0-9]*)$/.test(value) && value.length <= 128) {
+		try { return new Intl.NumberFormat(language).format(BigInt(value)); } catch (_) { return t('unavailable'); }
+	  }
+	  const n = Number(value || 0);
+	  return Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? new Intl.NumberFormat(language).format(n) : t('unavailable');
+	};
+	function exactInteger(value) {
+	  if (typeof value === 'number') return Number.isSafeInteger(value) ? BigInt(value) : null;
+	  if (typeof value === 'string' && value.length <= 128 && /^-?(0|[1-9][0-9]*)$/.test(value)) {
+		try { return BigInt(value); } catch (_) { return null; }
+	  }
+	  return null;
+	}
+	function amountValue(object, exactKey, legacyKey, missing = null) {
+	  if (!object || typeof object !== 'object') return missing;
+	  if (Object.prototype.hasOwnProperty.call(object, exactKey)) {
+		const exact = object[exactKey];
+		if (typeof exact !== 'string' || exactInteger(exact) === null) return null;
+		const old = object[legacyKey];
+		if (old != null) {
+		  if (typeof old === 'number') {
+			if (!Number.isInteger(old) || (Number.isSafeInteger(old) && BigInt(old) !== BigInt(exact))) return null;
+		  } else if (typeof old === 'string') {
+			const parsed = exactInteger(old);
+			if (parsed === null || parsed !== BigInt(exact)) return null;
+		  } else return null;
+		}
+		return exact;
+	  }
+	  const old = object[legacyKey];
+	  if (old == null) return missing;
+	  const value = exactInteger(old);
+	  return value === null ? null : value.toString();
+	}
+	const amountText = value => value === null ? t('unavailable') : number(value);
+	function transactionFee(detail) {
+	  if (Object.prototype.hasOwnProperty.call(detail, 'feeExact') || Object.prototype.hasOwnProperty.call(detail, 'fee')) return amountValue(detail,'feeExact','fee');
+	  return amountValue(detail.gas,'feeYnxtExact','feeYnxt');
+	}
+	function addExactAmounts(left, right) {
+	  const a = exactInteger(left), b = exactInteger(right);
+	  return a === null || b === null ? null : (a + b).toString();
+	}
+	function flowWidth(value, maximum) {
+	  const amount = exactInteger(value);
+	  if (amount === null || maximum === null || amount <= 0n || maximum <= 0n) return 0;
+	  return Number(amount * 100n / maximum);
+	}
     const relativeTime = (value) => {
       const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
 	  if (!Number.isFinite(seconds)) return t('unavailable');
@@ -511,13 +578,98 @@ const indexHTML = `<!doctype html>
     const exactTime = (value) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString([], {dateStyle:'medium',timeStyle:'medium'}); };
     async function get(path) {
       const response = await fetch(api + path, {headers:{accept:'application/json'}});
-	  if (!response.ok) {
-		let detail = '', code = '';
-		try { const failure = await response.json(); detail = failure.message || ''; if (response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) code = failure.code; } catch (_) {}
-		const error = new Error(detail || t('unavailable')); error.code = code; throw error;
-	  }
+	  if (!response.ok) { let detail = '', code = ''; try { const failure = await response.json(); detail = failure.message || ''; if (response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) code = failure.code; } catch (_) {} const error = new Error(detail || t('unavailable')); error.code = code; throw error; }
       return response.json();
     }
+	function sameHistorySnapshot(first, next) {
+	  const legacy = page => page && (page.cursorVersion == null || page.cursorVersion === 0 || page.cursorVersion === 1) && page.snapshotHeight == null && page.snapshotBlockHash == null && page.snapshotContentRoot == null;
+	  if (legacy(first) || legacy(next)) return !!legacy(first) && !!legacy(next);
+	  if (!first || !next || first.cursorVersion !== next.cursorVersion) return false;
+	  if (first.cursorVersion !== 2 && first.cursorVersion !== 3 && first.cursorVersion !== 4) return false;
+	  if (typeof first.snapshotHeight !== 'string' || !/^(0|[1-9][0-9]*)$/.test(first.snapshotHeight) || typeof first.snapshotBlockHash !== 'string' || !first.snapshotBlockHash.trim() || first.snapshotHeight !== next.snapshotHeight || first.snapshotBlockHash !== next.snapshotBlockHash) return false;
+	  if (first.cursorVersion === 4) return typeof first.snapshotContentRoot === 'string' && /^[0-9a-f]{64}$/.test(first.snapshotContentRoot) && first.snapshotContentRoot === next.snapshotContentRoot;
+	  return first.snapshotContentRoot == null && next.snapshotContentRoot == null;
+	}
+	function validInitialHistoryPage(page) {
+	  if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.transactions)) return false;
+	  if (page.nextCursor != null && (typeof page.nextCursor !== 'string' || page.nextCursor.trim() !== page.nextCursor)) return false;
+	  if (page.scanIncomplete != null && (typeof page.scanIncomplete !== 'boolean' || page.cursorVersion !== 4)) return false;
+	  if (page.scanIncomplete === true && !page.nextCursor) return false;
+	  if (page.cursorVersion === 2 || page.cursorVersion === 3 || page.cursorVersion === 4) {
+		const emptyIndex = page.transactions.length === 0 && !page.nextCursor && page.snapshotHeight == null && page.snapshotBlockHash == null && page.snapshotContentRoot == null;
+		return emptyIndex || sameHistorySnapshot(page, page);
+	  }
+	  return sameHistorySnapshot(page, page);
+	}
+	function restartHistoryError(error) { return error?.code === 'invalid_cursor' || error?.code === 'legacy_cursor_expired' || error?.code === 'snapshot_changed' || error?.code === 'ambiguous_page'; }
+	function unambiguousHistoryPage(previous, incoming) {
+	  if (previous == null) previous = [];
+	  if (incoming == null) incoming = [];
+	  if (!Array.isArray(previous) || !Array.isArray(incoming)) return false;
+	  const seen = new Set();
+	  for (const tx of [...previous, ...incoming]) {
+		if (typeof tx?.hash !== 'string' || !tx.hash || tx.hash.trim() !== tx.hash || seen.has(tx.hash)) return false;
+		seen.add(tx.hash);
+	  }
+	  return true;
+	}
+	function validContinuation(page, requestedCursor) {
+	  if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.transactions)) return false;
+	  if (!validInitialHistoryPage(page)) return false;
+	  const next = page.nextCursor;
+	  if (next == null || next === '') return true;
+	  return typeof next === 'string' && next.trim() === next && next !== requestedCursor && (page.transactions.length > 0 || (page.cursorVersion === 4 && page.scanIncomplete === true));
+	}
+	// Mirrors accountaddress.Normalize: native hex and checksummed YNX aliases
+	// identify the same 20 bytes; other historical identifiers remain case-sensitive.
+	function accountIdentity(value) {
+	  if (typeof value !== 'string') return null;
+	  value = value.trim();
+	  if (!value) return null;
+	  const lower = value.toLowerCase();
+	  if (lower.startsWith('0x')) return /^0x[0-9a-f]{40}$/.test(lower) ? lower : null;
+	  if (!lower.startsWith('ynx1')) return value;
+	  if (value !== lower && value !== value.toUpperCase()) return null;
+	  const alphabet = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+	  const data = [...lower.slice(4)].map(c => alphabet.indexOf(c));
+	  if (data.length !== 38 || data.some(v => v < 0)) return null;
+	  const hrp = 'ynx';
+	  const values = [...hrp].map(c => c.charCodeAt(0) >> 5).concat([0], [...hrp].map(c => c.charCodeAt(0) & 31), data);
+	  const generators = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3];
+	  let checksum = 1;
+	  for (const item of values) {
+		const top = checksum >>> 25;
+		checksum = (((checksum & 0x1ffffff) << 5) ^ item) >>> 0;
+		for (let i = 0; i < generators.length; i++) if ((top >>> i) & 1) checksum = (checksum ^ generators[i]) >>> 0;
+	  }
+	  if (checksum !== 1) return null;
+	  let accumulator = 0, bits = 0;
+	  const bytes = [];
+	  for (const item of data.slice(0,-6)) {
+		accumulator = ((accumulator << 5) | item) & 4095;
+		bits += 5;
+		while (bits >= 8) { bits -= 8; bytes.push((accumulator >>> bits) & 255); }
+	  }
+	  if (bits >= 5 || ((accumulator << (8 - bits)) & 255) !== 0 || bytes.length !== 20) return null;
+	  return '0x' + bytes.map(b => b.toString(16).padStart(2,'0')).join('');
+	}
+	function validDetail(type, query, detail) {
+	  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return false;
+	  if (type === 'transaction') return typeof detail.hash === 'string' && detail.hash === query;
+	  if (type === 'account') {
+		if (!detail.account || typeof detail.account !== 'object' || Array.isArray(detail.account)) return false;
+		const requested = accountIdentity(query), returned = accountIdentity(detail.account.address);
+		if (requested === null || returned === null || requested !== returned) return false;
+		const formats = detail.addressFormats;
+		if (formats && typeof formats === 'object') {
+		  for (const key of ['evmAddress','ynxAddress']) {
+			if (formats[key] != null && accountIdentity(formats[key]) !== returned) return false;
+		  }
+		}
+		return detail.activity == null || validInitialHistoryPage(detail.activity);
+	  }
+	  return true;
+	}
     function removeSkeletons() { document.querySelectorAll('.skeleton').forEach(node => node.classList.remove('skeleton')); }
     function blockRow(block,index = 0) {
       const txs = (block.transactions || []).length;
@@ -528,8 +680,8 @@ const indexHTML = `<!doctype html>
       const isNew = index === 0 && previousTxHash && tx.hash !== previousTxHash;
       const destination = tx.sponsor || tx.to;
       const route = '<span class="transfer-flow"><span class="mono address-chip" data-account="' + escapeHTML(tx.from) + '" title="' + escapeHTML(t('from')) + ' ' + escapeHTML(tx.from) + '">' + escapeHTML(compact(tx.from,8,6)) + '</span><span class="flow-arrow" aria-label="' + escapeHTML(t('sentTo')) + '"></span><span class="mono address-chip" data-account="' + escapeHTML(destination) + '" title="' + escapeHTML(t('to')) + ' ' + escapeHTML(destination) + '">' + escapeHTML(compact(destination,8,6)) + '</span></span>';
-      const value = tx.resourceConsumed ? escapeHTML(number(tx.resourceConsumed)) + ' ' + escapeHTML(String(tx.resourceType || 'resource').replaceAll('_',' ')) : escapeHTML(number(tx.amount)) + ' YNXT';
-      const cost = tx.sponsor ? escapeHTML(t('pool')) + ' ' + escapeHTML(compact(tx.sponsorPoolId,8,5)) : escapeHTML(t('fee')) + ' ' + escapeHTML(number(tx.fee));
+      const value = tx.resourceConsumed ? escapeHTML(number(tx.resourceConsumed)) + ' ' + escapeHTML(String(tx.resourceType || 'resource').replaceAll('_',' ')) : escapeHTML(amountText(amountValue(tx,'amountExact','amount','0'))) + ' YNXT';
+      const cost = tx.sponsor ? escapeHTML(t('pool')) + ' ' + escapeHTML(compact(tx.sponsorPoolId,8,5)) : escapeHTML(t('fee')) + ' ' + escapeHTML(amountText(amountValue(tx,'feeExact','fee')));
       return '<button class="live-row tx-live-row' + (isNew ? ' new-row' : '') + '" type="button" data-query="' + escapeHTML(tx.hash) + '"><span class="row-icon tx">TX</span><span><span class="row-title"><span class="link mono hash" title="' + escapeHTML(tx.hash) + '">' + escapeHTML(compact(tx.hash,12,8)) + '</span><span class="type-tag">' + escapeHTML(tx.type || 'transaction') + '</span></span><span class="row-subtitle">' + route + '</span></span><span class="row-side"><strong>' + value + '</strong><span>' + cost + '</span></span></button>';
     }
     function calculateWindow(blocks) {
@@ -543,9 +695,14 @@ const indexHTML = `<!doctype html>
     function renderTransactions() {
       const filter = $('txFilter').value;
       const query = String($('txQuickFind').value || '').trim().toLowerCase();
-      const filtered = latestTransactions.filter(tx => (filter === 'all' || (filter === 'resource' ? String(tx.type).includes('resource') : tx.type === filter)) && (!query || [tx.hash,tx.from,tx.to,tx.type,tx.amount,tx.fee,tx.blockNumber].some(value => String(value ?? '').toLowerCase().includes(query))));
-	  $('txsBody').innerHTML = filtered.length ? filtered.slice(0,transactionDisplayLimit).map(txRow).join('') : '<div class="empty">' + escapeHTML(t('noMatching')) + '</div>';
+      const filtered = latestTransactions.filter(tx => (filter === 'all' || (filter === 'resource' ? String(tx.type).includes('resource') : tx.type === filter)) && (!query || [tx.hash,tx.from,tx.to,tx.type,amountValue(tx,'amountExact','amount','0'),amountValue(tx,'feeExact','fee'),tx.blockNumber].some(value => String(value ?? '').toLowerCase().includes(query))));
+	  $('txsBody').innerHTML = filtered.length ? filtered.slice(0,transactionDisplayLimit).map(txRow).join('') : '<div class="empty">' + escapeHTML(t(transactionScanIncomplete && transactionCursor ? 'scanContinue' : 'noMatching')) + '</div>';
+	  $('transactionScanNotice').hidden = !(transactionScanIncomplete && transactionCursor);
+	  $('transactionScanNotice').textContent = t('scanContinue');
 	  $('olderTransactions').hidden = !transactionCursor;
+	  $('v4SnapshotNotice').hidden = !v4LiveDeferred;
+	  $('v4SnapshotText').textContent = t('v4SnapshotPinned');
+	  $('refreshV4Snapshot').textContent = t('refresh');
       bindQueries();
     }
     function renderBlockTrack(blocks,incomingHeight) {
@@ -586,7 +743,7 @@ const indexHTML = `<!doctype html>
 	  }
       const observed = leaderboard?.truthfulStatus === 'observed-indexed-participant-account-ranking';
 	  $('accountTotal').textContent = number(leaderboard?.total || accounts.length) + ' ' + t(observed ? 'observedAccounts' : 'publicAccounts') + ' / ' + number(accounts.length) + ' · ' + exactTime(leaderboard?.checkedAt);
-	  $('accountsBody').innerHTML = accounts.length ? accounts.map((account,index) => '<tr data-query="' + escapeHTML(account.address) + '"><td><strong>#' + (index + 1) + '</strong></td><td><span class="link mono hash" title="' + escapeHTML(account.address) + '">' + escapeHTML(account.address) + '</span></td><td class="amount">' + escapeHTML(number(account.balance)) + ' YNXT</td><td>' + escapeHTML(number(account.staked)) + ' YNXT</td><td class="mono">' + escapeHTML(number(account.nonce)) + '</td></tr>').join('') : '<tr><td colspan="5" class="empty">' + escapeHTML(t('noBalances')) + '</td></tr>';
+	  $('accountsBody').innerHTML = accounts.length ? accounts.map((account,index) => '<tr data-query="' + escapeHTML(account.address) + '"><td><strong>#' + (index + 1) + '</strong></td><td><span class="link mono hash" title="' + escapeHTML(account.address) + '">' + escapeHTML(account.address) + '</span></td><td class="amount">' + escapeHTML(amountText(amountValue(account,'balanceExact','balance'))) + ' YNXT</td><td>' + escapeHTML(amountText(amountValue(account,'stakedExact','staked'))) + ' YNXT</td><td class="mono">' + escapeHTML(number(account.nonce)) + '</td></tr>').join('') : '<tr><td colspan="5" class="empty">' + escapeHTML(t('noBalances')) + '</td></tr>';
       bindQueries();
     }
     function mergeLiveRows(incoming, accumulated, identity) {
@@ -597,6 +754,46 @@ const indexHTML = `<!doctype html>
       const known = new Map(accumulated.map(block => [String(block.height), String(block.hash || '')]));
       return incoming.some(block => known.has(String(block.height)) && known.get(String(block.height)) !== String(block.hash || ''));
     }
+	// A stream row can retain its hash while its indexed content or block changes.
+	// Reject values whose JSON numbers cannot be compared exactly in JavaScript.
+	function stableHistoryValue(value) {
+	  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+	  if (typeof value === 'number') return Number.isSafeInteger(value) ? JSON.stringify(value) : null;
+	  if (Array.isArray(value)) {
+		const values = value.map(stableHistoryValue);
+		return values.some(item => item === null) ? null : '[' + values.join(',') + ']';
+	  }
+	  if (typeof value !== 'object') return null;
+	  const entries = [];
+	  for (const key of Object.keys(value).sort()) {
+		const item = stableHistoryValue(value[key]);
+		if (item === null) return null;
+		entries.push(JSON.stringify(key) + ':' + item);
+	  }
+	  return '{' + entries.join(',') + '}';
+	}
+	function streamMatchesSnapshot(snapshot, blocks, transactions, accumulated) {
+	  if (typeof snapshot?.snapshotHeight !== 'string' || !/^(0|[1-9][0-9]*)$/.test(snapshot.snapshotHeight) || typeof snapshot.snapshotBlockHash !== 'string' || !snapshot.snapshotBlockHash) return false;
+	  const matching = blocks.filter(block => {
+		const h = block?.height;
+		return ((typeof h === 'number' && Number.isSafeInteger(h) && h >= 0) || (typeof h === 'string' && /^(0|[1-9][0-9]*)$/.test(h))) && String(h) === snapshot.snapshotHeight;
+	  });
+	  if (matching.length !== 1 || matching[0].hash !== snapshot.snapshotBlockHash) return false;
+	  const known = new Map();
+	  for (const tx of accumulated) {
+		if (typeof tx?.hash !== 'string' || !tx.hash || known.has(tx.hash)) return false;
+		known.set(tx.hash, tx);
+	  }
+	  const seen = new Set();
+	  try {
+		return transactions.every(tx => {
+		  if (typeof tx?.hash !== 'string' || !tx.hash || seen.has(tx.hash) || !known.has(tx.hash)) return false;
+		  seen.add(tx.hash);
+		  const previous = stableHistoryValue(known.get(tx.hash));
+		  return previous !== null && previous === stableHistoryValue(tx);
+		});
+	  } catch (_) { return false; }
+	}
     function bindQueries() {
       document.querySelectorAll('[data-query]').forEach(node => node.onclick = () => search(node.dataset.query));
       document.querySelectorAll('[data-account]').forEach(node => node.onclick = event => { event.preventDefault(); event.stopPropagation(); search(node.dataset.account); });
@@ -647,7 +844,10 @@ const indexHTML = `<!doctype html>
       $('refreshButton').disabled = false;
     }
     async function load() {
+	  const generation = ++dashboardGeneration;
+	  const accountsRequest = ++accountsGeneration;
       $('refreshButton').disabled = true;
+	  try {
       const [summary, blockData, txData, validators, resources, leaderboard] = await Promise.all([
         get('/api/summary'),
         get('/api/blocks/latest?limit=12'),
@@ -656,10 +856,20 @@ const indexHTML = `<!doctype html>
         get('/api/resource-market/analytics').catch(() => ({})),
 		get('/api/accounts?limit=10').catch(() => ({accounts:[],total:0,failed:true}))
       ]);
+	  if (!validInitialHistoryPage(txData)) throw new Error('unsupported history snapshot');
+	  if (accountsRequest === accountsGeneration) renderAccounts(leaderboard);
+	  if (generation !== dashboardGeneration) return false;
 	  blockCursor = blockData.nextCursor || '';
 	  transactionCursor = txData.nextCursor || '';
+	  transactionScanIncomplete = txData.scanIncomplete === true;
+	  transactionSnapshot = txData;
+	  v4LiveDeferred = false;
 	  renderDashboard(summary, blockData.blocks, txData.transactions, validators, resources, 'refresh');
-      renderAccounts(leaderboard);
+	  return true;
+	  } catch (error) {
+		if (generation === dashboardGeneration) throw error;
+		return false;
+	  }
     }
     function startFallbackPolling() {
       if (refreshTimer) return;
@@ -680,23 +890,54 @@ const indexHTML = `<!doctype html>
 	  eventSource.addEventListener('dashboard', event => {
         try {
           const snapshot = JSON.parse(event.data);
+		  if (!snapshot || typeof snapshot !== 'object' || !snapshot.summary || !snapshot.summary.network || !snapshot.summary.wallet || (snapshot.blocks != null && !Array.isArray(snapshot.blocks)) || (snapshot.transactions != null && !Array.isArray(snapshot.transactions))) throw new Error('invalid dashboard');
+		  dashboardGeneration++;
           lastStreamAt = Date.now();
 		  if (canonicalHistoryChanged(snapshot.blocks || [], latestBlocks)) {
+			if (transactionSnapshot?.cursorVersion === 4 || transactionSnapshot?.cursorVersion === 3) {
+			  transactionCursor = '';
+			  transactionSnapshot = null;
+			  v4LiveDeferred = true;
+			  $('olderTransactions').hidden = true;
+			  $('v4SnapshotNotice').hidden = false;
+			  showToast(t('restartHistory'));
+			}
+			if (transactionSnapshot?.cursorVersion === 2) {
+			  transactionCursor = '';
+			  transactionSnapshot = null;
+			  $('olderTransactions').hidden = true;
+			  showToast(t('restartHistory'));
+			}
 			blockDisplayLimit = 5;
 			transactionDisplayLimit = 5;
-			load().then(stopFallbackPolling).catch(showLoadError);
+			load().then(applied => { if (applied) stopFallbackPolling(); }).catch(showLoadError);
 			return;
 		  }
 		  const blocks = mergeLiveRows(snapshot.blocks || [], latestBlocks, block => String(block.height));
-		  const transactions = mergeLiveRows(snapshot.transactions || [], latestTransactions, tx => tx.hash);
+		  const pinnedV4 = transactionSnapshot?.cursorVersion === 4 || transactionSnapshot?.cursorVersion === 3;
+		  if (pinnedV4) v4LiveDeferred = true;
+		  const incomingTransactions = snapshot.transactions || [];
+		  const changedSnapshot = transactionSnapshot?.cursorVersion === 2 && !streamMatchesSnapshot(transactionSnapshot, snapshot.blocks || [], incomingTransactions, latestTransactions);
+		  if (changedSnapshot) {
+			transactionCursor = '';
+			transactionSnapshot = null;
+			transactionDisplayLimit = 5;
+			showToast(t('restartHistory'));
+		  }
+		  const transactions = pinnedV4 ? latestTransactions : (changedSnapshot ? incomingTransactions : mergeLiveRows(incomingTransactions, latestTransactions, tx => tx.hash));
 		  renderDashboard(snapshot.summary, blocks, transactions, snapshot.validators, snapshot.resources, 'live');
           stopFallbackPolling();
         } catch (error) { showLoadError(error); }
       });
 	  eventSource.addEventListener('upstream-error', event => {
+		dashboardGeneration++;
+		accountsGeneration++;
 		try { showLoadError(new Error(JSON.parse(event.data).message || t('unavailable'))); } catch (_) { showLoadError(new Error(t('unavailable'))); }
       });
       eventSource.onerror = () => {
+		dashboardGeneration++;
+		accountsGeneration++;
+		$('refreshButton').disabled = false;
 		$('statusText').textContent = t('reconnecting');
 		$('statusDetail').textContent = t('fallback');
         $('status').className = 'status-bar warn';
@@ -714,35 +955,49 @@ const indexHTML = `<!doctype html>
     function detailStats(type,detail) {
 	  if (type === 'block') return [[t('observedHeight'),'#' + number(detail.height)],[t('latestTransactions'),(detail.transactions || []).length],[t('validator'),compact(detail.validator,10,7)]];
 	  if (type === 'transaction' && detail.sponsor) return [[t('navResources'),number(detail.resourceConsumed) + ' ' + String(detail.resourceType || t('units')).replaceAll('_',' ')],[t('sponsor'),compact(detail.sponsor,10,7)],[t('pool'),compact(detail.sponsorPoolId,10,7)]];
-	  if (type === 'transaction') return [[t('amount'),number(detail.amount) + ' YNXT'],[t('fee'),number(detail.fee) + ' YNXT'],[t('latestBlock'),'#' + number(detail.blockNumber)]];
-	  if (type === 'account') return [[t('address'),compact(detail.addressFormats?.ynxAddress || detail.account?.address,14,10)],[t('balance'),number(detail.account?.balance) + ' YNXT'],[t('staked'),number(detail.account?.staked) + ' YNXT'],[t('nonce'),number(detail.account?.nonce)]];
+	  if (type === 'transaction') return [[t('amount'),amountText(amountValue(detail,'amountExact','amount','0')) + ' YNXT'],[t('fee'),amountText(transactionFee(detail)) + ' YNXT'],[t('latestBlock'),'#' + number(detail.blockNumber)]];
+	  if (type === 'account') return [[t('address'),compact(detail.addressFormats?.ynxAddress || detail.account?.address,14,10)],[t('balance'),amountText(amountValue(detail.account,'balanceExact','balance')) + ' YNXT'],[t('staked'),amountText(amountValue(detail.account,'stakedExact','staked')) + ' YNXT'],[t('nonce'),number(detail.account?.nonce)]];
 	  if (type === 'token') return [[t('symbol'),detail.symbol],[t('decimals'),number(detail.decimals)],[t('networkDetails'),detail.network?.name || '--']];
 	  if (type === 'contract') return [[t('name'),detail.name || '--'],[t('verified'),detail.verified ? t('yes') : t('no')],[t('runtime'),detail.runtimeMode || '--']];
       return [];
     }
     function detailRows(type,detail) {
-	  if (type === 'transaction') return [[t('status'),detail.status],[t('from'),detail.from || t('unavailable')],[t('to'),detail.to || t('unavailable')],[t('amount'),number(detail.amount) + ' YNXT'],[t('fee'),number(detail.gas?.feeYnxt ?? detail.fee) + ' YNXT'],[t('latestBlock'),'#' + number(detail.blockNumber)],[t('hash'),detail.blockHash],[t('time'),exactTime(detail.timestamp)],[t('nonce'),number(detail.nonce)],[t('events'),(detail.events || []).length ? JSON.stringify(detail.events) : t('none')],[t('type'),detail.type]];
+	  if (type === 'transaction') return [[t('status'),detail.status],[t('from'),detail.from || t('unavailable')],[t('to'),detail.to || t('unavailable')],[t('amount'),amountText(amountValue(detail,'amountExact','amount','0')) + ' YNXT'],[t('fee'),amountText(transactionFee(detail)) + ' YNXT'],[t('latestBlock'),'#' + number(detail.blockNumber)],[t('hash'),detail.blockHash],[t('time'),exactTime(detail.timestamp)],[t('nonce'),number(detail.nonce)],[t('events'),(detail.events || []).length ? JSON.stringify(detail.events) : t('none')],[t('type'),detail.type]];
 	  if (type === 'block') return [[t('observedHeight'),'#' + number(detail.height)],[t('hash'),detail.hash],[t('parentHash'),detail.parentHash],[t('validator'),detail.validator],[t('time'),exactTime(detail.time)],[t('latestTransactions'),(detail.transactions || []).length]];
 	  if (type === 'contract') return [[t('address'),detail.address],[t('deployer'),detail.deployer],[t('name'),detail.name],[t('sourceHash'),detail.sourceHash],[t('bytecodeHash'),detail.deployedBytecodeHash],[t('compiler'),detail.compiler?.version || detail.compilerMode],[t('verified'),detail.verified ? t('yes') : t('no')],[t('functions'),(detail.functions || []).length],[t('events'),(detail.events || []).length],[t('deployedAt'),exactTime(detail.deployedAt)]];
 	  if (type === 'token') return [[t('symbol'),detail.symbol],[t('name'),detail.name],[t('type'),detail.type],[t('decimals'),detail.decimals],[t('networkDetails'),detail.network?.name],[t('usage'),(detail.usage || []).join(', ')],[t('sourceStatus'),detail.truthfulStatus]];
 	  if (type !== 'account') return flatten(detail);
-	  return [[t('address'),detail.addressFormats?.ynxAddress || detail.account?.address || t('unavailable')],[t('evmAddress'),detail.addressFormats?.evmAddress || detail.account?.address || t('unavailable')],[t('liquidBalance'),number(detail.account?.balance) + ' YNXT'],[t('staked'),number(detail.account?.staked) + ' YNXT'],[t('nonce'),number(detail.account?.nonce)],[t('indexedCoverage'),t('throughBlock') + ' #' + number(detail.activity?.lastIndexedHeight)],[t('indexedActivity'),(detail.activity?.transactions || []).map(tx => tx.hash + ' / ' + tx.type + ' / ' + number(tx.amount) + ' YNXT').join('\n') || t('none')],[t('contractActivity'),number(detail.activity?.contractActivityCount)],[t('dataCheckedAt'),exactTime(detail.activity?.checkedAt)]];
+	  return [[t('address'),detail.addressFormats?.ynxAddress || detail.account?.address || t('unavailable')],[t('evmAddress'),detail.addressFormats?.evmAddress || detail.account?.address || t('unavailable')],[t('liquidBalance'),amountText(amountValue(detail.account,'balanceExact','balance')) + ' YNXT'],[t('staked'),amountText(amountValue(detail.account,'stakedExact','staked')) + ' YNXT'],[t('nonce'),number(detail.account?.nonce)],[t('indexedCoverage'),t('throughBlock') + ' #' + number(detail.activity?.lastIndexedHeight)],[t('contractActivity'),number(detail.activity?.contractActivityCount)],[t('dataCheckedAt'),exactTime(detail.activity?.checkedAt)]];
     }
 	function detailExtra(type,detail) {
 	  let html = '';
 	  if (type === 'account' && detail.activity?.fundsFlow) {
 		const flow = detail.activity.fundsFlow;
-		const maxFlow = Math.max(1,Number(flow.inboundYnxt || 0),Number(flow.outboundYnxt || 0));
-		html += '<section class="flow-visual" aria-label="' + escapeHTML(t('fundsFlow')) + '"><h3>' + escapeHTML(t('fundsFlow')) + '</h3><div class="flow-line"><span>' + escapeHTML(t('incoming')) + '</span><span class="flow-meter"><span style="width:' + Math.round(Number(flow.inboundYnxt || 0) / maxFlow * 100) + '%"></span></span><strong>' + escapeHTML(number(flow.inboundYnxt)) + ' YNXT</strong></div><div class="flow-line out"><span>' + escapeHTML(t('outgoing')) + '</span><span class="flow-meter"><span style="width:' + Math.round(Number(flow.outboundYnxt || 0) / maxFlow * 100) + '%"></span></span><strong>' + escapeHTML(number(flow.outboundYnxt)) + ' YNXT</strong></div></section>';
+		const inboundValue = amountValue(flow,'inboundYnxtExact','inboundYnxt'), outboundValue = amountValue(flow,'outboundYnxtExact','outboundYnxt');
+		const inbound = exactInteger(inboundValue), outbound = exactInteger(outboundValue);
+		const maxFlow = inbound === null || outbound === null ? null : (inbound > outbound ? inbound : outbound);
+		const flowText = amountText;
+		html += '<section class="flow-visual" aria-label="' + escapeHTML(t('fundsFlow')) + '"><h3>' + escapeHTML(t('fundsFlow')) + '</h3><div class="flow-line"><span>' + escapeHTML(t('incoming')) + '</span><span class="flow-meter"><span style="width:' + flowWidth(inboundValue,maxFlow) + '%"></span></span><strong>' + escapeHTML(flowText(inboundValue)) + ' YNXT</strong></div><div class="flow-line out"><span>' + escapeHTML(t('outgoing')) + '</span><span class="flow-meter"><span style="width:' + flowWidth(outboundValue,maxFlow) + '%"></span></span><strong>' + escapeHTML(flowText(outboundValue)) + ' YNXT</strong></div></section>';
+		if (detail.activity.scanIncomplete && detail.activity.nextCursor) html += '<p class="detail-notice" role="status">' + escapeHTML(t('scanContinue')) + '</p>';
 		if (detail.activity.nextCursor) html += '<div class="detail-notice"><button class="refresh" type="button" data-activity-cursor="' + escapeHTML(detail.activity.nextCursor) + '">' + escapeHTML(t('loadOlderActivity')) + '</button></div>';
 	  }
 	  if (type === 'account' && detail === accountRestartDetail) html += '<div class="detail-notice" role="status">' + escapeHTML(t('restartHistory')) + ' <button class="refresh" type="button" data-restart-account>' + escapeHTML(t('restartAction')) + '</button></div>';
+	  if (type === 'account') {
+		const transactions = Array.isArray(detail.activity?.transactions) ? detail.activity.transactions : [];
+		const rows = transactions.map(tx => {
+		  const hash = typeof tx?.hash === 'string' ? tx.hash : '';
+		  if (!hash || hash.trim() !== hash) return '<div class="activity-entry">' + escapeHTML(t('unavailable')) + '</div>';
+		  const label = hash + ' / ' + (tx.type || '') + ' / ' + amountText(amountValue(tx,'amountExact','amount','0')) + ' YNXT';
+		  return '<div class="activity-entry"><button class="refresh activity-open" type="button" data-detail-query="' + escapeHTML(hash) + '">' + escapeHTML(label) + '</button> <button class="copy-button" type="button" data-copy="' + encodeURIComponent(hash) + '">' + escapeHTML(t('copied')) + '</button></div>';
+		}).join('');
+		html += '<section class="activity-list"><h3>' + escapeHTML(t('indexedActivity')) + '</h3>' + (rows || '<p>' + escapeHTML(t(detail.activity?.scanIncomplete && detail.activity?.nextCursor ? 'scanContinue' : 'none')) + '</p>') + '</section>';
+	  }
 	  if (type === 'block') html += '<p class="detail-notice">' + escapeHTML(t('historical')) + ' ' + escapeHTML(t('economics')) + '</p>';
 	  if (type === 'transaction' && detail.historicalNotice) html += '<p class="detail-notice">' + escapeHTML(t('historical')) + '</p>';
 	  return html;
 	}
     function showDrawer(type,query,detail) {
-	  if (currentDetail !== detail || currentDetailType !== type || currentDetailQuery !== query) { detailGeneration++; accountRestartDetail = null; }
+	  if (currentDetail !== detail || currentDetailType !== type || currentDetailQuery !== query) accountRestartDetail = null;
 	  currentDetailType = type; currentDetailQuery = query; currentDetail = detail;
       const title = type.charAt(0).toUpperCase() + type.slice(1);
 	  const typeLabels = {block:t('latestBlock'),transaction:t('latestTransactions'),account:t('navAccounts'),token:t('nativeCoin'),contract:t('contract')};
@@ -761,11 +1016,19 @@ const indexHTML = `<!doctype html>
       document.body.style.overflow = 'hidden';
       $('detailClose').focus();
     }
-    function closeDrawer() {
-	  detailGeneration++; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
+    function closeDrawer(syncHistory = true) {
+	  detailGeneration++;
+	  accountRestartDetail = null;
+	  detailRetry = null;
+      currentDetail = null;
+      currentDetailType = '';
+      currentDetailQuery = '';
       $('detailBackdrop').classList.remove('visible');
       $('detailBackdrop').setAttribute('aria-hidden','true');
       document.body.style.overflow = '';
+	  if (syncHistory && /^\/(block|tx|address|token|contract)\/.+/.test(location.pathname)) {
+		history.replaceState(null,'','/' + (location.search || '') + (location.hash || ''));
+	  }
     }
     function showToast(message) {
       $('toast').textContent = message;
@@ -773,10 +1036,22 @@ const indexHTML = `<!doctype html>
       window.clearTimeout(toastTimer);
       toastTimer = window.setTimeout(() => $('toast').classList.remove('visible'),1500);
     }
-	async function search(query,updateHistory = true) {
+	function showDetailError(generation, retry) {
+	  if (generation !== detailGeneration) return;
+	  detailRetry = retry;
+	  $('detailKicker').textContent = t('searchResult');
+	  $('detailTitle').textContent = t('unavailable');
+	  const button = retry ? ' <button class="refresh" type="button" data-retry-detail="' + generation + '">' + escapeHTML(t('retryDetail')) + '</button>' : '';
+	  $('detailContent').innerHTML = '<div class="result-error">' + escapeHTML(t('unavailable')) + button + '</div>';
+	}
+	async function search(query,updateHistory = true,knownType = '') {
       const q = String(query || $('searchInput').value).trim();
       if (!q) return;
-	  const generation = ++detailGeneration; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
+	  const generation = ++detailGeneration; accountRestartDetail = null;
+	  detailRetry = null;
+	  currentDetail = null;
+	  currentDetailType = '';
+	  currentDetailQuery = '';
       $('searchInput').value = q;
 	  $('detailKicker').textContent = t('search');
       $('detailTitle').textContent = compact(q,18,10);
@@ -785,17 +1060,17 @@ const indexHTML = `<!doctype html>
       $('detailBackdrop').setAttribute('aria-hidden','false');
       document.body.style.overflow = 'hidden';
       try {
-        const resolved = await get('/api/search?q=' + encodeURIComponent(q));
+		const resolved = knownType === 'transaction'
+		  ? {type:'transaction', path:'/api/txs/' + encodeURIComponent(q), deepLink:'/tx/' + encodeURIComponent(q)}
+		  : await get('/api/search?q=' + encodeURIComponent(q));
 		if (generation !== detailGeneration) return;
         const detail = await get(resolved.path);
 		if (generation !== detailGeneration) return;
+		if (!validDetail(resolved.type, q, detail)) throw new Error('invalid detail');
         showDrawer(resolved.type,q,detail);
 		if (updateHistory && resolved.deepLink) history.pushState({query:q},'',resolved.deepLink);
       } catch (error) {
-		if (generation !== detailGeneration) return;
-		$('detailKicker').textContent = t('searchResult');
-		$('detailTitle').textContent = t('unavailable');
-		$('detailContent').innerHTML = '<div class="result-error">' + escapeHTML(t('unavailable')) + '</div>';
+		showDetailError(generation, () => search(q,updateHistory,knownType));
       }
     }
     $('searchForm').onsubmit = event => { event.preventDefault(); search(); };
@@ -803,6 +1078,15 @@ const indexHTML = `<!doctype html>
     $('detailClose').onclick = closeDrawer;
     $('detailBackdrop').onclick = event => { if (event.target === $('detailBackdrop')) closeDrawer(); };
     $('detailContent').onclick = async event => {
+	  const retryButton = event.target.closest('[data-retry-detail]');
+	  if (retryButton) {
+		if (retryButton.dataset.retryDetail !== String(detailGeneration) || !detailRetry) return;
+		const retry = detailRetry;
+		detailRetry = null;
+		retryButton.disabled = true;
+		await retry();
+		return;
+	  }
 	  const restartButton = event.target.closest('[data-restart-account]');
 	  if (restartButton) {
 		if (restartButton.disabled || currentDetailType !== 'account' || currentDetail !== accountRestartDetail) return;
@@ -813,7 +1097,7 @@ const indexHTML = `<!doctype html>
 		try {
 		  const detail = await get('/api/accounts/' + encodeURIComponent(address));
 		  if (generation !== detailGeneration || currentDetail !== selectedDetail) return;
-		  if (detail?.account?.address !== address || !detail.activity || !Array.isArray(detail.activity.transactions) || !detail.activity.fundsFlow || typeof detail.activity.fundsFlow !== 'object' || Array.isArray(detail.activity.fundsFlow)) throw new Error('invalid account detail');
+		  if (!validDetail('account', selectedQuery, detail) || !detail.activity || !detail.activity.fundsFlow || typeof detail.activity.fundsFlow !== 'object' || Array.isArray(detail.activity.fundsFlow)) throw new Error('invalid account detail');
 		  showDrawer('account',selectedQuery,detail);
 		} catch (_) {
 		  if (generation !== detailGeneration || currentDetail !== selectedDetail) return;
@@ -824,35 +1108,41 @@ const indexHTML = `<!doctype html>
 	  const pageButton = event.target.closest('[data-activity-cursor]');
 	  if (pageButton && currentDetailType === 'account') {
 		if (pageButton.disabled || !currentDetail?.activity || pageButton.dataset.activityCursor !== currentDetail.activity.nextCursor) return;
-		const selectedDetail = currentDetail, selectedQuery = currentDetailQuery, selectedCursor = pageButton.dataset.activityCursor, generation = detailGeneration;
-		const stillCurrent = () => generation === detailGeneration && currentDetail === selectedDetail && currentDetailType === 'account' && currentDetailQuery === selectedQuery && currentDetail.activity?.nextCursor === selectedCursor;
 		pageButton.disabled = true;
+		const selectedDetail = currentDetail;
+		const selectedQuery = currentDetailQuery;
+		const selectedCursor = pageButton.dataset.activityCursor, generation = detailGeneration;
+		const stillCurrent = () => generation === detailGeneration && currentDetail === selectedDetail && currentDetailType === 'account' && currentDetailQuery === selectedQuery && currentDetail.activity?.nextCursor === selectedCursor;
 		try {
-		  const address = currentDetail.account?.address || currentDetailQuery;
+		  const address = selectedDetail.account?.address || selectedQuery;
 		  const next = await get('/api/accounts/' + encodeURIComponent(address) + '/activity?limit=25&cursor=' + encodeURIComponent(pageButton.dataset.activityCursor));
 		  if (!stillCurrent()) return;
+		  if (!validContinuation(next, pageButton.dataset.activityCursor)) { const error = new Error('ambiguous page'); error.code = 'ambiguous_page'; throw error; }
+		  if (!sameHistorySnapshot(selectedDetail.activity, next)) { const error = new Error('snapshot changed'); error.code = 'snapshot_changed'; throw error; }
+		  if (!unambiguousHistoryPage(selectedDetail.activity?.transactions, next.transactions)) { const error = new Error('ambiguous page'); error.code = 'ambiguous_page'; throw error; }
 		  const previousFlow = currentDetail.activity.fundsFlow || {};
 		  const nextFlow = next.fundsFlow || {};
+		  const emptyScan = next.cursorVersion === 4 && next.scanIncomplete === true && next.transactions.length === 0;
 		  currentDetail.activity = {
 			...currentDetail.activity,
 			...next,
 			transactions: [...(currentDetail.activity.transactions || []),...(next.transactions || [])],
-			contractActivityCount: Number(currentDetail.activity.contractActivityCount || 0) + Number(next.contractActivityCount || 0),
-			fundsFlow: {
-			  inboundYnxt: Number(previousFlow.inboundYnxt || 0) + Number(nextFlow.inboundYnxt || 0),
-			  outboundYnxt: Number(previousFlow.outboundYnxt || 0) + Number(nextFlow.outboundYnxt || 0)
+			contractActivityCount: Number(currentDetail.activity.contractActivityCount || 0) + (emptyScan ? 0 : Number(next.contractActivityCount || 0)),
+			fundsFlow: emptyScan ? previousFlow : {
+			  inboundYnxtExact: addExactAmounts(amountValue(previousFlow,'inboundYnxtExact','inboundYnxt'), amountValue(nextFlow,'inboundYnxtExact','inboundYnxt')),
+			  outboundYnxtExact: addExactAmounts(amountValue(previousFlow,'outboundYnxtExact','outboundYnxt'), amountValue(nextFlow,'outboundYnxtExact','outboundYnxt'))
 			}
 		  };
 		  showDrawer('account',currentDetailQuery,currentDetail);
 		} catch (error) {
 		  if (!stillCurrent()) return;
-		  if (error?.code === 'invalid_cursor' || error?.code === 'legacy_cursor_expired') {
-			currentDetail.activity = {...currentDetail.activity,nextCursor:''}; accountRestartDetail = currentDetail;
-			showDrawer('account',selectedQuery,currentDetail); showToast(t('restartHistory'));
-		  } else { showToast(t('unavailable')); pageButton.disabled = false; }
+		  if (restartHistoryError(error)) { currentDetail.activity = {...currentDetail.activity,nextCursor:''}; accountRestartDetail = currentDetail; showDrawer('account', selectedQuery, currentDetail); showToast(t('restartHistory')); }
+		  else { showToast(t('unavailable')); pageButton.disabled = false; }
 		}
 		return;
 	  }
+	  const detailQuery = event.target.closest('[data-detail-query]');
+	  if (detailQuery) { await search(detailQuery.dataset.detailQuery,true,'transaction'); return; }
       const button = event.target.closest('[data-copy]');
       if (!button) return;
 	  try { await navigator.clipboard.writeText(decodeURIComponent(button.dataset.copy)); showToast(t('copied')); }
@@ -888,18 +1178,29 @@ const indexHTML = `<!doctype html>
 	  } catch (_) { showToast(t('unavailable')); }
 	  $('olderBlocks').disabled = false;
 	};
+	$('refreshV4Snapshot').onclick = () => load().catch(showLoadError);
 	$('olderTransactions').onclick = async () => {
 	  if (!transactionCursor) return;
 	  $('olderTransactions').disabled = true;
+	  const selectedCursor = transactionCursor;
+	  const selectedSnapshot = transactionSnapshot;
 	  try {
-		const page = await get('/api/txs?limit=25&cursor=' + encodeURIComponent(transactionCursor));
-		const known = new Set(latestTransactions.map(tx => tx.hash));
-		latestTransactions.push(...(page.transactions || []).filter(tx => !known.has(tx.hash)));
+		const page = await get('/api/txs?limit=25&cursor=' + encodeURIComponent(selectedCursor));
+		if (transactionCursor !== selectedCursor || transactionSnapshot !== selectedSnapshot) return;
+		if (!validContinuation(page, selectedCursor)) { const error = new Error('ambiguous page'); error.code = 'ambiguous_page'; throw error; }
+		if (!sameHistorySnapshot(selectedSnapshot, page)) { const error = new Error('snapshot changed'); error.code = 'snapshot_changed'; throw error; }
+		if (!unambiguousHistoryPage(latestTransactions, page.transactions)) { const error = new Error('ambiguous page'); error.code = 'ambiguous_page'; throw error; }
+		latestTransactions.push(...(page.transactions || []));
 		transactionCursor = page.nextCursor || '';
+		transactionScanIncomplete = page.scanIncomplete === true;
 		transactionDisplayLimit = latestTransactions.length;
 		renderTransactions();
-	  } catch (_) { showToast(t('unavailable')); }
-	  $('olderTransactions').disabled = false;
+	  } catch (error) {
+		if (transactionCursor === selectedCursor && transactionSnapshot === selectedSnapshot) {
+		  if (restartHistoryError(error)) { transactionCursor = ''; $('olderTransactions').hidden = true; showToast(t('restartHistory')); }
+		  else showToast(t('unavailable'));
+		}
+	  } finally { $('olderTransactions').disabled = false; }
 	};
     document.querySelectorAll('[data-refresh]').forEach(button => button.onclick = () => load().catch(showLoadError));
     $('metamaskButton').onclick = async () => {
@@ -924,14 +1225,29 @@ const indexHTML = `<!doctype html>
     document.addEventListener('visibilitychange',() => { if (!document.hidden) load().catch(showLoadError); });
 	window.addEventListener('popstate',() => openDeepLink());
 	async function openDeepLink() {
-	  const generation = ++detailGeneration; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
 	  const match = location.pathname.match(/^\/(block|tx|address|token|contract)\/(.+)$/);
-	  if (!match) { closeDrawer(); return; }
+	  if (!match) { closeDrawer(false); return; }
+	  const generation = ++detailGeneration; accountRestartDetail = null;
+	  detailRetry = null;
+	  currentDetail = null;
+	  currentDetailType = '';
+	  currentDetailQuery = '';
 	  const aliases = {tx:'transaction',address:'account'};
 	  const type = aliases[match[1]] || match[1];
-	  const query = decodeURIComponent(match[2]);
 	  const endpoints = {block:'/api/blocks/',transaction:'/api/txs/',account:'/api/accounts/',token:'/api/tokens/',contract:'/api/contracts/'};
-	  try { const detail = await get(endpoints[type] + encodeURIComponent(query)); if (generation === detailGeneration) showDrawer(type,query,detail); } catch (_) { if (generation === detailGeneration) showLoadError(); }
+	  $('detailBackdrop').classList.add('visible');
+	  $('detailBackdrop').setAttribute('aria-hidden','false');
+	  document.body.style.overflow = 'hidden';
+	  let query;
+	  try { query = decodeURIComponent(match[2]); } catch (_) { showDetailError(generation, null); return; }
+	  $('detailTitle').textContent = compact(query,18,10);
+	  $('detailContent').innerHTML = '<div class="empty">' + escapeHTML(t('readingState')) + '</div>';
+	  try {
+		const detail = await get(endpoints[type] + encodeURIComponent(query));
+		if (generation !== detailGeneration) return;
+		if (!validDetail(type, query, detail)) throw new Error('invalid detail');
+		showDrawer(type,query,detail);
+	  } catch (_) { showDetailError(generation, () => openDeepLink()); }
 	}
 	openDeepLink();
   </script>

@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 # Install the locked DOM test dependencies first: npm ci --ignore-scripts --prefix internal/explorer
-node --test internal/explorer/account_cursor_notice.test.cjs
+node --test internal/explorer/account_cursor_notice.test.cjs internal/explorer/snapshot_cursor_dom.test.cjs internal/explorer/snapshot_cursor_sse.test.cjs internal/explorer/snapshot_cursor_ui.test.mjs internal/explorer/snapshot_navigation_dom.test.cjs internal/explorer/snapshot_refresh_dom.test.cjs
 # shellcheck source=lib-local-testnet.sh
 source scripts/verify/lib-local-testnet.sh
 ynx_start_local_testnet
