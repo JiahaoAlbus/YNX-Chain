@@ -342,7 +342,12 @@ if (OperatingSystem.IsWindows())
         Check(WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId).ActiveRequest() == originalRequest,
             "Reopening lost the original pending task.");
         originalJournal.Claim(originalRequest, Environment.ProcessId);
-        string transcriptDigest; using (var transcript = originalJournal.BeginTranscript(originalRequest)) { originalJournal.RecordTarget(originalRequest, Environment.ProcessId); transcript.Append(Encoding.UTF8.GetBytes("original output")); originalJournal.Finish(originalRequest, 7); transcriptDigest = transcript.Complete(); }
+        string transcriptDigest; using (var transcript = originalJournal.BeginTranscript(originalRequest)) {
+            originalJournal.RecordTarget(originalRequest, Environment.ProcessId); transcript.Append(Encoding.UTF8.GetBytes("original output"));
+            var live = WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId).ReadTranscript(originalRequest);
+            Check(live is { Complete: false, Sealed: false } && Encoding.UTF8.GetString(live.Bytes) == "original output", "The original active transcript could not be read while its owner was writing.");
+            originalJournal.Finish(originalRequest, 7); transcriptDigest = transcript.Complete();
+        }
         originalJournal.SealTranscript(originalRequest, transcriptDigest);
         var reopenedJournal = WindowsTaskJournal.OpenExisting(reopened.Profile, reopened.Workspace, reopened.ProjectId); var originalTranscript = reopenedJournal.ReadTranscript(originalRequest);
         Check(originalTranscript is { Complete: true, Sealed: true, Truncated: false } && Encoding.UTF8.GetString(originalTranscript.Bytes) == "original output", "Protected original transcript did not survive reopen.");

@@ -222,8 +222,10 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
         if (!state.Transcripts.TryGetValue(request, out var identity)) return null;
         var path = Path.Combine(root, "output-" + request + ".jsonl");
         try {
-            const uint GenericRead = 0x80000000, ShareRead = 1, OpenExisting = 3, OpenReparsePoint = 0x00200000;
-            var handle = CreateFileW(path, GenericRead, ShareRead, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+            // The original owner may still have the append handle open. Windows
+            // requires a reader to share that handle's existing write access.
+            const uint GenericRead = 0x80000000, ShareRead = 1, ShareWrite = 2, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+            var handle = CreateFileW(path, GenericRead, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid) { var code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code); }
             FileStream stream; try { stream = new FileStream(handle, FileAccess.Read); } catch { handle.Dispose(); throw; }
             using (stream) {
