@@ -32,11 +32,13 @@ test('Go backend issues distinct markers and rejects caller supplied or wrong-sc
   assert.equal(seen.length, 2);
 });
 test('compiled plugin host delivers observed Go exit only to the same execution identity',async t=>{
- const {Host}=await compiled(t),ext=new Host({getProxy:()=>({})},{}),events=[],marker=randomUUID(),other=randomUUID();
+ const {Host}=await compiled(t),ext=new Host({getProxy:()=>({})},{}),events=[],marker=randomUUID(),other=randomUUID();let completed;
  const task={type:'ynx-go',source:'YNX Go',scope:'file:///project',label:'Go',runId:randomUUID(),stage:'run',executionType:'process',command:'/usr/bin/true',args:[],__ynxGoExecution:marker};
- ext.onDidEndTaskProcess(event=>events.push(['exit',event.exitCode,event.execution.task.definition.__ynxGoExecution]));ext.onDidEndTask(event=>events.push(['end',event.execution.task.definition.__ynxGoExecution]));
+ ext.onDidEndTaskProcess(event=>{completed=event.execution;events.push(['exit',event.exitCode,event.execution.task.definition.__ynxGoExecution]);});ext.onDidEndTask(event=>events.push(['end',event.execution.task.definition.__ynxGoExecution]));
  await ext.$initLoadedTasks([{id:71,task:{...task,__ynxGoExecution:other}}]);assert.throws(()=>ext.$ynxDeliverObservedGoExit({id:71,task},7),/identity is unresolved/);assert.deepEqual(events,[]);
  ext.$onDidEndTask(71);events.length=0;assert.deepEqual(ext.$ynxDeliverObservedGoExit({id:71,task},7),{execution:marker});assert.deepEqual(events,[['exit',7,marker],['end',marker]]);assert.equal(ext.taskExecutions.length,0);
+ const replacement=ext.getTaskExecution({id:71,task:{...task,__ynxGoExecution:other}});assert.equal(ext.getTaskExecution({id:71,task}),completed);assert.equal(ext.taskExecutions[0],replacement);
+ assert.throws(()=>ext.getTaskExecution({id:71,task:{...task,command:'/usr/bin/false'}}),/identity is unresolved/);assert.equal(ext.taskExecutions[0],replacement);
 });
 async function compiled(t) {
   const dir = await mkdtemp(join(tmpdir(), 'ynx-cpp-terminate-')); t.after(() => rm(dir, { recursive: true, force: true }));

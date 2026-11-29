@@ -11,8 +11,9 @@ const terminateNeedle='terminate: () => {\n                this.proxy.$terminate
 const classNeedle='class TasksExtImpl {';
 const storeNeedle='        this.executions.set(executionId, result);';
 const removeNeedle='        this.executions.delete(id);';
+const lookupNeedle='        if (result) {\n            return result;\n        }\n        result = {';
 export function transformCustomTaskFetch(source){
- if(createHash('sha256').update(source).digest('hex')!==PIN||[needle,terminateNeedle,classNeedle,storeNeedle,removeNeedle].some(value=>source.split(value).length!==2))throw Error('The retained custom task fetch source changed.');
+ if(createHash('sha256').update(source).digest('hex')!==PIN||[needle,terminateNeedle,classNeedle,storeNeedle,removeNeedle,lookupNeedle].some(value=>source.split(value).length!==2))throw Error('The retained custom task fetch source changed.');
  return source.replace(classNeedle,`const ynxTaskIdentity = value => JSON.stringify(value, (_key, item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
     const sorted = Object.create(null); for (const key of Object.keys(item).sort()) sorted[key] = item[key]; return sorted;
@@ -25,13 +26,28 @@ class TasksExtImpl {
             throw Error('Original Go task identity is unresolved.');
         const identity = ynxTaskIdentity(dto), existing = this.executions.get(id);
         if (existing && this.__ynxGoTaskDtos?.get(id) !== identity) throw Error('Original Go task identity is unresolved.');
+        // A delayed executeTask reply still needs the exact old handle. Never
+        // evict one speculatively; stop admitting this recovery if full.
+        this.__ynxRetiredGoTasks ||= new Map();
+        if (this.__ynxRetiredGoTasks.has(dto.__ynxGoExecution) || this.__ynxRetiredGoTasks.size >= 4096) throw Error('Original Go task retirement is unresolved.');
         const handle = existing || this.getTaskExecution(execution);
         if (this.executions.get(id) !== handle || this.__ynxGoTaskDtos?.get(id) !== identity) throw Error('Original Go task identity is unresolved.');
+        this.__ynxRetiredGoTasks.set(dto.__ynxGoExecution, { id, identity, handle });
         this.$onDidEndTaskProcess(code, id);
         if (this.executions.get(id) !== handle) throw Error('Original Go task exit is unresolved.');
         this.$onDidEndTask(id);
         return { execution: dto.__ynxGoExecution };
-    }`).replace(storeNeedle,`${storeNeedle}
+    }`).replace(lookupNeedle,`        const marker = execution.task?.type === 'ynx-go' && execution.task?.source === 'YNX Go' ? execution.task.__ynxGoExecution : undefined;
+        const retired = typeof marker === 'string' ? this.__ynxRetiredGoTasks?.get(marker) : undefined;
+        if (retired) {
+            if (retired.id !== executionId || retired.identity !== ynxTaskIdentity(execution.task)) throw Error('Original Go task identity is unresolved.');
+            return retired.handle;
+        }
+        if (result) {
+            if (marker && this.__ynxGoTaskDtos?.get(executionId) !== ynxTaskIdentity(execution.task)) throw Error('Original Go task identity is unresolved.');
+            return result;
+        }
+        result = {`).replace(storeNeedle,`${storeNeedle}
         if (execution.task?.type === 'ynx-go' && execution.task?.source === 'YNX Go') {
             this.__ynxGoTaskDtos ||= new Map(); this.__ynxGoTaskDtos.set(executionId, ynxTaskIdentity(execution.task));
         }`).replace(removeNeedle,`${removeNeedle}
