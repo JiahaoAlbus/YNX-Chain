@@ -5,7 +5,10 @@ const { spawnSync } = require('node:child_process');
 // This process consumes the packaged upstream compiler. No project JavaScript
 // configuration or package lifecycle hook is evaluated to perform compilation.
 function compile(ts, root, file, output, writerOptions = {}) {
-  const inside = (candidate, parent) => candidate === parent || candidate.startsWith(parent + path.sep);
+  const inside = (candidate, parent) => {
+    const relative = path.relative(parent, candidate);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  };
   const requestedOutput = fs.lstatSync(output, { bigint: true });
   if (!requestedOutput.isDirectory() || requestedOutput.isSymbolicLink()) throw Error('Compiler output directory is a link or unavailable.');
   root = fs.realpathSync(root); file = fs.realpathSync(file); output = fs.realpathSync(output);

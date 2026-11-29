@@ -70,3 +70,11 @@ test('compiler rejects replacement between output identity checks and descriptor
  vm.runInNewContext(sourceCode,{module,require:name=>name==='node:fs'?fakeFs:require(name),process});
  assert.throws(()=>module.exports.compile(ts,project,source,output,{helper:f.helper}),/output directory changed/i);assert.deepEqual(await fsp.readdir(output),[]);assert.deepEqual(await fsp.readdir(old),[]);
 }));
+test('filesystem-root workspace compiles and runs the selected TypeScript through the descriptor owner',{skip},()=>fixture(async f=>{
+ const source=path.join(f.base,'main.ts');await fsp.writeFile(source,'console.log(42);');const root=path.parse(f.base).root;
+ const program=compile(ts,root,source,f.output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+}));
+test('compiler rejects source and output outside the selected project',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),projectOutput=path.join(project,'output'),inside=path.join(project,'main.ts'),outside=path.join(f.outside,'other.ts');await fsp.mkdir(project);await fsp.mkdir(projectOutput);await fsp.writeFile(inside,'console.log(1);');await fsp.writeFile(outside,'console.log(2);');
+ assert.throws(()=>compile(ts,project,outside,projectOutput,{helper:f.helper}),/escaped the project/);assert.throws(()=>compile(ts,project,inside,f.output,{helper:f.helper}),/escaped the project/);assert.deepEqual(await fsp.readdir(projectOutput),[]);assert.deepEqual(await fsp.readdir(f.output),[]);
+}));
