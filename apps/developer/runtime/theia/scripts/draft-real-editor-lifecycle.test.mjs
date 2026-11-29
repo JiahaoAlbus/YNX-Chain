@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {mkdtemp,mkdir,realpath,writeFile,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 await import('./python-terminal-test-fixture.mjs');
 const require=createRequire(import.meta.url);
 const {EditorWidget}=require('@theia/editor/lib/browser/editor-widget');
 const {DraftRecoveryContribution}=require('../../ynx-workbench/lib/draft-recovery');
 const {Emitter}=require('@theia/core/lib/common/event');
+const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store');
+const {createDraftApi}=require('../../ynx-workbench/lib/draft-recovery-rpc');
 
 test('real Theia EditorWidget captures dirty text before releasing its model',async()=>{
  let modelDisposed=false;const writes=[],events=new Emitter();
@@ -25,4 +31,19 @@ test('two real editor views capture the final shared draft exactly once',async()
  contribution.track(first);contribution.track(second);first.dispose();assert.equal(disposed,false);assert.deepEqual(writes,[]);
  document.text='final';document.version++;second.dispose();await contribution.serial;
  assert.equal(disposed,true);assert.equal(contribution.errors.size,0);assert.deepEqual(writes,['final']);
+});
+test('real editor close persists a draft that a fresh store restores without changing the file',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-reopen-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk contents');
+ const uri=pathToFileURL(file).toString(),resource={toString:()=>uri},lease=async(_directory,task)=>task(),events=new Emitter(),editorEvents=new Emitter();let disposed=false;
+ const original={dirty:false,version:1,text:'disk contents',getText(){if(disposed)throw Error('model released');return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+ const editor={node:globalThis.document.createElement('div'),document:original,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){disposed=true;}};
+ const widget=new EditorWidget(editor,{}),store=new DraftRecoveryStore({workspace,profile,processLease:lease});
+ const contribution=new DraftRecoveryContribution({all:[widget]},createDraftApi(store),{warn(){}},{});contribution.track(widget);
+ original.text='unsaved changes';original.dirty=true;original.version++;events.fire();widget.dispose();await contribution.serial;
+ assert.equal(disposed,true);assert.equal(contribution.errors.size,0);assert.equal(await readFile(file,'utf8'),'disk contents');
+ const restarted=new DraftRecoveryStore({workspace,profile,processLease:lease}),records=await restarted.list();assert.equal(records.entries.length,1);assert.equal(records.entries[0].text,'unsaved changes');
+ const restored={dirty:false,version:1,text:'disk contents',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};
+ const recovery=new DraftRecoveryContribution({all:[],async open(){return{editor:{document:restored}};}},createDraftApi(restarted),{warn(){},info(){}},{});
+ assert.equal(await recovery.restore(),'ready');assert.equal(restored.text,'unsaved changes');assert.equal(restored.dirty,true);assert.equal(await readFile(file,'utf8'),'disk contents');
 });
