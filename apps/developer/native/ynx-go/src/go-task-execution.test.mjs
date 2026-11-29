@@ -198,12 +198,12 @@ test('saved Go task configuration resolves to the guarded build for its original
 });
 test('Go list callback refuses a missing backend execution identity before dispatch',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{CustomExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),f=await requestFixture();
- try{await f.workflow.configure();f.api.CustomExecution=CustomExecution;const [task]=await f.provider.provideTasks();await assert.rejects(task.execution.callback(task.definition),/identity.*unavailable/i);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+ try{await f.workflow.configure();f.api.CustomExecution=CustomExecution;const [task]=await f.provider.provideTasks(),terminal=await task.execution.callback(task.definition),messages=[],ends=[];terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[]);assert.deepEqual(f.executions,[]);}finally{await f.close();}
 });
 test('Go list callback refuses changed task type, target or request before dispatch',async()=>{
  const f=await requestFixture();try{
   await f.workflow.configure();const [task]=await f.provider.provideTasks();
-  for(const change of [{type:'other'},{target:'other'},{runId:randomUUID()}])await assert.rejects(task.execution.callback({...task.definition,...change}),/identity.*unavailable/i);
+  for(const change of [{type:'other'},{target:'other'},{runId:randomUUID()}]){const terminal=await task.execution.callback({...task.definition,...change}),messages=[],ends=[];terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[]);}
   assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
@@ -220,6 +220,16 @@ test('real Theia task provider starts the guarded Go build and reports its exit'
   const admitted=await backend.run({...dto,_scope:folder.uri.toString(),_source:dto.source});dto.__ynxGoMenuExecution=admitted.__ynxGoMenuExecution;
   Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});await ext.$onDidStartTask({id:701,task:dto},701);
   assert.deepEqual(await finished,{id:701,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('real Theia task host displays an unavailable controller without claiming completion',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
+ const f=await requestFixture();try{
+  await f.workflow.configure();const folder=f.api.workspace.workspaceFolders[0];folder.uri=types.URI.file(f.environment.YNX_LOCAL_WORKSPACE);Object.assign(f.api,{Task:types.Task,ProcessExecution:types.ProcessExecution,CustomExecution:types.CustomExecution,EventEmitter:Emitter});
+  let handle,completions=0;const messages=[],ext=new TasksExtImpl({getProxy:()=>({$registerTaskProvider(id){handle=id;},$customExecutionComplete(){completions++;},$unregister(){}})},{attachPtyToTerminal(_id,terminal){terminal.onDidWrite(value=>messages.push(value));terminal.open();}});
+  ext.registerTaskProvider('ynx-go-menu',f.provider);const [dto]=await ext.$provideTasks(handle);await ext.$onDidStartTask({id:703,task:dto},703);await new Promise(resolve=>setImmediate(resolve));
+  assert.match(messages.join(''),/identity.*unavailable/i);assert.equal(completions,0);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
 test('real Theia task resolver restores a saved Go build into the guarded lifecycle',async()=>{
