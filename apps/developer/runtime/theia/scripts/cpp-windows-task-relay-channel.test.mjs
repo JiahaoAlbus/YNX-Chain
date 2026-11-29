@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { Duplex, PassThrough } from 'node:stream';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{createTaskRelayClient}=require('../../ynx-workbench/lib/cpp-windows-task-relay-channel.cjs');
+const {createRecoveryRpc}=require('../../ynx-workbench/lib/cpp-windows-recovery-rpc.cjs');
+const {installCancellation}=require('../../ynx-workbench/lib/cpp-task-supervision.js');
 function fixture(onFrame) {
  const toHost=new PassThrough(),toClient=new PassThrough(),stream=Duplex.from({writable:toHost,readable:toClient});let buffer='';
  toHost.setEncoding('utf8');toHost.on('data',chunk=>{buffer+=chunk;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);onFrame(frame,toClient);}});
@@ -18,4 +20,20 @@ test('a lost acknowledgement is unknown and neither it nor queued work is replay
  const seen=[];const {channel,toClient}=fixture(frame=>{seen.push(frame);toClient.end();});
  const first=channel.call({op:'start',request:'original'}),second=channel.call({op:'cancel',request:'original'});
  await assert.rejects(first,error=>error.sent===true);await assert.rejects(second,error=>error.sent===false);assert.deepEqual(seen.map(x=>x.op),['start']);channel.close();
+});
+test('task cancellation and recovery clients share one original cancel request',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc',f=fixture((frame,out)=>{seen.push(frame);setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});
+ const recovery=createRecoveryRpc(f.channel),[first,second]=await Promise.all([f.channel.call({op:'cancel',request}),recovery.call({op:'cancel',request})]);
+ assert.equal(first.op,'control-accepted');assert.equal(second.request,request);assert.deepEqual(seen.map(row=>row.op),['cancel']);f.channel.close();
+});
+test('a lost original cancellation reply is returned again without another dispatch',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc',f=fixture((frame,out)=>{seen.push(frame);out.end();});
+ const first=f.channel.call({op:'cancel',request}),original=await first.then(()=>undefined,error=>error);assert.equal(original.sent,true);
+ const second=await createRecoveryRpc(f.channel).call({op:'cancel',request}).then(()=>undefined,error=>error);assert.equal(second,original);assert.deepEqual(seen.map(row=>row.op),['cancel']);f.channel.close();
+});
+test('actual task cancellation and recovery RPC share one relay dispatch',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc',f=fixture((frame,out)=>{seen.push(frame);setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});
+ let close;const proto={kill(){throw Error('unexpected fallback');},get process(){return{onClose(fn){close=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:f.channel,timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+ const taskResult=task.kill(),recoveryResult=createRecoveryRpc(f.channel).call({op:'cancel',request});await recoveryResult;assert.deepEqual(seen.map(value=>value.op),['cancel']);close();await taskResult;f.channel.close();
 });

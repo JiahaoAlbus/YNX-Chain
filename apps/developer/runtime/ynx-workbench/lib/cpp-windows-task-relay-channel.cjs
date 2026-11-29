@@ -4,7 +4,7 @@ const LIMIT = 2 * 1024 * 1024;
 // One outstanding frame at a time: the native relay returns replies in order.
 // A lost reply retires the stream, and no original request is resent.
 function createTaskRelayClient(stream) {
-  let closed = false, buffer = '', active, queue = [];
+  let closed = false, buffer = '', active, queue = []; const cancellations = new Map();
   function failure(message, sent) { return Object.assign(Error(message), { sent }); }
   function close() {
     if (closed) return; closed = true; stream.destroy();
@@ -30,9 +30,19 @@ function createTaskRelayClient(stream) {
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
   return { call(frame) {
+    const request = frame?.request, cancellation = frame?.op === 'cancel' && typeof request === 'string' && Object.keys(frame).sort().join(',') === 'op,request';
+    if (cancellation && cancellations.has(request)) return cancellations.get(request);
     if (closed || queue.length >= 8) return Promise.reject(failure('The original task channel is unavailable.', false));
     const value = JSON.stringify(frame) + '\n'; if (Buffer.byteLength(value) > 1024 * 1024) return Promise.reject(failure('The original task request exceeds its limit.', false));
-    return new Promise((resolve, reject) => { queue.push({ frame: value, resolve, reject, sent: false }); pump(); });
+    const operation = new Promise((resolve, reject) => { queue.push({ frame: value, resolve, reject, sent: false }); pump(); });
+    if (cancellation) {
+      cancellations.set(request, operation);
+      void operation.catch(error => { if (error?.sent === false && cancellations.get(request) === operation) cancellations.delete(request); });
+    } else if (frame?.op === 'ack' && typeof request === 'string') {
+      const original = cancellations.get(request);
+      void operation.then(reply => { if (reply?.op === 'acknowledged' && reply.request === request && cancellations.get(request) === original) cancellations.delete(request); }, () => {});
+    }
+    return operation;
   }, close };
 }
 let inherited;
