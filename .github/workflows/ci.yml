@@ -35,6 +35,7 @@ jobs:
       - run: make test
       - run: make monitoring-check
       - run: make indexer-check
+      - run: npm ci --ignore-scripts --prefix internal/explorer
       - run: make explorer-check
       - run: make faucet-check
       - run: make deploy-dry-run

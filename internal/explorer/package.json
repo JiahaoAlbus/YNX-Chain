@@ -1,0 +1,9 @@
+{
+  "name": "ynx-explorer-dom-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Locked dependencies for Explorer DOM tests",
+  "devDependencies": {
+    "linkedom": "0.18.12"
+  }
+}

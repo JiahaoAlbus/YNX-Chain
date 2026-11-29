@@ -395,6 +395,8 @@ const indexHTML = `<!doctype html>
 	let currentDetail = null;
 	let currentDetailType = '';
 	let currentDetailQuery = '';
+	let detailGeneration = 0;
+	let accountRestartDetail = null;
     const $ = (id) => document.getElementById(id);
 	const messages = {
 	  en:{brand:'Chain Explorer',navOverview:'Overview',navBlockchain:'Blockchain',navAccounts:'Accounts',navValidators:'Validators',navResources:'Resources',heroTitle:'YNX Chain network explorer',heroCopy:'Live blocks, transactions, validators, accounts, fees, and native YNXT resource economics from the public testnet.',searchPlaceholder:'Search block, transaction, ynx1 or 0x address, YNXT, or contract',search:'Search',latestBlock:'Latest block',networkTps:'Network TPS',indexedWindow:'Latest indexed window',blockTime:'Block time',observedAverage:'Observed average',indexedTxs:'Transactions indexed',verifiedIndexer:'Verified by the indexer',validators:'Validators',reportedRpc:'Reported by chain RPC',indexerSync:'Indexer sync',networkDetails:'Network details',networkDetailsCopy:'Current chain configuration',latestBlocks:'Real-time blocks',latestBlocksCopy:'Five newest finalized blocks, updated live',refresh:'Refresh',latestTransactions:'Real-time transactions',latestTransactionsCopy:'Five newest indexed transfers and actions',quickFindPlaceholder:'Find hash, address, amount…',accountLeaderboard:'YNXT account leaderboard',accountLeaderboardCopy:'Ranks full-ledger balances when available; otherwise shows a clearly labeled indexed-participant sample.',operational:'Network operational',degraded:'Upstream degraded',fullySynced:'Fully synchronized',catchingUp:'Indexer catching up',noMatching:'No matching transactions in the indexed transaction feed.',rpcResponding:'RPC and indexer are responding',live:'Live',unavailable:'Explorer data is temporarily unavailable.',reconnecting:'Reconnecting live data',fallback:'Using the ten-second snapshot fallback',historical:'Historical chain data is read-only. Viewing it cannot recreate state or submit a transaction.',economics:'A block is not a fixed YNXT reward. Fees and rewards follow chain economic parameters; this Explorer reports observed fees only.',fundsFlow:'Observed YNXT funds flow',incoming:'Incoming',outgoing:'Outgoing'},
@@ -478,6 +480,9 @@ const indexHTML = `<!doctype html>
 	  if (values.length !== fieldKeys.length) throw new Error('Incomplete Explorer detail locale: ' + locale);
 	  fieldKeys.forEach((key,index) => { messages[locale][key] = values[index]; });
 	});
+	Object.assign(messages.en,{restartHistory:'This history page is no longer available. Start again to reload indexed activity. History can change while paging.',restartAction:'Start again'});
+	Object.assign(messages['zh-CN'],{restartHistory:'此历史分页已失效，请重新开始读取索引活动。分页期间历史可能发生变化。',restartAction:'重新开始'});
+	Object.assign(messages['zh-TW'],{restartHistory:'此歷史分頁已失效，請重新開始讀取索引活動。分頁期間歷史可能發生變化。',restartAction:'重新開始'});
 	const supportedLocales = Object.keys(messages);
 	let language = localStorage.getItem('ynx-explorer-language') || 'en';
     const t = key => messages[language]?.[key] || messages.en[key] || key;
@@ -506,7 +511,11 @@ const indexHTML = `<!doctype html>
     const exactTime = (value) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString([], {dateStyle:'medium',timeStyle:'medium'}); };
     async function get(path) {
       const response = await fetch(api + path, {headers:{accept:'application/json'}});
-	  if (!response.ok) { let detail = ''; try { const failure = await response.json(); detail = failure.message || ''; } catch (_) {} throw new Error(detail || t('unavailable')); }
+	  if (!response.ok) {
+		let detail = '', code = '';
+		try { const failure = await response.json(); detail = failure.message || ''; if (response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) code = failure.code; } catch (_) {}
+		const error = new Error(detail || t('unavailable')); error.code = code; throw error;
+	  }
       return response.json();
     }
     function removeSkeletons() { document.querySelectorAll('.skeleton').forEach(node => node.classList.remove('skeleton')); }
@@ -727,11 +736,13 @@ const indexHTML = `<!doctype html>
 		html += '<section class="flow-visual" aria-label="' + escapeHTML(t('fundsFlow')) + '"><h3>' + escapeHTML(t('fundsFlow')) + '</h3><div class="flow-line"><span>' + escapeHTML(t('incoming')) + '</span><span class="flow-meter"><span style="width:' + Math.round(Number(flow.inboundYnxt || 0) / maxFlow * 100) + '%"></span></span><strong>' + escapeHTML(number(flow.inboundYnxt)) + ' YNXT</strong></div><div class="flow-line out"><span>' + escapeHTML(t('outgoing')) + '</span><span class="flow-meter"><span style="width:' + Math.round(Number(flow.outboundYnxt || 0) / maxFlow * 100) + '%"></span></span><strong>' + escapeHTML(number(flow.outboundYnxt)) + ' YNXT</strong></div></section>';
 		if (detail.activity.nextCursor) html += '<div class="detail-notice"><button class="refresh" type="button" data-activity-cursor="' + escapeHTML(detail.activity.nextCursor) + '">' + escapeHTML(t('loadOlderActivity')) + '</button></div>';
 	  }
+	  if (type === 'account' && detail === accountRestartDetail) html += '<div class="detail-notice" role="status">' + escapeHTML(t('restartHistory')) + ' <button class="refresh" type="button" data-restart-account>' + escapeHTML(t('restartAction')) + '</button></div>';
 	  if (type === 'block') html += '<p class="detail-notice">' + escapeHTML(t('historical')) + ' ' + escapeHTML(t('economics')) + '</p>';
 	  if (type === 'transaction' && detail.historicalNotice) html += '<p class="detail-notice">' + escapeHTML(t('historical')) + '</p>';
 	  return html;
 	}
     function showDrawer(type,query,detail) {
+	  if (currentDetail !== detail || currentDetailType !== type || currentDetailQuery !== query) { detailGeneration++; accountRestartDetail = null; }
 	  currentDetailType = type; currentDetailQuery = query; currentDetail = detail;
       const title = type.charAt(0).toUpperCase() + type.slice(1);
 	  const typeLabels = {block:t('latestBlock'),transaction:t('latestTransactions'),account:t('navAccounts'),token:t('nativeCoin'),contract:t('contract')};
@@ -751,6 +762,7 @@ const indexHTML = `<!doctype html>
       $('detailClose').focus();
     }
     function closeDrawer() {
+	  detailGeneration++; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
       $('detailBackdrop').classList.remove('visible');
       $('detailBackdrop').setAttribute('aria-hidden','true');
       document.body.style.overflow = '';
@@ -764,6 +776,7 @@ const indexHTML = `<!doctype html>
 	async function search(query,updateHistory = true) {
       const q = String(query || $('searchInput').value).trim();
       if (!q) return;
+	  const generation = ++detailGeneration; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
       $('searchInput').value = q;
 	  $('detailKicker').textContent = t('search');
       $('detailTitle').textContent = compact(q,18,10);
@@ -773,10 +786,13 @@ const indexHTML = `<!doctype html>
       document.body.style.overflow = 'hidden';
       try {
         const resolved = await get('/api/search?q=' + encodeURIComponent(q));
+		if (generation !== detailGeneration) return;
         const detail = await get(resolved.path);
+		if (generation !== detailGeneration) return;
         showDrawer(resolved.type,q,detail);
 		if (updateHistory && resolved.deepLink) history.pushState({query:q},'',resolved.deepLink);
       } catch (error) {
+		if (generation !== detailGeneration) return;
 		$('detailKicker').textContent = t('searchResult');
 		$('detailTitle').textContent = t('unavailable');
 		$('detailContent').innerHTML = '<div class="result-error">' + escapeHTML(t('unavailable')) + '</div>';
@@ -787,12 +803,34 @@ const indexHTML = `<!doctype html>
     $('detailClose').onclick = closeDrawer;
     $('detailBackdrop').onclick = event => { if (event.target === $('detailBackdrop')) closeDrawer(); };
     $('detailContent').onclick = async event => {
+	  const restartButton = event.target.closest('[data-restart-account]');
+	  if (restartButton) {
+		if (restartButton.disabled || currentDetailType !== 'account' || currentDetail !== accountRestartDetail) return;
+		const selectedDetail = currentDetail, selectedQuery = currentDetailQuery, generation = detailGeneration;
+		const address = selectedDetail.account?.address;
+		if (typeof address !== 'string' || !address) return;
+		restartButton.disabled = true;
+		try {
+		  const detail = await get('/api/accounts/' + encodeURIComponent(address));
+		  if (generation !== detailGeneration || currentDetail !== selectedDetail) return;
+		  if (detail?.account?.address !== address || !detail.activity || !Array.isArray(detail.activity.transactions) || !detail.activity.fundsFlow || typeof detail.activity.fundsFlow !== 'object' || Array.isArray(detail.activity.fundsFlow)) throw new Error('invalid account detail');
+		  showDrawer('account',selectedQuery,detail);
+		} catch (_) {
+		  if (generation !== detailGeneration || currentDetail !== selectedDetail) return;
+		  showToast(t('unavailable')); restartButton.disabled = false;
+		}
+		return;
+	  }
 	  const pageButton = event.target.closest('[data-activity-cursor]');
 	  if (pageButton && currentDetailType === 'account') {
+		if (pageButton.disabled || !currentDetail?.activity || pageButton.dataset.activityCursor !== currentDetail.activity.nextCursor) return;
+		const selectedDetail = currentDetail, selectedQuery = currentDetailQuery, selectedCursor = pageButton.dataset.activityCursor, generation = detailGeneration;
+		const stillCurrent = () => generation === detailGeneration && currentDetail === selectedDetail && currentDetailType === 'account' && currentDetailQuery === selectedQuery && currentDetail.activity?.nextCursor === selectedCursor;
 		pageButton.disabled = true;
 		try {
 		  const address = currentDetail.account?.address || currentDetailQuery;
 		  const next = await get('/api/accounts/' + encodeURIComponent(address) + '/activity?limit=25&cursor=' + encodeURIComponent(pageButton.dataset.activityCursor));
+		  if (!stillCurrent()) return;
 		  const previousFlow = currentDetail.activity.fundsFlow || {};
 		  const nextFlow = next.fundsFlow || {};
 		  currentDetail.activity = {
@@ -806,7 +844,13 @@ const indexHTML = `<!doctype html>
 			}
 		  };
 		  showDrawer('account',currentDetailQuery,currentDetail);
-		} catch (_) { showToast(t('unavailable')); pageButton.disabled = false; }
+		} catch (error) {
+		  if (!stillCurrent()) return;
+		  if (error?.code === 'invalid_cursor' || error?.code === 'legacy_cursor_expired') {
+			currentDetail.activity = {...currentDetail.activity,nextCursor:''}; accountRestartDetail = currentDetail;
+			showDrawer('account',selectedQuery,currentDetail); showToast(t('restartHistory'));
+		  } else { showToast(t('unavailable')); pageButton.disabled = false; }
+		}
 		return;
 	  }
       const button = event.target.closest('[data-copy]');
@@ -880,13 +924,14 @@ const indexHTML = `<!doctype html>
     document.addEventListener('visibilitychange',() => { if (!document.hidden) load().catch(showLoadError); });
 	window.addEventListener('popstate',() => openDeepLink());
 	async function openDeepLink() {
+	  const generation = ++detailGeneration; accountRestartDetail = null; currentDetail = null; currentDetailType = ''; currentDetailQuery = '';
 	  const match = location.pathname.match(/^\/(block|tx|address|token|contract)\/(.+)$/);
-	  if (!match) return;
+	  if (!match) { closeDrawer(); return; }
 	  const aliases = {tx:'transaction',address:'account'};
 	  const type = aliases[match[1]] || match[1];
 	  const query = decodeURIComponent(match[2]);
 	  const endpoints = {block:'/api/blocks/',transaction:'/api/txs/',account:'/api/accounts/',token:'/api/tokens/',contract:'/api/contracts/'};
-	  try { showDrawer(type,query,await get(endpoints[type] + encodeURIComponent(query))); } catch (_) { showLoadError(); }
+	  try { const detail = await get(endpoints[type] + encodeURIComponent(query)); if (generation === detailGeneration) showDrawer(type,query,detail); } catch (_) { if (generation === detailGeneration) showLoadError(); }
 	}
 	openDeepLink();
   </script>
