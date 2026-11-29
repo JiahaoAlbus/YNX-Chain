@@ -335,3 +335,11 @@ test('unserializable layout requests retain failure without a native write or fa
  let writes=0;const adapter=new LocalWorkbenchStorage({}, {async setData(){writes++;},async flush(){assert.fail('unresolved write');}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}}),value={};value.self=value;
  let first;await assert.rejects(adapter.setData('layout',value),error=>{first=error;return error instanceof TypeError;});await assert.rejects(adapter.flush(),error=>error===first);assert.equal(writes,0);
 });
+test('a queued Theia layout snapshot is readable by an independent backend process',async()=>fixture(async({store,env})=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');const roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ let release,entered;const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});const rpc=new RpcProxyFactory({async getData(key){entered();await gate;return store.getData(key);},setData:(key,value,remove)=>store.setData(key,value,remove),flush:()=>store.flush()});const call=method=>(...args)=>Promise.resolve(rpc.onRequest(method,...roundTrip(args))).then(roundTrip);
+ const adapter=new LocalWorkbenchStorage({}, {getData:call('getData'),setData:call('setData'),flush:call('flush')},{error(){assert.fail('native storage');}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{});await started;const layout={tabs:['original.cpp'],active:0},write=adapter.setData('layout',layout);layout.tabs.push('later.cpp');layout.active=1;release();await Promise.all([read,write]);await adapter.flush();
+ const storePath=require.resolve('../../ynx-workbench/lib/local-workbench-storage-store'),code="const {LocalWorkbenchStorageStore}=require(process.argv[1]);const env=JSON.parse(process.argv[2]);new LocalWorkbenchStorageStore(env).getData('layout').then(value=>process.stdout.write(JSON.stringify(value)),error=>{console.error(error);process.exitCode=1;});";
+ const child=spawnSync(process.execPath,['-e',code,storePath,JSON.stringify(env)],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);assert.deepEqual(JSON.parse(child.stdout),{found:true,value:{tabs:['original.cpp'],active:0}});
+}));
