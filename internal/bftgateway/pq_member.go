@@ -303,15 +303,21 @@ func (g *Gateway) projectPQMemberWithHistory(ctx context.Context, tx cometTx, kn
 }
 
 func (g *Gateway) lookupPQMemberABCI(ctx context.Context, hash string) (PQMemberView, error) {
+	view, _, err := g.lookupPQMemberABCIWithCode(ctx, hash)
+	return view, err
+}
+
+// Keep the code from the same indexed observation used for the projection.
+func (g *Gateway) lookupPQMemberABCIWithCode(ctx context.Context, hash string) (PQMemberView, uint32, error) {
 	tx, err := g.readPQMemberIndex(ctx, hash)
 	if err != nil {
-		return PQMemberView{}, err
+		return PQMemberView{}, 0, err
 	}
 	view, err := g.projectPQMemberWithHistory(ctx, tx, nil, 0)
 	if err == nil && view.ABCITransactionHash != hash {
 		err = errors.New("original single PQ ABCI lookup hash mismatch")
 	}
-	return view, err
+	return view, tx.TxResult.Code, err
 }
 
 func (g *Gateway) lookupPQOriginal(ctx context.Context, hash string) (PQMemberView, error) {
@@ -426,7 +432,7 @@ func (g *Gateway) handlePQSingleBroadcast(w http.ResponseWriter, r *http.Request
 		unknown(errors.New("Comet broadcast lacks a canonical execution height"))
 		return
 	}
-	confirmed, err := g.lookupPQMemberABCI(r.Context(), view.ABCITransactionHash)
+	confirmed, indexedCode, err := g.lookupPQMemberABCIWithCode(r.Context(), view.ABCITransactionHash)
 	if err != nil {
 		unknown(err)
 		return
@@ -436,7 +442,7 @@ func (g *Gateway) handlePQSingleBroadcast(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if broadcast.Result.TxResult.Code != 0 {
-		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log {
+		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log || indexedCode != broadcast.Result.TxResult.Code {
 			unknown(errors.New("broadcast and indexed rejection disagree"))
 			return
 		}

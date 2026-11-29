@@ -186,16 +186,22 @@ func (g *Gateway) projectPQEthereum(ctx context.Context, indexed cometTx, known 
 }
 
 func (g *Gateway) lookupPQEthereumABCI(ctx context.Context, hash string) (PQEthereumValueView, error) {
+	view, _, err := g.lookupPQEthereumABCIWithCode(ctx, hash)
+	return view, err
+}
+
+// Keep the code from the same indexed observation used for the projection.
+func (g *Gateway) lookupPQEthereumABCIWithCode(ctx context.Context, hash string) (PQEthereumValueView, uint32, error) {
 	v := PQEthereumValueView{Type: consensus.PQEthereumValueType, Status: "unknown", Source: "comet-rpc", ABCITransactionHash: hash, ABCIReadbackURL: "/transactions/pq/ethereum/" + hash}
 	indexed, err := g.readPQMemberIndex(ctx, hash)
 	if err != nil {
-		return v, err
+		return v, 0, err
 	}
 	projected, err := g.projectPQEthereum(ctx, indexed, nil, 0)
 	if err != nil {
-		return v, err
+		return v, indexed.TxResult.Code, err
 	}
-	return projected, nil
+	return projected, indexed.TxResult.Code, nil
 }
 
 func (g *Gateway) lookupPQEthereumOriginal(ctx context.Context, hash string) (PQEthereumValueView, error) {
@@ -299,7 +305,7 @@ func (g *Gateway) handlePQEthereumBroadcast(w http.ResponseWriter, r *http.Reque
 		unknown(errors.New("PQ Ethereum broadcast height invalid"))
 		return
 	}
-	confirmed, err := g.lookupPQEthereumABCI(r.Context(), v.ABCITransactionHash)
+	confirmed, indexedCode, err := g.lookupPQEthereumABCIWithCode(r.Context(), v.ABCITransactionHash)
 	if err != nil {
 		unknown(err)
 		return
@@ -310,7 +316,7 @@ func (g *Gateway) handlePQEthereumBroadcast(w http.ResponseWriter, r *http.Reque
 	}
 	confirmed.Submitted = true
 	if broadcast.Result.TxResult.Code != 0 {
-		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log {
+		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log || indexedCode != broadcast.Result.TxResult.Code {
 			unknown(errors.New("PQ Ethereum rejection evidence disagrees"))
 			return
 		}

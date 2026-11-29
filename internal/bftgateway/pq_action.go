@@ -172,16 +172,22 @@ func (g *Gateway) projectPQAction(ctx context.Context, indexed cometTx, known *c
 }
 
 func (g *Gateway) lookupPQActionABCI(ctx context.Context, hash string) (PQActionView, error) {
+	view, _, err := g.lookupPQActionABCIWithCode(ctx, hash)
+	return view, err
+}
+
+// Keep the code from the same indexed observation used for the projection.
+func (g *Gateway) lookupPQActionABCIWithCode(ctx context.Context, hash string) (PQActionView, uint32, error) {
 	v := PQActionView{Status: "unknown", Source: "comet-rpc", ABCITransactionHash: hash, ABCIReadbackURL: "/transactions/pq/actions/" + hash}
 	indexed, err := g.readPQMemberIndex(ctx, hash)
 	if err != nil {
-		return v, err
+		return v, 0, err
 	}
 	projected, err := g.projectPQAction(ctx, indexed, nil, 0)
 	if err != nil && projected.ABCITransactionHash != hash {
-		return v, err
+		return v, indexed.TxResult.Code, err
 	}
-	return projected, err
+	return projected, indexed.TxResult.Code, err
 }
 
 func (g *Gateway) lookupPQActionOriginal(ctx context.Context, hash string) (PQActionView, error) {
@@ -281,7 +287,7 @@ func (g *Gateway) handlePQActionBroadcast(w http.ResponseWriter, r *http.Request
 		unknown(errors.New("broadcast action execution height is missing or noncanonical"))
 		return
 	}
-	confirmed, err := g.lookupPQActionABCI(r.Context(), v.ABCITransactionHash)
+	confirmed, indexedCode, err := g.lookupPQActionABCIWithCode(r.Context(), v.ABCITransactionHash)
 	if err != nil {
 		unknown(err)
 		return
@@ -291,7 +297,7 @@ func (g *Gateway) handlePQActionBroadcast(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if broadcast.Result.TxResult.Code != 0 {
-		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log {
+		if confirmed.Status != "rejected" || len(broadcast.Result.TxResult.Data) != 0 || confirmed.Error != broadcast.Result.TxResult.Log || indexedCode != broadcast.Result.TxResult.Code {
 			unknown(errors.New("broadcast and indexed action rejection disagree"))
 			return
 		}
