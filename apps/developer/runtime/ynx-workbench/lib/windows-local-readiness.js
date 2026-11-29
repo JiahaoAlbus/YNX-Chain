@@ -4,7 +4,13 @@ class WindowsLocalReadiness {
   constructor(context, drafts, state, target = window, recovery) { Object.assign(this, { context, drafts, state, target, recovery }); }
   async onStart() {
     if (!this.target.chrome?.webview) return;
-    const binding = await this.context.getContext();
+    let binding;
+    try { binding = await this.context.getContext(); }
+    catch (first) {
+      if (this.stopped) return;
+      try { binding = await this.context.getContext(); }
+      catch (second) { if (this.stopped) return; throw new AggregateError([first, second], 'The original Windows project context is unavailable.', { cause: first }); }
+    }
     if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || typeof binding.workspace !== 'string' || !binding.workspace) return;
     const workspace = binding.workspace;
     this.check = async () => {

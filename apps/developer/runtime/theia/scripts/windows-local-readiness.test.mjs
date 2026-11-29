@@ -11,6 +11,21 @@ test('Windows readiness waits for the original project and accessible draft reco
  await new Promise(resolve=>setImmediate(resolve));assert.equal(finished,false);release();assert.equal(await check,true);
  contribution.onStop();assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
 });
+test('a transient initial project context failure does not strand the Windows startup shield',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0;
+ const contribution=new WindowsLocalReadiness({async getContext(){if(++calls===1)throw Error('temporary context failure');return binding;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
+ await contribution.onStart();assert.equal(typeof target.__ynxWindowsWorkbenchReady,'function');assert.equal(await target.__ynxWindowsWorkbenchReady(),true);assert.equal(calls,4);contribution.onStop();
+});
+test('stopping during the initial context retry cannot install Windows readiness hooks',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0,release;const pending=new Promise(resolve=>release=resolve);
+ const contribution=new WindowsLocalReadiness({async getContext(){if(++calls===1)throw Error('temporary context failure');return pending;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
+ const starting=contribution.onStart();await new Promise(resolve=>setImmediate(resolve));contribution.onStop();release(binding);await starting;assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
+});
+test('two failed initial context reads preserve both causes and install no local hook',async()=>{
+ const target={chrome:{webview:{}}},first=Error('first context failure'),second=Error('second context failure');let calls=0;
+ const contribution=new WindowsLocalReadiness({async getContext(){throw ++calls===1?first:second;}},{},{},target);
+ await assert.rejects(contribution.onStart(),error=>error instanceof AggregateError&&error.cause===first&&error.errors[1]===second);assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
+});
 test('missing draft recovery fails readiness without creating a fallback',async()=>{
  const target={chrome:{webview:{}}};const contribution=new WindowsLocalReadiness({getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project'})},
   {list:async()=>({status:'unavailable',entries:[]})},{reachedState:async()=>{}},target);
