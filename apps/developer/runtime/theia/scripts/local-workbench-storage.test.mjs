@@ -4,6 +4,7 @@ import {createRequire} from 'node:module';
 import {mkdtemp,mkdir,readFile,writeFile,realpath,rm,symlink,lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 const require=createRequire(import.meta.url);
 const {LocalWorkbenchStorageStore,MAX_VALUE}=require('../../ynx-workbench/lib/local-workbench-storage-store');
 const {LocalWorkbenchStorage}=require('../../ynx-workbench/lib/local-workbench-storage');
@@ -18,9 +19,9 @@ test('damaged saved UI archive is reported and remains byte-identical',async()=>
  await assert.rejects(store.getData('layout'),/damaged/);await assert.rejects(store.setData('layout',{}),/damaged/);assert.equal(await readFile(path,'utf8'),'damaged-user-record');
 }));
 test('a layout archive removed after admission is not treated as an empty history',async()=>fixture(async({store,profile,env})=>{
- await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalRead=io.readFile;let raced=false;
- try {io.readFile=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalRead(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed|ENOENT/i);assert.equal(raced,true);}
- finally {io.readFile=originalRead;}
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open;let raced=false;
+ try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed|ENOENT/i);assert.equal(raced,true);}
+ finally {io.open=originalOpen;}
  assert.match(await readFile(retained,'utf8'),/original\.cpp/);
 }));
 test('a layout archive removed during canonical-path validation is not treated as empty',async()=>fixture(async({store,profile,env})=>{
@@ -29,10 +30,24 @@ test('a layout archive removed during canonical-path validation is not treated a
  finally {io.realpath=originalRealpath;}
  assert.match(await readFile(retained,'utf8'),/original\.cpp/);
 }));
+test('layout recovery refuses an archive swapped for a symlink after validation',async()=>fixture(async({store,profile,root,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',foreign=join(root,'foreign.json'),io=require('node:fs/promises'),originalRead=io.readFile,originalOpen=io.open;let raced=false;
+ const original=JSON.parse(await readFile(archive,'utf8'));original.data.entries.layout={tabs:['foreign.cpp']};original.sha256=createHash('sha256').update(JSON.stringify(original.data)).digest('hex');await writeFile(foreign,JSON.stringify(original),{mode:0o600});
+ const swap=async file=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);await symlink(foreign,archive);}};
+ try {io.readFile=async(file,...args)=>{await swap(file);return originalRead(file,...args);};io.open=async(file,...args)=>{await swap(file);return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed|ELOOP/i);assert.equal(raced,true);}
+ finally {io.readFile=originalRead;io.open=originalOpen;}
+ assert.match(await readFile(retained,'utf8'),/original\.cpp/);assert.match(await readFile(foreign,'utf8'),/foreign\.cpp/);
+}));
+test('layout recovery refuses a regular-file replacement with identical bytes',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open,bytes=await readFile(archive);let raced=false;
+ try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);await writeFile(archive,bytes,{mode:0o600});}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/);assert.equal(raced,true);}
+ finally {io.open=originalOpen;}
+ assert.deepEqual(await readFile(retained),bytes);assert.deepEqual(await readFile(archive),bytes);
+}));
 test('a layout write does not replace a history that vanished during its initial read',async()=>fixture(async({store,profile,env})=>{
- await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalRead=io.readFile;let raced=false;
- try {io.readFile=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalRead(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).setData('layout',{tabs:['new.cpp']}),/changed/);assert.equal(raced,true);}
- finally {io.readFile=originalRead;}
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open;let raced=false;
+ try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).setData('layout',{tabs:['new.cpp']}),/changed/);assert.equal(raced,true);}
+ finally {io.open=originalOpen;}
  await assert.rejects(lstat(archive),{code:'ENOENT'});assert.match(await readFile(retained,'utf8'),/original\.cpp/);
 }));
 test('an interrupted original layout write blocks reads and writes while preserving both records',async()=>fixture(async({store,profile,env})=>{

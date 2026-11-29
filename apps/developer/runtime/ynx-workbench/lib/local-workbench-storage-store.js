@@ -12,19 +12,25 @@ class LocalWorkbenchStorageStore {
   async scope() {
     if(this.mode!=='local'||this.theiaProfile!==this.profile||!this.projectId?.match(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/))throw fail('Local layout profile is not bound.');
     for(const path of [this.workspace,this.profile]) {if(!path||!isAbsolute(path)||resolve(path)!==path||await fs.realpath(path)!==path)throw fail('Local layout path changed.');const s=await fs.lstat(path);if(!s.isDirectory()||s.isSymbolicLink())throw fail('Invalid local layout directory.');if(path===this.profile&&(s.uid!==process.getuid()||(s.mode&0o077)))throw fail('Local layout profile is not private.');}
-    const binding=join(this.profile,'ynx-local-project.json');await this.regular(binding,16384,true);
-    const value=JSON.parse(await fs.readFile(binding,'utf8'));
+    const binding=join(this.profile,'ynx-local-project.json');
+    const value=JSON.parse(await this.readRegular(binding,16384,true));
     if(value.schemaVersion!==1||value.projectId!==this.projectId||value.workspace!==this.workspace||value.profile!==this.profile)throw fail('Local layout project binding changed.');
     return join(this.profile,'ynx-workbench-ui-v1.json');
   }
   async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);let canonical;try{canonical=await fs.realpath(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during validation.');throw error;}if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||s.size>limit||canonical!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
+  async readRegular(path,limit=MAX_FILE,allowBindingLinks=false) {
+    const before=await this.regular(path,limit,allowBindingLinks),flags=require('node:fs').constants;let handle;
+    try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);}catch(error){if(['ENOENT','ELOOP'].includes(error.code))throw fail('Local layout file changed during reading.');throw error;}
+    try{const same=s=>s.isFile()&&s.uid===before.uid&&s.uid===process.getuid()&&!(s.mode&0o077)&&(allowBindingLinks||s.nlink===1)&&['dev','ino','mode','nlink','size','mtimeMs','ctimeMs'].every(key=>s[key]===before[key])&&s.size<=limit;
+      if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');const bytes=await handle.readFile('utf8');if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');return bytes;
+    }finally{await handle.close();}
+  }
   key(key) {
     if(!uiKey(key)||!UI_KEYS.has(key)&&!['_global_:',pathToFileURL(this.workspace).href+':'].some(prefix=>key.startsWith(prefix)))throw fail('Only this project’s workbench presentation state can be stored.');
   }
   async load(path) {
     if((await fs.readdir(this.profile)).some(name=>name.startsWith('.ynx-ui-pending-')))throw fail('An interrupted local layout write needs review.');
-    try{await this.regular(path);}catch(e){if(e.code==='ENOENT')return {entries:Object.create(null),previous:null};throw e;}
-    let bytes;try{bytes=await fs.readFile(path,'utf8');}catch(e){if(e.code==='ENOENT')throw fail('Local layout changed during reading.');throw e;}
+    let bytes;try{bytes=await this.readRegular(path);}catch(e){if(e.code==='ENOENT')return {entries:Object.create(null),previous:null};throw e;}
     let envelope;try{envelope=JSON.parse(bytes);}catch{throw fail('Saved local layout is damaged.');}
     const data=envelope?.data;
     if(data?.schemaVersion!==1||data.projectId!==this.projectId||data.workspace!==this.workspace||!data.entries||typeof data.entries!=='object'||Array.isArray(data.entries)||sha(JSON.stringify(data))!==envelope.sha256||Object.keys(data.entries).length>MAX_KEYS)throw fail('Saved local layout is damaged or belongs to another project.');
@@ -41,7 +47,7 @@ class LocalWorkbenchStorageStore {
     const data={schemaVersion:1,projectId:this.projectId,workspace:this.workspace,entries};const bytes=JSON.stringify({data,sha256:sha(JSON.stringify(data))});if(Buffer.byteLength(bytes)>MAX_FILE)throw fail('Local layout archive exceeds its limit.');
     const pending=join(this.profile,`.ynx-ui-pending-${randomUUID()}`);let started=false;
     try{const handle=await fs.open(pending,'wx',0o600);started=true;try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
-    await this.scope();let current=null;try{await this.regular(path);current=sha(await fs.readFile(path,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
+    await this.scope();let current=null;try{current=sha(await this.readRegular(path));}catch(e){if(e.code!=='ENOENT')throw e;}
     if(current!==state.previous)throw fail('Local layout changed during saving.');
     await fs.rename(pending,path);const directory=await fs.open(this.profile,'r');try{await directory.sync();}catch(e){if(!['EINVAL','ENOTSUP','EISDIR','EPERM'].includes(e.code))throw e;}finally{await directory.close();}
     }catch(error){if(started&&!profileFailures.has(this.profile))profileFailures.set(this.profile,error);throw error;}
