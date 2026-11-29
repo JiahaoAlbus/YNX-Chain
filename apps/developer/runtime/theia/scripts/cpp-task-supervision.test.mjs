@@ -51,6 +51,17 @@ test('a synchronous outer output failure retains the original task without ackno
   runtime.stdout.write=()=>{throw Error('original output failed');};const bytes=Buffer.from('original');assert.doesNotThrow(()=>bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length})+'\n'+JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n'));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);
  }finally{f.close();}
 });
+test('synchronous notice and final flush failures retain the original task',async()=>{
+ for(const frame of [{op:'gap',droppedBytes:1},{op:'error',message:'control failed',controlUnknown:true},{op:'exit',code:0,signal:null}]){
+  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdout.write=()=>{throw Error('outer output unavailable');};assert.doesNotThrow(()=>bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify(frame)+'\n'));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
+ }
+});
+test('a synchronous input observation write failure retains the original task',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{const write=bridge.write.bind(bridge);bridge.write=value=>{if(JSON.parse(value).op==='input-observed')throw Error('observation write failed');return write(value);};bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));assert.doesNotThrow(()=>bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n'));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
+});
+test('a synchronous retirement request write failure keeps the original task record',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge}=f;try{const write=bridge.write.bind(bridge);let attempts=0;bridge.write=value=>{if(JSON.parse(value).op==='ack'){attempts++;throw Error('retirement write failed');}return write(value);};bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(attempts,1);assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
+});
 test('outer input EOF does not discard output already under backpressure',async()=>{
  const f=await reconnectableSupervisorFixture({slowOutput:true}),{bridge,runtime}=f;try{
   const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n'+JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n');assert.equal(bridge.paused,true);runtime.stdin.end();await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.destroyed,false);

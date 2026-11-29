@@ -27,23 +27,24 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, retirementUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
   let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain;
   const inputQueue = [];
-  const send = value => { if (bridge && !bridge.destroyed) bridge.write(JSON.stringify(value) + '\n'); };
+  const send = value => { if (!bridge || bridge.destroyed || !outerAlive) return false; try { bridge.write(JSON.stringify(value) + '\n'); return true; } catch { detach(); return false; } };
   const detach = () => { if (!outerAlive) return; outerAlive = false; clearTimeout(inputTimer); if (outputDrain) runtime.stdout.removeListener('drain', outputDrain); bridge?.destroy(); };
+  const writeNotice = text => { if (!outerAlive) return false; try { runtime.stdout.write(text); return true; } catch { detach(); return false; } };
   const finishInput = () => {
     if (!inputEnded || !outerAlive || inputPending || inputQueue.length || outputBlocked) return;
     // A completed task still needs its output/retirement handshake.
     if (terminalExited && !outputGap && !retirementUncertain && !controlUncertain) return;
-    if (attached) { send({ op:'detach' }); outerAlive = false; clearTimeout(inputTimer); bridge?.end(); }
+    if (attached) { if (!send({ op:'detach' })) return; outerAlive = false; clearTimeout(inputTimer); bridge?.end(); }
     else detach();
   };
   const maybeAcknowledge = () => { if (outputFlushed && !inputPending && outerAlive && !outputGap && !retirementUncertain && !controlUncertain) { outputFlushed = false; send({ op: 'ack' }); } };
-  const inputFailed = () => { if (controlUncertain) return; controlUncertain = true; clearTimeout(inputTimer); inputQueue.length = 0; inputBytes = 0; if (outerAlive) runtime.stdout.write('\r\n[Original terminal input outcome is unknown; later input was not sent.]\r\n'); };
+  const inputFailed = () => { if (controlUncertain) return; controlUncertain = true; clearTimeout(inputTimer); inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input outcome is unknown; later input was not sent.]\r\n'); };
   const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputFailed(); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const sendNextInput = () => {
     if (!outerAlive || !attached || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
     if (!inputReceipts) { while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
     const item = inputQueue.shift(); inputPending = { ...item, sequence: ++inputSequence, phase: 'accepted' };
-    try { send({ op:'input', sequence:inputPending.sequence, data:item.data }); armInputTimeout(); } catch { inputFailed(); detach(); }
+    if (send({ op:'input', sequence:inputPending.sequence, data:item.data })) armInputTimeout(); else inputFailed();
   };
   const hangup = () => detach(), terminate = () => { cancelRequested = true; owner?.cancel(); };
   runtime.on('SIGHUP', hangup); runtime.on('SIGTERM', terminate);
@@ -103,24 +104,24 @@ async function superviseReconnectable({ binding, request, command, args, targetE
             runtime.stdout.once('drain', outputDrain);
           }
         }
-        else if (frame.op === 'gap' && outerAlive) { outputGap = true; runtime.stdout.write('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
-        else if (frame.op === 'input-accepted' && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence) { inputPending.phase = 'confirmation'; send({ op:'input-observed', sequence:frame.sequence }); armInputTimeout(); }
+        else if (frame.op === 'gap' && outerAlive) { outputGap = true; writeNotice('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
+        else if (frame.op === 'input-accepted' && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence) { inputPending.phase = 'confirmation'; if (send({ op:'input-observed', sequence:frame.sequence })) armInputTimeout(); else inputFailed(); }
         else if (frame.op === 'input-confirmed' && inputPending?.phase === 'confirmation' && frame.sequence === inputPending.sequence) { clearTimeout(inputTimer); inputBytes -= inputPending.bytes; inputPending = undefined; sendNextInput(); maybeAcknowledge(); finishInput(); }
         else if (frame.op === 'input-accepted' || frame.op === 'input-confirmed') { inputFailed(); detach(); return; }
-        else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)inputFailed();if(frame.retirementUnknown===true)retirementUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
+        else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)inputFailed();if(frame.retirementUnknown===true)retirementUncertain=true;writeNotice('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) {
           if (nextOutput < replayEnd) { detach(); return; }
-          terminalExited = true; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; runtime.stdout.write('\r\n[The remaining terminal input was not sent.]\r\n'); }
-          runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) { outputFlushed = true; maybeAcknowledge(); } else detach(); });
+          terminalExited = true; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
+          if (outerAlive) try { runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) { outputFlushed = true; maybeAcknowledge(); } else detach(); }); } catch { detach(); }
         }
-        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
+        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) writeNotice('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
       }
       if (!outputBlocked && Buffer.byteLength(pending) > 256 * 1024 || outputBlocked && Buffer.byteLength(pending) > 1024 * 1024) detach();
     }
     bridge.on('data', chunk => { pending += chunk; processFrames(); });
     runtime.stdout.on('error', detach); runtime.stdin.on('error', detach); runtime.stdin.on('end', () => {
       inputEnded = true;
-      if (!attached && inputQueue.length) { inputTimer = setTimeout(() => { if (!attached && outerAlive) { inputQueue.length = 0; inputBytes = 0; runtime.stdout.write('\r\n[Original terminal input was not sent; attachment was unavailable.]\r\n'); detach(); } }, 10000); inputTimer.unref?.(); }
+      if (!attached && inputQueue.length) { inputTimer = setTimeout(() => { if (!attached && outerAlive) { inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input was not sent; attachment was unavailable.]\r\n'); detach(); } }, 10000); inputTimer.unref?.(); }
       finishInput();
     });
     if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
@@ -128,7 +129,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     onInput = data => {
       if (!outerAlive || controlUncertain || terminalExited) return;
       const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
-      const bytes = Buffer.byteLength(text); if (inputBytes + bytes > 1024 * 1024) { runtime.stdout.write('\r\n[Original terminal input was not sent; the input queue is full.]\r\n'); return; }
+      const bytes = Buffer.byteLength(text); if (inputBytes + bytes > 1024 * 1024) { writeNotice('\r\n[Original terminal input was not sent; the input queue is full.]\r\n'); return; }
       for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; const part = text.slice(index, end); inputQueue.push({data:part,bytes:Buffer.byteLength(part)}); index = end; }
       inputBytes += bytes; sendNextInput();
     }; runtime.stdin.on('data', onInput);
