@@ -131,13 +131,13 @@ function installOn(prototype, timeoutMs = 10000) {
             if (widget.onDidDispose) disposeListener = widget.onDidDispose(() => reject(Error('Terminal was closed before output connected')));
           })]);
           if (widget.isDisposed) throw Error('Terminal was closed before output connected');
-          widget.logger?.info?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=connected elapsedMs=${Date.now() - started}`);
+          try { widget.logger?.info?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=connected elapsedMs=${Date.now() - started}`); } catch (_) {}
         } catch (error) {
           connectionFailed = true; firstFailure = error;
           failed = true;
           if (pending) failedConnections.add(pending);
-          widget.logger?.warn?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`);
-          if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Close this terminal and retry.');
+          try { widget.logger?.warn?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`); } catch (_) {}
+          try { if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Close this terminal and retry.'); } catch (_) {}
           // Dismissal must not hold up failure cleanup or a later retry.
           reportFailure(pending);
           // An attachment to an existing process is not ownership of that
@@ -146,7 +146,8 @@ function installOn(prototype, timeoutMs = 10000) {
             try { await closeOwnedTerminal(widget, server, id); } catch (cleanup) { cleanupFailures.push(cleanup); }
           }
         } finally {
-          clearTimeout(timer); disposeListener?.dispose();
+          clearTimeout(timer);
+          try { disposeListener?.dispose(); } catch (cleanup) { cleanupFailures.push(cleanup); }
           // Even failed attachment must release retained exited tasks. The
           // error propagates, so a failed connection is never called success.
           try { await server.onAttachAttempted(id); } catch (cleanup) { cleanupFailures.push(cleanup); }

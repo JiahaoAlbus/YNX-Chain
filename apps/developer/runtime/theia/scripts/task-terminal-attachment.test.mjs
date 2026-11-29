@@ -38,6 +38,26 @@ test('new shell timeout closes only own process and late connection cannot conti
  await assert.rejects(f.widget.start().then(()=>{runs++;}),/timed out/);
  f.open();await Promise.resolve();assert.equal(runs,0);assert.deepEqual(closes,[17]);assert.match(output[0],/retry/);
 });
+test('terminal presentation failures cannot skip cleanup of the original new shell',async()=>{
+ for(const failure of ['logger','output']){
+  const f=fixture({kind:'user',connect:false,timeout:10}),calls=[];
+  f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async id=>{calls.push(id);};
+  if(failure==='logger')f.widget.logger={warn(){throw Error('logger failed');}};
+  else f.widget.writeLine=()=>{throw Error('terminal output failed');};
+  await assert.rejects(f.widget.start(),/timed out/);assert.deepEqual(calls,[17]);assert.equal(f.records.size,0);
+ }
+});
+test('a logging failure cannot turn a connected original terminal into a failed start',async()=>{
+ const f=fixture({kind:'user'});let closes=0;f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async()=>{closes++;};f.widget.logger={info(){throw Error('logger failed');}};
+ await f.widget.start();assert.equal(closes,0);
+});
+test('listener disposal failure still releases the original attachment and remains unresolved',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10}),failure=Error('listener disposal failed');let closes=0;
+ f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async()=>{closes++;};f.widget.onDidDispose=()=>({dispose(){throw failure;}});
+ await assert.rejects(f.widget.start(),error=>error instanceof AggregateError&&error.errors.includes(failure)&&/timed out/.test(error.cause.message));
+ assert.equal(closes,1);assert.equal(f.records.size,0);
+ await assert.rejects(f.widget.start(),error=>error instanceof AggregateError&&error.errors.includes(failure));
+});
 test('failure notification dismissal never blocks rejection or cleanup',async()=>{
  const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment');let notices=0;
  setNotification(()=>{notices++;return new Promise(()=>{});});
