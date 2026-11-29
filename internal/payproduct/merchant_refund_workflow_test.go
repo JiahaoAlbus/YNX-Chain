@@ -12,6 +12,42 @@ import (
 	"time"
 )
 
+func TestMerchantAnalyticsRejectsMissingOrChangedPaymentEvidence(t *testing.T) {
+	for _, change := range []string{"missing", "wrong-intent"} {
+		t.Run(change, func(t *testing.T) {
+			s, m, invoice, payment := settlementClaimFixture(t)
+			if _, err := s.acceptSettlement(invoice, m, payment); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.store.Update(func(data *Snapshot) error {
+				row := data.Invoices[invoice.ID]
+				if change == "missing" {
+					row.Settlement = nil
+				} else {
+					evidence := *row.Settlement
+					evidence.IntentID = "another-intent"
+					row.Settlement = &evidence
+				}
+				data.Invoices[invoice.ID] = row
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Analytics(m.ID); !errors.Is(err, errOriginalPaymentEvidence) {
+				t.Fatalf("unverified payment: %v", err)
+			}
+			verifier := &controlledMerchantVerifier{account: m.PayoutAddress, binding: strings.Repeat("c", 64), now: s.now, deadline: s.now().Add(time.Minute)}
+			verifier.active.Store(true)
+			server := newMerchantBusinessServer(s, verifier)
+			carrier := merchantQASession(t, server, m, "")
+			w := merchantQARequest(server, "GET", "/v1/merchant/analytics", "", carrier.Token, "")
+			if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_TOTALS_UNAVAILABLE"`) || strings.Contains(w.Body.String(), `"grossYnxt"`) {
+				t.Fatalf("unverified totals HTTP: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestMerchantAnalyticsOverflowRequiresReview(t *testing.T) {
 	s, m, invoice, payment := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, m, payment); err != nil {

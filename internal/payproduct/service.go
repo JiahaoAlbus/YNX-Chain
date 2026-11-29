@@ -995,7 +995,10 @@ func (s *Service) Analytics(merchantID string) (Analytics, error) {
 		for _, v := range data.Invoices {
 			if v.MerchantID == merchantID {
 				out.InvoiceCount++
-				if v.Status == "committed" && v.Settlement != nil {
+				if v.Status == "committed" {
+					if v.Settlement == nil {
+						return errOriginalPaymentEvidence
+					}
 					financials, err := paymentFinancials(data, v)
 					if err != nil {
 						return err

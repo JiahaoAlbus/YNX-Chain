@@ -473,7 +473,7 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
 		return
 	}
-	if errors.Is(err, errMerchantTotals) {
+	if errors.Is(err, errMerchantTotals) || errors.Is(err, errOriginalPaymentEvidence) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_TOTALS_UNAVAILABLE", "code": "MERCHANT_TOTALS_UNAVAILABLE"})
 		return
 	}
