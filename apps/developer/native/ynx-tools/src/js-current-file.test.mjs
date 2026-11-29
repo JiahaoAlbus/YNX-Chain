@@ -51,6 +51,12 @@ test('editing during asynchronous debugger activation cannot run stale disk cont
  await assert.rejects(f.run(),/changed after saving/);assert.equal(f.calls.length,0);
  f.vscode.extensions.getExtension=()=>({activate:async()=>{}});f.document.isDirty=false;assert.equal(await f.run(),true);
 }));
+for(const change of ['replace','modify'])test('JavaScript refuses external '+change+' during debugger activation',()=>fixture(async f=>{
+ const {rename,readFile}=await import('node:fs/promises'),file=f.document.uri.fsPath;
+ f.vscode.extensions.getExtension=()=>({activate:async()=>{if(change==='replace')await rename(file,file+'.original');await writeFile(file,'console.log("external edit");\n');}});
+ await assert.rejects(f.run(),/file.*changed/i);assert.equal(f.calls.length,0);assert.equal(await readFile(file,'utf8'),'console.log("external edit");\n');
+ f.vscode.extensions.getExtension=()=>({activate:async()=>{}});assert.equal(await f.run(),true);assert.equal(f.calls.length,1);
+}));
 test('a file redirected outside the project during debugger activation is not launched',()=>fixture(async f=>{
  const {symlink,unlink}=await import('node:fs/promises');
  const outside=await mkdtemp(join(tmpdir(),'ynx-js-foreign-'));

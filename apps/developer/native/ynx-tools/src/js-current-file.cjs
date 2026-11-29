@@ -1,8 +1,15 @@
 'use strict';
 const path = require('node:path');
-const { realpath } = require('node:fs/promises');
+const { realpath, lstat, stat } = require('node:fs/promises');
 const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
+async function fileVersion(file) {
+  try {
+    const [link, target] = await Promise.all([lstat(file, { bigint: true }), stat(file, { bigint: true })]);
+    if (!target.isFile()) throw Error('Not a regular file.');
+    return [link, target].map(value => ['dev', 'ino', 'uid', 'mode', 'size', 'mtimeNs', 'ctimeNs'].map(key => String(value[key])).join(':')).join('|');
+  } catch (cause) { throw Error('The JavaScript file changed or is unavailable. Save and run it again.', { cause }); }
+}
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.
 function createJsCurrentFile(vscode, environment = process.env, context) {
@@ -45,6 +52,8 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       const location = await assertWorkspacePath(originalFile, folderPath);
       if (location.realWorkspace !== admitted.realWorkspace || location.realFile !== admitted.realFile || location.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project or changed while saving.');
       validate();
+      const savedFileVersion = await fileVersion(originalFile);
+      validate();
       const extension = vscode.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Install and enable the JavaScript Debugger extension before running this file.');
       await waitForSignal(() => { validate(); return extension.activate(); }, request.signal);
@@ -53,6 +62,8 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       if (currentLocation.realWorkspace !== location.realWorkspace || currentLocation.realFile !== location.realFile ||
           currentLocation.realWorkspace !== await realpath(workspacePath))
         throw Error('The active project or file changed. Run the intended JavaScript file again.');
+      validate();
+      if (await fileVersion(originalFile) !== savedFileVersion) throw Error('The JavaScript file changed after saving. Save and run it again.');
       validate();
       const started = await vscode.debug.startDebugging(folder, {
         type: 'pwa-node', request: 'launch', name: noDebug ? 'Run JavaScript File' : 'Debug JavaScript File',
