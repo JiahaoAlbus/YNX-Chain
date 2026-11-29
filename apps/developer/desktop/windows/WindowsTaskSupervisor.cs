@@ -108,13 +108,13 @@ internal sealed class WindowsTaskSupervisor
         var buffer = new char[4096];
         try { while (await worker.StandardError.ReadAsync(buffer).ConfigureAwait(false) != 0) { } } catch (IOException) { }
     }
-    async Task SendWorkerAsync(Operation state, string frame)
+    async Task SendWorkerAsync(Operation state, string frame, Action? onDispatch = null)
     {
         await inputGate.WaitAsync().ConfigureAwait(false);
         try
         {
             IWindowsTaskWorker worker;
-            lock (gate) { if (operation != state || state.Worker == null || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; }
+            lock (gate) { if (operation != state || state.Worker == null || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; onDispatch?.Invoke(); }
             await worker.StandardInput.WriteLineAsync(frame).ConfigureAwait(false); await worker.StandardInput.FlushAsync().ConfigureAwait(false);
         }
         finally { inputGate.Release(); }
@@ -131,7 +131,9 @@ internal sealed class WindowsTaskSupervisor
         }
         Operation state;
         lock (gate) { state = operation ?? throw new IOException("Original task owner is unavailable."); if (state.Request != request) throw new IOException("Original task identity changed."); }
-        try { await SendWorkerAsync(state, frame).ConfigureAwait(false); } catch { lock (gate) state.Unknown = true; throw; }
+        var dispatched = false;
+        try { await SendWorkerAsync(state, frame, () => dispatched = true).ConfigureAwait(false); }
+        catch { if (dispatched) lock (gate) state.Unknown = true; throw; }
     }
     async Task ReadWorkerAsync(Operation state)
     {

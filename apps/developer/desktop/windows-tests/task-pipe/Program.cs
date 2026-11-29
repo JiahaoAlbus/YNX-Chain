@@ -8,6 +8,7 @@ using YNXDeveloper;
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 await WindowsLocalStartupCleanupTests.RunAsync();
 await WindowsProjectChangeJournalTests.RunAsync();
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string controlTestNode) await WindowsTaskControlRaceTests.RunAsync(controlTestNode);
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {

@@ -1,0 +1,63 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using YNXDeveloper;
+
+internal static class WindowsTaskControlRaceTests
+{
+    internal static async Task RunAsync(string node)
+    {
+        var journal = new FixtureJournal(); var request = Guid.NewGuid().ToString("D");
+        var owner = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => {
+            var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'exit',code:0}));process.stdin.resume()});"); return start;
+        });
+        owner.Prepare(request);
+        var frame = JsonSerializer.Serialize(new { op = "start", request, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await owner.StartAsync(request, frame); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!owner.Inspect(request, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Original fixture did not complete."); await Task.Delay(10); }
+        var control = JsonSerializer.Serialize(new { op = "input", request, data = "not sent" });
+        try { await owner.ControlAsync(request, control); throw new Exception("Control after exit was accepted."); } catch (IOException) { }
+        var snapshot = owner.Inspect(request, 0);
+        if (!snapshot.Ended || snapshot.Unknown || snapshot.ExitCode != 0 || journal.UnreviewedExit(request) != 0) throw new IOException("Unsent control changed the proven original completion.");
+        owner.Acknowledge(request);
+        Console.WriteLine("Unsent control after original exit preserved the completed task record.");
+
+        var uncertainJournal = new FixtureJournal(); var uncertainRequest = Guid.NewGuid().ToString("D"); FaultWorker? faultWorker = null;
+        var uncertainOwner = WindowsTaskSupervisor.WithWorker(uncertainJournal, Environment.CurrentDirectory, _ => faultWorker = FaultWorker.Start(node), allowNewTasks: true);
+        try {
+            uncertainOwner.Prepare(uncertainRequest);
+            var startFrame = JsonSerializer.Serialize(new { op = "start", request = uncertainRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+            await uncertainOwner.StartAsync(uncertainRequest, startFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (uncertainOwner.Inspect(uncertainRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Original fixture did not become ready."); await Task.Delay(10); }
+            try { await uncertainOwner.ControlAsync(uncertainRequest, JsonSerializer.Serialize(new { op = "input", request = uncertainRequest, data = "unknown" })); throw new Exception("Failed dispatched control was accepted."); } catch (IOException) { }
+            if (!uncertainOwner.Inspect(uncertainRequest, 0).Unknown || uncertainJournal.ActiveRequest() != uncertainRequest || faultWorker?.Writes != 2) throw new IOException("Dispatched control failure lost its unknown outcome.");
+            Console.WriteLine("A dispatched control failure retained the original unknown task.");
+        } finally { faultWorker?.Dispose(); }
+    }
+
+    sealed class FaultWorker : IWindowsTaskWorker
+    {
+        readonly Process process; readonly FaultWriter input;
+        FaultWorker(Process process) { this.process = process; input = new FaultWriter(process.StandardInput.BaseStream); }
+        internal int Writes => input.Writes;
+        internal static FaultWorker Start(string node)
+        {
+            var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('READY').toString('base64')}));process.stdin.resume()});");
+            return new FaultWorker(Process.Start(start) ?? throw new IOException("Fixture worker did not start."));
+        }
+        public StreamWriter StandardInput => input;
+        public StreamReader StandardOutput => process.StandardOutput;
+        public StreamReader StandardError => process.StandardError;
+        public Task WaitForExitAsync() => process.WaitForExitAsync();
+        public void VerifyTarget(int pid) { if (pid != process.Id) throw new IOException("Fixture target changed."); }
+        public void Dispose() { if (!process.HasExited) process.Kill(); process.WaitForExit(); input.Dispose(); process.Dispose(); }
+    }
+    sealed class FaultWriter : StreamWriter
+    {
+        internal int Writes;
+        internal FaultWriter(Stream stream) : base(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { }
+        public override Task WriteLineAsync(string? value) => ++Writes == 1 ? base.WriteLineAsync(value) : Task.FromException(new IOException("Fixture control write failed."));
+    }
+}
