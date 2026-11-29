@@ -114,6 +114,25 @@ test('the original Theia filesystem server uses the brokered project provider', 
  assert.equal(Buffer.from(await server.readFile('file:///C:/project/main.cpp')).toString(),'old');
  await server.writeFile('file:///C:/project/main.cpp',Buffer.from('new'),{overwrite:true});assert.equal(saved,'new');
 });
+test('the real Theia server receives one project update after a confirmed broker save',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})};
+ const channel={async read(){const content=Buffer.from('old');return{content,sha256:digestOf(content)};},async save(_path,_expected,data){return{sha256:digestOf(data)};}};
+ const server=new FileSystemProviderServer(),events=[];server.provider=projectProvider(disk,channel,'C:\\project');server.setClient({notifyDidChangeFile:event=>events.push(event)});server.init();
+ const uri='file:///C:/project/main.cpp';await server.readFile(uri);await server.writeFile(uri,Buffer.from('new'),{overwrite:true});
+ const URI=require('@theia/core/lib/common/uri').default;assert.deepEqual(events,[{changes:[{resource:new URI(uri).toString(),type:0}]}]);server.dispose();
+});
+test('an unconfirmed project save never emits a completed file update',async()=>{
+ const disk={capabilities:2,toFilePath:value=>value},channel={async read(){const content=Buffer.from('old');return{content,sha256:digestOf(content)};},async save(){throw Error('unknown');}};
+ const provider=projectProvider(disk,channel,'C:\\project'),events=[];provider.onDidChangeFile(value=>events.push(value));await provider.readFile('C:\\project\\a');
+ await assert.rejects(provider.writeFile('C:\\project\\a',Buffer.from('new'),{}),/unknown/);assert.deepEqual(events,[]);
+});
+test('file listeners cannot change a confirmed save result and can unsubscribe',async()=>{
+ let upstream,upstreamDisposed=0,saves=0;const disk={capabilities:2,toFilePath:value=>value,onDidChangeFile(fn){upstream=fn;return{dispose(){upstreamDisposed++;}};}},channel={async read(){const content=Buffer.from('old');return{content,sha256:digestOf(content)};},async save(_path,_expected,data){saves++;return{sha256:digestOf(data)};}};
+ const provider=projectProvider(disk,channel,'C:\\project'),events=[],throwing=provider.onDidChangeFile(()=>{throw Error('listener failed');}),subscription=provider.onDidChangeFile(value=>events.push(value));
+ await provider.readFile('C:\\project\\a');await provider.writeFile('C:\\project\\a',Buffer.from('new'),{});assert.equal(saves,1);assert.deepEqual(events,[[{resource:'C:\\project\\a',type:0}]]);
+ upstream([{resource:'C:\\outside',type:1}]);assert.deepEqual(events.at(-1),[{resource:'C:\\outside',type:1}]);subscription.dispose();subscription.dispose();throwing.dispose();assert.equal(upstreamDisposed,2);
+});
 test('the original Theia filesystem server waits for a save before reading the same file',async()=>{
  const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};

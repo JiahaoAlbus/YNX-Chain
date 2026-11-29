@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 // resources remain subject to the AppContainer's own filesystem permissions.
 function projectProvider(disk, channel, root, fileErrors) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
-  const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map();
+  const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set();
   const generation = key => generations.get(key) || 0;
   function relative(uri) {
     const file = disk.toFilePath(uri), candidate = path.relative(root, file);
@@ -23,6 +23,13 @@ function projectProvider(disk, channel, root, fileErrors) {
     }
   }
   const own = {
+    onDidChangeFile(listener, thisArg, disposables) {
+      const callback = changes => listener.call(thisArg, changes);
+      const original = typeof disk.onDidChangeFile === 'function' ? disk.onDidChangeFile(callback) : undefined;
+      listeners.add(callback); let disposed = false;
+      const subscription = { dispose() { if (disposed) return; disposed = true; listeners.delete(callback); original?.dispose(); } };
+      disposables?.push(subscription); return subscription;
+    },
     async stat(uri) { const r = relative(uri); return r === null ? disk.stat(uri) : metadata(await projectRead(() => channel.stat(r))); },
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await projectRead(() => channel.list(r))).map(row => [row.name, row.stat.directory ? 2 : 1]); },
     async readFile(uri) {
@@ -52,6 +59,9 @@ function projectProvider(disk, channel, root, fileErrors) {
         versions.set(key, result.sha256); success = true;
       } catch (error) { failure = error; throw error; }
       finally { generations.set(key, generation(key) + 1); saving.delete(key); finish({ success, error: failure }); }
+      // The isolated backend cannot receive the host disk watch event. Publish
+      // the confirmed write once; an unknown receipt must never emit success.
+      for (const listener of [...listeners]) { try { listener([{ resource: uri, type: 0 }]); } catch {} }
     },
     async access(uri, mode) { const r = relative(uri); if (r === null) return disk.access(uri, mode); await projectRead(() => channel.stat(r)); },
     async delete(uri, options) { if (relative(uri) !== null) throw Error('Project deletion is unavailable through this channel.'); return disk.delete(uri, options); },
