@@ -56,6 +56,22 @@ test('original pending or damaged snapshots are retained and block writes',async
  await assert.rejects(f.store().upsert({uri:'untitled:Untitled-1',text:'second',baseHash:null}),{code:'RECOVERY_DAMAGED'});
  assert.deepEqual(f.records.get('.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),original);assert.equal(f.commits,1);
 });
+test('a transient snapshot read failure does not present an older draft as recovered',async()=>{
+ const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'older',baseHash:null};
+ await store.upsert(entry);await store.upsert({...entry,text:'newer'});
+ const read=f.channel.draftRead.bind(f.channel);let unavailable=true;
+ f.channel.draftRead=async name=>{if(name==='b.json'&&unavailable){unavailable=false;throw Object.assign(Error('broker temporarily unavailable'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});}return read(name);};
+ const before=[...f.records].map(([name,bytes])=>[name,Buffer.from(bytes)]);
+ const failed=await store.list();assert.equal(failed.status,'unavailable');assert.deepEqual(failed.entries,[]);
+ assert.deepEqual([...f.records],before);assert.equal(f.commits,2);
+ const recovered=await store.list();assert.equal(recovered.status,'ready');assert.equal(recovered.entries[0].text,'newer');
+});
+test('a broker failure while checking a draft location remains retryable',async()=>{
+ const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'original',baseHash:null};await store.upsert(entry);
+ const check=f.channel.draftCheck.bind(f.channel);let unavailable=true;
+ f.channel.draftCheck=async (...args)=>{if(unavailable){unavailable=false;throw Object.assign(Error('broker unavailable'),{code:'PROJECT_REQUEST_FAILED'});}return check(...args);};
+ assert.equal((await store.list()).status,'unavailable');assert.deepEqual((await store.list()).entries,[entry]);assert.equal(f.commits,1);
+});
 test('foreign project paths and changed bindings cannot create a draft',async()=>{
  const f=fixture();await assert.rejects(f.store().upsert({uri:'file:///C:/outside/file.cpp',text:'no',baseHash:null}),/outside/);
  const wrong=new WindowsBrokeredDraftStore(f.channel,{...env,THEIA_CONFIG_DIR:'C:\\other'});assert.equal((await wrong.list()).status,'unavailable');assert.equal(f.commits,0);

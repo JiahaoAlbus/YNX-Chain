@@ -41,8 +41,11 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
     if (pending.length > 8) throw fault('RECOVERY_DAMAGED', 'Interrupted draft backups were kept for review.');
     for (const name of ['a.json', 'b.json', ...pending]) {
       if (!names.includes(name)) continue;
+      // A failed broker read is not evidence that this snapshot is damaged.
+      // In particular, showing an older snapshot would hide a newer draft.
+      const bytes = await this.call(() => this.channel.draftRead(name));
       try {
-        const bytes = await this.call(() => this.channel.draftRead(name)); expected.push({ name, sha256: hash(bytes) });
+        expected.push({ name, sha256: hash(bytes) });
         if (bytes.length > MAX_ARCHIVE) throw Error('Oversized archive');
         const envelope = JSON.parse(bytes.toString('utf8')), data = envelope.data;
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 ||
@@ -50,7 +53,10 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
         valid.push(data);
-      } catch { damaged.push(name); }
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('PROJECT_')) throw error;
+        damaged.push(name);
+      }
     }
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');
