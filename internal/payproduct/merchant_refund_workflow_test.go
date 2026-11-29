@@ -83,6 +83,20 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	if _, err = s.CreateRefundRequest(WalletSession{Account: payment.Payer}, invoice.ID, 80, "exceeds remaining seventy", "merchant-flow-refund-eighty"); err == nil {
 		t.Fatal("refund exceeded original remaining principal")
 	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		row := data.Refunds[request.ID]
+		ev := *row.Evidence
+		ev.IntentID = "foreign-intent"
+		row.Evidence = &ev
+		data.Refunds[request.ID] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = merchantQARequest(server, "POST", "/v1/merchant/refunds/"+request.ID+"/refresh", `{}`, carrier.Token, "")
+	if w.Code == 200 || strings.Contains(w.Body.String(), `"status":"refunded"`) || provider.createCalls != 1 {
+		t.Fatal("cold mismatched refund returned success or resent", w.Code, w.Body, provider.createCalls)
+	}
 	verifier.active.Store(false)
 	w = merchantQARequest(server, "GET", "/v1/merchant/state", "", carrier.Token, "")
 	if w.Code != 401 || strings.Contains(w.Body.String(), invoice.ID) {
