@@ -7,6 +7,24 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const module = {exports:{}};
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('a stopped window does not continue an old close after draft flushing',async()=>{
+ let release,shutdowns=0,flushes=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},flushDrafts=()=>++flushes===1?new Promise(resolve=>{release=resolve;}):Promise.resolve();
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,undefined,undefined,undefined,5000,undefined,flushDrafts);close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();
+ assert.equal(await pending,false);assert.equal(shutdowns,0);assert.deepEqual(replies,[]);
+});
+test('a stopped window restores dirty veto and does not persist after a late shutdown approval',async()=>{
+ let release,persisted=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},windows={allowVetoes:true,isSafeToShutDown:()=>new Promise(resolve=>{release=()=>{windows.allowVetoes=false;resolve(true);};})};
+ const close=new NativeWindowClose(windows,target,undefined,undefined,async()=>{persisted++;});close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();
+ assert.equal(await pending,false);assert.equal(windows.allowVetoes,true);assert.equal(persisted,0);assert.deepEqual(replies,[]);
+});
+test('native close waits for asynchronous layout storage before flushing',async()=>{
+ let release,calls=0,flushes=0;const target={chrome:{webview:{}}},layout={shouldStoreLayout:true,storeLayout:()=>++calls===1?new Promise(resolve=>{release=resolve;}):Promise.resolve()},storage={async flush(){flushes++;}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,layout,storage,undefined,undefined,5000,{getContext:async()=>({mode:'local',platform:'win32'})});await close.onStart({});close.onDidInitializeLayout();const pending=target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);assert.equal(flushes,0);release();assert.equal(await pending,true);assert.equal(flushes,2);close.onStop();
+});
+test('stopping a window during debug disconnect does not dispatch a later adapter stop',async()=>{
+ let release,terminations=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},session={id:'owned',isStopping:false,configuration:{request:'launch'},sendRequest:()=>new Promise(resolve=>{release=resolve;})},manager={sessions:[session],onDidDestroyDebugSession(){return{dispose(){}};},debug:{async terminateDebugSession(){terminations++;}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,()=>manager);close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();assert.equal(await pending,false);assert.equal(terminations,0);assert.deepEqual(replies,[]);
+});
 test('draft checkpoint failure prevents native shutdown before dirty editors are closed',async()=>{
  let shutdowns=0;const target={chrome:{webview:{}}};const failure=Error('draft outcome unknown');
  const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,{flush:async()=>{}},undefined,undefined,5000,

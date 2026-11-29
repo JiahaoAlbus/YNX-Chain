@@ -3,6 +3,7 @@
 class NativeWindowClose {
   constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); this.debugStops = new WeakMap(); }
   onStart(application) {
+    if(this.stopped) return;
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
@@ -18,20 +19,23 @@ class NativeWindowClose {
     if (this.layout) this.layout.shouldStoreLayout = false;
     const { StopReason } = require('@theia/core/lib/common/frontend-application-state');
     this.close = async requestId => {
+      if(this.stopped) return false;
       if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) return;
       if (!this.pendingClose) this.pendingClose = (async () => {
         const previousAllowVetoes = this.windows.allowVetoes;
         let committed = false;
         try {
-          if (this.flushDrafts) await this.flushDrafts();
-          if (this.initialized) this.layout?.storeLayout(application); await this.storage?.flush?.();
+          const current=()=>{if(this.stopped)throw Error('The original window has stopped.');};
+          if (this.flushDrafts) { await this.flushDrafts(); current(); }
+          if (this.initialized) { await this.layout?.storeLayout(application); current(); } await this.storage?.flush?.(); current();
           const safe = await this.windows.isSafeToShutDown(StopReason.Close);
+          current();
           if (!safe) return false;
-          await this.persistDebugState?.();
-          if (this.initialized) this.layout?.storeLayout(application);
-          if (this.flushDrafts) await this.flushDrafts();
-          await this.storage?.flush?.();
-          await this.stopDebugSessions();
+          await this.persistDebugState?.(); current();
+          if (this.initialized) { await this.layout?.storeLayout(application); current(); }
+          if (this.flushDrafts) { await this.flushDrafts(); current(); }
+          await this.storage?.flush?.(); current();
+          await this.stopDebugSessions(); current();
           committed = true;
           return true;
         } catch { return false; }
@@ -45,6 +49,7 @@ class NativeWindowClose {
       const pending = this.pendingClose;
       const accepted = await pending;
       if (this.pendingClose === pending) this.pendingClose = undefined;
+      if(this.stopped) return false;
       if (bridge) bridge.postMessage({ action: 'close-result', requestId, accepted: accepted === true });
       return accepted === true;
     };
@@ -61,6 +66,7 @@ class NativeWindowClose {
       })]); } finally { clearTimeout(timer); }
     };
     for (const session of [...manager.sessions]) {
+      if(this.stopped) throw Error('The original window has stopped.');
       if (!manager.sessions.includes(session)) continue;
       let disposed;
       const removed = new Promise(resolve => { disposed = manager.onDidDestroyDebugSession(value => { if (value === session) resolve(); }); });
@@ -76,6 +82,7 @@ class NativeWindowClose {
             this.debugStops.set(session, original);
           }
           await deadline(original.disconnect);
+          if(this.stopped) throw Error('The original window has stopped.');
           if (manager.sessions.includes(session)) {
             original.terminate ||= Promise.resolve().then(() => manager.debug.terminateDebugSession(session.id));
             await deadline(original.terminate);
