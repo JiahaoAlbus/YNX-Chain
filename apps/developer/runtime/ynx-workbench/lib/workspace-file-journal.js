@@ -62,6 +62,17 @@ class WorkspaceFileJournal {
     const child = relative(workspace, path); if (!child || child === '..' || child.startsWith('../') || isAbsolute(child) || child.split('/').some(p => p.startsWith('.ynx-journal-'))) throw fault('JOURNAL_PATH', 'Path is outside the bound project.');
     return child;
   }
+  async captureFile(path, expected) {
+    const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const sameFile = stat => stat.isFile() && ['dev', 'ino', 'uid', 'mode', 'nlink', 'size', 'mtimeMs', 'ctimeMs'].every(key => stat[key] === expected[key]);
+      if (!Number.isSafeInteger(expected.size) || expected.size < 0 || expected.size > LIMITS.bytes || !sameFile(await handle.stat())) throw fault('JOURNAL_CHANGED', 'File changed during capture.');
+      const buffer = Buffer.alloc(expected.size + 1); let used = 0;
+      while (used < buffer.length) { const { bytesRead } = await handle.read(buffer, used, buffer.length - used, null); if (!bytesRead) break; used += bytesRead; }
+      if (used !== expected.size || !sameFile(await handle.stat())) throw fault('JOURNAL_CHANGED', 'File changed during capture.');
+      return buffer.subarray(0, used);
+    } finally { await handle.close(); }
+  }
   async snapshot(scope, footprint = this.footprint) {
     const tree = {}; let bytes = 0;
     const walk = async (directory, prefix = '') => {
@@ -70,7 +81,7 @@ class WorkspaceFileJournal {
         if (s.isSymbolicLink() || s.uid !== process.getuid() || !s.isDirectory() && (!s.isFile() || s.nlink !== 1)) throw fault('JOURNAL_SCOPE', 'Symlink, hardlink or special file is ineligible.');
         if (Object.keys(tree).length >= LIMITS.entries) throw fault('JOURNAL_LIMIT', 'Workspace contains too many entries.');
         if (s.isDirectory()) { tree[key] = { type: 'directory', mode: s.mode & 0o777 }; await walk(path, key); }
-        else { bytes += s.size; if (bytes > LIMITS.bytes) throw fault('JOURNAL_LIMIT', 'Workspace exceeds raw byte capacity.'); const h = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW); try { const live = await h.stat(); if (live.ino !== s.ino || live.dev !== s.dev || live.nlink !== 1) throw fault('JOURNAL_CHANGED', 'File changed during capture.'); const content = await h.readFile(), blob = hash(content); this.blobs ||= {}; this.blobs[blob] = content.toString('base64'); tree[key] = { type: 'file', mode: s.mode & 0o777, blob }; } finally { await h.close(); } }
+        else { bytes += s.size; if (bytes > LIMITS.bytes) throw fault('JOURNAL_LIMIT', 'Workspace exceeds raw byte capacity.'); const content = await this.captureFile(path, s), blob = hash(content); this.blobs ||= {}; this.blobs[blob] = content.toString('base64'); tree[key] = { type: 'file', mode: s.mode & 0o777, blob }; }
       }
     };
     for (const key of footprint) {
@@ -79,7 +90,7 @@ class WorkspaceFileJournal {
       const path = join(scope.workspace, key); let stat; try { stat = await fs.lstat(path); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
       if (stat.isSymbolicLink() || stat.uid !== process.getuid() || !stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) throw fault('JOURNAL_SCOPE', 'Affected path is unsafe.');
       if (stat.isDirectory()) { tree[key] = { type: 'directory', mode: stat.mode & 0o777 }; await walk(path, key); }
-      else { bytes += stat.size; if (bytes > LIMITS.bytes) throw fault('JOURNAL_LIMIT', 'Affected files exceed byte capacity.'); const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW); try { const current = await handle.stat(); if (current.ino !== stat.ino || current.dev !== stat.dev || current.nlink !== 1) throw fault('JOURNAL_CHANGED', 'Affected file changed during capture.'); const content = await handle.readFile(), blob = hash(content); this.blobs ||= {}; this.blobs[blob] = content.toString('base64'); tree[key] = { type: 'file', mode: stat.mode & 0o777, blob }; } finally { await handle.close(); } }
+      else { bytes += stat.size; if (bytes > LIMITS.bytes) throw fault('JOURNAL_LIMIT', 'Affected files exceed byte capacity.'); const content = await this.captureFile(path, stat), blob = hash(content); this.blobs ||= {}; this.blobs[blob] = content.toString('base64'); tree[key] = { type: 'file', mode: stat.mode & 0o777, blob }; }
     }
     if (Object.keys(tree).length > LIMITS.entries) throw fault('JOURNAL_LIMIT', 'Affected entries exceed capacity.'); return ordered(tree);
   }

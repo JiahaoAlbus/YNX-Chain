@@ -20,6 +20,14 @@ async function fixture(t, checkpoint) {
 }
 const tree = async root => { const result = {}; async function walk(dir, prefix = '') { for (const name of (await fs.readdir(dir)).sort()) { const key = prefix ? prefix + '/' + name : name, path = join(dir, name), stat = await fs.lstat(path); result[key] = { mode: stat.mode & 0o777, type: stat.isDirectory() ? 'directory' : 'file' }; if (stat.isDirectory()) await walk(path, key); else result[key].bytes = (await fs.readFile(path)).toString('base64'); } } await walk(root); return result; };
 
+for (const nested of [false, true]) test(`journal capture rejects concurrent changes to ${nested ? 'a nested' : 'an affected'} file`, async t => {
+ const f=await fixture(t);if(nested)await fs.mkdir(f.path('folder'));const file=f.path(nested?'folder/file':'file');await fs.writeFile(file,'original');
+ const open=fs.open;let changed=false;fs.open=async (...args)=>{const handle=await open(...args);if(args[0]!==file || changed)return handle;changed=true;return {stat:handle.stat.bind(handle),close:handle.close.bind(handle),async readFile(...options){await fs.writeFile(file,'outside change');return handle.readFile(...options);},async read(...options){await fs.writeFile(file,'outside change');return handle.read(...options);}};};
+ try {await assert.rejects(f.journal.prepare([nested?{type:'delete',path:'folder',recursive:true}:{type:'write',path:'file',bytes:bytes('edit')}]),{code:'JOURNAL_CHANGED'});}
+ finally {fs.open=open;}
+ assert.equal(changed,true);assert.equal(await fs.readFile(file,'utf8'),'outside change');assert.deepEqual(await fs.readdir(join(f.profile,'ynx-workspace-file-journal-v1')),[]);
+});
+
 test('ordered mixed batch preserves binary, BOM, UTF16, modes, overwritten targets and directory chains through undo/redo', async t => {
   const f = await fixture(t); await fs.mkdir(f.path('folder'), { mode: 0o750 });
   const binary = Buffer.from([0, 255, 254, 128, 1]), utf16 = Buffer.concat([Buffer.from([255, 254]), Buffer.from('你好\r\n', 'utf16le')]);
