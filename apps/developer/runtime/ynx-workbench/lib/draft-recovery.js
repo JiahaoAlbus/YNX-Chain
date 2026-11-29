@@ -354,6 +354,11 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
+    // Only a complete, recognized listing may drive editor changes or
+    // migration. An unavailable response carrying entries is contradictory:
+    // it cannot prove that those entries are the complete original archive.
+    if (!result || !Array.isArray(result.entries) || !['ready', 'read-only', 'unavailable'].includes(result.status) || result.status === 'unavailable' && result.entries.length !== 0)
+      throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
     if(result?.status==='unavailable' && Array.isArray(result.entries) && result.entries.length===0) {
       this.retryableUnavailable=true;
       const action='Retry draft recovery';
