@@ -100,8 +100,11 @@ type Store struct {
 	mu              sync.RWMutex
 	loaded          bool
 	ready           atomic.Bool
-	db              Database
-	journalRecords  uint64
+	// cleanupErr preserves an ambiguous post-publication Save failure in this
+	// instance. It does not attest what a later process will recover.
+	cleanupErr     error
+	db             Database
+	journalRecords uint64
 }
 
 func NewStore(path string) *Store {
@@ -141,6 +144,9 @@ func (s *Store) View(fn func(Database) error) error {
 	s.mu.RLock()
 	if s.loaded {
 		defer s.mu.RUnlock()
+		if s.cleanupErr != nil {
+			return s.cleanupErr
+		}
 		return fn(s.db)
 	}
 	s.mu.RUnlock()
@@ -168,7 +174,7 @@ func (s *Store) tryViewStatus(fn func(Database) error) (ready, busy bool, err er
 		return false, true, nil
 	}
 	defer s.mu.RUnlock()
-	if !s.loaded {
+	if !s.loaded || s.cleanupErr != nil {
 		return false, false, nil
 	}
 	return true, false, fn(s.db)
@@ -177,6 +183,9 @@ func (s *Store) tryViewStatus(fn func(Database) error) (ready, busy bool, err er
 func (s *Store) Save(db Database) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cleanupErr != nil {
+		return s.cleanupErr
+	}
 	db = cloneDatabase(db)
 	normalizeDatabase(&db)
 	if s.loaded && db.JournalSequence < s.db.JournalSequence {
@@ -195,9 +204,13 @@ func (s *Store) Save(db Database) error {
 	}
 	s.db, s.loaded, s.journalMode = db, true, true
 	if err := s.resetJournalLocked(); err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
 		return err
 	}
 	if err := s.resetWALLocked(); err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
 		return err
 	}
 	s.ready.Store(true)
@@ -440,6 +453,9 @@ type storeJournalRecord struct {
 }
 
 func (s *Store) ensureLoadedLocked() error {
+	if s.cleanupErr != nil {
+		return s.cleanupErr
+	}
 	if s.loaded {
 		return nil
 	}
