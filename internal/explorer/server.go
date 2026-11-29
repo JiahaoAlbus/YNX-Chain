@@ -315,6 +315,9 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLatestBlocks(w http.ResponseWriter, r *http.Request) {
 	page, err := s.service.BlocksPage(r.Context(), intQuery(r, "limit", 10), r.URL.Query().Get("cursor"))
 	if err != nil {
+		if writeIndexerPageError(w, err) {
+			return
+		}
 		writePublicError(w, http.StatusBadGateway, "indexer_unavailable", "Indexed blocks are temporarily unavailable.")
 		return
 	}

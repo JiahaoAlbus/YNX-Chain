@@ -274,8 +274,14 @@ func (s *Service) BlocksPage(ctx context.Context, limit int, cursor string) (Blo
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
-	if err := s.indexerClient.getJSON(ctx, "/blocks/latest?"+query.Encode(), &out); err != nil {
-		return BlockPage{}, err
+	if err := s.indexerClient.getIndexerPageJSON(ctx, "/blocks/latest?"+query.Encode(), &out); err != nil {
+		var pageErr *indexerPageError
+		if errors.As(err, &pageErr) && ((pageErr.status == http.StatusBadRequest && pageErr.code == "invalid_cursor") ||
+			(pageErr.status == http.StatusServiceUnavailable && (pageErr.code == "store_unavailable" || pageErr.code == "capacity_exhausted")) ||
+			(pageErr.status == http.StatusTooManyRequests && pageErr.code == "rate_limited")) {
+			return BlockPage{}, pageErr
+		}
+		return BlockPage{}, fmt.Errorf("indexer blocks page is unavailable")
 	}
 	return out, nil
 }

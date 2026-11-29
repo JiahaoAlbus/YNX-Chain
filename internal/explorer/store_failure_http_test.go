@@ -37,7 +37,7 @@ func TestExplorerActualIndexerStoreUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := NewServer(svc).Handler()
-	for _, path := range []string{"/api/txs", "/api/accounts/Alice/activity"} {
+	for _, path := range []string{"/api/blocks/latest", "/api/txs", "/api/accounts/Alice/activity"} {
 		t.Run(path, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))

@@ -20,7 +20,7 @@ function deferred() {
   const promise = new Promise(r => { resolve = r; });
   return {promise, resolve};
 }
-async function page(initialPage, initialBlocks = [], expectOld = true) {
+async function page(initialPage, initialBlocks = [], expectOld = true, blockNextCursor = "") {
   const {window} = parseHTML(html);
   const {document} = window;
   const handlers = {};
@@ -32,13 +32,15 @@ async function page(initialPage, initialBlocks = [], expectOld = true) {
   const requests = [];
   let firstPage = initialPage;
   let nextPage;
+  let nextBlockPage;
   let refreshGate;
   const fetch = async url => {
     requests.push(url);
     if (url.startsWith('/api/txs?limit=25')) return await nextPage;
     if (url.startsWith('/api/txs?limit=12')) return refreshGate ? await refreshGate.promise : ok(firstPage);
     if (url === '/api/summary') return ok(summary);
-    if (url.startsWith('/api/blocks/latest')) return ok({blocks: initialBlocks});
+    if (url.startsWith('/api/blocks/latest?limit=25')) return await nextBlockPage;
+    if (url.startsWith('/api/blocks/latest')) return ok({blocks: initialBlocks, nextCursor: blockNextCursor});
     if (url.startsWith('/api/validators')) return ok({});
     if (url.startsWith('/api/resource-market/analytics')) return ok({});
     if (url.startsWith('/api/accounts?')) return ok({accounts: []});
@@ -55,6 +57,7 @@ async function page(initialPage, initialBlocks = [], expectOld = true) {
     stream(transactions, blocks = []) { handlers.dashboard({data: JSON.stringify({summary, blocks, transactions, validators: {}, resources: {}})}); },
     pauseRefresh() { refreshGate = deferred(); return refreshGate; },
     older(response) { nextPage = response; return document.getElementById('olderTransactions').onclick(); },
+    olderBlock(response) { nextBlockPage = response; return document.getElementById('olderBlocks').onclick(); },
     refresh(page) { firstPage = page; document.getElementById('refreshButton').click(); },
   };
 }
@@ -409,4 +412,28 @@ for(const code of ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_
  await view.older({ok:false,status:503,json:async()=>({code,message:'private upstream message'})});
  assert.match(view.document.getElementById('txsBody').textContent,/OLD/);assert.equal(view.document.getElementById('olderTransactions').hidden,false);assert.match(view.document.getElementById('toast').textContent,/retry this page/i);
  await view.older(ok({...v2,transactions:[tx('OLDER')],nextCursor:''})); assert.match(view.requests.at(-1),/cursor=cursor-old/);assert.match(view.document.getElementById('txsBody').textContent,/OLDER/);
+});
+
+const blockForPage = height => ({height, hash:'block-'+height, transactions:[], time:'2026-01-01T00:00:00Z'});
+test('block store failure retains rows and retries same cursor', async()=>{
+ const view=await page({cursorVersion:1,transactions:[tx('OLD')]},[blockForPage(2)],true,'block-old');
+ await view.olderBlock({ok:false,status:503,json:async()=>({code:'store_unavailable',message:'private'})});
+ assert.match(view.document.getElementById('blocksBody').textContent,/2/);assert.equal(view.document.getElementById('olderBlocks').hidden,false);assert.match(view.document.getElementById('toast').textContent,/retry this page/i);
+ await view.olderBlock(ok({cursorVersion:1,blocks:[blockForPage(1)],nextCursor:''}));assert.match(view.requests.at(-1),/cursor=block-old/);assert.match(view.document.getElementById('blocksBody').textContent,/1/);
+});
+test('expired block cursor stops retry and preserves shown rows', async()=>{
+ const view=await page({cursorVersion:1,transactions:[tx('OLD')]},[blockForPage(2)],true,'block-old');
+ await view.olderBlock({ok:false,status:400,json:async()=>({code:'invalid_cursor',message:'private'})});
+ assert.match(view.document.getElementById('blocksBody').textContent,/2/);assert.equal(view.document.getElementById('olderBlocks').hidden,true);assert.match(view.document.getElementById('toast').textContent,/start again/i);
+ const n=view.requests.length;await view.olderBlock(ok({blocks:[blockForPage(1)]}));assert.equal(view.requests.length,n);
+});
+
+test('late block error cannot invalidate the current dashboard cursor', async()=>{
+ const view=await page({cursorVersion:1,transactions:[tx('OLD')]},[blockForPage(2)],true,'block-old');
+ const pendingResult=deferred(), pending=view.olderBlock(pendingResult.promise);
+ view.stream([tx('OLD')],[blockForPage(2)]);
+ pendingResult.resolve({ok:false,status:400,json:async()=>({code:'invalid_cursor',message:'private'})});await pending;
+ assert.equal(view.document.getElementById('olderBlocks').hidden,false);
+ await view.olderBlock(ok({cursorVersion:1,blocks:[blockForPage(1)],nextCursor:''}));
+ assert.match(view.requests.at(-1),/cursor=block-old/);assert.match(view.document.getElementById('blocksBody').textContent,/1/);
 });

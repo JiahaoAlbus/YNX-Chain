@@ -1176,8 +1176,11 @@ const indexHTML = `<!doctype html>
 	$('olderBlocks').onclick = async () => {
 	  if (!blockCursor) return;
 	  $('olderBlocks').disabled = true;
+	  const selectedCursor = blockCursor;
+	  const selectedGeneration = dashboardGeneration;
 	  try {
-		const page = await get('/api/blocks/latest?limit=25&cursor=' + encodeURIComponent(blockCursor));
+		const page = await get('/api/blocks/latest?limit=25&cursor=' + encodeURIComponent(selectedCursor));
+		if (blockCursor !== selectedCursor || dashboardGeneration !== selectedGeneration) return;
 		const known = new Set(latestBlocks.map(block => String(block.height)));
 		latestBlocks.push(...(page.blocks || []).filter(block => !known.has(String(block.height))));
 		blockCursor = page.nextCursor || '';
@@ -1185,8 +1188,11 @@ const indexHTML = `<!doctype html>
 		$('blocksBody').innerHTML = latestBlocks.map(blockRow).join('');
 		$('olderBlocks').hidden = !blockCursor;
 		bindQueries();
-	  } catch (_) { showToast(t('unavailable')); }
-	  $('olderBlocks').disabled = false;
+	  } catch (error) {
+		if (blockCursor !== selectedCursor || dashboardGeneration !== selectedGeneration) return;
+		if (restartHistoryError(error)) { blockCursor = ''; $('olderBlocks').hidden = true; showToast(t('restartHistory')); }
+		else showToast(t(retryHistoryPageError(error) ? 'retryHistoryPage' : 'unavailable'));
+	  } finally { $('olderBlocks').disabled = false; }
 	};
 	$('refreshV4Snapshot').onclick = () => load().catch(showLoadError);
 	$('olderTransactions').onclick = async () => {
