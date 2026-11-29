@@ -47,6 +47,16 @@ test('real editor close persists a draft that a fresh store restores without cha
  const recovery=new DraftRecoveryContribution({all:[],async open(){return{editor:{document:restored}};}},createDraftApi(restarted),{warn(){},info(){}},{});
  assert.equal(await recovery.restore(),'ready');assert.equal(restored.text,'unsaved changes');assert.equal(restored.dirty,true);assert.equal(await readFile(file,'utf8'),'disk contents');
 });
+test('a malformed recovery listing leaves the real saved archive and editor untouched',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-invalid-list-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk contents');
+ const uri=pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store);
+ const baseline=await store.getBaseline(uri,'disk contents');await store.upsertSnapshot({uri,text:'unsaved draft',baseHash:baseline.hash},null);
+ const archive=join(profile,'ynx-draft-recovery-v1','a.json'),before=await readFile(archive);let opens=0,writes=0;
+ const service={...api,async list(){const listing=await api.list();return {...listing,entries:[...listing.entries,{uri:'file:///other.js',text:42,baseHash:null}]};},async upsertSnapshot(...args){writes++;return api.upsertSnapshot(...args);},async removeSnapshot(...args){writes++;return api.removeSnapshot(...args);}};
+ const recovery=new DraftRecoveryContribution({all:[],async open(){opens++;throw Error('unexpected editor open');}},service,{warn(){},info(){}},{});
+ await assert.rejects(recovery.restore(),/recovery.*invalid/i);assert.equal(opens,0);assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file,'utf8'),'disk contents');assert.equal((await store.list()).entries[0].text,'unsaved draft');
+});
 test('real editor views preserve both sides when a user opens a conflict recovery copy',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-conflict-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
