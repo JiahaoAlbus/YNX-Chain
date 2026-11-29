@@ -299,6 +299,15 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
+    // A prior copy write may have succeeded even when its acknowledgement was
+    // lost. Identical text is not proof that an untitled draft belongs to that
+    // original, so preserve both and do not replay migration automatically.
+    const untitled = result.entries.filter(entry => new URI(entry.uri).scheme === 'untitled');
+    const ambiguous = new Set(result.entries.filter(entry => new URI(entry.uri).scheme === 'file' && untitled.some(copy => copy.text === entry.text)).map(entry => entry.uri));
+    const status = ambiguous.size ? 'read-only' : result.status;
+    if (ambiguous.size) {
+      try { Promise.resolve(this.messages.warn('Matching drafts need review. Original backups were kept and automatic recovery writes are paused.')).catch(() => {}); } catch {}
+    }
     const reserved = new Set(result.entries.map(entry => entry.uri));
     for (const widget of this.editors.all || []) { const uri = widget.getResourceUri()?.toString(); if (uri) reserved.add(uri); }
     if (result.warning) {
@@ -324,6 +333,7 @@ class DraftRecoveryContribution {
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
       } else {
+        if (ambiguous.has(entry.uri)) continue;
         // Keep the newer file on disk. A recovered untitled copy is backed up
         // before the old journal record is retired; neither is auto-saved.
         let recovered;
@@ -335,7 +345,7 @@ class DraftRecoveryContribution {
         const copy = await this.editors.open(recovered, { mode: 'reveal', preview: false });
         if (copy.editor.document.dirty) throw Error('The recovered draft is already open with unsaved changes.');
         copy.editor.document.applySnapshot({ value: entry.text });
-        if (result.status === 'read-only') {
+        if (status === 'read-only') {
           // The older snapshot is still the durable original. A damaged store
           // cannot accept a copy or retire that snapshot; keep the editor open.
           try { Promise.resolve(this.messages.warn('The recovered copy is not backed up automatically. Save it before closing this window.')).catch(() => {}); } catch {}
@@ -346,7 +356,7 @@ class DraftRecoveryContribution {
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }
-    return result.status;
+    return status;
   }
 }
 module.exports = { DraftRecoveryContribution };
