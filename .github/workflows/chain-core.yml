@@ -99,6 +99,14 @@ jobs:
           go test -p 1 ./cmd/ynx-consensus-perf-client
           -run '^(TestReadySenderFastAccountAdvancesBeforeSlowPeer|TestReadySenderSegmentedIntentBarrierAndRecovery)$'
           -count=1 -timeout=45s -v
+      - name: Verify bounded ready-pool pacing controls
+        env:
+          GOMAXPROCS: "1"
+          GOMEMLIMIT: "160MiB"
+        run: >-
+          go test -p 1 ./cmd/ynx-consensus-perf-client
+          -run '^(TestReadyPacer(RelativeRetainsPreviousSchedule|ShortJitterRetainsCadence|LongStallDiscardsMissedSlots|CatchupIsBounded|RejectsInvalidModeAndInterval)|TestReadyCadenceIntervalRateBoundaries|TestReadyPoolDirectCallRejectsCadenceAbovePlanBound|TestReadyPacing(WaitRejectsCancelledContext|WaitStopsOnCancellation|OptionsRejectIncompatibleModes))$'
+          -count=1 -timeout=45s -v
       - run: node scripts/verify/integration-contract-check.mjs
       - run: node scripts/verify/chain-core-release-check.mjs
       - run: make no-placeholder-check
