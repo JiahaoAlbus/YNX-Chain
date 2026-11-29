@@ -534,7 +534,7 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 			copies[id] = value
 		}
 		data.Refunds = copies
-		for _, change := range []func(*AuthoritativeRefundEvidence){func(v *AuthoritativeRefundEvidence) { v.InvoiceID = "other" }, func(v *AuthoritativeRefundEvidence) { v.IntentID = "other" }, func(v *AuthoritativeRefundEvidence) { v.Amount++ }, func(v *AuthoritativeRefundEvidence) { v.TransactionHash = "other" }} {
+		for _, change := range []func(*AuthoritativeRefundEvidence){func(v *AuthoritativeRefundEvidence) { v.InvoiceID = "other" }, func(v *AuthoritativeRefundEvidence) { v.IntentID = "other" }, func(v *AuthoritativeRefundEvidence) { v.Amount++ }, func(v *AuthoritativeRefundEvidence) { v.TransactionHash = "other" }, func(v *AuthoritativeRefundEvidence) { v.AuditHash = "" }, func(v *AuthoritativeRefundEvidence) { v.SourceAsOf = time.Time{} }} {
 			r := data.Refunds[request.ID]
 			evidence := *r.Evidence
 			change(&evidence)
@@ -545,6 +545,14 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 			}
 			data.Refunds[request.ID] = replay
 		}
+		duplicate := replay
+		duplicate.ID = "another-refund"
+		duplicate.InvoiceID = "another-invoice"
+		data.Refunds[duplicate.ID] = duplicate
+		if _, e = paymentFinancials(data, bill); e == nil {
+			t.Fatal("refund receipt reused by another invoice was counted")
+		}
+		delete(data.Refunds, duplicate.ID)
 		return nil
 	}); err != nil {
 		t.Fatal(err)

@@ -31,9 +31,19 @@ func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error
 	}
 	out.PaidPrincipal = invoice.Settlement.Amount
 	unconfirmed := false
-	receipts := make(map[string]bool)
-	transactions := make(map[string]bool)
-	for _, refund := range data.Refunds {
+	receipts := make(map[string]int)
+	transactions := make(map[string]int)
+	for _, candidate := range data.Refunds {
+		if candidate.Evidence != nil {
+			if candidate.Evidence.ReceiptID != "" {
+				receipts[candidate.Evidence.ReceiptID]++
+			}
+			if candidate.Evidence.TransactionHash != "" {
+				transactions[candidate.Evidence.TransactionHash]++
+			}
+		}
+	}
+	for refundID, refund := range data.Refunds {
 		if refund.InvoiceID != invoice.ID {
 			continue
 		}
@@ -46,10 +56,9 @@ func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error
 		}
 		evidence := refund.Evidence
 		merchant, ok := data.Merchants[invoice.MerchantID]
-		if !ok || refund.MerchantID != invoice.MerchantID || refund.Payer != invoice.Settlement.Payer || evidence.ID != refund.CentralRefundID || evidence.ID == "" || evidence.RequestID != refund.ID || evidence.InvoiceID != invoice.CentralID || evidence.IntentID != invoice.IntentID || evidence.ChainID != invoice.Network || evidence.MerchantID != merchant.CentralMerchantID || evidence.MerchantAccount != refund.ApprovedBy || evidence.Payer != refund.Payer || evidence.Amount != refund.Amount || evidence.Asset != invoice.Asset || evidence.TransactionHash != refund.RefundTransactionHash || evidence.Status != "refunded" || evidence.Finality != "committed" || evidence.Confidence != "authoritative" || evidence.Source != "authoritative-central-pay-api" || evidence.BlockNumber == 0 || evidence.ReceiptID == "" || evidence.TransactionHash == "" || receipts[evidence.ReceiptID] || transactions[evidence.TransactionHash] {
+		if !ok || refund.ID != refundID || refund.MerchantID != invoice.MerchantID || refund.Payer != invoice.Settlement.Payer || evidence.ID != refund.CentralRefundID || evidence.ID == "" || evidence.RequestID != refund.ID || evidence.InvoiceID != invoice.CentralID || evidence.IntentID != invoice.IntentID || evidence.ChainID != invoice.Network || evidence.MerchantID != merchant.CentralMerchantID || evidence.MerchantAccount != refund.ApprovedBy || evidence.Payer != refund.Payer || evidence.Amount != refund.Amount || evidence.Asset != invoice.Asset || evidence.TransactionHash != refund.RefundTransactionHash || evidence.Status != "refunded" || evidence.Finality != "committed" || evidence.Confidence != "authoritative" || evidence.Source != "authoritative-central-pay-api" || evidence.BlockNumber == 0 || !identifierRE.MatchString(evidence.ReceiptID) || !walletTxPattern.MatchString(evidence.TransactionHash) || !walletDigestPattern.MatchString(evidence.AuditHash) || evidence.CommittedAt.IsZero() || evidence.SourceAsOf.IsZero() || evidence.SourceVersion <= 0 || receipts[evidence.ReceiptID] != 1 || transactions[evidence.TransactionHash] != 1 {
 			return PaymentFinancials{}, errOriginalRefundEvidence
 		}
-		receipts[evidence.ReceiptID], transactions[evidence.TransactionHash] = true, true
 		if refund.Amount <= 0 || refund.Amount > out.PaidPrincipal-out.RefundedPrincipal {
 			return PaymentFinancials{}, errors.New("original refund totals require reconciliation")
 		}
