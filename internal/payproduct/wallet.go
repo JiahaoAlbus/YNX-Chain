@@ -379,6 +379,24 @@ func (s *Service) CreateRefundRequest(session WalletSession, invoiceID string, a
 	now := s.now()
 	request := RefundRequest{ID: id, InvoiceID: invoiceID, MerchantID: invoice.MerchantID, Payer: session.Account, Amount: amount, Reason: strings.TrimSpace(reason), Status: "requested", CreatedAt: now, UpdatedAt: now}
 	err = s.idempotentUpdate("refund-request", session.Account, key, requestHash, id, func(data *Snapshot) error {
+		if hashJSON(data.Invoices[invoiceID]) != hashJSON(invoice) {
+			return errors.New("original refund invoice requires recovery")
+		}
+		if _, exists := data.Refunds[id]; exists {
+			return errors.New("original refund request requires recovery")
+		}
+		var reserved int64
+		for _, candidate := range data.Refunds {
+			if candidate.InvoiceID == invoiceID && candidate.Status != "rejected" && candidate.Status != "cancelled" && candidate.Status != "failed" {
+				if candidate.Amount < 0 || candidate.Amount > invoice.Amount-reserved {
+					return errors.New("aggregate refund requests exceed the paid invoice amount")
+				}
+				reserved += candidate.Amount
+			}
+		}
+		if amount > invoice.Amount-reserved {
+			return errors.New("aggregate refund requests exceed the paid invoice amount")
+		}
 		data.Refunds[id] = request
 		appendAudit(data, invoice.MerchantID, "wallet:"+session.Account, "refund.request", id, "committed", "human merchant action required", now)
 		return nil

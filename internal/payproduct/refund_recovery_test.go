@@ -13,6 +13,41 @@ import (
 
 type refundLostPay struct{ *fakeAuthorizedRefundPay }
 
+func TestRefundRequestMissingIndexDoesNotReplaceOriginal(t *testing.T) {
+	s, merchant, invoice, payment := settlementClaimFixture(t)
+	if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {
+		t.Fatal(err)
+	}
+	session := WalletSession{Account: payment.Payer}
+	original, err := s.CreateRefundRequest(session, invoice.ID, 30, "original refund", "original-refund-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		delete(data.Idempotency, "refund-request:"+session.Account+":original-refund-key")
+		current := data.Refunds[original.ID]
+		current.Status = "unknown"
+		data.Refunds[original.ID] = current
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreateRefundRequest(session, invoice.ID, 30, "original refund", "original-refund-key"); err == nil || err.Error() != "original refund request requires recovery" {
+		t.Fatalf("missing index not rejected: %v", err)
+	}
+	if err = s.store.View(func(data Snapshot) error {
+		if len(data.Refunds) != 1 || data.Refunds[original.ID].Status != "unknown" {
+			t.Fatal("original refund was replaced")
+		}
+		if _, exists := data.Idempotency["refund-request:"+session.Account+":original-refund-key"]; exists {
+			t.Fatal("original index fabricated")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefundRequestOriginalReceiptMustRemainBound(t *testing.T) {
 	for _, change := range []string{"missing", "invoice", "payer", "amount", "id"} {
 		t.Run(change, func(t *testing.T) {
