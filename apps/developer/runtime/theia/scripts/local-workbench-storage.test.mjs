@@ -316,3 +316,22 @@ test('Theia RPC and native profile store keep write-before-read order across a d
  const write=adapter.setData('layout',{tabs:['updated']}),read=adapter.getData('layout',{});await started;let settled=false;read.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  release();await write;assert.deepEqual(await read,{tabs:['updated']});await adapter.flush();assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['updated']}});
 }));
+test('a queued layout write retains the value supplied at invocation',async()=>{
+ let release;const gate=new Promise(resolve=>{release=resolve;}),writes=[];const adapter=new LocalWorkbenchStorage({}, {getData:()=>gate,async setData(key,value,remove){writes.push({key,value,remove});},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{}),layout={tabs:['first'],active:{index:0}},write=adapter.setData('layout',layout);layout.tabs.push('later');layout.active.index=1;
+ release({found:false});await Promise.all([read,write]);assert.deepEqual(writes,[{key:'layout',value:{tabs:['first'],active:{index:0}},remove:false}]);
+});
+test('a queued layout write snapshots nested values before an earlier write completes',async()=>{
+ let release;const gate=new Promise(resolve=>{release=resolve;}),writes=[];const adapter=new LocalWorkbenchStorage({}, {async setData(key,value){writes.push(value);if(writes.length===1)await gate;},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const first=adapter.setData('layout',{tabs:['original']}),next={tabs:['second']},second=adapter.setData('layout',next);next.tabs[0]='mutated';release();await Promise.all([first,second]);assert.deepEqual(writes,[{tabs:['original']},{tabs:['second']}]);
+});
+test('Theia RPC persists the original queued layout even if the caller mutates its object',async()=>fixture(async({store})=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');const roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ let release,entered;const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});const rpc=new RpcProxyFactory({async getData(key){entered();await gate;return store.getData(key);},setData:(key,value,remove)=>store.setData(key,value,remove),flush:()=>store.flush()});const call=method=>(...args)=>Promise.resolve(rpc.onRequest(method,...roundTrip(args))).then(roundTrip);
+ const adapter=new LocalWorkbenchStorage({}, {getData:call('getData'),setData:call('setData'),flush:call('flush')},{error(){assert.fail('native storage');}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const read=adapter.getData('layout',{});await started;const layout={tabs:['original']},write=adapter.setData('layout',layout);layout.tabs.push('later');release();await Promise.all([read,write]);await adapter.flush();assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['original']}});
+}));
+test('unserializable layout requests retain failure without a native write or false close',async()=>{
+ let writes=0;const adapter=new LocalWorkbenchStorage({}, {async setData(){writes++;},async flush(){assert.fail('unresolved write');}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}}),value={};value.self=value;
+ let first;await assert.rejects(adapter.setData('layout',value),error=>{first=error;return error instanceof TypeError;});await assert.rejects(adapter.flush(),error=>error===first);assert.equal(writes,0);
+});

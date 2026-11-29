@@ -19,8 +19,11 @@ class LocalWorkbenchStorage {
   }
   report(error){if(!this.hasFailure){this.hasFailure=true;this.failure=error;}if(!this.reported){this.reported=true;try{Promise.resolve(this.messages.error('Your local workspace layout could not be saved or restored. Existing saved data was kept.')).catch(()=>{});}catch{}}throw error;}
   track(job){this.pending.add(job);job.then(()=>this.pending.delete(job),()=>this.pending.delete(job));return job;}
-  setData(key,data){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.setData(key,data);this.writeGeneration++;const priorReads=[...this.reads];
-    const job=this.writeSerial.then(async()=>{await Promise.all(priorReads);if(this.hasFailure)throw this.failure;return this.isLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):await this.windowsLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):this.fallback.setData(key,data);});
+  setData(key,data){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.setData(key,data);this.writeGeneration++;const priorReads=[...this.reads],remove=data===undefined;let value=null,snapshotFailed=false,snapshotFailure;
+    // Native layout storage accepts JSON. Capture that exact request before it
+    // waits for earlier reads or writes; callers may keep editing their object.
+    if(!remove && !this.hasFailure)try{const encoded=JSON.stringify(data);if(encoded===undefined)throw Error('Local layout value cannot be serialized.');value=JSON.parse(encoded);}catch(error){snapshotFailed=true;snapshotFailure=error;}
+    const job=this.writeSerial.then(async()=>{await Promise.all(priorReads);if(this.hasFailure)throw this.failure;if(snapshotFailed)throw snapshotFailure;return this.isLocal()?this.api.setData(key,value,remove):await this.windowsLocal()?this.api.setData(key,value,remove):this.fallback.setData(key,remove?undefined:value);});
     const reported=job.catch(error=>this.report(error));this.writeSerial=reported.then(()=>{},()=>{});return this.track(reported);}
   async getData(key,defaultValue){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.getData(key,defaultValue);
     const priorWrites=this.writeSerial;
