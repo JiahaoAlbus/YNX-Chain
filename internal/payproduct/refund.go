@@ -198,6 +198,9 @@ func (s *Service) SubmitRefundAuthorization(ctx context.Context, actor MerchantP
 }
 
 func (s *Service) RefreshRefund(ctx context.Context, actor MerchantPrincipal, requestID string) (RefundRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return RefundRequest{}, err
+	}
 	if actor.Role != "owner" && actor.Role != "finance" && actor.Role != "support" {
 		return RefundRequest{}, errors.New("merchant case role required")
 	}
@@ -232,6 +235,9 @@ func (s *Service) RefreshRefund(ctx context.Context, actor MerchantPrincipal, re
 	}); err != nil {
 		return RefundRequest{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return RefundRequest{}, err
+	}
 	if request.Status == "refunded" && request.Evidence != nil {
 		return request, nil
 	}
@@ -246,6 +252,9 @@ func (s *Service) RefreshRefund(ctx context.Context, actor MerchantPrincipal, re
 		return RefundRequest{}, errors.New("refund has not been submitted with merchant Wallet authorization")
 	}
 	evidence, err := api.RefundEvidence(ctx, request.CentralRefundID)
+	if currentErr := ctx.Err(); currentErr != nil {
+		return RefundRequest{}, currentErr
+	}
 	if err != nil {
 		return RefundRequest{}, err
 	}
@@ -259,6 +268,9 @@ func (s *Service) RefreshRefund(ctx context.Context, actor MerchantPrincipal, re
 	now := s.now().UTC()
 	request.Status, request.Evidence, request.UpdatedAt = "refunded", &evidence, now
 	err = s.store.Update(func(data *Snapshot) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		current := data.Refunds[request.ID]
 		if current.Status != "submitted" || hashJSON(current) != originalRequestHash || hashJSON(data.Invoices[invoice.ID]) != originalInvoiceHash {
 			return errors.New("original refund request or invoice changed during readback")

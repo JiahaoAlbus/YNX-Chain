@@ -329,6 +329,11 @@ func TestRefundUnknownColdStoreCannotBeReleasedOrResent(t *testing.T) {
 	if _, err = s.SubmitRefundAuthorization(context.Background(), actor, request.ID, auth, "replacement-refund-key"); err == nil {
 		t.Fatal("unknown refund was reopened")
 	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err = s.RefreshRefund(cancelled, actor, request.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled unknown read returned a result: %v", err)
+	}
 	outcome, err := s.RefreshRefund(context.Background(), actor, request.ID)
 	if err != nil || outcome.Status != "unknown" || outcome.RefundTransactionHash != auth.TransactionHash || outcome.Amount != 30 || p.createCalls != 1 {
 		t.Fatal("unknown original refund identity lost", err)
@@ -404,6 +409,19 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 		t.Fatal("refund to wrong destination accepted")
 	}
 	p.evidence.Payer = v.Payer
+	cancelled, cancel := context.WithCancel(context.Background())
+	s.pay = &refundReadRacePay{fakeAuthorizedRefundPay: p, during: cancel}
+	if _, err = s.RefreshRefund(cancelled, actor, request.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled refund evidence was accepted: %v", err)
+	}
+	if err = s.store.View(func(data Snapshot) error {
+		if data.Refunds[request.ID].Status != "submitted" || data.Refunds[request.ID].Evidence != nil {
+			t.Fatal("cancelled read changed refund")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	originalReason := submitted.Reason
 	s.pay = &refundReadRacePay{fakeAuthorizedRefundPay: p, during: func() {
 		if e := s.store.Update(func(data *Snapshot) error {
