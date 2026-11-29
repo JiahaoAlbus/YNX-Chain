@@ -2,6 +2,7 @@
 import ast
 import copy
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -28,6 +29,40 @@ def valid_events():
 
 
 class ChainQueryDetachCIControls(unittest.TestCase):
+    def test_account_activity_ci_requires_each_original_event(self):
+        raw = (ROOT / '.github/workflows/chain-core.yml').read_text()
+        job = raw.split('  integration-ide-fee:\n', 1)[1].split('\n  contract-tooling-scope:', 1)[0]
+        self.assertEqual(job.count('      - name: Verify bounded account activity observations\n'), 1)
+        step = job.split('      - name: Verify bounded account activity observations\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertNotIn('continue-on-error:', step)
+        self.assertIn('from chain_query_detach_check import validate', step)
+        self.assertIn('if ! go test -mod=readonly -json -p 1 -count=1', step)
+        expected = {
+            'TestGatewayAccountActivityOriginalHistoryContinuation': ('source', 'head', 'other-account', 'member-without-outer', 'upper-below-migration', 'duplicate-page'),
+            'TestGatewayAccountActivityRequiresSnapshot': (),
+            'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
+            'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
+            'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),
+            'TestGatewayAccountActivityRejectsRedirectAndAbsentIndex': ('comet-missing-index', 'comet-missing-index-zero', 'comet-duplicate-index', 'comet-redirect', 'block-redirect'),
+            'TestGatewayTransactionHistoryLargePageContinuation': (),
+        }
+        assignment = step.split('          children = ', 1)[1].split('\n          validate(', 1)[0]
+        self.assertEqual(ast.literal_eval(assignment), expected)
+        selector = re.search(r"tests='([^']+)'", step).group(1)
+        self.assertTrue(all(re.fullmatch(selector, name) for name in expected))
+        package = 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway'
+        rows = [{'Action': 'start', 'Package': package}]
+        for name, children in expected.items():
+            rows.append({'Action': 'run', 'Package': package, 'Test': name})
+            for child in children:
+                rows.extend({'Action': action, 'Package': package, 'Test': name + '/' + child} for action in ('run', 'pass'))
+            rows.append({'Action': 'pass', 'Package': package, 'Test': name})
+        rows.append({'Action': 'pass', 'Package': package})
+        check.validate(stream(rows), package, expected)
+        for changed in ([rows[0], rows[-1]], rows[:-1] + [{'Action':'skip','Package':package,'Test':next(iter(expected))}] + rows[-1:]):
+            with self.assertRaises(ValueError):
+                check.validate(stream(changed), package, expected)
+
     def test_workflow_selects_and_requires_the_controls(self):
         raw = (ROOT / '.github/workflows/chain-core.yml').read_text()
         for path in ('scripts/verify/chain_query_detach_check.py', 'scripts/ops/test_chain_query_detach_ci.py'):

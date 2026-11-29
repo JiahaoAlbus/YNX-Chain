@@ -38,6 +38,7 @@ type transactionHistoryPageFixture struct {
 	searches       []url.Values
 	sourcePaths    []string
 	advance        bool
+	redirectURL    string
 }
 
 func newTransactionHistoryPageFixture(t *testing.T) *transactionHistoryPageFixture {
@@ -208,6 +209,14 @@ func newTransactionHistoryPageFixture(t *testing.T) *transactionHistoryPageFixtu
 			response.Value, _ = json.Marshal(view)
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"response": map[string]any{"code": response.Code, "height": strconv.FormatInt(response.Height, 10), "value": base64.StdEncoding.EncodeToString(response.Value)}}})
 		case "/tx_search":
+			if m.mode == "comet-redirect" {
+				http.Redirect(w, r, m.redirectURL, http.StatusFound)
+				return
+			}
+			if m.mode == "comet-oversize" {
+				_, _ = w.Write(bytes.Repeat([]byte(" "), (2<<20)+(64<<10)+1))
+				return
+			}
 			m.searches = append(m.searches, r.URL.Query())
 			query := r.URL.Query().Get("query")
 			var lower, upper int64
@@ -266,8 +275,25 @@ func newTransactionHistoryPageFixture(t *testing.T) *transactionHistoryPageFixtu
 					rows = rows[:len(rows)-1]
 				}
 			}
+			if m.mode == "comet-missing-index" || m.mode == "comet-missing-index-zero" || m.mode == "comet-duplicate-index" {
+				raw, _ := json.Marshal(map[string]any{"result": map[string]any{"txs": rows, "total_count": strconv.Itoa(total)}})
+				if len(rows) > 0 {
+					field := []byte(fmt.Sprintf(`"index":%d`, rows[0].Index))
+					if m.mode == "comet-missing-index" || m.mode == "comet-missing-index-zero" {
+						raw = bytes.Replace(raw, append(field, ','), nil, 1)
+					} else {
+						raw = bytes.Replace(raw, field, append(append(bytes.Clone(field), ','), field...), 1)
+					}
+				}
+				_, _ = w.Write(raw)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"txs": rows, "total_count": strconv.Itoa(total)}})
 		case "/block":
+			if m.mode == "block-redirect" {
+				http.Redirect(w, r, m.redirectURL, http.StatusFound)
+				return
+			}
 			if r.URL.Query().Get("height") != m.block.Result.Block.Header.Height {
 				t.Error("projection requested another block height", r.URL.RawQuery)
 			}

@@ -2,6 +2,7 @@ package bftgateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -68,9 +69,39 @@ func historyWindowRows(total, offset, limit uint64) uint64 {
 // Comet rows are bounded to the ABCI height captured before either namespace
 // is read. A later new block cannot move the page's C/S boundary mid-request.
 func (g *Gateway) historicalCometRows(ctx context.Context, upper int64, page, limit int) ([]cometTx, uint64, error) {
+	return g.historicalCometRowsWithIndex(ctx, upper, page, limit, false)
+}
+
+func (g *Gateway) historicalCometRowsWithIndex(ctx context.Context, upper int64, page, limit int, requireIndex bool) ([]cometTx, uint64, error) {
 	query := url.Values{"query": {fmt.Sprintf(`"tx.height > %d AND tx.height <= %d"`, g.migrationHeight, upper)}, "prove": {"true"}, "page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(limit)}, "order_by": {`"desc"`}}
 	var upstream cometTxSearch
-	if err := g.client.getBounded(ctx, "/tx_search", query, &upstream, int64(limit)*(2<<20)+(64<<10)); err != nil {
+	if requireIndex {
+		var raw json.RawMessage
+		if err := g.client.getBounded(ctx, "/tx_search", query, &raw, int64(limit)*(2<<20)+(64<<10)); err != nil {
+			return nil, 0, err
+		}
+		if err := identityUniqueJSON(raw); err != nil {
+			return nil, 0, err
+		}
+		var coordinates struct {
+			Result struct {
+				Txs []struct {
+					Index *uint32 `json:"index"`
+				} `json:"txs"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &coordinates); err != nil {
+			return nil, 0, err
+		}
+		for _, row := range coordinates.Result.Txs {
+			if row.Index == nil {
+				return nil, 0, errors.New("Comet history omitted original transaction index")
+			}
+		}
+		if err := json.Unmarshal(raw, &upstream); err != nil {
+			return nil, 0, err
+		}
+	} else if err := g.client.getBounded(ctx, "/tx_search", query, &upstream, int64(limit)*(2<<20)+(64<<10)); err != nil {
 		return nil, 0, err
 	}
 	if upstream.Error != nil {
@@ -99,6 +130,10 @@ func (g *Gateway) historicalCometRows(ctx context.Context, upper int64, page, li
 }
 
 func (g *Gateway) transactionHistoryPage(ctx context.Context, page, limit int, requestedUpper int64) (TransactionList, error) {
+	return g.transactionHistoryPageWithProjector(ctx, page, limit, requestedUpper, g.projectTransactionRows, false)
+}
+
+func (g *Gateway) transactionHistoryPageWithProjector(ctx context.Context, page, limit int, requestedUpper int64, project func(context.Context, []cometTx) (TransactionList, error), requireIndex bool) (TransactionList, error) {
 	var metadata consensus.MigrationHistoryPageView
 	upper, err := g.queryMigrationHistory(ctx, consensus.MigrationHistoryPagePath+"0/0", &metadata)
 	if err != nil {
@@ -122,7 +157,7 @@ func (g *Gateway) transactionHistoryPage(ctx context.Context, page, limit int, r
 	if page > 1 {
 		searchPage, searchLimit = 1, 1
 	}
-	rows, cometTotal, err := g.historicalCometRows(ctx, upper, searchPage, searchLimit)
+	rows, cometTotal, err := g.historicalCometRowsWithIndex(ctx, upper, searchPage, searchLimit, requireIndex)
 	if err != nil {
 		return TransactionList{}, err
 	}
@@ -135,7 +170,7 @@ func (g *Gateway) transactionHistoryPage(ctx context.Context, page, limit int, r
 		rows = nil
 		if offset < cometTotal {
 			var observedTotal uint64
-			rows, observedTotal, err = g.historicalCometRows(ctx, upper, page, limit)
+			rows, observedTotal, err = g.historicalCometRowsWithIndex(ctx, upper, page, limit, requireIndex)
 			if err != nil {
 				return TransactionList{}, err
 			}
@@ -149,7 +184,7 @@ func (g *Gateway) transactionHistoryPage(ctx context.Context, page, limit int, r
 			}
 		}
 	}
-	result, err := g.projectTransactionRows(ctx, rows)
+	result, err := project(ctx, rows)
 	if err != nil {
 		return TransactionList{}, err
 	}
