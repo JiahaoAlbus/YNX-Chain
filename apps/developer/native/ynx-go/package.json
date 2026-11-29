@@ -19,6 +19,7 @@
     "onCommand:ynx.go.build",
     "onCommand:ynx.go.cancel",
     "onTaskType:ynx-go",
+    "onTaskType:ynx-go-menu",
     "onCommand:ynx.go.test"
   ],
   "contributes": {
@@ -55,6 +56,14 @@
       }
     },
     "taskDefinitions": [
+      {
+        "type": "ynx-go-menu",
+        "required": ["target"],
+        "properties": {
+          "target": { "type": "string" },
+          "runId": { "type": "string" }
+        }
+      },
       {
         "type": "ynx-go",
         "required": [

@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
+const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
@@ -209,14 +210,19 @@ function createGoTasks(api,context,environment,t=text=>text) {
   await binding.verify();return {build,run,test:testTask,output,cwd};
  }
 
- async function execute(kind) {
+ async function execute(kind, menuOwner) {
   if(active || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
   const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
+  if(menuOwner)menuOwner.operation=operation;
   operation.onCleanup=()=>{if(active===operation)active=undefined;};active=operation;
   try {
    const binding=await project();
+   if(menuOwner) {
+    await menuOwner.binding.verify();
+    if(binding.root!==menuOwner.binding.root || binding.id!==menuOwner.binding.id || binding.folder!==menuOwner.binding.folder || binding.dev!==menuOwner.binding.dev || binding.ino!==menuOwner.binding.ino)throw Error(t('The Go project changed. Configure or run it again.'));
+   }
    operation.assertCurrent=(allowEditorSwitch=false)=>{
     binding.assertCurrent();
     assertNoRecoveredTasks();
@@ -238,6 +244,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    let config=readConfiguration(binding);
+   if(menuOwner && JSON.stringify(config)!==menuOwner.configuration)throw Error(t('The Go project changed. Configure or run it again.'));
    if(config) {
     try {await verifyToolchain(config.toolchain,environment);}
     catch(error) {
@@ -342,7 +349,22 @@ function createGoTasks(api,context,environment,t=text=>text) {
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));
- context.subscriptions.push(api.tasks.registerTaskProvider('ynx-go',{async provideTasks(){const binding=await project(),config=readConfiguration(binding);if(!config)return [];const prepared=await tasks(binding,config,randomUUID(),false);return [prepared.build];},async resolveTask(){return undefined;}}),lifetime);
+ context.subscriptions.push(api.tasks.registerTaskProvider('ynx-go-menu',{async provideTasks(){
+  const binding=await project(),config=readConfiguration(binding);if(!config)return [];
+  const configuration=JSON.stringify(config);
+  await tasks(binding,config,randomUUID(),false);
+  const definition={type:'ynx-go-menu',target:config.target,runId:randomUUID()};
+  const execution=new api.CustomExecution(async()=>{
+   const owner={binding,configuration};
+   return createGoMenuTerminal(api,async()=>{
+    try{return await execute('build',owner);}
+    catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:error?.message || 'Go build failed.'};}
+   },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
+  });
+  const task=new api.Task(definition,binding.folder,t('Build Go package'),'YNX Go Build',execution,[]);
+  task.group=api.TaskGroup.Build;task.presentationOptions={reveal:api.TaskRevealKind.Always,panel:api.TaskPanelKind.Shared,clear:true};
+  return [task];
+ },async resolveTask(){return undefined;}}),lifetime);
  return lifetime;
 }
 function waitForSignal(start,signal) {

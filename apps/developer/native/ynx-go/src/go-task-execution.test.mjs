@@ -2,8 +2,19 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {execFileSync,spawn} from 'node:child_process';
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
+const {createGoMenuTerminal}=createRequire(import.meta.url)('./go-menu-terminal.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
 function fixture(execute){const listeners=new Set(),starts=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidStartTask:fn=>(starts.add(fn),{dispose:()=>starts.delete(fn)}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,start:()=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of starts)f({execution:original});},end:code=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of listeners)f({execution:original,exitCode:code});},listeners};}
+test('Go task-list terminal waits for the original build result after cancellation',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ let resolve,cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise(done=>{resolve=done;}),()=>{cancels++;}),exits=[];
+ terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(done=>setImmediate(done));terminal.close();terminal.close();assert.equal(cancels,1);assert.deepEqual(exits,[]);
+ resolve({cancelled:true});await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[130]);
+});
+test('Go task-list terminal retains an unconfirmed build rather than reporting completion',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ for(const run of [async()=>({unknown:true}),async()=>{throw Error('lost reply');}]){let cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},run,()=>{cancels++;}),exits=[],messages=[];terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[]);assert.equal(messages.length,1);terminal.close();assert.equal(cancels,1);}
+});
 test('first-use Go uses native admission without granting or launching in the old sandbox',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-native-first-use-')));
  try {
@@ -70,15 +81,17 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
- let saved,picks=0,notices=0,workflow;
+ let saved,picks=0,notices=0,workflow,provider;
  const executions=[],submitted=[];
  class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
  class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
+ class CustomExecution {constructor(callback){this.callback=callback;}}
+ class EventEmitter {listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],onDidChangeWorkspaceFolders:fn=>{workspaceListeners.add(fn);return{dispose:()=>workspaceListeners.delete(fn)};},getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;await hooks.update?.();}})},
   window:{activeTextEditor:{document},onDidChangeActiveTextEditor:fn=>{editorListeners.add(fn);return{dispose:()=>editorListeners.delete(fn)};},showQuickPick:async items=>{picks++;return hooks.pick?hooks.pick(items):items[0];},showInformationMessage:()=>{notices++;hooks.notice?.();return new Promise(()=>{});}},
-  CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},Task,ProcessExecution,TaskGroup:{Build:'build',Test:'test'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
+  CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},Task,ProcessExecution,CustomExecution,EventEmitter,TaskGroup:{Build:'build',Test:'test'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
   commands:{executeCommand:async(id,expected)=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return hooks.restoration?hooks.restoration(expected):1;}},
-  tasks:{registerTaskProvider:()=>({dispose(){}}),onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
+  tasks:{registerTaskProvider:(_type,value)=>{provider=value;return{dispose(){}};},onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
    executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){return Promise.resolve();}};
    if(hooks.signalStart)for(const fn of startListeners)fn({execution});
    if(hooks.execute)return hooks.execute(task,execution,listeners);
@@ -88,7 +101,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  if(actualAdmission)Object.assign(environment,{YNX_IDE_GO_ROOT:toolchain.root,YNX_IDE_GO_ENTRY:toolchain.executable,YNX_IDE_GO_VERSION:toolchain.version,YNX_IDE_GO_SHA:toolchain.binarySha256});
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
- return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
+ return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
 
 test('Go Project Test uses the actual offline compiler and reports a real test failure',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
@@ -132,6 +145,60 @@ test('Go Project Build saves sources and reports the original build without laun
   let saves=0;f.document.save=async()=>{saves++;return true;};f.api.workspace.textDocuments=[f.document];
   assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
   f.hooks.buildExit=1;assert.equal((await f.workflow.build()).exitCode,1);assert.deepEqual(f.executions,['build','build']);
+ }finally{await f.close();}
+});
+test('Go task provider builds the current editor contents with the real toolchain',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport "fmt"\nfunc main(){fmt.Print("disk")}\n');
+  await f.workflow.configure();f.document.isDirty=true;
+  f.document.save=async()=>{await writeFile(f.document.uri.fsPath,'package main\nimport "fmt"\nfunc main(){fmt.Print("editor")}\n');f.document.isDirty=false;return true;};
+  f.api.workspace.textDocuments=[f.document];const [task]=await f.provider.provideTasks();
+  f.hooks.execute=async(inner,execution,listeners)=>{execFileSync(inner.execution.command,inner.execution.args,{cwd:inner.execution.options.cwd,env:{...process.env,...inner.execution.options.env,GOMAXPROCS:'2'},timeout:110000});setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;};
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();assert.equal(await done,0);
+  const inner=f.submitted[0],output=inner.execution.args[inner.execution.args.indexOf('-o')+1];assert.equal(execFileSync(output,{encoding:'utf8'}),'editor');
+ }finally{await f.close();}
+});
+test('Go task-list build saves the editor and propagates the original build exit',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();f.document.isDirty=true;let saves=0;f.document.save=async()=>{saves++;f.document.isDirty=false;return true;};f.api.workspace.textDocuments=[f.document];f.hooks.buildExit=2;
+  const [task]=await f.provider.provideTasks(),terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();
+  assert.equal(await done,2);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);assert.equal(f.workflow.status().running,false);
+ }finally{await f.close();}
+});
+test('real Theia task provider starts the guarded Go build and reports its exit',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
+ const f=await requestFixture();try{
+  await f.workflow.configure();let saves=0;f.document.isDirty=true;f.document.save=async()=>{saves++;f.document.isDirty=false;return true;};f.api.workspace.textDocuments=[f.document];
+  const folder=f.api.workspace.workspaceFolders[0];folder.uri=types.URI.file(f.environment.YNX_LOCAL_WORKSPACE);Object.assign(f.api,{Task:types.Task,ProcessExecution:types.ProcessExecution,CustomExecution:types.CustomExecution,EventEmitter:Emitter});
+  let handle,complete;const finished=new Promise(resolve=>{complete=resolve;});
+  const ext=new TasksExtImpl({getProxy:()=>({$registerTaskProvider(id,type){handle=id;assert.equal(type,'ynx-go-menu');},$customExecutionComplete(id,code){complete({id,code});},$unregister(){}})},{attachPtyToTerminal(_id,terminal){terminal.open();}});
+  ext.registerTaskProvider('ynx-go-menu',f.provider);const [dto]=await ext.$provideTasks(handle);assert.equal(dto.executionType,'customExecution');assert.ok(dto.executionId);
+  Object.defineProperty(f.api.tasks,'taskExecutions',{get:()=>ext.taskExecutions});await ext.$onDidStartTask({id:701,task:dto},701);
+  assert.deepEqual(await finished,{id:701,code:0});assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('Go task-list build rejects configuration changed after task enumeration',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();f.saved={...f.saved,target:'other'};
+  const terminal=await task.execution.callback(task.definition),messages=[],done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.onDidWrite(value=>messages.push(value));terminal.open();
+  assert.equal(await done,1);assert.match(messages.join(''),/project changed/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('closing a rejected Go task-list build cannot cancel a different active build',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();let release,terminated=0;
+  f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminated++;return Promise.resolve();};release=()=>{for(const fn of listeners)fn({execution,exitCode:0});};return execution;};
+  const original=f.workflow.build();while(!release)await new Promise(resolve=>setImmediate(resolve));
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();assert.equal(await done,1);terminal.close();assert.equal(terminated,0);release();assert.equal((await original).exitCode,0);
+ }finally{await f.close();}
+});
+test('closing the Go task-list terminal before dispatch never cancels restored tasks',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();let queries=0;f.hooks.restoration=()=>{queries++;return 1;};
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();terminal.close();
+  assert.equal(await done,130);assert.equal(queries,0);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
 
@@ -463,17 +530,16 @@ test('repeated package task enumeration retains unique execution IDs and uses re
   const folder={uri:{scheme:'file',fsPath:root}},config={toolchain,target:'.',mode:'package'};
   class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
   class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
-  const api={workspace:{isTrusted:true,workspaceFolders:[folder],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:config})})},tasks:{registerTaskProvider:(type,value)=>{provider=value;return{dispose(){}};}},Task,ProcessExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}};
+  class CustomExecution {constructor(callback){this.callback=callback;}}
+  const api={workspace:{isTrusted:true,workspaceFolders:[folder],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:config})})},tasks:{registerTaskProvider:(type,value)=>{assert.equal(type,'ynx-go-menu');provider=value;return{dispose(){}};}},Task,ProcessExecution,CustomExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}};
   const workflow=module.exports.createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   const [first]=await provider.provideTasks(),[retry]=await provider.provideTasks();
   assert.notEqual(first.definition.runId,retry.definition.runId);
   assert.equal(first.presentationOptions.panel,api.TaskPanelKind.Shared);
   assert.equal(retry.presentationOptions.panel,api.TaskPanelKind.Shared);
   assert.equal(first.presentationOptions.clear,true);
-  assert.equal(first.execution.command,toolchain.executable);
-  assert.equal(first.execution.options.cwd,root);
-  assert.equal(first.execution.options.env.GOPROXY,'off');
-  assert.equal(first.execution.options.env.GOTOOLCHAIN,'local');
+  assert.equal(first.definition.type,'ynx-go-menu');assert.equal(first.source,'YNX Go Build');
+  assert.equal(typeof first.execution.callback,'function');assert.equal(first.scope,folder);
   workflow.dispose();
  } finally {await rm(root,{recursive:true,force:true});}
 });
