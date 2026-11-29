@@ -19,6 +19,16 @@ function client(path, token, request, cursor=0) {
  socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));
  return {socket,frames,send:frame=>socket.write(JSON.stringify(frame)+'\n'),text:()=>Buffer.concat(frames.filter(frame=>frame.op==='output').map(frame=>Buffer.from(frame.data,'base64'))).toString('utf8')};
 }
+test('reconnecting to a wrapped terminal retains the complete bounded suffix',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-suffix-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onData,onExit;
+ const terminal={pid:12345,onData(fn){onData=fn;},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,maxBytes:1024});await owner.start();
+ try{onData('x'.repeat(1024));onData('yz');const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='gap')&&session.frames.some(frame=>frame.op==='output'));
+  assert.equal(session.frames.find(frame=>frame.op==='gap').droppedBytes,2);assert.equal(session.text(),'x'.repeat(1022)+'yz');session.socket.destroy();await waitFor(()=>!owner.attached);
+  onData('w'.repeat(1800));const resumed=client(socket,token,request,2000);await waitFor(()=>resumed.frames.some(frame=>frame.op==='output'));
+  assert.equal(resumed.frames.some(frame=>frame.op==='gap'),false);assert.equal(resumed.frames.find(frame=>frame.op==='output').offset,2000);assert.equal(resumed.text(),'w'.repeat(826));resumed.socket.destroy();
+ }finally{onExit({exitCode:0});await owner.shutdown();}
+});
 test('ConPTY-style delayed identity, unsigned exit and signal-free cancellation keep the original owner',{skip:process.platform==='win32'},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-windows-contract-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onData,onExit,started,ended,killed;
  const terminal=new EventEmitter();Object.assign(terminal,{pid:0,onData(fn){onData=fn;},onExit(fn){onExit=fn;},write(){},resize(){},kill(...args){killed=args;}});

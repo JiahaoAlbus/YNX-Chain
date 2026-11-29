@@ -9,7 +9,8 @@ const { timingSafeEqual } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, chunks = [], retained = 0, offset = 0, first = 0;
+  let child, controller, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
+  const replay = Buffer.allocUnsafe(maxBytes);
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
@@ -32,9 +33,10 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
           if (controlFailure) send({ op:'error',message:controlFailure,controlUnknown:true });
           if (retirementFailure) send({ op:'error',message:retirementFailure,retirementUnknown:true });
           if (cursor < first) send({ op: 'gap', droppedBytes: first - cursor });
-          for (const chunk of chunks) {
-            const skip = Math.max(0, cursor - chunk.offset); if (skip >= chunk.bytes) continue;
-            send({ op: 'output', offset: chunk.offset + skip, data: skip ? Buffer.from(chunk.data, 'base64').subarray(skip).toString('base64') : chunk.data });
+          for (let position = Math.max(cursor, first); position < offset;) {
+            const length = Math.min(16384, offset - position), bytes = Buffer.allocUnsafe(length), start = position % maxBytes;
+            const left = Math.min(length, maxBytes - start); replay.copy(bytes, 0, start, start + left); replay.copy(bytes, left, 0, length - left);
+            send({ op: 'output', offset: position, data: bytes.toString('base64') }); position += length;
           }
           if (exited) send({ op: 'exit', ...exited });
           continue;
@@ -60,12 +62,13 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     const bytes = Buffer.from(data, 'utf8');
     // Split before buffering so a single huge PTY chunk cannot defeat the cap.
     for (let cursor = 0; cursor < bytes.length; cursor += 16384) {
-      const piece = bytes.subarray(cursor, cursor + 16384), chunk = { offset, data: piece.toString('base64'), bytes: piece.length };
-      chunks.push(chunk); retained += piece.length; offset += piece.length;
-      while (retained > maxBytes && chunks.length) { const removed = chunks.shift(); retained -= removed.bytes; first = removed.offset + removed.bytes; }
+      const piece = bytes.subarray(cursor, cursor + 16384), startOffset = offset, kept = Math.min(piece.length, maxBytes);
+      const position = (offset + piece.length - kept) % maxBytes, left = Math.min(kept, maxBytes - position);
+      piece.copy(replay, position, piece.length - kept, piece.length - kept + left); piece.copy(replay, 0, piece.length - kept + left);
+      offset += piece.length; first = Math.max(0, offset - maxBytes);
       if (controller && !controller.destroyed) {
         if (controller.writableLength > 2 * maxBytes) controller.destroy();
-        else controller.write(JSON.stringify({ op: 'output', offset: chunk.offset, data: chunk.data }) + '\n');
+        else controller.write(JSON.stringify({ op: 'output', offset: startOffset, data: piece.toString('base64') }) + '\n');
       }
     }
   }
