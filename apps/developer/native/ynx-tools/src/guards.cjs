@@ -24,14 +24,18 @@ function validateChanges(value, documents, sessionId) {
   }
   return reviewed;
 }
+function insideWorkspace(root, candidate, allowRoot = false) {
+  const relative = path.relative(root, candidate);
+  return (allowRoot || relative !== '') && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
 async function assertWorkspacePath(documentPath, workspacePath) {
   const root = await fs.realpath(workspacePath), file = await fs.realpath(documentPath);
-  if (!file.startsWith(root + path.sep)) throw Error('The reviewed file is outside this project workspace.');
+  if (!insideWorkspace(root, file)) throw Error('The reviewed file is outside this project workspace.');
   return { realWorkspace: root, realFile: file };
 }
 async function assertWorkspaceDirectory(directoryPath, workspacePath) {
   const root = await fs.realpath(workspacePath), directory = await fs.realpath(directoryPath);
-  if ((directory !== root && !directory.startsWith(root + path.sep)) || !(await fs.stat(directory)).isDirectory())
+  if (!insideWorkspace(root, directory, true) || !(await fs.stat(directory)).isDirectory())
     throw Error('The selected folder is outside this project workspace.');
   return { realWorkspace: root, realDirectory: directory };
 }

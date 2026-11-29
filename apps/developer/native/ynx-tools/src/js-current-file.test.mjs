@@ -107,3 +107,14 @@ test('extension activation gives the runner its lifecycle owner', async () => {
  const source = await (await import('node:fs/promises')).readFile(new URL('./extension.cjs', import.meta.url), 'utf8');
  assert.match(source, /createJsCurrentFile\(vscode,\s*process\.env,\s*context\)/);
 });
+test('a JavaScript file inside a filesystem-root project reaches the normal debugger',()=>fixture(async f=>{
+ const {parse}=await import('node:path');const filesystemRoot=parse(f.root).root;f.folder.uri.fsPath=filesystemRoot;f.environment.YNX_LOCAL_WORKSPACE=filesystemRoot;
+ assert.equal(await f.run(),true);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].program,f.document.uri.fsPath);assert.equal(f.calls[0][1].cwd,filesystemRoot);
+}));
+test('workspace directory admission handles roots and rejects sibling or linked directories',()=>fixture(async f=>{
+ const {mkdir,symlink,realpath}=await import('node:fs/promises'),{parse}=await import('node:path'),{assertWorkspaceDirectory}=require('./guards.cjs');
+ const outside=await mkdtemp(join(tmpdir(),'ynx-guard-sibling-'));try{const child=join(f.root,'..notes'),link=join(f.root,'link');await mkdir(child);await symlink(outside,link,'dir');
+  assert.equal((await assertWorkspaceDirectory(child,parse(f.root).root)).realDirectory,await realpath(child));assert.equal((await assertWorkspaceDirectory(child,f.root)).realDirectory,await realpath(child));
+  await assert.rejects(assertWorkspaceDirectory(outside,f.root),/outside/);await assert.rejects(assertWorkspaceDirectory(link,f.root),/outside/);
+ }finally{await rm(outside,{recursive:true,force:true});}
+}));
