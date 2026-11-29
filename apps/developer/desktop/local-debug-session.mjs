@@ -4,7 +4,7 @@ import { lstat, realpath, readFile, chmod, unlink } from 'node:fs/promises';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { dirname, join, isAbsolute, resolve } from 'node:path';
+import { dirname, join, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
@@ -91,7 +91,8 @@ export async function loadSealedDebugPty() {
   }
   return require(join(root, 'lib/index.js'));
 }
-const inside = (root, path) => path === root || path.startsWith(root + '/');
+export const isDebugPathInside = (root, candidate) => { const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
+const inside = isDebugPathInside;
 const exact = path => typeof path === 'string' && isAbsolute(path) && resolve(path) === path && !path.includes('\0');
 async function canonical(path, directory = false) {
   if (!exact(path) || await realpath(path) !== path) throw Error('Debug path must be canonical');

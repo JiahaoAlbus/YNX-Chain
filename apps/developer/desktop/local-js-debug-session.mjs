@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { createServer } from 'node:net';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFile, realpath, lstat, chmod, unlink } from 'node:fs/promises';
-import { join, resolve, relative, dirname } from 'node:path';
+import { join, resolve, relative, dirname, isAbsolute, sep } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
@@ -14,7 +14,8 @@ export const JS_DEBUG_PINS = Object.freeze({
   'src/bootloader.js': 'd5d4ca4d1e87d5840042a4ad93221bae84596d69c459e9c3d3210d77a4401ff2',
   'src/watchdog.js': 'c50e5a44dd4fde57fa2203c03cd29d550ed5e0d24895f23b936610bdf9759394',
 });
-const inside = (root,path) => path === root || path.startsWith(root+'/');
+export const isDebugPathInside = (root,candidate) => { const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
+const inside = isDebugPathInside;
 export function writeJsDebugInput(entry, bytes) {
   if(entry.inputEnded)throw Error('JavaScript target input is already closed');
   if(entry.consoleMode==='integratedTerminal') {
