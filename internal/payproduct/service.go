@@ -471,7 +471,16 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 			return Invoice{}, err
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := s.store.View(func(data Snapshot) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, ok := data.Invoices[id]
+		if !ok || hashJSON(current) != hashJSON(invoice) {
+			return errInvoiceSnapshotChanged
+		}
+		return nil
+	}); err != nil {
 		return Invoice{}, err
 	}
 	return invoice, nil

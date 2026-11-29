@@ -155,6 +155,33 @@ func TestExpiredInvoiceReadDoesNotOverwriteConcurrentOriginal(t *testing.T) {
 	}
 }
 
+func TestPendingInvoiceReadRejectsChangedOriginalAfterUnavailableEvidence(t *testing.T) {
+	s, _, invoice, _ := settlementClaimFixture(t)
+	provider := &paymentLossPay{fakePay: s.pay.(*fakePay)}
+	provider.during = func() {
+		if err := s.store.Update(func(data *Snapshot) error {
+			current := data.Invoices[invoice.ID]
+			current.Status = "concurrent-review"
+			data.Invoices[invoice.ID] = current
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.pay = provider
+	if _, err := s.Invoice(context.Background(), invoice.ID); !errors.Is(err, errInvoiceSnapshotChanged) {
+		t.Fatalf("stale invoice returned: %v", err)
+	}
+	if err := s.store.View(func(data Snapshot) error {
+		if data.Invoices[invoice.ID].Status != "concurrent-review" {
+			t.Fatal("concurrent original changed")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCancelledInvoiceReadDoesNotExpireOrAcceptEvidence(t *testing.T) {
 	for _, available := range []bool{false, true} {
 		t.Run(map[bool]string{false: "provider-unavailable", true: "provider-receipt"}[available], func(t *testing.T) {
