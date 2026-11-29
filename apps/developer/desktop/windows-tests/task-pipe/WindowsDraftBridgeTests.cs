@@ -60,6 +60,23 @@ internal static class WindowsDraftBridgeTests
         }
         finally { if (!uncertainChild.HasExited) uncertainChild.Kill(); }
     }
+    internal static async Task RunLargeDraftAsync(string node, string channel, string store)
+    {
+        var fixture = new FixtureDrafts();
+        var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(), drafts: fixture);
+        var options = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("const {Duplex}=require('node:stream'),{createProjectFileClient}=require(process.argv[1]),{WindowsBrokeredDraftStore}=require(process.argv[2]);const c=createProjectFileClient(Duplex.from({readable:process.stdin,writable:process.stdout}));const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'C:\\\\project',YNX_LOCAL_PROFILE:'C:\\\\profile',THEIA_CONFIG_DIR:'C:\\\\profile',YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc'};(async()=>{const text='🧪'.repeat(524288),uri='untitled:large';await new WindowsBrokeredDraftStore(c,env).upsert({uri,text,baseHash:null});const state=await new WindowsBrokeredDraftStore(c,env).list();if(state.status!=='ready'||state.generation!==1||state.entries.length!==1||state.entries[0].uri!==uri||state.entries[0].text!==text)throw Error('original large Unicode draft changed');c.close()})().catch(e=>{process.stderr.write(String(e.stack||e));c.close();process.exitCode=1});");
+        options.ArgumentList.Add(channel); options.ArgumentList.Add(store);
+        using var child = Process.Start(options) ?? throw new IOException("Large draft fixture did not start.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try {
+            await broker.RunAsync(child.StandardOutput.BaseStream, child.StandardInput.BaseStream, deadline.Token);
+            await child.WaitForExitAsync(deadline.Token); var error = await child.StandardError.ReadToEndAsync(deadline.Token);
+            if (child.ExitCode != 0 || fixture.Commits != 1) throw new IOException("Large original draft did not reopen exactly once: " + error);
+            Console.WriteLine("Native project broker reopened the maximum Unicode draft through the Node store.");
+        } finally { if (!child.HasExited) child.Kill(); }
+    }
     sealed class FixtureDrafts : IWindowsDraftFiles
     {
         readonly Dictionary<string, byte[]> snapshots = new(StringComparer.Ordinal); internal int Commits; internal bool FailAfterCommit;
