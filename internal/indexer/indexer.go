@@ -103,6 +103,7 @@ type Store struct {
 	// cleanupErr preserves an ambiguous post-publication filesystem failure in
 	// this instance. It does not attest what a later process will recover.
 	cleanupErr            error
+	observedFailure       atomic.Pointer[observedSyncStoreError]
 	snapshotDirectorySync func(string) error
 	directorySync         func(string) error
 	db                    Database
@@ -114,6 +115,26 @@ func NewStore(path string) *Store {
 }
 
 func (s *Store) Ready() bool { return s.ready.Load() }
+
+// latchFailureLocked publishes the immutable first cause for lock-free sync
+// preflight. It only describes what this Store instance has observed.
+func (s *Store) latchFailureLocked(err error) {
+	if s.cleanupErr == nil {
+		s.cleanupErr = err
+		s.observedFailure.Store(&observedSyncStoreError{cause: err})
+	}
+	s.ready.Store(false)
+}
+
+// Call only while holding s.mu and directly returning an error from a Store
+// operation which can have latched cleanupErr. No error-value matching or
+// post-return observation is used to infer its source.
+func (s *Store) syncStoreErrorLocked(err error, observe bool) error {
+	if err != nil && observe && s.cleanupErr != nil {
+		return &observedSyncStoreError{cause: err}
+	}
+	return err
+}
 
 type Database struct {
 	Version              int                          `json:"version"`
@@ -133,11 +154,13 @@ type Database struct {
 	Transactions         map[string]chain.Transaction `json:"transactions"`
 }
 
-func (s *Store) Load() (Database, error) {
+func (s *Store) Load() (Database, error) { return s.load(false) }
+
+func (s *Store) load(observe bool) (Database, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoadedLocked(); err != nil {
-		return Database{}, err
+		return Database{}, s.syncStoreErrorLocked(err, observe)
 	}
 	return cloneDatabase(s.db), nil
 }
@@ -209,13 +232,11 @@ func (s *Store) Save(db Database) error {
 	}
 	s.db, s.loaded, s.journalMode = db, true, true
 	if err := s.resetJournalLocked(); err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
+		s.latchFailureLocked(err)
 		return err
 	}
 	if err := s.resetWALLocked(); err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
+		s.latchFailureLocked(err)
 		return err
 	}
 	s.ready.Store(true)
@@ -227,10 +248,14 @@ func (s *Store) UpsertBlock(sourceURL string, status Status, block chain.Block) 
 }
 
 func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Block) (Database, error) {
+	return s.upsertBlocks(sourceURL, status, blocks, false)
+}
+
+func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Block, observe bool) (Database, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoadedLocked(); err != nil {
-		return Database{}, err
+		return Database{}, s.syncStoreErrorLocked(err, observe)
 	}
 	next := cloneDatabase(s.db)
 	if s.journalMode && uint64(len(blocks)) > ^uint64(0)-next.JournalSequence {
@@ -293,7 +318,7 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 	}
 	if s.journalMode {
 		if err := s.resetWALLocked(); err != nil {
-			return Database{}, err
+			return Database{}, s.syncStoreErrorLocked(err, observe)
 		}
 	}
 	for position, block := range blocks {
@@ -316,7 +341,7 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 			// never keep an older in-memory tip available for blind resubmission.
 			s.loaded = false
 			s.ready.Store(false)
-			return Database{}, err
+			return Database{}, s.syncStoreErrorLocked(err, observe)
 		}
 		storedBlock := cloneBlock(block)
 		next.Blocks[strconv.FormatUint(storedBlock.Height, 10)] = storedBlock
@@ -339,7 +364,7 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 		if err := s.compactJournalIfNeededLocked(); err != nil {
 			s.loaded = false
 			s.ready.Store(false)
-			return Database{}, err
+			return Database{}, s.syncStoreErrorLocked(err, observe)
 		}
 	} else {
 		s.pendingBlocks += len(blocks)
@@ -347,12 +372,12 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 			if err := s.saveLocked(next); err != nil {
 				s.loaded = false
 				s.ready.Store(false)
-				return Database{}, err
+				return Database{}, s.syncStoreErrorLocked(err, observe)
 			}
 			if err := s.resetWALLocked(); err != nil {
 				s.loaded = false
 				s.ready.Store(false)
-				return Database{}, err
+				return Database{}, s.syncStoreErrorLocked(err, observe)
 			}
 		}
 	}
@@ -360,10 +385,14 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 }
 
 func (s *Store) RollbackTo(height uint64) (Database, int, int, error) {
+	return s.rollbackTo(height, false)
+}
+
+func (s *Store) rollbackTo(height uint64, observe bool) (Database, int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoadedLocked(); err != nil {
-		return Database{}, 0, 0, err
+		return Database{}, 0, 0, s.syncStoreErrorLocked(err, observe)
 	}
 	ancestor, ok := s.db.Blocks[strconv.FormatUint(height, 10)]
 	if !ok || ancestor.Hash == "" {
@@ -404,29 +433,31 @@ func (s *Store) RollbackTo(height uint64) (Database, int, int, error) {
 	}
 	candidate.JournalSequence++
 	if err := s.saveSnapshotLocked(candidate); err != nil {
-		return Database{}, 0, 0, err
+		return Database{}, 0, 0, s.syncStoreErrorLocked(err, observe)
 	}
 	// The canonical candidate is now durable. Publish it before journal cleanup so
 	// memory and the restart snapshot cannot diverge if cleanup itself fails.
 	s.db, s.journalMode = candidate, true
 	if err := s.resetWALLocked(); err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
-		return Database{}, 0, 0, err
+		s.latchFailureLocked(err)
+		return Database{}, 0, 0, s.syncStoreErrorLocked(err, observe)
 	}
 	if err := s.resetJournalLocked(); err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
-		return Database{}, 0, 0, err
+		s.latchFailureLocked(err)
+		return Database{}, 0, 0, s.syncStoreErrorLocked(err, observe)
 	}
 	return cloneDatabase(s.db), removedBlocks, removedTransactions, nil
 }
 
 func (s *Store) RecordSourceStatus(sourceURL string, status Status) (Database, error) {
+	return s.recordSourceStatus(sourceURL, status, false)
+}
+
+func (s *Store) recordSourceStatus(sourceURL string, status Status, observe bool) (Database, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoadedLocked(); err != nil {
-		return Database{}, err
+		return Database{}, s.syncStoreErrorLocked(err, observe)
 	}
 	applySourceStatus(&s.db, sourceURL, status)
 	return cloneDatabase(s.db), nil
@@ -602,8 +633,7 @@ func (s *Store) syncCheckpointDirectory(directory string) error {
 		syncDir = syncDirectory
 	}
 	if err := syncDir(directory); err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
+		s.latchFailureLocked(err)
 		return err
 	}
 	return nil
@@ -842,6 +872,20 @@ type SyncResult struct {
 	MaxReorgDepth        uint64 `json:"maxReorgDepth"`
 }
 
+// observedSyncStoreError never leaves the public SyncOnce methods; it records
+// provenance at the Store failure point, not by comparing unrelated errors.
+type observedSyncStoreError struct{ cause error }
+
+func (e *observedSyncStoreError) Error() string { return e.cause.Error() }
+func (e *observedSyncStoreError) Unwrap() error { return e.cause }
+
+func unwrapObservedSyncError(err error) error {
+	if observed, ok := err.(*observedSyncStoreError); ok {
+		return observed.cause
+	}
+	return err
+}
+
 type canonicalRecovery struct {
 	detected         bool
 	mode             string
@@ -852,9 +896,21 @@ type canonicalRecovery struct {
 }
 
 func (i *Indexer) SyncOnce(ctx context.Context) (SyncResult, error) {
+	result, err := i.syncOnce(ctx)
+	return result, unwrapObservedSyncError(err)
+}
+
+func (i *Indexer) syncOnce(ctx context.Context) (SyncResult, error) {
 	i.syncMu.Lock()
 	defer i.syncMu.Unlock()
 
+	// A canceled context follows the original HTTP client path, preserving its
+	// wrapping. Atomic preflight never waits on an active Store operation.
+	if ctx.Err() == nil {
+		if failure := i.store.observedFailure.Load(); failure != nil && ctx.Err() == nil {
+			return SyncResult{}, failure
+		}
+	}
 	status, err := i.client.Status(ctx)
 	if err != nil {
 		return SyncResult{}, err
@@ -862,7 +918,7 @@ func (i *Indexer) SyncOnce(ctx context.Context) (SyncResult, error) {
 	if status.NativeCurrencySymbol != "YNXT" {
 		return SyncResult{}, fmt.Errorf("source native symbol must be YNXT, got %s", status.NativeCurrencySymbol)
 	}
-	db, err := i.store.Load()
+	db, err := i.store.load(true)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -881,7 +937,7 @@ func (i *Indexer) SyncOnce(ctx context.Context) (SyncResult, error) {
 			return SyncResult{}, fmt.Errorf("stored index height is exhausted; indexer rebuild required")
 		}
 	}
-	db, err = i.store.RecordSourceStatus(i.cfg.RPCURL, status)
+	db, err = i.store.recordSourceStatus(i.cfg.RPCURL, status, true)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -956,7 +1012,7 @@ func (i *Indexer) SyncOnce(ctx context.Context) (SyncResult, error) {
 		result.NewBlocksThisRun++
 		expectedParent = block.Hash
 	}
-	db, err = i.store.UpsertBlocks(i.cfg.RPCURL, status, blocks)
+	db, err = i.store.upsertBlocks(i.cfg.RPCURL, status, blocks, true)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -994,7 +1050,7 @@ func (i *Indexer) reconcileCanonical(ctx context.Context, db Database, status St
 		recovery.mode = "source-height-rollback"
 		recovery.commonAncestor = overlapTip
 		recovery.rollbackFrom = overlapTip + 1
-		db, recovery.rolledBackBlocks, recovery.rolledBackTxs, err = i.store.RollbackTo(overlapTip)
+		db, recovery.rolledBackBlocks, recovery.rolledBackTxs, err = i.store.rollbackTo(overlapTip, true)
 		return db, recovery, err
 	}
 
@@ -1022,7 +1078,7 @@ func (i *Indexer) reconcileCanonical(ctx context.Context, db Database, status St
 			recovery.mode = "fork-rollback-and-reindex"
 			recovery.commonAncestor = height
 			recovery.rollbackFrom = height + 1
-			db, recovery.rolledBackBlocks, recovery.rolledBackTxs, err = i.store.RollbackTo(height)
+			db, recovery.rolledBackBlocks, recovery.rolledBackTxs, err = i.store.rollbackTo(height, true)
 			return db, recovery, err
 		}
 		if height == lowerBound {
@@ -1318,8 +1374,7 @@ func (s *Store) syncChangedDirectoryLocked(path string) error {
 		err = syncDirectory(path)
 	}
 	if err != nil {
-		s.cleanupErr = err
-		s.ready.Store(false)
+		s.latchFailureLocked(err)
 	}
 	return err
 }

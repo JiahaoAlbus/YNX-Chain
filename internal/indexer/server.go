@@ -62,9 +62,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) SyncOnce(ctx context.Context) (SyncResult, error) {
+	result, err := s.syncOnce(ctx)
+	return result, unwrapObservedSyncError(err)
+}
+
+func (s *Server) syncOnce(ctx context.Context) (SyncResult, error) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	result, err := s.indexer.SyncOnce(ctx)
+	result, err := s.indexer.syncOnce(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
@@ -338,8 +343,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
-	result, err := s.SyncOnce(r.Context())
+	result, err := s.syncOnce(r.Context())
 	if err != nil {
+		if _, ok := err.(*observedSyncStoreError); ok {
+			writePublicError(w, http.StatusServiceUnavailable, "store_unavailable", "The canonical index is temporarily unavailable.")
+			return
+		}
 		writePublicError(w, http.StatusBadGateway, publicSyncErrorCode(err.Error()), "Indexer synchronization failed closed. Retry after the chain dependency recovers.")
 		return
 	}
