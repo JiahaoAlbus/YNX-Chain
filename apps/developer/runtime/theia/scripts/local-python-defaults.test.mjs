@@ -72,3 +72,8 @@ test('frontend startup does not retry Python defaults after shutdown',async()=>{
  const schema=await actualSchema();let calls=0;const contribution=new defaults.LocalPythonDefaults({async getContext(){calls++;throw Error('offline');}},schema);
  await contribution.initialize();contribution.onStop();await contribution.onStart();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');
 });
+test('an unresponsive Python context does not hold frontend startup and late replies cannot overwrite the retry',async()=>{
+ const schema=await actualSchema();let calls=0;const late=[];const contribution=new defaults.LocalPythonDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',pythonDefault:executable});}},schema,{contextTimeoutMs:10});
+ await contribution.initialize();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');await contribution.onStart();assert.equal(calls,3);assert.equal(schema.getDefaultValue(key),executable);
+ for(const resolve of late)resolve({mode:'local',pythonDefault:'/Library/Developer/CommandLineTools/other-python'});await new Promise(resolve=>setImmediate(resolve));assert.equal(schema.getDefaultValue(key),executable);contribution.onStop();assert.equal(schema.getDefaultValue(key),'python');
+});

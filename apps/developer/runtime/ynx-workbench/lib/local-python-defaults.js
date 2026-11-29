@@ -1,7 +1,7 @@
 const CLT = '/Library/Developer/CommandLineTools/';
 const KEY = 'python.defaultInterpreterPath';
 class LocalPythonDefaults {
-  constructor(contextApi, schema) { this.contextApi = contextApi; this.schema = schema; this.stopped = false; }
+  constructor(contextApi, schema, options = {}) { this.contextApi = contextApi; this.schema = schema; this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
   initialize() {
     if (this.stopped) return Promise.resolve();
     if (this.initialization) return this.initialization;
@@ -14,12 +14,20 @@ class LocalPythonDefaults {
   // Theia starts contributions after initialization. Retry a context outage
   // once at that real lifecycle boundary without failing application startup.
   onStart() { return this.initialize(); }
+  readContext() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Python project context timed out.')), this.contextTimeoutMs);
+      let result;
+      try { result = this.contextApi.getContext(); } catch (error) { clearTimeout(timer); reject(error); return; }
+      Promise.resolve(result).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+    });
+  }
   async initializeOnce() {
     let context;
-    try { context = await this.contextApi.getContext(); }
+    try { context = await this.readContext(); }
     catch {
       if (this.stopped) return;
-      try { context = await this.contextApi.getContext(); } catch { return false; }
+      try { context = await this.readContext(); } catch { return false; }
     }
     if (this.stopped || !context) return;
     const path = context.pythonDefault;
