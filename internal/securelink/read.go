@@ -40,6 +40,7 @@ type ReadAuthority interface {
 type pendingRead struct {
 	conn    *native.Conn
 	binding ReadBinding
+	retired bool
 }
 type readSession struct {
 	conn     *native.Conn
@@ -50,6 +51,7 @@ type readManager struct {
 	authority ReadAuthority
 	tools     map[string]Tool
 	pending   map[string]pendingRead
+	verifying map[native.ConnectionID]pendingRead
 	sessions  map[string]*readSession
 	byConn    map[native.ConnectionID]string
 	floors    map[string]uint64
@@ -80,7 +82,7 @@ func (g *Gate) ConfigureReadFastPath(authority ReadAuthority, tools []Tool, limi
 	if g.read != nil {
 		return fmt.Errorf("%w: reconfiguration requires fresh gate", ErrDenied)
 	}
-	g.read = &readManager{authority: authority, tools: directory, pending: make(map[string]pendingRead), sessions: make(map[string]*readSession), byConn: make(map[native.ConnectionID]string), floors: make(map[string]uint64), limit: limit}
+	g.read = &readManager{authority: authority, tools: directory, pending: make(map[string]pendingRead), verifying: make(map[native.ConnectionID]pendingRead), sessions: make(map[string]*readSession), byConn: make(map[native.ConnectionID]string), floors: make(map[string]uint64), limit: limit}
 	return nil
 }
 
@@ -140,7 +142,10 @@ func (g *Gate) IssueReadChallenge(ctx context.Context, conn *native.Conn, edge, 
 	if r.byConn[conn.ID()] != "" {
 		return ReadChallenge{}, ErrDenied
 	}
-	if len(r.pending)+len(r.sessions) >= r.limit {
+	if _, busy := r.verifying[conn.ID()]; busy {
+		return ReadChallenge{}, ErrDenied
+	}
+	if len(r.pending)+len(r.verifying)+len(r.sessions) >= r.limit {
 		return ReadChallenge{}, ErrBounds
 	}
 	if _, err := g.authenticateLocked(conn.Snapshot(), edge, method, path, now); err != nil {
@@ -189,18 +194,52 @@ func (g *Gate) BindReadChannel(ctx context.Context, conn *native.Conn, challenge
 		g.mu.Unlock()
 		return "", ErrExpired
 	}
+	// Keep the consumed challenge's connection and capacity reserved while the
+	// original Auth verifier is running. The reservation also lets revocation
+	// retire this exact connection without retrying or replacing the proof.
+	if _, busy := r.verifying[conn.ID()]; busy {
+		g.mu.Unlock()
+		return "", ErrDenied
+	}
+	r.verifying[conn.ID()] = p
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		g.mu.Lock()
+		delete(r.verifying, conn.ID())
+		g.mu.Unlock()
+	}()
 	authority := r.authority
 	g.mu.Unlock()
 	if err := authority.VerifyReadProof(ctx, p.binding, append([]byte(nil), proof...)); err != nil {
 		return "", err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	done := ctx.Done()
 	handle, err := randomID()
 	if err != nil {
 		return "", err
 	}
 	g.mu.Lock()
+	select {
+	case <-done:
+		g.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return "", context.Canceled
+	default:
+	}
 	defer g.mu.Unlock()
 	r = g.read
+	reservation, held := r.verifying[conn.ID()]
+	if !held || reservation.retired || reservation.conn != p.conn {
+		return "", ErrDenied
+	}
 	record, ok := g.connections[conn.ID()]
 	if !ok || !conn.Snapshot().Verified || record.peer.Edge != p.binding.Edge || record.peer.CertDigest != p.binding.PeerFingerprint || !time.Now().Before(p.binding.Expires) || r.isRevoked(p.binding) || r.byConn[conn.ID()] != "" {
 		return "", ErrDenied
@@ -212,8 +251,10 @@ func (g *Gate) BindReadChannel(ctx context.Context, conn *native.Conn, challenge
 	if g.revokedCerts[record.peer.CertDigest] || g.revokedServices[record.peer.SubjectAltName] >= e.Epoch {
 		return "", ErrRevoked
 	}
-	r.sessions[handle] = &readSession{conn: conn, binding: p.binding}
+	r.sessions[handle] = &readSession{conn: p.conn, binding: p.binding}
 	r.byConn[conn.ID()] = handle
+	delete(r.verifying, conn.ID())
+	committed = true
 	return handle, nil
 }
 
@@ -295,23 +336,28 @@ func (g *Gate) CloseRevokedSessions(principal Ref, newEpoch string) (int, error)
 		return 0, ErrDenied
 	}
 	r.floors[key] = epoch
-	closing := make(map[*native.Conn]bool)
+	closing := make(map[native.ConnectionID]*native.Conn)
 	for _, s := range r.sessions {
 		if identityKey(s.binding.Identity) == key {
-			closing[s.conn] = true
+			closing[s.conn.ID()] = s.conn
 		}
 	}
 	for _, p := range r.pending {
 		if identityKey(p.binding.Identity) == key {
-			closing[p.conn] = true
+			closing[p.conn.ID()] = p.conn
 		}
 	}
-	for c := range closing {
+	for _, p := range r.verifying {
+		if !p.retired && identityKey(p.binding.Identity) == key {
+			closing[p.conn.ID()] = p.conn
+		}
+	}
+	for _, c := range closing {
 		r.forgetLocked(c)
 		delete(g.connections, c.ID())
 	}
 	g.mu.Unlock()
-	for c := range closing {
+	for _, c := range closing {
 		_ = c.Close()
 	}
 	return len(closing), nil
@@ -321,6 +367,12 @@ func (r *readManager) isRevoked(b ReadBinding) bool {
 	return err != nil || epoch < r.floors[identityKey(b.Identity)]
 }
 func (r *readManager) forgetLocked(c *native.Conn) {
+	// A verifier may still be running after its connection was retired. Keep
+	// its capacity reserved, but never select that connection for close again.
+	if p, ok := r.verifying[c.ID()]; ok {
+		p.retired = true
+		r.verifying[c.ID()] = p
+	}
 	if h := r.byConn[c.ID()]; h != "" {
 		delete(r.sessions, h)
 		delete(r.byConn, c.ID())
