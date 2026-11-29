@@ -3,16 +3,20 @@
 class NativeWindowClose {
   constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); this.debugStops = new WeakMap(); }
   onStart(application) {
-    if(this.stopped) return;
+    if(this.stopped || this.close) return;
+    if(this.starting) return this.starting;
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
-    return Promise.resolve().then(() => this.context.getContext()).catch(error => {
+    const starting = Promise.resolve().then(() => this.context.getContext()).catch(error => {
       if (this.stopped) throw error;
       return this.context.getContext();
     }).then(value => {
       if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install(application);
     });
+    this.starting = starting;
+    void starting.then(() => { if (this.starting === starting) this.starting = undefined; }, () => { if (this.starting === starting) this.starting = undefined; });
+    return starting;
   }
   install(application, bridge) {
     this.initialized = this.layoutReady === true;

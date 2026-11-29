@@ -78,6 +78,15 @@ test('Windows close hook recovers a transient project-context failure without in
   await close.onStart({});assert.equal(calls,2);assert.equal(typeof target.__ynxWindowsWorkbenchClose,next.mode==='local'?'function':'undefined');close.onStop();
  }
 });
+test('concurrent Windows close startup shares the original context lookup and installs only once',async()=>{
+ let calls=0,resolveContext;const target={chrome:{webview:{}}},layout={shouldStoreLayout:true},context={getContext(){calls++;return new Promise(resolve=>resolveContext=resolve);}};
+ const close=new NativeWindowClose({},target,layout,undefined,undefined,undefined,5000,context),first=close.onStart({}),second=close.onStart({});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);resolveContext({mode:'local',platform:'win32'});await Promise.all([first,second]);const installed=target.__ynxWindowsWorkbenchClose;close.onDidInitializeLayout();await close.onStart({});assert.equal(calls,1);assert.equal(target.__ynxWindowsWorkbenchClose,installed);assert.equal(layout.shouldStoreLayout,true);close.onStop();
+});
+test('Windows close startup can retry after both context reads fail',async()=>{
+ let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){if(++calls<=2)throw Error('context unavailable');return {mode:'local',platform:'win32'};}});
+ await assert.rejects(close.onStart({}),/context unavailable/);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);await close.onStart({});assert.equal(calls,3);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
+});
 test('native close waits for standard shutdown and rejects cancellation or failure',async()=>{
   const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
   let resolve,reason;const windows={isSafeToShutDown:value=>{reason=value;return new Promise(done=>resolve=done);}};
