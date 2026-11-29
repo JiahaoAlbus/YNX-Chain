@@ -13,6 +13,46 @@ import (
 
 type refundLostPay struct{ *fakeAuthorizedRefundPay }
 
+func TestCancelledRefundWaitingForMutationDoesNotDispatch(t *testing.T) {
+	s, merchant, invoice, payment := settlementClaimFixture(t)
+	if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {
+		t.Fatal(err)
+	}
+	request, err := s.CreateRefundRequest(WalletSession{Account: payment.Payer}, invoice.ID, 30, "original refund", "original-refund-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeAuthorizedRefundPay{fakePay: s.pay.(*fakePay)}
+	s.pay = provider
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	s.mutation.Lock()
+	go func() {
+		close(started)
+		_, e := s.SubmitRefundAuthorization(ctx, MerchantPrincipal{Merchant: merchant, Account: merchant.PayoutAddress, Role: "finance"}, request.ID, RefundAuthorization{}, "cancelled-refund-key")
+		done <- e
+	}()
+	<-started
+	cancel()
+	s.mutation.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled refund was not stopped: %v", err)
+	}
+	if provider.createCalls != 0 {
+		t.Fatal("cancelled refund reached provider")
+	}
+	if err := s.store.View(func(data Snapshot) error {
+		if hashJSON(data.Refunds[request.ID]) != hashJSON(request) {
+			t.Fatal("cancelled refund changed original")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefundRequestMissingIndexDoesNotReplaceOriginal(t *testing.T) {
 	s, merchant, invoice, payment := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {

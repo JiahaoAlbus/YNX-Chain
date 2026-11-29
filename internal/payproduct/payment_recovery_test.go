@@ -21,6 +21,31 @@ type paymentLossPay struct {
 	during func()
 }
 
+func TestCancelledPaymentWaitingForMutationDoesNotDispatch(t *testing.T) {
+	s, _, invoice, payment := settlementClaimFixture(t)
+	provider := &paymentLossPay{fakePay: s.pay.(*fakePay)}
+	s.pay = provider
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	s.mutation.Lock()
+	go func() {
+		close(started)
+		_, err := s.SubmitSettlement(ctx, invoice.ID, payment.Payer, payment.TransactionHash, "cancelled-original-key")
+		done <- err
+	}()
+	<-started
+	cancel()
+	s.mutation.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled payment was not stopped: %v", err)
+	}
+	if provider.writes != 0 {
+		t.Fatal("cancelled payment reached provider")
+	}
+}
+
 func (p *paymentLossPay) Settle(context.Context, string, string, string, string) (chain.PaySettlement, error) {
 	p.writes++
 	return chain.PaySettlement{}, errors.New("response lost after original operation")

@@ -88,6 +88,9 @@ func (s *Service) SubmitRefundAuthorization(ctx context.Context, actor MerchantP
 	}
 	s.mutation.Lock()
 	defer s.mutation.Unlock()
+	if err := ctx.Err(); err != nil {
+		return RefundRequest{}, err
+	}
 	var request RefundRequest
 	var invoice Invoice
 	err = s.store.View(func(data Snapshot) error {
@@ -161,6 +164,9 @@ func (s *Service) SubmitRefundAuthorization(ctx context.Context, actor MerchantP
 		return RefundRequest{}, err
 	}
 	reservedRequestHash := hashJSON(request)
+	if err := ctx.Err(); err != nil {
+		return RefundRequest{}, err
+	}
 	central, err := api.CreateAuthorizedRefund(ctx, submission)
 	if err != nil {
 		return RefundRequest{}, err

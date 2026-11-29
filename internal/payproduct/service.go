@@ -488,6 +488,9 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 func (s *Service) SubmitSettlement(ctx context.Context, id, payer, tx, key string) (Invoice, error) {
 	s.mutation.Lock()
 	defer s.mutation.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
+	}
 	var invoice Invoice
 	err := s.store.View(func(data Snapshot) error {
 		var ok bool
@@ -502,6 +505,9 @@ func (s *Service) SubmitSettlement(ctx context.Context, id, payer, tx, key strin
 	}
 	if invoice.Status == "expired" {
 		return Invoice{}, errors.New("invoice expired")
+	}
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
 	}
 	settlement, err := s.pay.Settle(ctx, invoice.CentralID, payer, strings.ToLower(strings.TrimSpace(tx)), key)
 	if err != nil {
