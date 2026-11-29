@@ -12,7 +12,7 @@ function terminalResizeFrame(output) {
   if(Number.isInteger(columns)&&columns>0&&Number.isInteger(rows)&&rows>0)return {op:'resize',cols:Math.min(columns,1000),rows:Math.min(rows,1000)};
 }
 
-async function superviseReconnectable({ binding, request, command, args, targetEnv, journal, ptyEntry, liveness, runtime }) {
+async function superviseReconnectable({ binding, request, command, args, targetEnv, journal, ptyEntry, liveness, runtime, inputTimeoutMs = 10000 }) {
   // Opening a dead controlling TTY can block in Node's lazy stream setup.
   // Initialize the outer streams before the original command is started.
   const outerInput = runtime.stdin, outerOutput = runtime.stdout, outerError = runtime.stderr;
@@ -38,7 +38,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   };
   const maybeAcknowledge = () => { if (outputFlushed && !inputPending && outerAlive && !outputGap && !retirementUncertain && !controlUncertain) { outputFlushed = false; send({ op: 'ack' }); } };
   const inputFailed = () => { if (controlUncertain) return; controlUncertain = true; clearTimeout(inputTimer); inputQueue.length = 0; inputBytes = 0; if (outerAlive) runtime.stdout.write('\r\n[Original terminal input outcome is unknown; later input was not sent.]\r\n'); };
-  const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => { inputFailed(); detach(); }, 10000); inputTimer.unref?.(); };
+  const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputFailed(); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const sendNextInput = () => {
     if (!outerAlive || !attached || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
     if (!inputReceipts) { while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
@@ -98,8 +98,8 @@ async function superviseReconnectable({ binding, request, command, args, targetE
           nextOutput += bytes.length;
           let writable; try { writable = runtime.stdout.write(bytes); } catch { detach(); return; }
           if (!writable) {
-            outputBlocked = true; bridge.pause();
-            outputDrain = () => { outputDrain = undefined; if (!outerAlive) return; outputBlocked = false; processFrames(); if (outerAlive && !outputBlocked) { finishInput(); if (outerAlive) bridge.resume(); } };
+            outputBlocked = true; clearTimeout(inputTimer); inputTimer = undefined; bridge.pause();
+            outputDrain = () => { outputDrain = undefined; if (!outerAlive) return; outputBlocked = false; processFrames(); if (outerAlive && !outputBlocked) { if (inputPending) armInputTimeout(); finishInput(); if (outerAlive) bridge.resume(); } };
             runtime.stdout.once('drain', outputDrain);
           }
         }

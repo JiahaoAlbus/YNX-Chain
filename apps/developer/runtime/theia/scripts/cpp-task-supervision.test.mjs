@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
-async function reconnectableSupervisorFixture({slowOutput=false}={}){
+async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs}={}){
  class Socket extends EventEmitter {
   constructor(backend){super();this.backend=backend;this.destroyed=false;this.writes=[];this.paused=false;}
   setEncoding(){return this;} setTimeout(){return this;}
@@ -31,7 +31,7 @@ async function reconnectableSupervisorFixture({slowOutput=false}={}){
  const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(slowOutput?{highWaterMark:1024}:undefined),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
  let outputBytes=0;if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;});
  const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){}};
- await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime});
+ await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
  return {bridge,runtime,getOutputBytes:()=>outputBytes,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
 }
@@ -55,6 +55,19 @@ test('outer input EOF does not discard output already under backpressure',async(
  const f=await reconnectableSupervisorFixture({slowOutput:true}),{bridge,runtime}=f;try{
   const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n'+JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n');assert.equal(bridge.paused,true);runtime.stdin.end();await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.destroyed,false);
   const chunks=[];runtime.stdout.on('data',chunk=>chunks.push(chunk));await new Promise(resolve=>setTimeout(resolve,30));assert.equal(Buffer.concat(chunks).equals(bytes),true);assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.filter(value=>JSON.parse(value).op==='detach').length,1);
+ }finally{f.close();}
+});
+test('terminal output backpressure does not time out a receipt buffered behind that output',async()=>{
+ const f=await reconnectableSupervisorFixture({slowOutput:true,inputTimeoutMs:20}),{bridge,runtime}=f;try{
+  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));
+  bridge.emit('data',JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n'+JSON.stringify({op:'input-accepted',sequence:1})+'\n'+JSON.stringify({op:'input-confirmed',sequence:1})+'\n');assert.equal(bridge.paused,true);await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,false);
+  runtime.stdout.resume();await new Promise(resolve=>setTimeout(resolve,30));runtime.stdin.write('second');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['first','second']);
+ }finally{f.close();}
+});
+test('a genuinely missing original receipt still times out after output resumes',async()=>{
+ const f=await reconnectableSupervisorFixture({slowOutput:true,inputTimeoutMs:20}),{bridge,runtime}=f;try{
+  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n');await new Promise(resolve=>setTimeout(resolve,40));assert.equal(bridge.destroyed,false);
+  runtime.stdout.resume();await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='ack'),false);
  }finally{f.close();}
 });
 test('reconnectable supervisor accepts coalesced output frames and acknowledges after delivery',async()=>{
