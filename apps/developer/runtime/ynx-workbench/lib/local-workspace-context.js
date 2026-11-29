@@ -47,7 +47,14 @@ class LocalWorkspaceContext {
     let checkSequence = 0;
     const check = async (allowRetry = true) => {
       const sequence = ++checkSequence;
-      const roots = await this.workspace.roots;
+      let roots;
+      try { roots = await this.workspace.roots; }
+      catch {
+        if (this.stopped || sequence !== checkSequence) return;
+        if (allowRetry) return check(false);
+        try { Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'))).catch(() => {}); } catch {}
+        return;
+      }
       if (this.stopped || sequence !== checkSequence) return;
       const signature = JSON.stringify(roots.map(root => root.resource.toString()));
       const mismatched = roots.length !== 1 || roots[0].resource.toString() !== this.boundRoot.toString();

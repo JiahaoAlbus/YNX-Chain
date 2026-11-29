@@ -206,3 +206,24 @@ test('a failed obsolete prompt cannot clear the current project mismatch prompt'
  f.change([wrong]);await settle();const other=URI.fromComponents({scheme:'file',path:'/private/tmp/third-project'});f.change([other]);await settle();assert.equal(calls,2);
  rejectOld(Error('old notification failed'));await settle();f.change([other]);await settle();assert.equal(calls,2);resolveNew('Return to Open Project');await settle();assert.equal(f.opened.length,1);
 });
+test('transient workspace-root lookup failure retries and offers the bound project',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let reads=0;
+ Object.defineProperty(f.workspace,'roots',{get(){if(++reads===1)return Promise.reject(Error('temporary roots failure'));return Promise.resolve([{resource:wrong}]);}});
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(reads,2);assert.equal(f.warnings.length,1);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('persistent workspace-root lookup failure is reported once and a later change can recover',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let reads=0,fail=true;const errors=[];f.messages.error=message=>errors.push(message);
+ Object.defineProperty(f.workspace,'roots',{get(){reads++;return fail?Promise.reject(Error('roots unavailable')):Promise.resolve([{resource:wrong}]);}});
+ f.change([wrong]);await settle();await settle();assert.equal(reads,2);assert.equal(errors.length,1);assert.match(errors[0],/verify.*project/i);assert.equal(f.opened.length,0);
+ fail=false;f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('an obsolete workspace-root failure cannot report or retry after a newer project lookup',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let rejectOld,reads=0;const errors=[];f.messages.error=message=>errors.push(message);
+ Object.defineProperty(f.workspace,'roots',{get(){return ++reads===1?new Promise((_,reject)=>{rejectOld=reject;}):Promise.resolve([{resource:bound}]);}});
+ f.change([wrong]);f.change([bound]);await settle();rejectOld(Error('obsolete failure'));await settle();assert.equal(reads,2);assert.deepEqual(errors,[]);assert.deepEqual(f.warnings,[]);
+});
+test('stopping during a workspace-root lookup prevents retry and error notification',async t=>{
+ const f=fixture(t);await f.contribution.onStart();await settle();let rejectRead,reads=0;const errors=[];f.messages.error=message=>errors.push(message);
+ Object.defineProperty(f.workspace,'roots',{get(){reads++;return new Promise((_,reject)=>{rejectRead=reject;});}});
+ f.change([wrong]);await settle();f.contribution.onStop();rejectRead(Error('late failure'));await settle();assert.equal(reads,1);assert.deepEqual(errors,[]);assert.equal(f.listeners,0);
+});
