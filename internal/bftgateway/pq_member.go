@@ -131,9 +131,18 @@ func pqMemberHistoryWire(history consensus.PQWalletHistoryView) (kind string, wi
 	if !strings.HasPrefix(memo, prefix) || len(memo) > len(prefix)+2*ynxauth.MaxMigrationBytes {
 		return "", nil, nil, errors.New("history has no bounded original PQ wire")
 	}
-	wire, err = hex.DecodeString(strings.TrimPrefix(memo, prefix))
-	if err != nil || prefix+hex.EncodeToString(wire) != memo {
+	encoded := strings.TrimPrefix(memo, prefix)
+	wire, err = hex.DecodeString(encoded)
+	if err != nil {
 		return "", nil, nil, errors.New("history original wire is noncanonical")
+	}
+	// DecodeString accepts upper-case digits, while the original equality
+	// check required the exact lower-case hex representation. Having already
+	// decoded successfully, these are the only alternate valid hex bytes.
+	for i := 0; i < len(encoded); i++ {
+		if encoded[i] >= 'A' && encoded[i] <= 'F' {
+			return "", nil, nil, errors.New("history original wire is noncanonical")
+		}
 	}
 	_, payload, err = decodeIngressPQMember(kind, wire)
 	return kind, wire, payload, err
