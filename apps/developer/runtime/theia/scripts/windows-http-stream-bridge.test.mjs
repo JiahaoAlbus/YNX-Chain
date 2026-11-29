@@ -33,6 +33,17 @@ test('several individually bounded frames in one chunk reach the original HTTP r
   assert.equal(received,body.length);assert.match(output,/received:180000/);assert.equal(f.inbound.destroyed,false);
  }finally{f.bridge.close();server.close();}
 });
+test('a large coalesced request survives a temporarily paused HTTP consumer',async()=>{
+ const body=Buffer.alloc(512000,0x62);let received=0;
+ const server=http.createServer((req,res)=>{req.pause();setTimeout(()=>req.resume(),25);req.on('data',part=>received+=part.length);req.on('end',()=>res.end('received:'+received));});const f=fixture(server);
+ const head=Buffer.from('POST /slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: '+body.length+'\r\nConnection: close\r\n\r\n');const frames=[frame(OPEN,1),frame(DATA,1,head)];
+ for(let at=0;at<body.length;at+=60000)frames.push(frame(DATA,1,body.subarray(at,at+60000)));
+ try{
+  f.inbound.write(Buffer.concat(frames));let output='';
+  for(let i=0;i<10;i++){let timer;const row=await Promise.race([f.next(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('HTTP response unavailable')),1000);})]).finally(()=>clearTimeout(timer));if(row.kind===DATA)output+=row.data.toString();if(row.kind===END)break;}
+  assert.equal(received,body.length);assert.match(output,/received:512000/);assert.equal(f.inbound.destroyed,false);
+ }finally{f.bridge.close();server.close();}
+});
 test('independent HTTP connections remain distinct across fragmented frames',async()=>{
  const server=http.createServer((req,res)=>{res.end(req.url);});const f=fixture(server);
  const all=Buffer.concat([frame(OPEN,1),frame(DATA,1,Buffer.from('GET /one HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')),frame(OPEN,2),frame(DATA,2,Buffer.from('GET /two HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'))]);

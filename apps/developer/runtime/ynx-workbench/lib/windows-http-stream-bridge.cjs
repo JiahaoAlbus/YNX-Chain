@@ -6,10 +6,10 @@ const OPEN = 1, DATA = 2, END = 3, ABORT = 4;
 // HTTP and WebSocket bytes enter only through the host-owned inherited stream.
 // No listener, socket path, credential or network capability is selected here.
 function attach(server, pipe) {
-  let buffered = Buffer.alloc(0), closed = false, paused, draining = false, lastOpen = 0;
+  let buffered = Buffer.alloc(0), deferred, closed = false, paused, draining = false, pumping = false, lastOpen = 0;
   const sockets = new Map();
   function fail(error) {
-    if (closed) return; closed = true;
+    if (closed) return; closed = true; deferred = undefined; buffered = Buffer.alloc(0);
     pipe.destroy();
     for (const socket of sockets.values()) socket.destroy(error);
     sockets.clear();
@@ -25,7 +25,7 @@ function attach(server, pipe) {
     let remoteEnded = false, sentEnd = false;
     const socket = new Duplex({
       allowHalfOpen: true,
-      read() { if (paused === id && !closed) { paused = undefined; queueMicrotask(drain); pipe.resume(); } },
+      read() { if (paused === id && !closed) { paused = undefined; queueMicrotask(pumpInput); } },
       write(data, encoding, done) {
         const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, encoding); let offset = 0;
         const writeNext = error => {
@@ -36,7 +36,7 @@ function attach(server, pipe) {
         writeNext();
       },
       final(done) { sentEnd = true; send(END, id, undefined, done); },
-      destroy(error, done) { sockets.delete(id); if (!closed && !(remoteEnded && sentEnd)) send(ABORT, id); if (paused === id) { paused = undefined; queueMicrotask(drain); pipe.resume(); } done(error); },
+      destroy(error, done) { sockets.delete(id); if (!closed && !(remoteEnded && sentEnd)) send(ABORT, id); if (paused === id) { paused = undefined; queueMicrotask(pumpInput); } done(error); },
     });
     socket.remoteAddress = '127.0.0.1'; socket.remotePort = 0; socket.remoteFamily = 'IPv4';
     socket.setNoDelay = socket.setKeepAlive = () => socket;
@@ -70,13 +70,26 @@ function attach(server, pipe) {
     }
     } finally { draining = false; }
   }
+  function pumpInput() {
+    if (closed || paused || pumping) return;
+    pumping = true;
+    try {
+      drain();
+      while (!closed && !paused && deferred?.length) {
+        // Retain the unread part of this transport chunk by reference while a
+        // consumer is paused; do not copy it into an unbounded frame backlog.
+        const part = deferred.subarray(0, MAX_FRAME); deferred = deferred.subarray(part.length);
+        buffered = Buffer.concat([buffered, part]); drain();
+        if (buffered.length > 2 * MAX_FRAME + 18) return fail(Error('Local workbench transport overflow.'));
+      }
+      if (!deferred?.length) deferred = undefined;
+    } finally { pumping = false; }
+    if (!closed && !paused && !deferred) pipe.resume();
+  }
   pipe.on('data', chunk => {
     if (closed) return;
-    buffered = Buffer.concat([buffered, chunk]);
-    drain();
-    // A single transport read may contain several complete frames. Apply the
-    // backlog limit only after delivering what the consumer can accept.
-    if (buffered.length > 2 * MAX_FRAME + 18) return fail(Error('Local workbench transport overflow.'));
+    if (deferred?.length) return fail(Error('Local workbench transport ignored backpressure.'));
+    deferred = chunk; pumpInput();
   });
   pipe.on('error', fail); pipe.on('end', () => fail()); pipe.on('close', () => fail());
   return { close: fail };
