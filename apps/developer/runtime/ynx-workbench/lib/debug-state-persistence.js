@@ -29,7 +29,9 @@ function guardConfigurationRestore(prototype, options) {
     throw Error('Review the retained debug configuration restore contract.');
   configurationRestores.add(prototype);
   Object.defineProperty(prototype, 'current', { ...descriptor, set(value) {
-    if (!restoringSelection.has(this)) selections.set(this, (selections.get(this) || 0) + 1);
+    // Consume only the restore's own assignment. A synchronous change event
+    // may select another configuration before the original setter returns.
+    if (!restoringSelection.delete(this)) selections.set(this, (selections.get(this) || 0) + 1);
     return descriptor.set.call(this, value);
   } });
   prototype.load = async function () {

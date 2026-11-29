@@ -213,3 +213,9 @@ test('selection during pending debug initialization is preserved by later restor
  const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const manager=new Configuration();let initialized;manager.initialized=new Promise(resolve=>{initialized=resolve;});manager.storage={async getData(){return {current:{configuration:{name:'saved'}}};}};
  const loading=manager.load(),chosen={configuration:{name:'chosen-during-initialization'}};manager.current=chosen;initialized();await loading;assert.equal(manager.current,chosen);
 });
+test('a selection made synchronously by a restore listener survives later loads',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),descriptor=Object.getOwnPropertyDescriptor(Configuration.prototype,'current');Object.defineProperty(Configuration.prototype,'current',{...descriptor,set(value){descriptor.set.call(this,value);this.selectionListener?.(value);}});
+ require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore(Configuration.prototype,options);const manager=new Configuration(),chosen={configuration:{name:'chosen-by-listener'}};let changed=false;
+ manager.selectionListener=value=>{if(!changed&&value?.configuration?.name==='saved'){changed=true;manager.current=chosen;}};manager.storage={async getData(){return {current:{configuration:{name:'saved'}}};}};
+ await manager.load();assert.equal(manager.current,chosen);await manager.load();assert.equal(manager.current,chosen);
+});
