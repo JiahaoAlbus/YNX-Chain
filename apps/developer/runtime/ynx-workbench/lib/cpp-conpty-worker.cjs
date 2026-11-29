@@ -68,8 +68,12 @@ function createConptyWorker({ pty, input, output, platform = process.platform })
   let pending = '';
   input.setEncoding('utf8'); input.on('data', value => {
     pending += value;
+    for (let at; (at = pending.indexOf('\n')) >= 0;) {
+      const line = pending.slice(0, at); pending = pending.slice(at + 1);
+      if (Buffer.byteLength(line) > 1024 * 1024) { input.destroy(); return loseOutput(); }
+      onLine(line);
+    }
     if (Buffer.byteLength(pending) > 1024 * 1024) { input.destroy(); return loseOutput(); }
-    for (let at; (at = pending.indexOf('\n')) >= 0;) { const line = pending.slice(0, at); pending = pending.slice(at + 1); onLine(line); }
   });
   const disconnected = () => { if (child && !ended) loseOutput(); };
   input.on('error', disconnected); input.on('end', disconnected); input.on('close', disconnected);

@@ -44,6 +44,22 @@ test('lost supervisor connection pauses output without cancelling or replaying t
 test('Windows ConPTY receives the exact original shell command line',()=>{
  const input=new PassThrough(),output=new PassThrough(),request=randomUUID(),raw='/s /c "node -p process.argv 1 2 "  3""';let received,exit;const terminal=new EventEmitter();Object.assign(terminal,{pid:321,onData(){},onExit(fn){exit=fn;},pause(){},resume(){}});output.resume();createConptyWorker({pty:{spawn(_command,args){received=args;return terminal;}},input,output,platform:'win32'});control(input,{op:'start',request,command:'C:\\Windows\\System32\\cmd.exe',cwd:'C:\\project',args:raw,env:{PATH:'C:\\bin'},cols:80,rows:24});assert.equal(received,raw);exit({exitCode:0});input.end();output.end();
 });
+test('coalesced individually bounded input frames reach the same task in order',async()=>{
+ const input=new PassThrough(),output=new PassThrough(),messages=frames(output),terminal=new EventEmitter(),received=[];let exit;
+ Object.assign(terminal,{pid:321,onData(){},onExit(fn){exit=fn;},write(value){received.push(value);},pause(){},resume(){}});
+ const worker=createConptyWorker({pty:{spawn(){return terminal;}},input,output,platform:'win32'});
+ control(input,{op:'start',request:randomUUID(),command:'C:\\cc.exe',cwd:'C:\\project',args:[],env:{},cols:80,rows:24});
+ const values=Array.from({length:20},(_,i)=>String(i).padStart(2,'0')+'x'.repeat(65534));input.write(values.map(data=>JSON.stringify({op:'input',data})+'\n').join(''));
+ assert.equal(received.length,values.length);assert.ok(received.every((value,index)=>value===values[index]));assert.equal(worker.outputLost,false);exit({exitCode:0});await waitFor(()=>messages.some(value=>value.op==='exit'));input.end();output.end();
+});
+test('an oversized control frame still closes input without dispatching a later frame',()=>{
+ const input=new PassThrough(),output=new PassThrough(),terminal=new EventEmitter();let writes=0,pauses=0;output.resume();
+ Object.assign(terminal,{pid:321,onData(){},onExit(){},write(){writes++;},pause(){pauses++;},resume(){}});
+ const worker=createConptyWorker({pty:{spawn(){return terminal;}},input,output,platform:'win32'});
+ control(input,{op:'start',request:randomUUID(),command:'C:\\cc.exe',cwd:'C:\\project',args:[],env:{},cols:80,rows:24});
+ input.write(JSON.stringify({op:'input',data:'x'.repeat(1024*1024)})+'\n'+JSON.stringify({op:'input',data:'later'})+'\n');
+ assert.equal(writes,0);assert.equal(worker.outputLost,true);assert.equal(pauses,1);output.end();
+});
 
 test('the actual private worker relays a real original PTY and its exit once',{skip:process.platform==='win32',timeout:30000},async()=>{
  const child=spawn(process.execPath,[workerFile],{env:{...process.env,YNX_CPP_PTY_ENTRY:require.resolve('node-pty')},stdio:['pipe','pipe','pipe']}),messages=frames(child.stdout);let errors='';child.stderr.on('data',value=>errors+=value);const exited=new Promise(resolve=>child.once('exit',resolve));
