@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,readFile,writeFile,realpath,rm,symlink,lstat} from 'node:f
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url);
 const {LocalWorkbenchStorageStore,MAX_VALUE}=require('../../ynx-workbench/lib/local-workbench-storage-store');
@@ -116,6 +116,22 @@ test('a lost layout lease release after a committed write blocks later writes',a
  const failure=Error('original layout lease release unknown'),store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{await task();throw failure;}}),other=new LocalWorkbenchStorageStore(env);
  await assert.rejects(store.setData('layout',{tabs:['original.cpp']}),error=>error===failure);const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive);
  await assert.rejects(other.setData('layout',{tabs:['replacement.cpp']}),error=>error===failure);assert.deepEqual(await readFile(archive),before);assert.equal(JSON.parse(before).data.entries.layout.tabs[0],'original.cpp');
+}));
+test('brief prewrite contention retries once the original layout owner releases',async()=>fixture(async({env})=>{
+ let attempts=0;const store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{if(++attempts<3)throw Object.assign(Error('in use'),{code:'RECOVERY_BUSY'});return task();}});
+ await store.setData('layout',{tabs:['main.cpp']});assert.equal(attempts,3);assert.deepEqual((await store.getData('layout')).value,{tabs:['main.cpp']});
+}));
+test('an error after entering a layout mutation is never replayed as lock contention',async()=>fixture(async({env})=>{
+ let leases=0,loads=0;const failure=Object.assign(Error('mutation outcome'),{code:'RECOVERY_BUSY'}),store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{leases++;return task();}});
+ store.load=async()=>{loads++;throw failure;};await assert.rejects(store.setData('layout',{}),error=>error===failure);assert.equal(leases,1);assert.equal(loads,1);
+}));
+test('layout save succeeds after a real competing backend releases its lock', {skip:process.platform!=='darwin',timeout:30000},async()=>fixture(async({env,root,profile})=>{
+ const helper=join(root,'helper'),source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const leasePath=require.resolve('../../ynx-workbench/lib/draft-process-lease'),code="const {withDraftProcessLease}=require(process.argv[1]);withDraftProcessLease(process.argv[2],()=>new Promise(r=>{process.send('locked');process.once('message',r)}),process.argv[3],'.ynx-ui-commit.lock').then(()=>process.disconnect(),e=>{console.error(e);process.exitCode=1;process.disconnect();});";
+ const holder=spawn(process.execPath,['-e',code,leasePath,profile,helper],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));
+ try{assert.equal(await new Promise((resolve,reject)=>{holder.once('message',resolve);holder.once('error',reject);}), 'locked');const {withDraftProcessLease}=require(leasePath),store=new LocalWorkbenchStorageStore(env,{processLease:(directory,task)=>withDraftProcessLease(directory,task,helper,'.ynx-ui-commit.lock')});
+  const pending=store.setData('layout',{tabs:['after-release.cpp']});setTimeout(()=>holder.send('release'),100);await pending;assert.equal(await exited,0);assert.equal((await store.getData('layout')).value.tabs[0],'after-release.cpp');
+ }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGTERM');await exited;}}
 }));
 test('an unacknowledged layout rename blocks a second store from overwriting it',async()=>fixture(async({store,env,profile})=>{
  const io=require('node:fs/promises'),originalOpen=io.open,failure=Object.assign(Error('directory sync unavailable'),{code:'EIO'});

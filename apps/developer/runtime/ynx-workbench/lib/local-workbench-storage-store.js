@@ -40,7 +40,13 @@ class LocalWorkbenchStorageStore {
     for(const [key,value] of Object.entries(data.entries)){this.key(key);if(Buffer.byteLength(JSON.stringify(value))>MAX_VALUE)throw fail('Saved local layout exceeds its limit.');}
     return {entries:data.entries,previous:sha(bytes)};
   }
-  operation(task,mutating=false){const key=this.profile,previous=profileOperations.get(key)||Promise.resolve();const result=previous.then(async()=>{if(profileFailures.has(key))throw profileFailures.get(key);if(!mutating||!this.processLease)return task();await this.scope();let completed=false;try{return await this.processLease(this.profile,async()=>{const result=await task();completed=true;return result;});}catch(error){if(completed&&!profileFailures.has(key))profileFailures.set(key,error);throw error;}}),tail=result.catch(()=>{});profileOperations.set(key,tail);tail.then(()=>{if(profileOperations.get(key)===tail)profileOperations.delete(key);});return result;}
+  operation(task,mutating=false){const key=this.profile,previous=profileOperations.get(key)||Promise.resolve();const result=previous.then(async()=>{if(profileFailures.has(key))throw profileFailures.get(key);if(!mutating||!this.processLease)return task();await this.scope();
+    for(let attempt=0;;attempt++){
+      let entered=false,completed=false;
+      try{return await this.processLease(this.profile,async()=>{entered=true;const value=await task();completed=true;return value;});}
+      catch(error){if(completed&&!profileFailures.has(key))profileFailures.set(key,error);if(!entered&&error?.code==='RECOVERY_BUSY'&&attempt<20){await new Promise(resolve=>setTimeout(resolve,25));continue;}throw error;}
+    }
+  }),tail=result.catch(()=>{});profileOperations.set(key,tail);tail.then(()=>{if(profileOperations.get(key)===tail)profileOperations.delete(key);});return result;}
   getData(key){return this.operation(async()=>{const path=await this.scope();this.key(key);const {entries}=await this.load(path);return Object.hasOwn(entries,key)?{found:true,value:entries[key]}:{found:false};});}
   setData(key,value,remove=false){return this.operation(async()=>{
     if(typeof remove!=='boolean')throw fail('Local layout removal flag is invalid.');
