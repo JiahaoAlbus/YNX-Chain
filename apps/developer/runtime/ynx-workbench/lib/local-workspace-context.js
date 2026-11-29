@@ -15,6 +15,7 @@ class LocalWorkspaceContext {
   onStart() {
     if(this.stopped || this.listener) return Promise.resolve();
     if(this.starting) return this.starting;
+    this.contextErrorOwner=undefined;
     const pending=this.initialize();this.starting=pending;
     return pending.finally(()=>{if(this.starting===pending)this.starting=undefined;});
   }
@@ -26,7 +27,18 @@ class LocalWorkspaceContext {
       // A transient read failure must not permanently disable project binding.
       try { context = await this.context.getContext(); }
       catch {
-        if(!this.stopped) try { Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'))).catch(()=>{}); } catch {}
+        if (!this.stopped) {
+          const owner = {}; this.contextErrorOwner = owner;
+          const retry = this.translate('retryProjectVerification', 'Retry');
+          try {
+            Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'), retry))
+              .then(choice => {
+                if (choice !== retry || this.stopped || this.contextErrorOwner !== owner) return;
+                this.contextErrorOwner = undefined;
+                return Promise.resolve(this.starting).then(() => { if (!this.stopped) return this.onStart(); });
+              }).catch(() => {});
+          } catch {}
+        }
         return;
       }
     }
@@ -95,6 +107,6 @@ class LocalWorkspaceContext {
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});
   }
-  onStop() { this.stopped = true; this.warningOwner = undefined; this.listener?.dispose(); }
+  onStop() { this.stopped = true; this.contextErrorOwner = undefined; this.warningOwner = undefined; this.listener?.dispose(); }
 }
 module.exports = { LocalWorkspaceContext };

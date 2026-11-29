@@ -227,3 +227,16 @@ test('stopping during a workspace-root lookup prevents retry and error notificat
  Object.defineProperty(f.workspace,'roots',{get(){reads++;return new Promise((_,reject)=>{rejectRead=reject;});}});
  f.change([wrong]);await settle();f.contribution.onStop();rejectRead(Error('late failure'));await settle();assert.equal(reads,1);assert.deepEqual(errors,[]);assert.equal(f.listeners,0);
 });
+test('project context error offers an actionable retry that restores the original binding',async t=>{
+ let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('temporarily unavailable');return {mode:'local',workspace:boundPath};}});let retry;
+ f.messages.error=(message,action)=>{assert.match(message,/verify.*project/i);retry=action;return Promise.resolve(action);};
+ await f.contribution.onStart();await settle();await settle();assert.equal(retry,'Retry');assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('project context retry choice after stop cannot reopen the binding',async t=>{
+ let calls=0,choose;const f=fixture(t,{getContext:async()=>{calls++;throw Error('unavailable');}});
+ f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();f.contribution.onStop();choose('Retry');await settle();assert.equal(calls,2);assert.equal(f.listeners,0);
+});
+test('an obsolete context error cannot retry after a later startup has already bound a project',async t=>{
+ let calls=0,choose;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('unavailable');return {mode:'local',workspace:boundPath};}});
+ f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);choose('Retry');await settle();assert.equal(calls,3);assert.equal(f.listeners,1);
+});
