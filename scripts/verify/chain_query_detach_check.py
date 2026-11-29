@@ -22,7 +22,10 @@ def validate(raw):
         raise ValueError('incomplete or oversized original Go test stream')
     rows = [json.loads(line) for line in raw.splitlines()]
     if any(not isinstance(row, dict) or row.get('Action') in ('fail', 'skip', 'build-fail') or
-           ('Package' in row and row['Package'] != PACKAGE) for row in rows):
+           ('Package' in row and row['Package'] != PACKAGE) or
+           (row.get('Test') and row.get('Package') != PACKAGE) or
+           (row.get('Package') == PACKAGE and row.get('Action') not in ('start', 'run', 'output', 'pass'))
+           for row in rows):
         raise ValueError('Go test failed, skipped, or changed package')
     boundaries = [(i, row['Action']) for i, row in enumerate(rows)
                   if row.get('Package') == PACKAGE and not row.get('Test') and row.get('Action') in ('start', 'pass')]

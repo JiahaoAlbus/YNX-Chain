@@ -44,7 +44,11 @@ class ChainQueryDetachCIControls(unittest.TestCase):
         child = next(i for i, row in enumerate(original) if '/' in row.get('Test', '') and row['Action'] == 'run')
         mutations = [original[:child] + original[child + 1:], original[:-1] + [original[child]] + original[-1:],
                      original[:-1] + [{'Action': 'skip', 'Package': check.PACKAGE, 'Test': 'hidden'}] + original[-1:],
-                     original[:-1] + [{'Action': 'output', 'Package': 'foreign/package'}] + original[-1:]]
+                     original[:-1] + [{'Action': 'output', 'Package': 'foreign/package'}] + original[-1:],
+                     original[:-1] + [{'Action': 'pause', 'Package': check.PACKAGE, 'Test': original[child]['Test']}] + original[-1:]]
+        missing_package = copy.deepcopy(original)
+        del missing_package[child]['Package']
+        mutations.append(missing_package)
         for rows in mutations:
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 check.validate(stream(rows))
