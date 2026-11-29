@@ -25,7 +25,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
   if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
   let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, retirementUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
-  let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain;
+  let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain, nextOutput, replayEnd, replayGapPending = false;
   const inputQueue = [];
   const send = value => { if (!bridge || bridge.destroyed || !outerAlive) return false; try { bridge.write(JSON.stringify(value) + '\n'); return true; } catch { detach(); return false; } };
   const detach = () => { if (!outerAlive) return; outerAlive = false; clearTimeout(inputTimer); if (outputDrain) runtime.stdout.removeListener('drain', outputDrain); bridge?.destroy(); };
@@ -41,7 +41,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const inputFailed = () => { if (controlUncertain) return; controlUncertain = true; clearTimeout(inputTimer); inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input outcome is unknown; later input was not sent.]\r\n'); };
   const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputFailed(); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const sendNextInput = () => {
-    if (!outerAlive || !attached || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
+    if (!outerAlive || !attached || outputBlocked || replayGapPending || nextOutput < replayEnd || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
     if (!inputReceipts) { while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
     const item = inputQueue.shift(); inputPending = { ...item, sequence: ++inputSequence, phase: 'accepted' };
     if (send({ op:'input', sequence:inputPending.sequence, data:item.data })) armInputTimeout(); else inputFailed();
@@ -79,7 +79,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     await owner.start();
     if (cancelRequested) owner.cancel();
     if (!outerAlive) return;
-    bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '', nextOutput, replayEnd;
+    bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '';
     bridge.on('error', () => detach());
     bridge.on('end', detach); bridge.on('close', detach);
     bridge.on('connect', () => send({ op: 'attach', request, token, cursor: 0 }));
@@ -90,27 +90,27 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         if (!frame || typeof frame !== 'object' || Array.isArray(frame) || (frame.op === 'output' && (typeof frame.data !== 'string' || Buffer.from(frame.data, 'base64').toString('base64') !== frame.data))) { detach(); return; }
         if (frame.op === 'attached') {
           if (nextOutput !== undefined || !Number.isSafeInteger(frame.first) || !Number.isSafeInteger(frame.next) || frame.first < 0 || frame.next < frame.first) { detach(); return; }
-          nextOutput = frame.first; replayEnd = frame.next; attached = true; inputReceipts = frame.inputReceipts === true; if (frame.first > 0) outputGap = true; sendNextInput();
+          nextOutput = frame.first; replayEnd = frame.next; attached = true; inputReceipts = frame.inputReceipts === true; if (frame.first > 0) { outputGap = true; replayGapPending = true; } sendNextInput();
         }
         else if (nextOutput === undefined) { detach(); return; }
         else if (frame.op === 'output' && outerAlive) {
           const bytes = Buffer.from(frame.data, 'base64');
-          if (frame.offset !== nextOutput || !Number.isSafeInteger(nextOutput + bytes.length)) { detach(); return; }
+          if (replayGapPending || frame.offset !== nextOutput || !Number.isSafeInteger(nextOutput + bytes.length)) { detach(); return; }
           nextOutput += bytes.length;
           let writable; try { writable = runtime.stdout.write(bytes); } catch { detach(); return; }
           if (!writable) {
             outputBlocked = true; clearTimeout(inputTimer); inputTimer = undefined; bridge.pause();
-            outputDrain = () => { outputDrain = undefined; if (!outerAlive) return; outputBlocked = false; processFrames(); if (outerAlive && !outputBlocked) { if (inputPending) armInputTimeout(); finishInput(); if (outerAlive) bridge.resume(); } };
+            outputDrain = () => { outputDrain = undefined; if (!outerAlive) return; outputBlocked = false; processFrames(); if (outerAlive && !outputBlocked) { sendNextInput(); if (inputPending) armInputTimeout(); finishInput(); if (outerAlive) bridge.resume(); } };
             runtime.stdout.once('drain', outputDrain);
-          }
+          } else sendNextInput();
         }
-        else if (frame.op === 'gap' && outerAlive) { outputGap = true; writeNotice('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
+        else if (frame.op === 'gap' && outerAlive) { if (!replayGapPending || frame.droppedBytes !== nextOutput) { detach(); return; } replayGapPending = false; outputGap = true; writeNotice('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); sendNextInput(); }
         else if (frame.op === 'input-accepted' && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence) { inputPending.phase = 'confirmation'; if (send({ op:'input-observed', sequence:frame.sequence })) armInputTimeout(); else inputFailed(); }
         else if (frame.op === 'input-confirmed' && inputPending?.phase === 'confirmation' && frame.sequence === inputPending.sequence) { clearTimeout(inputTimer); inputBytes -= inputPending.bytes; inputPending = undefined; sendNextInput(); maybeAcknowledge(); finishInput(); }
         else if (frame.op === 'input-accepted' || frame.op === 'input-confirmed') { inputFailed(); detach(); return; }
         else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)inputFailed();if(frame.retirementUnknown===true)retirementUncertain=true;writeNotice('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) {
-          if (nextOutput < replayEnd) { detach(); return; }
+          if (replayGapPending || nextOutput < replayEnd) { detach(); return; }
           terminalExited = true; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
           if (outerAlive) try { runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) { outputFlushed = true; maybeAcknowledge(); } else detach(); }); } catch { detach(); }
         }

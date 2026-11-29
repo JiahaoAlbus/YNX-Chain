@@ -7,7 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 // replayed while the channel is unavailable.
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0;
+  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, replayWarned = false, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0;
   const inputQueue = [];
   const write = text => output.fire(text);
   function send(value) {
@@ -50,7 +50,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
       for (let at; (at = buffer.indexOf('\n')) >= 0;) {
         if (Buffer.byteLength(buffer.slice(0, at)) > 256 * 1024) { socket.destroy(); return; }
         let frame; try { frame = JSON.parse(buffer.slice(0, at)); } catch { socket.destroy(); return; } buffer = buffer.slice(at + 1);
-        if (frame?.op === 'attached' && !attached && Number.isSafeInteger(frame.first) && Number.isSafeInteger(frame.next) && frame.first >= 0 && frame.next >= frame.first && cursor <= frame.next) { attached = true; replayFirst = frame.first; replayEnd = frame.next; inputReceipts = frame.inputReceipts === true; inputSequence = 0; legacyInputSent = false; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
+        if (frame?.op === 'attached' && !attached && Number.isSafeInteger(frame.first) && Number.isSafeInteger(frame.next) && frame.first >= 0 && frame.next >= frame.first && cursor <= frame.next) { attached = true; replayFirst = frame.first; replayEnd = frame.next; replayWarned = false; inputReceipts = frame.inputReceipts === true; inputSequence = 0; legacyInputSent = false; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
         else if (frame?.op === 'gap' && attached && cursor < replayFirst && Number.isSafeInteger(frame.droppedBytes) && frame.droppedBytes > 0 && Number.isSafeInteger(cursor + frame.droppedBytes) && cursor + frame.droppedBytes === replayFirst) { cursor += frame.droppedBytes; decoder.end(); write('\r\n[Earlier terminal output is unavailable.]\r\n'); }
         else if (frame?.op === 'output' && attached && cursor >= replayFirst && frame.offset === cursor && typeof frame.data === 'string') {
           const bytes = Buffer.from(frame.data, 'base64');
@@ -82,7 +82,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { connect(); if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
-      if (attached && !ended && !inputUncertain && typeof data === 'string') {
+      if (typeof data !== 'string') return;
+      if (attached && !ended && !inputUncertain && (cursor < replayFirst || cursor < replayEnd)) { pendingHigh = ''; if (!replayWarned) { replayWarned = true; write('\r\n[Original terminal output is still being restored; input was not sent.]\r\n'); } return; }
+      if (attached && !ended && !inputUncertain) {
         data = pendingHigh + data; pendingHigh = '';
         // A terminal input event can end halfway through a Unicode character.
         // Keep only that code unit while this exact connection remains live.

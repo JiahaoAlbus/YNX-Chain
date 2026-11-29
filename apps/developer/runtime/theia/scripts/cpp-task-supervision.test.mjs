@@ -53,7 +53,7 @@ test('a synchronous outer output failure retains the original task without ackno
 });
 test('synchronous notice and final flush failures retain the original task',async()=>{
  for(const frame of [{op:'gap',droppedBytes:1},{op:'error',message:'control failed',controlUnknown:true},{op:'exit',code:0,signal:null}]){
-  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdout.write=()=>{throw Error('outer output unavailable');};assert.doesNotThrow(()=>bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify(frame)+'\n'));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
+  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdout.write=()=>{throw Error('outer output unavailable');};const first=frame.op==='gap'?1:0;assert.doesNotThrow(()=>bridge.emit('data',JSON.stringify({op:'attached',first,next:first})+'\n'+JSON.stringify(frame)+'\n'));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
  }
 });
 test('a synchronous input observation write failure retains the original task',async()=>{
@@ -70,14 +70,14 @@ test('outer input EOF does not discard output already under backpressure',async(
 });
 test('terminal output backpressure does not time out a receipt buffered behind that output',async()=>{
  const f=await reconnectableSupervisorFixture({slowOutput:true,inputTimeoutMs:20}),{bridge,runtime}=f;try{
-  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));
+  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));
   bridge.emit('data',JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n'+JSON.stringify({op:'input-accepted',sequence:1})+'\n'+JSON.stringify({op:'input-confirmed',sequence:1})+'\n');assert.equal(bridge.paused,true);await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,false);
   runtime.stdout.resume();await new Promise(resolve=>setTimeout(resolve,30));runtime.stdin.write('second');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['first','second']);
  }finally{f.close();}
 });
 test('a genuinely missing original receipt still times out after output resumes',async()=>{
  const f=await reconnectableSupervisorFixture({slowOutput:true,inputTimeoutMs:20}),{bridge,runtime}=f;try{
-  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:bytes.length,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n');await new Promise(resolve=>setTimeout(resolve,40));assert.equal(bridge.destroyed,false);
+  const bytes=Buffer.alloc(16384,65);bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('first');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'output',offset:0,data:bytes.toString('base64')})+'\n');await new Promise(resolve=>setTimeout(resolve,40));assert.equal(bridge.destroyed,false);
   runtime.stdout.resume();await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='ack'),false);
  }finally{f.close();}
 });
@@ -96,6 +96,15 @@ test('supervisor waits for original attachment and serializes input receipt conf
   bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));let inputs=bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input');assert.deepEqual(inputs.map(frame=>frame.data),['early']);assert.equal(inputs[0].sequence,1);
   runtime.stdin.write('later');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').length,1);
   bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n');assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='input-observed'));bridge.emit('data',JSON.stringify({op:'input-confirmed',sequence:1})+'\n');await new Promise(resolve=>setImmediate(resolve));inputs=bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input');assert.deepEqual(inputs.map(frame=>frame.data),['early','later']);assert.equal(inputs[1].sequence,2);
+ }finally{f.close();}
+});
+test('normal terminal input waits for the original replay output',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdin.write('early');bridge.emit('data',JSON.stringify({op:'attached',first:0,next:3,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);
+  bridge.emit('data',JSON.stringify({op:'output',offset:0,data:Buffer.from('a').toString('base64')})+'\n');assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);bridge.emit('data',JSON.stringify({op:'output',offset:1,data:Buffer.from('bc').toString('base64')})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['early']);
+ }finally{f.close();}
+});
+test('normal terminal input waits for the original replay gap warning',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdin.write('early');bridge.emit('data',JSON.stringify({op:'attached',first:3,next:3,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);bridge.emit('data',JSON.stringify({op:'gap',droppedBytes:3})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.ok(f.getOutputBytes()>0);assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['early']);
  }finally{f.close();}
 });
 test('outer input EOF waits for the original queued input receipt before detaching',async()=>{
