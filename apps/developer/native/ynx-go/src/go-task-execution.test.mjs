@@ -1078,3 +1078,13 @@ test('Go Test command returns the successful exit of a real child with unchanged
  };const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.exitCode,0);assert.equal(result.inputUnverified,undefined);assert.equal(output.join(''),'completed\n');assert.deepEqual(errors,[]);assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}
 });
+test('Go Test remains valid when the user only changes editor tabs while it runs',async()=>{
+ const f=await requestFixture();try{f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor({uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','README.md')}});setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  const result=await f.workflow.test();assert.equal(result.exitCode,0);assert.equal(result.inputUnverified,undefined);assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);
+ }finally{await f.close();}
+});
+test('Go Test still detects source changes after the user switches editor tabs',async()=>{
+ const f=await requestFixture();try{f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor({uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','README.md')}});await writeFile(f.document.uri.fsPath,'package main\n// changed\n');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.test(),error=>error.code==='YNX_GO_TEST_UNVERIFIED'&&error.exitCode===0&&/Save the Go sources/.test(error.cause?.message));assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});

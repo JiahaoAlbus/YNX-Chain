@@ -217,10 +217,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
   operation.onCleanup=()=>{if(active===operation)active=undefined;};active=operation;
   try {
    const binding=await project();
-   operation.assertCurrent=()=>{
+   operation.assertCurrent=(allowEditorSwitch=false)=>{
     binding.assertCurrent();
     assertNoRecoveredTasks();
-    if(active!==operation || operation.cancelled || api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
+    if(active!==operation || operation.cancelled || !allowEditorSwitch && api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
     // model has not crossed this request's save RPC, even if its dirty mirror
@@ -231,10 +231,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
      if(relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))throw Error(t('Save the Go sources before running.'));
     }
    };
-   operation.verify=async()=>{
-    await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent();
+   operation.verify=async(allowEditorSwitch=false)=>{
+    await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
     for(const [file,identity] of operation.descriptorProofs)if(await descriptorIdentity(file,identity==='absent')!==identity)throw Error(t('Save the Go sources before running.'));
-    operation.assertCurrent();
+    operation.assertCurrent(allowEditorSwitch);
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    let config=readConfiguration(binding);
@@ -296,7 +296,9 @@ function createGoTasks(api,context,environment,t=text=>text) {
     const exitCode=await executeGoTask(api,prepared.test,operation);
     if(operation.cancelled) { await binding.verify();return {cancelled:true}; }
     if(exitCode===undefined) { await binding.verify();return {unknown:true}; }
-    try { await operation.verify(); }
+    // Once the test has ended, browsing another tab does not change the
+    // original project or its saved inputs. All other identity checks remain.
+    try { await operation.verify(true); }
     catch(cause) {
      const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
      error.code='YNX_GO_TEST_UNVERIFIED';error.exitCode=exitCode;throw error;
