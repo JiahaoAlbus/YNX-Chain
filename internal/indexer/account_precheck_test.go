@@ -322,3 +322,74 @@ func BenchmarkAccountPrecheckPaired(b *testing.B) {
 		})
 	}
 }
+
+func TestAccountPrecheckExcludedAnchorAndNoncanonicalMatch(t *testing.T) {
+	account := "Alice"
+	include := func(tx chain.Transaction) bool {
+		return tx.From == account || tx.To == account || tx.Sponsor == account
+	}
+	for _, tc := range []struct {
+		name       string
+		db         Database
+		wantHash   string
+		wantStatus int
+	}{
+		{"included-at-different-key", Database{Version: 2, Blocks: map[string]chain.Block{}, Transactions: map[string]chain.Transaction{
+			"target":             {Hash: "bob-value", From: "Bob", Timestamp: time.Unix(3, 0)},
+			"alice-noncanonical": {Hash: "target", From: account, Timestamp: time.Unix(2, 0)},
+			"older":              {Hash: "older", From: account, Timestamp: time.Unix(1, 0)},
+		}}, "older", http.StatusOK},
+		{"only-excluded-anchor", Database{Version: 2, Blocks: map[string]chain.Block{}, Transactions: map[string]chain.Transaction{
+			"target": {Hash: "target", From: "Bob", Timestamp: time.Unix(3, 0)},
+			"older":  {Hash: "older", From: account, Timestamp: time.Unix(1, 0)},
+		}}, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, wantNext, wantErr := filteredTransactionsPage(tc.db, 25, "target", include)
+			got, gotNext, gotErr := boundedTransactionPage(tc.db, 25, "target", &account)
+			errorText := func(err error) string {
+				if err == nil {
+					return ""
+				}
+				return err.Error()
+			}
+			if !reflect.DeepEqual(got, want) || gotNext != wantNext || errorText(gotErr) != errorText(wantErr) {
+				t.Fatalf("oracle got=%+v/%q/%v want=%+v/%q/%v", got, gotNext, gotErr, want, wantNext, wantErr)
+			}
+			store := NewStore(filepath.Join(t.TempDir(), "index.json"))
+			if err := store.Save(tc.db); err != nil {
+				t.Fatal(err)
+			}
+			server, err := NewServerWithBuildAndCursorKey(&Indexer{store: store}, buildinfo.Info{}, bytes.Repeat([]byte("k"), 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			feed := fmt.Sprintf("account-transactions-exact-v1:%x", sha256.Sum256([]byte(account)))
+			cursor, err := server.cursor.encode(feed, "target")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			server.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/accounts/Alice/activity?cursor="+url.QueryEscape(cursor), nil))
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if tc.wantStatus == http.StatusBadRequest {
+				var failure publicError
+				if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || failure.Code != "invalid_cursor" {
+					t.Fatalf("failure=%+v err=%v", failure, err)
+				}
+				return
+			}
+			var page struct {
+				Transactions []chain.Transaction `json:"transactions"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Transactions) != 1 || page.Transactions[0].Hash != tc.wantHash {
+				t.Fatalf("page=%+v", page)
+			}
+		})
+	}
+}
