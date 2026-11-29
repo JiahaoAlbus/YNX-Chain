@@ -157,6 +157,36 @@ type boundedWalletPolicyProjection struct {
 	Revocations boundedWalletPolicyArray[WalletPolicyRevocationProjection] `json:"revocations"`
 }
 
+// A syntactically valid JSON array with more than the record limit needs at
+// least that many commas outside strings. Count the whole input conservatively:
+// duplicates, other arrays and object fields can only force the bounded path.
+// Decoder.Decode validates the complete first JSON value before unmarshalling;
+// malformed input therefore cannot grow a typed slice through this shortcut.
+func walletPolicySmallArrayBound(raw []byte) bool {
+	commas, inString := 0, false
+	for i := 0; i < len(raw); i++ {
+		if inString {
+			switch raw[i] {
+			case '\\':
+				i++
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch raw[i] {
+		case '"':
+			inString = true
+		case ',':
+			commas++
+			if commas >= MaxWalletPolicyProjectionRecords {
+				return false
+			}
+		}
+	}
+	return !inString
+}
+
 // DecodeWalletPolicyProjection consumes the exact policy object emitted by
 // PQWalletAccountView. The expected network/owner must be chosen independently
 // by the original caller. This check does not authenticate the HTTP source,
@@ -169,8 +199,18 @@ func DecodeWalletPolicyProjection(raw, expectedNetwork []byte, expectedOwner str
 	var p boundedWalletPolicyProjection
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&p) != nil || d.Decode(&struct{}{}) != io.EOF {
-		return s, errors.New("invalid wallet policy projection JSON")
+	if walletPolicySmallArrayBound(raw) {
+		var small WalletPolicyProjection
+		if d.Decode(&small) != nil || d.Decode(&struct{}{}) != io.EOF {
+			return s, errors.New("invalid wallet policy projection JSON")
+		}
+		p.Version, p.NetworkID, p.EnableAt = small.Version, small.NetworkID, small.EnableAt
+		p.Records.values, p.Records.count = small.Records, len(small.Records)
+		p.Revocations.values, p.Revocations.count = small.Revocations, len(small.Revocations)
+	} else {
+		if d.Decode(&p) != nil || d.Decode(&struct{}{}) != io.EOF {
+			return s, errors.New("invalid wallet policy projection JSON")
+		}
 	}
 	network, err := walletPolicyHex(p.NetworkID, 32)
 	if err != nil || !bytes.Equal(network, expectedNetwork) || p.Records.count > MaxWalletPolicyProjectionRecords || p.Revocations.count > 1 {

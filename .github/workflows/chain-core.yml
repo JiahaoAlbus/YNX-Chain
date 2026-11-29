@@ -647,7 +647,7 @@ jobs:
           set -euo pipefail
           events="$RUNNER_TEMP/ynx-wallet-policy-bounds.jsonl"
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s \
-              -run '^(TestWalletPolicyProjectionBoundedDifferential|TestWalletPolicyProjectionManyTinyRecords|TestTransactionPolicyBoundedPreflight)$' \
+              -run '^(TestWalletPolicyProjectionBoundedDifferential|TestWalletPolicyProjectionManyTinyRecords|TestWalletPolicyFastBoundAndDifferential|TestTransactionPolicyBoundedPreflight)$' \
               ./internal/ynxauth ./cmd/ynx-artifact-release-cabi > "$events"; then
             cat "$events"
             exit 1
@@ -658,6 +658,7 @@ jobs:
           expected = {
               ('github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth', 'TestWalletPolicyProjectionBoundedDifferential'),
               ('github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth', 'TestWalletPolicyProjectionManyTinyRecords'),
+              ('github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth', 'TestWalletPolicyFastBoundAndDifferential'),
               ('github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-artifact-release-cabi', 'TestTransactionPolicyBoundedPreflight'),
           }
           auth = 'github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth'
