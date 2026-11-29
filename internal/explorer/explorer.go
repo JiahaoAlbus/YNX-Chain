@@ -1,10 +1,14 @@
 package explorer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -59,6 +63,82 @@ func newClient(baseURL string) *client {
 
 func (c *client) getJSON(ctx context.Context, path string, out any) error {
 	return c.getJSONWithHeaders(ctx, path, nil, out)
+}
+
+type indexerAccountCursorError struct{ code string }
+
+func (e *indexerAccountCursorError) Error() string { return "indexer account cursor " + e.code }
+
+// Only the original Indexer account-activity 400 response has this mapping.
+// Its bounded body is strict and duplicate-free; arbitrary upstream messages
+// are never copied to the public response or treated as a cursor failure.
+func readIndexerAccountCursorError(resp *http.Response) *indexerAccountCursorError {
+	if resp.StatusCode != http.StatusBadRequest {
+		return nil
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil || len(raw) > 4096 {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil
+	}
+	seen := map[string]bool{}
+	code := ""
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || (name != "code" && name != "message") || seen[name] {
+			return nil
+		}
+		seen[name] = true
+		var decoded any
+		if decoder.Decode(&decoded) != nil {
+			return nil
+		}
+		value, ok := decoded.(string)
+		if !ok {
+			return nil
+		}
+		if name == "code" {
+			code = value
+		}
+	}
+	if token, err = decoder.Token(); err != nil || token != json.Delim('}') {
+		return nil
+	}
+	if decoder.Decode(&struct{}{}) != io.EOF || !seen["code"] || !seen["message"] {
+		return nil
+	}
+	if code != "invalid_cursor" && code != "legacy_cursor_expired" {
+		return nil
+	}
+	return &indexerAccountCursorError{code: code}
+}
+
+func (c *client) getAccountActivityJSON(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if cursorErr := readIndexerAccountCursorError(resp); cursorErr != nil {
+			return cursorErr
+		}
+		return fmt.Errorf("GET %s returned %d", path, resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func (c *client) getJSONWithHeaders(ctx context.Context, path string, headers map[string]string, out any) error {
@@ -400,6 +480,24 @@ type FundsFlow struct {
 	OutgoingTxs  int   `json:"outgoingTransactions"`
 }
 
+// ErrAccountActivityOverflow indicates the full page cannot be represented
+// by the existing signed 64-bit API; partial totals must not be returned.
+var ErrAccountActivityOverflow = errors.New("indexed account activity amount exceeds the signed 64-bit range")
+
+func checkedActivityAdd(a, b int64) (int64, bool) {
+	if b > 0 && a > math.MaxInt64-b || b < 0 && a < math.MinInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func checkedActivitySub(a, b int64) (int64, bool) {
+	if b > 0 && a < math.MinInt64+b || b < 0 && a > math.MaxInt64+b {
+		return 0, false
+	}
+	return a - b, true
+}
+
 type TokenHolding struct {
 	Symbol         string `json:"symbol"`
 	Type           string `json:"type"`
@@ -566,28 +664,52 @@ func (s *Service) accountFromRPC(ctx context.Context, address string) (AccountDe
 }
 
 func (s *Service) AccountActivity(ctx context.Context, address string, limit int, cursor string) (AccountActivity, error) {
+	address, err := normalizeExplorerAddress(address)
+	if err != nil {
+		return AccountActivity{}, err
+	}
 	query := url.Values{"limit": []string{strconv.Itoa(limit)}}
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
 	var activity AccountActivity
-	if err := s.indexerClient.getJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
+	if err := s.indexerClient.getAccountActivityJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
 		return AccountActivity{}, err
 	}
+	// These fields are Explorer's projection of this page, never upstream
+	// starting values. Recompute them even if an unexpected response supplies
+	// fields with the same JSON names.
+	activity.Flow = FundsFlow{}
+	activity.ContractActions = 0
 	for _, tx := range activity.Transactions {
-		if strings.EqualFold(tx.To, address) {
-			activity.Flow.InboundYNXT += tx.Amount
+		if tx.To == address {
+			var ok bool
+			activity.Flow.InboundYNXT, ok = checkedActivityAdd(activity.Flow.InboundYNXT, tx.Amount)
+			if !ok {
+				return AccountActivity{}, ErrAccountActivityOverflow
+			}
 			activity.Flow.IncomingTxs++
 		}
-		if strings.EqualFold(tx.From, address) {
-			activity.Flow.OutboundYNXT += tx.Amount + tx.Fee
+		if tx.From == address {
+			amountWithFee, ok := checkedActivityAdd(tx.Amount, tx.Fee)
+			if !ok {
+				return AccountActivity{}, ErrAccountActivityOverflow
+			}
+			activity.Flow.OutboundYNXT, ok = checkedActivityAdd(activity.Flow.OutboundYNXT, amountWithFee)
+			if !ok {
+				return AccountActivity{}, ErrAccountActivityOverflow
+			}
 			activity.Flow.OutgoingTxs++
 		}
 		if len(tx.Logs) > 0 {
 			activity.ContractActions++
 		}
 	}
-	activity.Flow.NetYNXT = activity.Flow.InboundYNXT - activity.Flow.OutboundYNXT
+	var ok bool
+	activity.Flow.NetYNXT, ok = checkedActivitySub(activity.Flow.InboundYNXT, activity.Flow.OutboundYNXT)
+	if !ok {
+		return AccountActivity{}, ErrAccountActivityOverflow
+	}
 	return activity, nil
 }
 

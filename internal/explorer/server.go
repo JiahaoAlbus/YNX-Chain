@@ -3,6 +3,7 @@ package explorer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -356,6 +357,11 @@ func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	activity, err := s.service.AccountActivity(r.Context(), address, intQuery(r, "limit", 25), r.URL.Query().Get("cursor"))
 	if err != nil {
+		var cursorErr *indexerAccountCursorError
+		if errors.As(err, &cursorErr) {
+			writePublicError(w, http.StatusBadRequest, cursorErr.code, "The pagination cursor is invalid or expired. Restart pagination.")
+			return
+		}
 		writePublicError(w, http.StatusBadGateway, "indexer_unavailable", "Account activity is temporarily unavailable.")
 		return
 	}
