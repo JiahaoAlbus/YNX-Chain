@@ -29,11 +29,17 @@ type cometJournalFixture struct {
 	bootstrap *consensus.ConsensusBootstrap
 	doc       *cmttypes.GenesisDoc
 	owner     string
+	recipient string
 	wires     [][]byte
 	transfer  []byte
 }
 
 func newCometJournalFixture(t *testing.T) *cometJournalFixture {
+	t.Helper()
+	return newCometJournalFixtureWithAccountPQ(t, false)
+}
+
+func newCometJournalFixtureWithAccountPQ(t *testing.T, accountPQ bool) *cometJournalFixture {
 	t.Helper()
 	key := secp256k1.PrivKeyFromBytes(bytes.Repeat([]byte{63}, 32))
 	defer key.Zero()
@@ -52,6 +58,11 @@ func newCometJournalFixture(t *testing.T) *cometJournalFixture {
 		t.Fatal(err)
 	}
 	d.ProduceBlock()
+	if accountPQ {
+		if err := d.EnableAccountPQ(2); err != nil {
+			t.Fatal(err)
+		}
+	}
 	migration, err := d.ExportConsensusMigrationState()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +99,7 @@ func newCometJournalFixture(t *testing.T) *cometJournalFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &cometJournalFixture{migration: migration, bootstrap: bootstrap, doc: doc, owner: owner}
+	f := &cometJournalFixture{migration: migration, bootstrap: bootstrap, doc: doc, owner: owner, recipient: recipient}
 	for _, validator := range doc.Validators {
 		candidate, pka, pkb, err := ynxconsensusauth.GenerateCandidateKey()
 		if err != nil {

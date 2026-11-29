@@ -5,20 +5,28 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxbatch"
 	cmtconfig "github.com/cometbft/cometbft/config"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 )
 
 func startLoopbackCometProcess(t *testing.T, ctx context.Context, binary string, args []string, rpc *rpchttp.HTTP) func() {
@@ -90,7 +98,13 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 			t.Fatalf("build normal ynx-comet: %v\n%s", err, raw)
 		}
 	}
-	f := newCometJournalFixture(t)
+	t.Run("native", func(t *testing.T) { testBootstrapCometProcess(t, binary, false) })
+	t.Run("account-pq-whole", func(t *testing.T) { testBootstrapCometProcess(t, binary, true) })
+}
+
+func testBootstrapCometProcess(t *testing.T, binary string, accountPQ bool) {
+	t.Helper()
+	f := newCometJournalFixtureWithAccountPQ(t, accountPQ)
 	if len(f.doc.Validators) != 1 {
 		t.Fatal("expected one isolated test validator")
 	}
@@ -121,9 +135,83 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	t.Cleanup(cancel)
 	stop := startLoopbackCometProcess(t, ctx, binary, args, client)
+	payload, firstHeight := f.transfer, f.doc.InitialHeight
+	wantNonce, wantBalance := uint64(1), int64(992)
+	var wholeWire []byte
+	if accountPQ {
+		registration, wire := loopbackCometPQAccountWires(t, f)
+		registered := commitLoopbackCometTx(t, ctx, client, registration, firstHeight)
+		if registered.applicationHeight+1 < f.doc.InitialHeight+2 {
+			t.Fatal("account PQ registration has not reached its activation height")
+		}
+		t.Logf("account PQ registration height=%d", registered.blockHeight)
+		payload, err = consensus.EncodePQTransaction(consensus.PQWholeType, wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wholeWire, firstHeight = wire, registered.blockHeight+1
+		wantNonce, wantBalance = 2, 991
+	}
+
+	checkpoint := commitLoopbackCometTx(t, ctx, client, payload, firstHeight)
+	readAccount := func(address string, nonce uint64, balance int64) []byte {
+		t.Helper()
+		raw := queryLoopbackComet(t, ctx, client, "/accounts/"+address)
+		var account chain.Account
+		if err := json.Unmarshal(raw, &account); err != nil || account.Nonce != nonce || account.Balance != balance {
+			t.Fatalf("unexpected local account nonce=%d balance=%d: %v", account.Nonce, account.Balance, err)
+		}
+		return raw
+	}
+	ownerBytes := readAccount(f.owner, wantNonce, wantBalance)
+	recipientBytes := readAccount(f.recipient, 0, 7)
+	var proofBytes []byte
+	if accountPQ {
+		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
+	}
+	stop()
+	committed, err := os.ReadFile(options.state)
+	if err != nil || len(committed) == 0 {
+		t.Fatalf("read committed block journal: %v", err)
+	}
+	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
+	cold, err := client.ABCIInfo(ctx)
+	if err != nil || cold.Response.LastBlockHeight != checkpoint.applicationHeight || !bytes.Equal(cold.Response.LastBlockAppHash, checkpoint.appHash) {
+		t.Fatalf("cold process changed application height or AppHash: %+v %v", cold, err)
+	}
+	if !bytes.Equal(ownerBytes, readAccount(f.owner, wantNonce, wantBalance)) ||
+		!bytes.Equal(recipientBytes, readAccount(f.recipient, 0, 7)) {
+		t.Fatal("cold process changed the original account readback")
+	}
+	if accountPQ {
+		if !bytes.Equal(proofBytes, readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)) {
+			t.Fatal("cold process changed the committed Whole proof and partial results")
+		}
+		t.Logf("cold Whole proof batch=%s admitted=1 rejected=1", consensus.SignedTransactionHash(wholeWire))
+	}
+	coldBlock, err := client.Block(ctx, &checkpoint.blockHeight)
+	if err != nil || !bytes.Equal(coldBlock.BlockID.Hash, checkpoint.blockHash) {
+		t.Fatalf("cold process changed the block that included the original transaction: %v", err)
+	}
+	stopCold()
+	after, err := os.ReadFile(options.state)
+	if err != nil || !bytes.Equal(committed, after) {
+		t.Fatalf("cold startup changed the original block journal: %v", err)
+	}
+	t.Logf("single-node loopback transaction height=%d blockHash=%x applicationHeight=%d AppHash=%x",
+		checkpoint.blockHeight, checkpoint.blockHash, checkpoint.applicationHeight, checkpoint.appHash)
+}
+
+type loopbackCometCheckpoint struct {
+	blockHeight, applicationHeight int64
+	blockHash, appHash             []byte
+}
+
+func commitLoopbackCometTx(t *testing.T, ctx context.Context, client *rpchttp.HTTP, payload []byte, firstHeight int64) loopbackCometCheckpoint {
+	t.Helper()
 	// Submit this fixture exactly once. Connection failure leaves the attempt
 	// unresolved and fails the control without replaying the transaction.
-	accepted, err := client.BroadcastTxSync(ctx, f.transfer)
+	accepted, err := client.BroadcastTxSync(ctx, payload)
 	if err != nil {
 		t.Fatalf("single submit outcome unresolved: %v", err)
 	}
@@ -139,13 +227,13 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for height := f.doc.InitialHeight; included == 0 && height <= info.Response.LastBlockHeight; height++ {
+		for height := firstHeight; included == 0 && height <= info.Response.LastBlockHeight; height++ {
 			block, err := client.Block(ctx, &height)
 			if err != nil {
 				t.Fatalf("read committed local block %d: %v", height, err)
 			}
 			for _, tx := range block.Block.Txs {
-				if bytes.Equal(tx, f.transfer) {
+				if bytes.Equal(tx, payload) {
 					included = height
 					blockHash = bytes.Clone(block.BlockID.Hash)
 					break
@@ -166,41 +254,92 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 	if included == 0 || applicationHeight == 0 || len(blockHash) != 32 || len(appHash) != 32 {
 		t.Fatalf("local transaction or app checkpoint did not become observable: included=%d application=%d", included, applicationHeight)
 	}
-	accountPath := "/accounts/" + f.owner
-	readOwner := func() []byte {
+	return loopbackCometCheckpoint{blockHeight: included, blockHash: blockHash, applicationHeight: applicationHeight, appHash: appHash}
+}
+
+func queryLoopbackComet(t *testing.T, ctx context.Context, client *rpchttp.HTTP, path string) []byte {
+	t.Helper()
+	result, err := client.ABCIQuery(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("query local Comet path %s: %v", path, err)
+	}
+	if result.Response.Code != 0 {
+		t.Fatalf("query local Comet path %s: %d %s", path, result.Response.Code, result.Response.Log)
+	}
+	return result.Response.Value
+}
+
+func loopbackCometPQAccountWires(t *testing.T, f *cometJournalFixture) ([]byte, []byte) {
+	t.Helper()
+	network, err := hex.DecodeString(f.migration.OriginalGenesisHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqKey, pub, err := ynxbatch.KeyGen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pqKey.Destroy()
+	whole := func(purpose string, messages ...[]byte) []byte {
 		t.Helper()
-		result, err := client.ABCIQuery(ctx, accountPath, nil)
-		if err != nil || result.Response.Code != 0 {
-			t.Fatalf("read local account: %v", err)
+		batch, err := ynxbatch.BatchSign(pqKey, ynxbatch.Metadata{ChainID: network, Owner: f.owner, Purpose: purpose}, messages, ynxbatch.SignOptions{Optimized: true})
+		if err != nil {
+			t.Fatal(err)
 		}
-		var account chain.Account
-		if err := json.Unmarshal(result.Response.Value, &account); err != nil || account.Nonce != 1 || account.Balance != 992 {
-			t.Fatalf("unexpected local account nonce=%d balance=%d: %v", account.Nonce, account.Balance, err)
+		defer batch.Discard()
+		wire, err := batch.WholeWire()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return result.Response.Value
+		return wire
 	}
-	ownerBytes := readOwner()
-	stop()
-	committed, err := os.ReadFile(options.state)
-	if err != nil || len(committed) == 0 {
-		t.Fatalf("read committed block journal: %v", err)
+	intent := ynxauth.RegistrationIntent{ChainID: network, Owner: f.owner, PKA: pub.PKA, PKB: pub.PKB,
+		NewRevision: 1, LedgerNonce: 1, ActivateAt: uint64(f.doc.InitialHeight + 2)}
+	message, err := intent.SigningBytes()
+	if err != nil {
+		t.Fatal(err)
 	}
-	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
-	cold, err := client.ABCIInfo(ctx)
-	if err != nil || cold.Response.LastBlockHeight != applicationHeight || !bytes.Equal(cold.Response.LastBlockAppHash, appHash) {
-		t.Fatalf("cold process changed application height or AppHash: %+v %v", cold, err)
+	classic := secp256k1.PrivKeyFromBytes(bytes.Repeat([]byte{63}, 32))
+	defer classic.Zero()
+	digest := sha256.Sum256(message)
+	registration, err := (ynxauth.Migration{Intent: intent, NewKeyProof: whole(ynxauth.MigrationPurpose, message),
+		ClassicPublicKey: classic.PubKey().SerializeCompressed(), ClassicSignature: ecdsa.Sign(classic, digest[:]).Serialize()}).Encode()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !bytes.Equal(ownerBytes, readOwner()) {
-		t.Fatal("cold process changed the original account readback")
+	payload, err := consensus.EncodePQTransaction(consensus.PQMigrationType, registration)
+	if err != nil {
+		t.Fatal(err)
 	}
-	coldBlock, err := client.Block(ctx, &included)
-	if err != nil || !bytes.Equal(coldBlock.BlockID.Hash, blockHash) {
-		t.Fatalf("cold process changed the block that included the original transaction: %v", err)
+	transfer := func(amount, nonce uint64) []byte {
+		t.Helper()
+		message, err := (ynxauth.Transfer{ChainID: network, NativeChainID: uint64(f.migration.Network.ChainID),
+			From: f.owner, To: f.recipient, Amount: amount, Fee: 1, Nonce: nonce}).SigningBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return message
 	}
-	stopCold()
-	after, err := os.ReadFile(options.state)
-	if err != nil || !bytes.Equal(committed, after) {
-		t.Fatalf("cold startup changed the original block journal: %v", err)
+	return payload, whole(ynxauth.TransactionPurpose, transfer(7, 2), transfer(11, 4))
+}
+
+func readLoopbackCometWhole(t *testing.T, ctx context.Context, client *rpchttp.HTTP, wire, payload []byte, height int64) []byte {
+	t.Helper()
+	batchHash := consensus.SignedTransactionHash(wire)
+	raw := queryLoopbackComet(t, ctx, client, "/pq-batches/"+batchHash)
+	var proof consensus.PQCommittedBatch
+	memberHash, err := chain.PQBatchTransactionHash(batchHash, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("single-node loopback transaction height=%d blockHash=%x applicationHeight=%d AppHash=%x", included, blockHash, applicationHeight, appHash)
+	if err := json.Unmarshal(raw, &proof); err != nil || !bytes.Equal(proof.Whole, wire) ||
+		proof.ABCITransactionHash != consensus.SignedTransactionHash(payload) || proof.Height != uint64(height) || len(proof.Results) != 2 {
+		t.Fatalf("committed Whole proof lost original identity or result count: %v", err)
+	}
+	admitted, rejected := proof.Results[0], proof.Results[1]
+	if admitted.Index != 0 || admitted.Outcome != "admitted" || admitted.TransactionHash != memberHash ||
+		rejected.Index != 1 || rejected.Outcome != "rejected" || rejected.TransactionHash != "" || !strings.Contains(rejected.Error, "must equal next account nonce 3") {
+		t.Fatalf("committed Whole proof has unexpected partial results: %+v", proof.Results)
+	}
+	return raw
 }

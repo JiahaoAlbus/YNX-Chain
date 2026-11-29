@@ -188,7 +188,7 @@ jobs:
           sys.path.insert(0, 'scripts/verify')
           from chain_query_detach_check import validate
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
-              'TestBootstrapCometProcessCommitsAndColdRestarts': (),
+              'TestBootstrapCometProcessCommitsAndColdRestarts': ('native', 'account-pq-whole'),
           })
           PY
       - name: Verify isolated ledger query and transfer results
