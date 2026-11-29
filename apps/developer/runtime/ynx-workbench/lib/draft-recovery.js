@@ -359,6 +359,15 @@ class DraftRecoveryContribution {
     // it cannot prove that those entries are the complete original archive.
     if (!result || !Array.isArray(result.entries) || !['ready', 'read-only', 'unavailable'].includes(result.status) || result.status === 'unavailable' && result.entries.length !== 0)
       throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
+    const identities = new Set();
+    for (const entry of result.entries) {
+      if (!entry || typeof entry.uri !== 'string' || typeof entry.text !== 'string' ||
+          entry.baseHash !== null && (typeof entry.baseHash !== 'string' || !/^[a-f0-9]{64}$/.test(entry.baseHash)) || identities.has(entry.uri))
+        throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
+      let uri; try { uri = new URI(entry.uri); } catch { throw Error('Draft recovery returned an invalid listing. Existing backups were kept.'); }
+      if (!['file', 'untitled'].includes(uri.scheme)) throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
+      identities.add(entry.uri);
+    }
     if(result?.status==='unavailable' && Array.isArray(result.entries) && result.entries.length===0) {
       this.retryableUnavailable=true;
       const action='Retry draft recovery';

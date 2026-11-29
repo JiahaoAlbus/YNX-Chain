@@ -170,6 +170,14 @@ test('invalid or unavailable recovery listings cannot open or migrate original d
   await assert.rejects(contribution.whenRestored(),/recovery.*(invalid|unavailable)/i);await assert.rejects(contribution.flush());assert.deepEqual(actions,[]);
  }
 });
+test('a malformed later draft blocks recovery before any editor or archive changes',async()=>{
+ const original={uri:'file:///project/first.cpp',text:'original',baseHash:'a'.repeat(64)};
+ for(const invalid of [null,{uri:'file:///project/second.cpp',text:42,baseHash:null},{uri:'file:///project/second.cpp',text:'x',baseHash:'invalid'},{...original},{uri:'https://example.invalid/a',text:'x',baseHash:null}]){
+  const actions=[],editors={all:[],async open(){actions.push('open');throw Error('unexpected open');}};
+  const service={async list(){return {status:'ready',entries:[original,invalid],generation:2};},async upsertSnapshot(){actions.push('write');},async removeSnapshot(){actions.push('remove');}};
+  const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});await assert.rejects(contribution.restore(),/recovery.*invalid/i);assert.deepEqual(actions,[]);
+ }
+});
 test('a dirty editor cannot overwrite an original draft while startup restoration is pending',async()=>{
  let markReady;const ready=new Promise(resolve=>markReady=resolve),actions=[],source='file:///project/main.cpp';
  const document={dirty:true,version:2,getText:()=> 'new edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
