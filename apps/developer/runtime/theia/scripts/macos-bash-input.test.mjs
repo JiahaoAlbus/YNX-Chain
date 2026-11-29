@@ -14,3 +14,21 @@ test('official TerminalProcess receives the actual selected Bash and forwards th
  try{adapter.install(TerminalProcess.prototype,'darwin');const receiver=Object.assign(Object.create(TerminalProcess.prototype),{emitOnStarted(){},emitOnClose(){},onTerminalExit(){}});const result=receiver.createPseudoTerminal('/bin/bash',{args:['--noprofile','--norc'],options:{}},{enq(){}});receiver.terminal=result.terminal;receiver.write('x'.repeat(300));await new Promise(ok=>setTimeout(ok,30));assert.equal(Buffer.concat(data).toString(),'x'.repeat(300));result.terminal.kill();result.inputStream.destroy();}finally{pty.spawn=original;}
 });
 test('asynchronous PTY error retires the queue and reports once rather than crashing its timer',()=>{let timer,reports=0,calls=0;const terminal={write(){if(++calls===2)throw Error('QA closed PTY')},kill(){},onExit(){}};adapter.paceBashInput(terminal,{schedule(fn){timer=fn;return 1},cancel(){timer=undefined},onError(){reports++}});terminal.write('x'.repeat(400));assert.doesNotThrow(()=>timer());assert.equal(reports,1);terminal.write('never');assert.equal(calls,2);});
+test('real macOS Bash PTY preserves paced UTF-8 input and exits normally',{skip:process.platform!=='darwin',timeout:12000},async t=>{
+ const {createRequire}=await import('node:module'),pty=createRequire(import.meta.url)('node-pty');
+ const terminal=pty.spawn('/bin/bash',['--noprofile','--norc'],{name:'xterm',cols:120,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm',PS1:'',LC_ALL:'en_US.UTF-8'}});
+ adapter.paceBashInput(terminal);let exited=false; t.after(()=>{if(!exited)terminal.kill();});
+ const payload='a'.repeat(127)+'中文🙂'.repeat(35)+'-terminal-end';let received='',state='ready',matched=false;
+ const completion=new Promise((resolve,reject)=>{
+  terminal.onData(data=>{
+   received+=data;
+   if(state==='ready'&&/(?:^|\r?\n)__YNX_READY__\r?\n/.test(received)){
+    state='output';received='';terminal.write("printf '%s\\n' '"+payload+"'; printf '__YNX_DONE__\\n'\n");
+   } else if(state==='output'&&/(?:^|\r?\n)__YNX_DONE__\r?\n/.test(received)){
+    matched=received.replace(/\r/g,'').split('\n').includes(payload);state='exit';terminal.write('exit\n');
+   }
+  });
+  terminal.onExit(({exitCode,signal})=>{exited=true;if(state!=='exit'||exitCode!==0)reject(Error(`Unexpected PTY exit: ${exitCode}, ${signal}, ${state}`));else resolve();});
+ });
+ terminal.write("stty -echo; printf '__YNX_READY__\\n'\n");await completion;assert.equal(matched,true);
+});
