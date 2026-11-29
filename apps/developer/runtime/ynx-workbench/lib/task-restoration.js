@@ -31,7 +31,7 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
@@ -39,6 +39,12 @@ function createTaskRestoration() {
         record.live = false;
         fail(Error('Task restoration session changed. Reload the window before retrying.'));
         retire(record.error);
+      };
+      const confirmIdentity = execution => {
+        const identity=JSON.stringify(execution.task);
+        if(typeof identity!=='string')throw Error('Original task identity is unavailable. Reload the window before retrying.');
+        if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
+        record.identities.set(execution.id,identity);
       };
       const deliver = async (key, values) => {
         current();
@@ -49,6 +55,7 @@ function createTaskRestoration() {
         // cannot recreate an execution which the backend already retired.
         if (execution && record.ended.has(id)) return;
         if (!execution && !record.known.has(id)) return;
+        if (execution) confirmIdentity(execution);
         if (key === '$onDidStartTaskProcess' && record.processEnded.has(id)) return;
         const seen = key === '$onDidStartTask' ? record.started : key === '$onDidStartTaskProcess' ? record.processStarted : key === '$onDidEndTaskProcess' ? record.processEnded : undefined;
         const signature = seen && JSON.stringify(values);
@@ -66,7 +73,12 @@ function createTaskRestoration() {
           const snapshot=await Promise.race([Promise.resolve().then(()=>query.call(host)),retired]);current();
           if(!Array.isArray(snapshot))throw Error('Task restoration did not return a running-task snapshot.');
           const pending=record.liveTail.then(async()=>{
-            current();const additions=snapshot.filter(value=>!record.known.has(value.id)&&!record.ended.has(value.id));
+            current();const additions=[],adding=new Set();
+            for(const value of snapshot){
+              if(record.ended.has(value.id))continue;
+              confirmIdentity(value);
+              if(!record.known.has(value.id)&&!adding.has(value.id)){additions.push(value);adding.add(value.id);}
+            }
             if(additions.length){
               await Promise.race([proxy.$initLoadedTasks(additions),retired]);current();
               for(const value of additions)record.known.add(value.id);
@@ -95,7 +107,7 @@ function createTaskRestoration() {
         const snapshot = await query.apply(host, args); current();
         if (!session || session.rpc.isDisposed) throw Error('Task restoration RPC session is unavailable.');
         if (!Array.isArray(snapshot)) throw Error('Task restoration did not return a running-task snapshot.');
-        for (const value of snapshot) record.known.add(value.id);
+        for (const value of snapshot) { confirmIdentity(value);record.known.add(value.id); }
         await proxy.$initLoadedTasks(snapshot); current();
         while (record.events.length) {
           const { key, values } = record.events.shift();

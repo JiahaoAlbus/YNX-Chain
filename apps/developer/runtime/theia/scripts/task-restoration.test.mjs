@@ -385,7 +385,7 @@ for(const kind of ['task','process'])test(`conflicting ${kind} identity fails th
  f.client.onTaskCreated({taskId:109,terminalId:14,config:task});
  if(kind==='task')f.client.onTaskCreated({taskId:109,terminalId:14,config:config('different')});
  else {f.client.onDidStartTaskProcess({taskId:109,config:task,processId:801});f.client.onDidStartTaskProcess({taskId:109,config:task,processId:802});}
- await assert.rejects(f.restoration.wait(generation),/Conflicting events/);assert.deepEqual([...f.ext.executions.keys()],[109]);assert.equal(f.trace.filter(row=>row==='start:original').length,1);
+ await assert.rejects(f.restoration.wait(generation),/Conflicting (events|identity)/);assert.deepEqual([...f.ext.executions.keys()],[109]);assert.equal(f.trace.filter(row=>row==='start:original').length,1);
 });
 test('duplicate custom start during initial restoration invokes the original callback once',async t=>{
  const query=deferred(),f=fixture({query:()=>query.promise});t.after(f.close);let calls=0;
@@ -416,6 +416,15 @@ test('a stale refreshed snapshot cannot revive a task ended while the query was 
 test('absence from a later running snapshot never proves an original task ended',async t=>{
  let visible=true;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:113,config:config('original running')}]:[])});t.after(f.close);
  const generation=await f.restoration.wait();visible=false;await f.restoration.wait(generation);assert.deepEqual([...f.ext.executions.keys()],[113]);
+});
+test('a refreshed task ID with different configuration cannot silently replace the original identity',async t=>{
+ let task=config('original task');const f=fixture({query:()=>Promise.resolve([{taskId:116,config:task}])});t.after(f.close);
+ const generation=await f.restoration.wait();task=config('different task');await assert.rejects(f.restoration.wait(generation),/Conflicting.*task/);
+ assert.equal(f.ext.taskExecutions.length,1);assert.equal(f.ext.taskExecutions[0].task.name,'original task');
+});
+test('conflicting identities in the initial snapshot are rejected before handles are published',async t=>{
+ const f=fixture({snapshot:[{taskId:117,config:config('first')},{taskId:117,config:config('different')}]});t.after(f.close);
+ await assert.rejects(f.restoration.wait(),/Conflicting identity/);assert.equal(f.ext.taskExecutions.length,0);
 });
 test('a refreshed task ending during initialization is removed after its original acknowledgement',async t=>{
  const gate=deferred();let visible=false;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:114,config:config('refresh then end')}]:[]),init:(_values,count)=>count===3?gate.promise:undefined});t.after(f.close);
