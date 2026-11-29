@@ -18,7 +18,15 @@ function createTaskRestoration() {
     installed.add(prototype);
     const query = prototype.$taskExecutions, dispose = prototype.dispose;
     prototype.$taskExecutions = function (...args) {
-      if (records.has(this)) return query.apply(this, args);
+      if (records.has(this)) {
+        const host=this, record=records.get(host);
+        return record.ready.then(async()=>{
+          if(!record.live || records.get(host)!==record)throw Error('Task restoration session changed. Reload the window before retrying.');
+          const snapshot=await Promise.race([Promise.resolve().then(()=>query.apply(host,args)),record.retired]);
+          if(!record.live || records.get(host)!==record)throw Error('Task restoration session changed. Reload the window before retrying.');
+          return snapshot;
+        });
+      }
       const host = this, proxy = host.proxy, session = proxySessions.get(proxy);
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });

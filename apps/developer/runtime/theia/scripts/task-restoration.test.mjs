@@ -116,6 +116,23 @@ test('delayed empty snapshot blocks readiness until actual Ext acknowledgement a
   assert.equal(await f.restoration.wait(generation), generation);
   assert.equal(f.queries, 1); assert.deepEqual(f.ext.taskExecutions, []);
 });
+test('a concurrent task snapshot request waits for original restoration acknowledgement',async t=>{
+ const query=deferred(),ack=deferred(),f=fixture({query:()=>query.promise,init:(_values,count)=>count===1?ack.promise:undefined});t.after(f.close);
+ await tick();assert.equal(f.queries,1);const later=observe(f.main.$taskExecutions());await tick();assert.equal(f.queries,1);assert.equal(later.settled,false);
+ query.resolve([]);await tick();await tick();assert.equal(f.queries,1);assert.equal(later.settled,false);ack.resolve();await later.promise;assert.equal(f.queries,2);
+});
+test('a concurrent task snapshot preserves an original restoration failure without a second query',async t=>{
+ const query=deferred(),failure=Error('original snapshot failed'),f=fixture({query:()=>query.promise});t.after(f.close);await tick();const later=observe(f.main.$taskExecutions());query.reject(failure);
+ await assert.rejects(later.promise,error=>error===failure);assert.equal(f.queries,1);
+});
+test('a concurrent task snapshot retires with the original session before its query completes',async t=>{
+ const query=deferred(),f=fixture({query:()=>query.promise});t.after(f.close);await tick();const later=observe(f.main.$taskExecutions());f.mainRpc.dispose();
+ await assert.rejects(later.promise,/session changed/);assert.equal(f.queries,1);query.resolve([]);
+});
+test('a later task snapshot rejects if its original session retires while querying',async t=>{
+ const pending=deferred();let calls=0;const f=fixture({query:()=>++calls===1?Promise.resolve([]):pending.promise});t.after(f.close);await f.restoration.wait();const later=observe(f.main.$taskExecutions());await tick();assert.equal(calls,2);f.mainRpc.dispose();
+ await assert.rejects(later.promise,/session changed/);pending.resolve([]);
+});
 
 test('restored owned task is visible before ready and original constructor cannot initialize it twice', async t => {
   const f = fixture({ snapshot: [{ taskId: 11, config: config() }] }); t.after(f.close);
