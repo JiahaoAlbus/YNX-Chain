@@ -23,7 +23,8 @@ class LocalWorkbenchStorage {
     const job=this.writeSerial.then(async()=>{await Promise.all(priorReads);if(this.hasFailure)throw this.failure;return this.isLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):await this.windowsLocal()?this.api.setData(key,data===undefined?null:data,data===undefined):this.fallback.setData(key,data);});
     const reported=job.catch(error=>this.report(error));this.writeSerial=reported.then(()=>{},()=>{});return this.track(reported);}
   async getData(key,defaultValue){if(!uiKey(key)||!this.isLocal()&&!this.isWindowsCandidate())return this.fallback.getData(key,defaultValue);
-    const read=(async()=>{try{if(!this.isLocal()&&!await this.windowsLocal())return await this.fallback.getData(key,defaultValue);const row=await this.api.getData(key);
+    const priorWrites=this.writeSerial;
+    const read=(async()=>{try{await priorWrites;if(this.hasFailure)throw this.failure;if(!this.isLocal()&&!await this.windowsLocal())return await this.fallback.getData(key,defaultValue);const row=await this.api.getData(key);
       if(!row || typeof row!=='object' || Array.isArray(row) || !Object.hasOwn(row,'found') || typeof row.found!=='boolean' ||
         (row.found && (!Object.hasOwn(row,'value') || row.value===undefined)) || (!row.found && row.value!=null))
         throw Error('Local layout read receipt is invalid. Existing saved data was retained.');

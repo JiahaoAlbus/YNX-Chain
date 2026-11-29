@@ -295,3 +295,24 @@ test('native close waits for an in-flight layout read and retains its failure',a
  const read=adapter.getData('layout',{}),closing=adapter.flush();let ended=false;closing.then(()=>{ended=true;},()=>{ended=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(ended,false);assert.equal(flushes,0);
  release({});await assert.rejects(read,/layout.*receipt/i);await assert.rejects(closing,/layout.*receipt/i);assert.equal(flushes,0);
 });
+test('layout reads wait for an earlier native write before observing its value',async()=>{
+ let release,stored={tabs:['old']},reads=0;const gate=new Promise(resolve=>{release=resolve;}),adapter=new LocalWorkbenchStorage({},{async setData(key,value){await gate;stored=value;},async getData(){reads++;return {found:true,value:stored};},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const writing=adapter.setData('layout',{tabs:['new']}),reading=adapter.getData('layout',{});await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,0);release();await writing;assert.deepEqual(await reading,{tabs:['new']});assert.equal(reads,1);
+});
+test('unconfirmed prior layout write blocks a later automatic read without inventing old state',async()=>{
+ const original=Error('original write receipt lost');let reads=0;const adapter=new LocalWorkbenchStorage({},{async setData(){throw original;},async getData(){reads++;return {found:false};},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const writing=adapter.setData('layout',{tabs:['new']}),reading=adapter.getData('layout',{});await assert.rejects(writing,error=>error===original);await assert.rejects(reading,error=>error===original);await assert.rejects(adapter.flush(),error=>error===original);assert.equal(reads,0);
+});
+test('interleaved layout reads and writes retain invocation order without deadlock',async()=>{
+ let value={n:0};const seen=[];const adapter=new LocalWorkbenchStorage({},{async setData(key,next){value=next;seen.push(`write:${next.n}`);},async getData(){seen.push(`read:${value.n}`);return {found:true,value};},async flush(){}},{error(){}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const first=adapter.getData('layout',{}),write1=adapter.setData('layout',{n:1}),second=adapter.getData('layout',{}),write2=adapter.setData('layout',{n:2}),third=adapter.getData('layout',{});
+ const result=await Promise.all([first,write1,second,write2,third]);assert.deepEqual([result[0],result[2],result[4]],[{n:0},{n:1},{n:2}]);assert.deepEqual(seen,['read:0','write:1','read:1','write:2','read:2']);
+});
+test('Theia RPC and native profile store keep write-before-read order across a delayed reply',async()=>fixture(async({store})=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
+ const roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));await store.setData('layout',{tabs:['original']});let release,entered;const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+ const rpc=new RpcProxyFactory({async setData(key,value,remove){entered();await gate;return store.setData(key,value,remove);},getData:key=>store.getData(key),flush:()=>store.flush()});const call=method=>(...args)=>Promise.resolve(rpc.onRequest(method,...roundTrip(args))).then(roundTrip);
+ const adapter=new LocalWorkbenchStorage({}, {getData:call('getData'),setData:call('setData'),flush:call('flush')},{error(){assert.fail('native storage');}},{webkit:{messageHandlers:{ynxLocalWorkbench:{}}}});
+ const write=adapter.setData('layout',{tabs:['updated']}),read=adapter.getData('layout',{});await started;let settled=false;read.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ release();await write;assert.deepEqual(await read,{tabs:['updated']});await adapter.flush();assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['updated']}});
+}));
