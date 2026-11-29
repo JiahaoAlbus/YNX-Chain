@@ -145,6 +145,27 @@ jobs:
         run: python3 -B -m unittest scripts.ops.test_pq_state_capture_ci -v
       - name: Verify exact original state capture and proof authority controls
         run: python3 -B scripts/verify/pq-state-capture-check.py
+      - name: Verify normal ABCI process and journal recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          go build -mod=readonly -p 1 -o "$RUNNER_TEMP/ynx-abci" ./cmd/ynx-abci
+          export YNX_ABCI_STARTUP_TEST_BINARY="$RUNNER_TEMP/ynx-abci"
+          events="$RUNNER_TEMP/ynx-abci-process-recovery.jsonl"
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestPQJournalABCIProcessCommittedAndPendingRecovery$' ./cmd/ynx-abci > "$events"; then
+            cat "$events"
+            exit 1
+          fi
+          cat "$events"
+          python3 -B - "$events" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/verify')
+          from chain_query_detach_check import validate
+          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-abci', {
+              'TestPQJournalABCIProcessCommittedAndPendingRecovery': ('snapshot-journal', 'block-journal'),
+          })
+          PY
       - name: Verify selected synthetic sender frame
         run: |
           python3 -B -m unittest discover -s scripts/verify -p test_pq_selected_frame_safe_ci.py -v

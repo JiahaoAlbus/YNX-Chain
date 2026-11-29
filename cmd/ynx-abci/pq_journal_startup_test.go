@@ -144,7 +144,7 @@ func newPQJournalStartupFixture(t *testing.T) *pqJournalStartupFixture {
 	return f
 }
 
-func (f *pqJournalStartupFixture) init(t *testing.T, a *consensus.Application) {
+func (f *pqJournalStartupFixture) init(t *testing.T, a abci.Application) {
 	t.Helper()
 	params := f.doc.ConsensusParams.ToProto()
 	req := &abci.RequestInitChain{Time: f.doc.GenesisTime, ChainId: f.doc.ChainID, InitialHeight: f.doc.InitialHeight, ConsensusParams: &params, AppStateBytes: f.doc.AppState}
