@@ -41,3 +41,16 @@ test('Windows recovery shield retains the session until retry readiness or expli
  const retry=window.slice(window.indexOf('async void RetryLocalDraft'),window.indexOf('async void LeaveLocalDraft'));assert.match(retry,/__ynxWindowsWorkbenchRetryDraft/);assert.match(retry,/JsonValueKind.True\) PresentLocalWorkbench/);assert.match(retry,/expected != generation \|\| localSession != original/);
  const leave=window.slice(window.indexOf('async void LeaveLocalDraft'),window.indexOf('void AssertDocument'));assert.match(leave,/await original.DisposeAsync\(\)/);assert.ok(leave.indexOf('await original.DisposeAsync()')<leave.indexOf('localSession = null'));assert.match(window,/localSession != null && ready\) \{ LocalLoadingShield.Visibility = Visibility.Collapsed/);assert.match(window,/localSession != null && !ready\) \{ Status.Text = \"Resolve or leave/);assert.match(window,/Browser.IsEnabled = localSession == null \|\| ready/);
 });
+test('Windows project changes disable the original editor before session retirement',async()=>{
+ const window=await read('MainWindow.xaml.cs');
+ for(const [start,end] of [['async void OpenLocalFolder','async Task LocalCommand'],['async Task NavigateWorkspace','async void WalletProjects'],['async void Stop','async Task FinishAcceptance']]){
+  const section=window.slice(window.indexOf(start),window.indexOf(end));const confirm=section.indexOf('await ConfirmLocalClose()'),blocked=section.indexOf('ready = false',confirm),dispose=section.indexOf('await localSession.DisposeAsync()',blocked),released=section.indexOf('localSession = null',dispose);
+  assert.ok(confirm>=0&&blocked>confirm&&dispose>blocked&&released>dispose,start);assert.match(section.slice(blocked,dispose),/Browser.IsEnabled = false/);assert.match(section.slice(blocked,dispose),/LocalLoadingShield.Visibility = Visibility.Visible/);assert.match(section.slice(blocked,dispose),/localRetirementStarted = true/);assert.match(section.slice(released),/localRetirementStarted = false/);
+ }
+ const open=window.slice(window.indexOf('async void OpenLocalFolder'),window.indexOf('async Task LocalCommand'));
+ assert.match(open,/else if \(localSession != null && ready\) \{ LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; \}/);
+ assert.match(open,/else if \(localSession != null\) \{ Status.Text = "Original project closure is unconfirmed/);
+ const navigation=window.slice(window.indexOf('async void NavigationCompleted'),window.indexOf('void PresentLocalWorkbench'));
+ assert.match(navigation,/if \(localRetirementStarted\) return/);assert.match(navigation,/expected != generation \|\| closed \|\| localRetirementStarted/);
+ const present=window.slice(window.indexOf('void PresentLocalWorkbench'),window.indexOf('async void RetryLocalDraft'));assert.match(present,/if \(localRetirementStarted\) return/);
+});

@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     bool ready, closing, closed;
     Mutex? profileLock;
     WindowsLocalWorkbenchSession? localSession;
-    bool localPresented, localPreparing, localRecoveryLeaving;
+    bool localPresented, localPreparing, localRecoveryLeaving, localRetirementStarted;
     string profilePath = "", geometryPath = "";
     public MainWindow() : this(null) { }
     internal MainWindow(AcceptanceOptions? options)
@@ -121,6 +121,7 @@ public partial class MainWindow : Window
     }
     async void NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (localRetirementStarted) return;
         var expected = generation;
         try
         {
@@ -176,7 +177,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            if (expected != generation || closed) return;
+            if (expected != generation || closed || localRetirementStarted) return;
             ready = false; Status.Text = error.Message;
             if (localSession != null && !localPresented)
             {
@@ -189,6 +190,7 @@ public partial class MainWindow : Window
     }
     void PresentLocalWorkbench()
     {
+        if (localRetirementStarted) return;
         ready = true; localPresented = true; LocalRetryDraft.Visibility = Visibility.Collapsed; LocalLeaveDraft.Visibility = Visibility.Collapsed;
         LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested();
     }
@@ -214,9 +216,9 @@ public partial class MainWindow : Window
         localRecoveryLeaving = true; LocalRetryDraft.IsEnabled = false; LocalLeaveDraft.IsEnabled = false;
         try
         {
-            await original.DisposeAsync();
+            localRetirementStarted = true; await original.DisposeAsync();
             if (closed || expected != generation || localSession != original) return;
-            localSession = null; localRecoveryLeaving = false; Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
+            localSession = null; localRetirementStarted = false; localRecoveryLeaving = false; Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
         }
         catch (Exception error) { if (!closed && expected == generation && localSession == original) Status.Text = "Local project closure is unconfirmed; original data is retained: " + error.Message; }
     }
@@ -333,7 +335,7 @@ public partial class MainWindow : Window
         {
             var picker = new OpenFolderDialog { Title = "Open local project folder" };
             if (picker.ShowDialog(this) != true) return;
-            if (localSession != null) { await ConfirmLocalClose(); Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; await localSession.DisposeAsync(); localSession = null; ready = false; }
+            if (localSession != null) { await ConfirmLocalClose(); ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; localRetirementStarted = true; await localSession.DisposeAsync(); localSession = null; localRetirementStarted = false; }
             else if (ready) RequireHandled(await FileCommand("save"));
             localPreparing = true; Browser.IsEnabled = false;
             Status.Text = "Preparing the selected local project…";
@@ -346,10 +348,12 @@ public partial class MainWindow : Window
         catch (Exception error) {
             localPreparing = false;
             if (localSession != null && !localPresented) { var failed = localSession; localSession = null; await failed.DisposeAsync(); Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
-            else if (localSession != null) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
+            else if (localSession != null && ready) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
+            else if (localSession != null) { Status.Text = "Original project closure is unconfirmed; its data and session are retained."; }
             else if (LocalLoadingShield.Visibility == Visibility.Visible) Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
             else Browser.IsEnabled = true;
-            Status.Text = "Local project did not start: " + error.Message; MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (localSession == null || ready) Status.Text = "Local project did not start: " + error.Message;
+            MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { menuLock.Release(); }
     }
@@ -379,8 +383,8 @@ public partial class MainWindow : Window
         try {
             if (localSession != null) {
                 if (destination == null) return;
-                await ConfirmLocalClose(); Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible;
-                await localSession.DisposeAsync(); localSession = null; ready = false;
+                await ConfirmLocalClose(); ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; localRetirementStarted = true;
+                await localSession.DisposeAsync(); localSession = null; localRetirementStarted = false;
             }
             else if (ready) RequireHandled(await FileCommand("save"));
             if (history < 0 && Browser.CoreWebView2.CanGoBack) Browser.CoreWebView2.GoBack();
@@ -402,7 +406,7 @@ public partial class MainWindow : Window
         e.Cancel = true; if (closing) return; closing = true;
         try
         {
-            if (localSession != null) { await menuLock.WaitAsync(); try { await ConfirmLocalClose(); Browser.IsEnabled = false; await localSession.DisposeAsync(); localSession = null; } finally { menuLock.Release(); } }
+            if (localSession != null) { await menuLock.WaitAsync(); try { await ConfirmLocalClose(); ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; localRetirementStarted = true; await localSession.DisposeAsync(); localSession = null; localRetirementStarted = false; } finally { menuLock.Release(); } }
             else if (ready) { await menuLock.WaitAsync(); try { RequireHandled(await FileCommand("save")); } finally { menuLock.Release(); } }
             var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
             if (geometryPath != "") try { await ProfileStorage.WriteAtomic(geometryPath, JsonSerializer.Serialize(new ProfileStorage.Geometry(bounds.Left, bounds.Top, bounds.Width, bounds.Height))); } catch (Exception error) { Status.Text = "Window position was not saved: " + error.Message; }
