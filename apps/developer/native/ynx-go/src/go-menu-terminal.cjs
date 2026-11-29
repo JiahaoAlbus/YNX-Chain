@@ -4,7 +4,8 @@
 // task identity and terminal, and its result determines this task's result.
 function createGoMenuTerminal(api, run, cancel) {
   const output = new api.EventEmitter(), ended = new api.EventEmitter();
-  let started = false, settled = false, cancelled = false;
+  let started = false, settled = false, cancelled = false, unconfirmed = false, exitObserved = false;
+  const finishReconciled = () => { if (!settled && unconfirmed && exitObserved) { settled = true; ended.fire(1); } };
   return {
     onDidWrite: output.event,
     onDidClose: ended.event,
@@ -19,8 +20,10 @@ function createGoMenuTerminal(api, run, cancel) {
       }, error => {
         output.fire((error?.message || 'Go build could not be confirmed.') + '\r\n');
         // A rejection can arrive after dispatch. It is not proof of an end.
+        unconfirmed = true; finishReconciled();
       });
     },
+    confirmOriginalExit(code) { if (Number.isSafeInteger(code) && code >= 0 && code <= 0xffffffff) { exitObserved = true; finishReconciled(); } },
     close() {
       if (settled || cancelled) return;
       cancelled = true;

@@ -216,7 +216,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   // and execution share this owner; callbacks cannot create a second Run.
   const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
   if(menuOwner)menuOwner.operation=operation;
-  operation.onCleanup=()=>{if(active===operation)active=undefined;};active=operation;
+  operation.onCleanup=code=>{if(active===operation)active=undefined;menuOwner?.confirmOriginalExit?.(code);};active=operation;
   try {
    const binding=await project();
    if(menuOwner) {
@@ -361,6 +361,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     try{return await execute('build',owner);}
     catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:error?.message || 'Go build failed.'};}
    },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
+   owner.confirmOriginalExit=code=>terminal.confirmOriginalExit(code);
    const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);
    terminal.onDidClose(()=>{if(menuControllers.get(instance)===entry)menuControllers.delete(instance);});
    return terminal;
@@ -402,7 +403,7 @@ function executeGoTask(api,task,operation) {
     if(failed && !Object.hasOwn(operation,'failure'))operation.failure=error;
     if(done){
      if(failed){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;return;}
-     if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}
+     if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.(observedCode);}
      return;
     }
     done=true;
@@ -417,7 +418,7 @@ function executeGoTask(api,task,operation) {
      terminationPending=false;
      if(!observedEnd){finish(error,undefined,true);return;}
      if(!Object.hasOwn(operation,'failure'))operation.failure=error;
-     if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.();}return;}
+     if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.(observedCode);}return;}
      done=true;cleanup();reject(error);
     };
     try {const outcome=execution.terminate();if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else failed(Error('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));}

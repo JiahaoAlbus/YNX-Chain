@@ -28,6 +28,13 @@ test('Go task-list terminal retains an unconfirmed build rather than reporting c
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  for(const run of [async()=>({unknown:true}),async()=>{throw Error('lost reply');}]){let cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},run,()=>{cancels++;}),exits=[],messages=[];terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[]);assert.equal(messages.length,1);terminal.close();assert.equal(cancels,1);}
 });
+test('Go task-list recovery requires a real process exit and handles it before the rejected reply',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ let reject;const terminal=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise((_resolve,fail)=>{reject=fail;}),()=>{}),exits=[];terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+ terminal.confirmOriginalExit(undefined);reject(Error('reply lost'));await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(exits,[]);terminal.confirmOriginalExit(143);assert.deepEqual(exits,[1]);
+ let rejectAgain;const early=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise((_resolve,fail)=>{rejectAgain=fail;}),()=>{}),earlyExits=[];early.onDidClose(value=>earlyExits.push(value));early.open();await new Promise(resolve=>setImmediate(resolve));
+ early.confirmOriginalExit(0);assert.deepEqual(earlyExits,[]);rejectAgain(Error('late reply failure'));await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(earlyExits,[1]);
+});
 test('first-use Go uses native admission without granting or launching in the old sandbox',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-native-first-use-')));
  try {
@@ -245,6 +252,15 @@ test('Go task-list cancellation identifies the original controller and waits for
   assert.equal(f.workflow.cancelMenu(other.definition.runId,task.execution.instance),false);assert.equal(terminations,0);
   assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),true);assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),true);await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
   release();assert.equal(await done,130);assert.equal(f.workflow.cancelMenu(task.definition.runId,task.execution.instance),false);
+ }finally{await f.close();}
+});
+test('Go list build recovers a lost launch reply only after its original process exit',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();let original,listeners,terminated=0;
+  f.hooks.signalStart=true;f.hooks.execute=async(_task,execution,events)=>{original=execution;listeners=events;execution.terminate=()=>{terminated++;return Promise.resolve();};throw Error('original launch reply lost');};
+  const terminal=await task.execution.callback(task.definition),messages=[],done=new Promise(resolve=>terminal.onDidClose(resolve));let closed=false;done.then(()=>{closed=true;});terminal.onDidWrite(value=>messages.push(value));terminal.open();
+  while(!messages.length)await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/original launch reply lost/);assert.equal(terminated,1);assert.equal(closed,false);
+  for(const listener of listeners)listener({execution:original,exitCode:143});assert.equal(await done,1);assert.equal(f.workflow.status().running,false);
  }finally{await f.close();}
 });
 test('Theia terminate task cancels only its original Go list build and waits for end',async()=>{
