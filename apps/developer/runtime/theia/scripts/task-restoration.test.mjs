@@ -229,8 +229,22 @@ test('a real late executeTask acknowledgement cannot resurrect the finished Go t
  const launch=deferred(),f=fixture({runTask:()=>launch.promise});t.after(f.close);const generation=await f.restoration.wait(),dto=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:239,code:7,processId:123,terminalId:123,config:dto};
  const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');
  const task=new Task({type:'ynx-go',runId:dto.runId,stage:'run',target:'.'},{uri:{scheme:'file',fsPath:'/project'}},'fast Go','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
- const result=executeGoTask({tasks:f.ext},task,{cancelled:false});await tick();f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.equal(f.ext.taskExecutions.length,0);
- launch.resolve({taskId:239,config:dto});assert.equal(await result,7);assert.equal(f.ext.taskExecutions.length,0);
+ const result=executeGoTask({tasks:f.ext},task,{cancelled:false});await tick();f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.equal(f.ext.taskExecutions.length,0);assert.equal(f.ext.__ynxRetiredGoTasks.size,1);
+ launch.resolve({taskId:239,config:dto});assert.equal(await result,7);assert.equal(f.ext.taskExecutions.length,0);assert.equal(f.ext.__ynxRetiredGoTasks.size,0);
+ f.client.onTaskCreated({taskId:239,config:dto,terminalId:123});await f.restoration.wait(generation);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('a lost original Go launch acknowledgement retains its completed identity',async t=>{
+ const launch=deferred(),f=fixture({runTask:()=>launch.promise});t.after(f.close);const generation=await f.restoration.wait(),dto=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:240,code:7,processId:123,terminalId:123,config:dto};
+ const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');
+ const task=new Task({type:'ynx-go',runId:dto.runId,stage:'run',target:'.'},{uri:{scheme:'file',fsPath:'/project'}},'fast Go','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const result=executeGoTask({tasks:f.ext},task,{cancelled:false});await tick();f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.equal(f.ext.__ynxRetiredGoTasks.size,1);
+ launch.reject(Error('original launch acknowledgement lost'));await assert.rejects(result,/original launch acknowledgement lost/);assert.equal(f.ext.__ynxRetiredGoTasks.size,1);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('a Go launch already acknowledged before its observed exit leaves no pending reply record',async t=>{
+ const launch=deferred(),f=fixture({runTask:()=>launch.promise});t.after(f.close);const generation=await f.restoration.wait(),dto=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:241,code:7,processId:123,terminalId:123,config:dto};
+ const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');const task=new Task({type:'ynx-go',runId:dto.runId,stage:'run',target:'.'},{uri:{scheme:'file',fsPath:'/project'}},'fast Go','YNX Go',new ProcessExecution('/usr/bin/true'),[]);
+ const result=executeGoTask({tasks:f.ext},task,{cancelled:false});void result.catch(()=>{});await tick();launch.resolve({taskId:241,config:dto});for(let i=0;i<20&&!f.ext.taskExecutions.length;i++)await tick();assert.equal(f.ext.taskExecutions.length,1);
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.equal(await result,7);assert.equal(f.ext.taskExecutions.length,0);assert.equal(f.ext.__ynxRetiredGoTasks?.size||0,0);
 });
 test('a lost matched Go exit acknowledgement remains unknown and is never replayed',async t=>{
  const failure=Error('original exit acknowledgement lost');let calls=0;const f=fixture({exitAck(){calls++;throw failure;}});t.after(f.close);const generation=await f.restoration.wait(),task=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:238,code:7,processId:123,terminalId:123,config:task};
