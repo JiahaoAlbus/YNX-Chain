@@ -33,8 +33,12 @@ type BFTNativeTransfer struct {
 // with spare capacity must not shift that committed backing array during
 // CheckTx, proposal execution, or an unacknowledged Commit.
 func insertNativeTransferReceipt(records []BFTNativeTransfer, receipt BFTNativeTransfer) []BFTNativeTransfer {
-	owned := append([]BFTNativeTransfer(nil), records...)
-	return insertPayRecord(owned, receipt, func(v BFTNativeTransfer) string { return v.TransactionHash })
+	index := sort.Search(len(records), func(i int) bool { return records[i].TransactionHash >= receipt.TransactionHash })
+	owned := make([]BFTNativeTransfer, len(records)+1)
+	copy(owned, records[:index])
+	owned[index] = receipt
+	copy(owned[index+1:], records[index:])
+	return owned
 }
 
 // CommittedState is the durable ABCI application state. Height is persisted
