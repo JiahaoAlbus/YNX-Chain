@@ -248,3 +248,23 @@ test('hosted Windows WebView continues to use its browser storage',async()=>{
  const calls=[];const adapter=new LocalWorkbenchStorage({async setData(key){calls.push(key);},async getData(){return 'hosted';}}, {}, {error(){}}, {chrome:{webview:{}}}, {getContext:async()=>({mode:'hosted'})});
  await adapter.setData('layout',{});assert.equal(await adapter.getData('layout'),'hosted');await adapter.flush();assert.deepEqual(calls,['layout']);
 });
+test('Windows workspace storage retries a transient context read before writing',async()=>{
+ let contexts=0,localWrites=0,fallbackWrites=0;const context={async getContext(){if(++contexts===1)throw Error('temporary context failure');return {mode:'local',platform:'win32'};}};
+ const adapter=new LocalWorkbenchStorage({setData(){fallbackWrites++;}},{async setData(){localWrites++;},async flush(){}},{error(){assert.fail('transient context should recover');}},{chrome:{webview:{}}},context);
+ await adapter.setData('layout',{tabs:['main.go']});await adapter.flush();assert.equal(contexts,2);assert.equal(localWrites,1);assert.equal(fallbackWrites,0);
+});
+test('invalid Windows workspace context cannot authorize browser-storage fallback',async()=>{
+ for(const value of [undefined,null,{}, {mode:'local'}, {mode:'local',platform:'darwin'}, {mode:'unexpected'}]){
+  let fallbackWrites=0,localWrites=0;const adapter=new LocalWorkbenchStorage({setData(){fallbackWrites++;}},{setData(){localWrites++;}},{error(){}},{chrome:{webview:{}}},{getContext:async()=>value});
+  await assert.rejects(adapter.setData('layout',{}),/context.*unavailable/i);await assert.rejects(adapter.flush(),/context.*unavailable/i);assert.equal(fallbackWrites,0);assert.equal(localWrites,0);
+ }
+});
+test('concurrent Windows writes share the same context retry and preserve write order',async()=>{
+ let contexts=0,release;const ready=new Promise(resolve=>{release=resolve;}),writes=[];const context={async getContext(){if(++contexts===1)return undefined;await ready;return {mode:'local',platform:'win32'};}};
+ const adapter=new LocalWorkbenchStorage({setData(){assert.fail('must not use browser fallback');}},{async setData(key,value){writes.push([key,value]);},async flush(){}},{error(){assert.fail('context should recover');}},{chrome:{webview:{}}},context);
+ const first=adapter.setData('layout',{n:1}),second=adapter.setData('layout',{n:2});await new Promise(resolve=>setImmediate(resolve));assert.equal(contexts,2);assert.deepEqual(writes,[]);release();await Promise.all([first,second]);await adapter.flush();assert.deepEqual(writes,[['layout',{n:1}],['layout',{n:2}]]);
+});
+test('repeated Windows context errors preserve the first cause and never write',async()=>{
+ const first=Error('first context failure'),second=Error('second context failure');let contexts=0,writes=0;const adapter=new LocalWorkbenchStorage({setData(){writes++;}},{setData(){writes++;}},{error(){}},{chrome:{webview:{}}},{async getContext(){throw ++contexts===1?first:second;}});
+ await assert.rejects(adapter.setData('layout',{}),error=>error===first);await assert.rejects(adapter.flush(),error=>error===first);assert.equal(contexts,2);assert.equal(writes,0);
+});

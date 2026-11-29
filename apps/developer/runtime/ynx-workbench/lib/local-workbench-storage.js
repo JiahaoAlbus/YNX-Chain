@@ -7,7 +7,15 @@ class LocalWorkbenchStorage {
     if(!this.isWindowsCandidate())return Promise.resolve(false);
     // A lost project-context reply is not permission to use unrelated browser
     // storage. Retain that failure for the native close barrier.
-    return this.windowsContext ??= Promise.resolve().then(()=>this.context.getContext()).then(value=>value?.mode==='local' && value.platform==='win32');
+    return this.windowsContext ??= (async()=>{
+      const read=async()=>{
+        const value=await this.context.getContext();
+        if(value?.mode==='hosted')return false;
+        if(value?.mode==='local' && value.platform==='win32')return true;
+        throw Error('Project context is unavailable or invalid. Existing workspace data was retained.');
+      };
+      try{return await read();}catch(first){try{return await read();}catch{throw first;}}
+    })();
   }
   report(error){if(!this.hasFailure){this.hasFailure=true;this.failure=error;}if(!this.reported){this.reported=true;try{Promise.resolve(this.messages.error('Your local workspace layout could not be saved or restored. Existing saved data was kept.')).catch(()=>{});}catch{}}throw error;}
   track(job){this.pending.add(job);job.then(()=>this.pending.delete(job),()=>this.pending.delete(job));return job;}
