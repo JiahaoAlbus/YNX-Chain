@@ -1,0 +1,276 @@
+package chain
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestQueryResultsDoNotAliasLedger(t *testing.T) {
+	for _, kind := range []string{"transaction", "durability", "recent", "latest", "height", "hash", "logs", "produced"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := DefaultNetworkConfig("devnet")
+			d, err := NewPersistentDevnet(cfg, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Faucet("ynx_query_alice", 100); err != nil {
+				t.Fatal(err)
+			}
+			transfer, err := d.Transfer("ynx_query_alice", "ynx_query_bob", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			produced := d.ProduceBlock()
+			original, proof, ok := d.TransactionWithDurability(transfer.Hash)
+			if !ok || proof.Status != "durable" || len(original.LotFlows) == 0 || len(original.Logs) == 0 || len(original.Logs[0].Topics) == 0 {
+				t.Fatalf("incomplete durable fixture: %+v %+v", original, proof)
+			}
+			want, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onDisk, err := os.ReadFile(d.snapshotPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate := func(tx *Transaction) {
+				t.Helper()
+				tx.LotFlows[0].Amount++
+				tx.Logs[0].Data = "changed"
+				tx.Logs[0].Topics[0] = "changed"
+			}
+			mutateBlock := func(block *Block) {
+				t.Helper()
+				for i := range block.Transactions {
+					if block.Transactions[i].Hash == transfer.Hash {
+						mutate(&block.Transactions[i])
+						block.Transactions[i].Hash = "changed"
+						return
+					}
+				}
+				t.Fatal("transaction absent from block")
+			}
+			switch kind {
+			case "transaction":
+				tx, ok := d.Transaction(transfer.Hash)
+				if !ok {
+					t.Fatal("transaction absent")
+				}
+				mutate(&tx)
+			case "durability":
+				tx, _, ok := d.TransactionWithDurability(transfer.Hash)
+				if !ok {
+					t.Fatal("transaction absent")
+				}
+				mutate(&tx)
+			case "recent":
+				txs := d.RecentTransactions(25)
+				found := false
+				for i := range txs {
+					if txs[i].Hash == transfer.Hash {
+						mutate(&txs[i])
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatal("transaction absent from recent")
+				}
+			case "latest":
+				block := d.LatestBlock()
+				mutateBlock(&block)
+			case "height":
+				block, ok := d.BlockByHeight(produced.Height)
+				if !ok {
+					t.Fatal("block absent")
+				}
+				mutateBlock(&block)
+			case "hash":
+				block, ok := d.BlockByHash(produced.Hash)
+				if !ok {
+					t.Fatal("block absent")
+				}
+				mutateBlock(&block)
+			case "logs":
+				logs := d.EVMLogs(EVMLogFilter{Addresses: []string{original.Logs[0].Address}, Topics: [][]string{{original.Logs[0].Topics[0]}}})
+				if len(logs) != 1 {
+					t.Fatalf("expected one original log: %d", len(logs))
+				}
+				logs[0].Data = "changed"
+				logs[0].Topics[0] = "changed"
+			case "produced":
+				mutateBlock(&produced)
+			}
+			after, state, ok := d.TransactionWithDurability(transfer.Hash)
+			got, err := json.Marshal(after)
+			if err != nil || !ok || !bytes.Equal(want, got) || state.Status != "durable" {
+				t.Fatalf("returned %s changed original: %s / %s status=%s err=%v", kind, want, got, state.Status, err)
+			}
+			afterDisk, err := os.ReadFile(d.snapshotPath())
+			if err != nil || !bytes.Equal(onDisk, afterDisk) {
+				t.Fatal("read result changed disk", err)
+			}
+			cold, err := NewPersistentDevnet(cfg, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, status, ok := cold.TransactionWithDurability(transfer.Hash)
+			restoredJSON, err := json.Marshal(restored)
+			if err != nil || !ok || status.Status != "durable" || !bytes.Equal(want, restoredJSON) {
+				t.Fatalf("cold original changed: %s status=%s err=%v", restoredJSON, status.Status, err)
+			}
+		})
+	}
+}
+
+func TestPendingQueryResultsDoNotAliasLedger(t *testing.T) {
+	d, err := NewPersistentDevnet(DefaultNetworkConfig("devnet"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.Faucet("ynx_pending_alice", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, state, ok := d.TransactionWithDurability(tx.Hash)
+	if !ok || state.Status != "pending_durable" || len(want.LotFlows) != 1 {
+		t.Fatalf("pending fixture: %+v %+v", want, state)
+	}
+	wantAmount := want.LotFlows[0].Amount
+	read, ok := d.Transaction(tx.Hash)
+	if !ok {
+		t.Fatal("pending missing")
+	}
+	read.LotFlows[0].Amount++
+	again, state, ok := d.TransactionWithDurability(tx.Hash)
+	if !ok || state.Status != "pending_durable" || again.LotFlows[0].Amount != wantAmount {
+		t.Fatalf("pending result aliased ledger: %+v %+v", again, state)
+	}
+}
+
+func TestNonDurableQueryResultsDoNotAliasLedger(t *testing.T) {
+	for _, status := range []string{"memory_only", "uncertain"} {
+		t.Run(status, func(t *testing.T) {
+			var d *Devnet
+			var err error
+			if status == "memory_only" {
+				d = NewDevnet(DefaultNetworkConfig("devnet"))
+			} else {
+				d, err = NewPersistentDevnet(DefaultNetworkConfig("devnet"), t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := d.Faucet("ynx_unconfirmed_alice", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "uncertain" {
+				d = readTransferSnapshot(t, d)
+			}
+			got, before, ok := d.TransactionWithDurability(tx.Hash)
+			if !ok || before.Status != status || len(got.LotFlows) != 1 {
+				t.Fatalf("fixture: %+v %+v", got, before)
+			}
+			amount := got.LotFlows[0].Amount
+			got.LotFlows[0].Amount++
+			again, after, ok := d.TransactionWithDurability(tx.Hash)
+			if !ok || after.Status != status || again.LotFlows[0].Amount != amount {
+				t.Fatalf("%s changed original: %+v %+v", status, again, after)
+			}
+		})
+	}
+}
+
+func TestQueryClonePreservesNilAndTime(t *testing.T) {
+	now := time.Now()
+	for _, original := range []Transaction{
+		{Timestamp: now},
+		{Timestamp: now, LotFlows: []LotFlow{}, Logs: []EVMLog{}},
+		{Timestamp: now, LotFlows: []LotFlow{{Amount: 1}}, Logs: []EVMLog{{Topics: nil}, {Topics: []string{}}, {Topics: []string{"x"}}}},
+	} {
+		got := cloneReadTransaction(original)
+		if !reflect.DeepEqual(original, got) {
+			t.Fatalf("transaction changed shape or value: %#v / %#v", original, got)
+		}
+		if len(got.LotFlows) > 0 {
+			got.LotFlows[0].Amount++
+			got.Logs[2].Topics[0] = "changed"
+			if original.LotFlows[0].Amount != 1 || original.Logs[2].Topics[0] != "x" {
+				t.Fatal("nested clone shares state")
+			}
+		}
+	}
+	for _, original := range []Block{{}, {Transactions: []Transaction{}}} {
+		if got := cloneReadBlock(original); !reflect.DeepEqual(original, got) {
+			t.Fatalf("block shape changed: %#v / %#v", original, got)
+		}
+	}
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	if d.RecentTransactions(1) == nil || d.EVMLogs(EVMLogFilter{}) == nil {
+		t.Fatal("empty public query slices changed to nil")
+	}
+}
+
+func TestMutationResultsDoNotAliasLedger(t *testing.T) {
+	for _, kind := range []string{"faucet", "faucet_replay", "faucet_batch", "transfer", "signed", "signed_replay"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := DefaultNetworkConfig("testnet")
+			d, err := NewPersistentDevnet(cfg, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tx Transaction
+			switch kind {
+			case "faucet":
+				tx, err = d.Faucet("ynx_mutation_alice", 100)
+			case "faucet_replay":
+				const request = "same-original-operation-0000000000000000"
+				_, _, err = d.FaucetWithRequest("ynx_mutation_alice", 100, request)
+				if err == nil {
+					tx, _, err = d.FaucetWithRequest("ynx_mutation_alice", 100, request)
+				}
+			case "faucet_batch":
+				result := d.FaucetRequestsBatch(batchInputs(1))[0]
+				tx, err = result.Transaction, result.Err
+			case "transfer":
+				_, err = d.Faucet("ynx_mutation_alice", 100)
+				if err == nil {
+					tx, err = d.Transfer("ynx_mutation_alice", "ynx_mutation_bob", 10)
+				}
+			default:
+				in := nativeTransferInput()
+				_, err = d.Faucet(in.From, 100)
+				if err == nil {
+					tx, _, err = d.SubmitSignedTransfer(in)
+				}
+				if err == nil && kind == "signed_replay" {
+					tx, _, err = d.SubmitSignedTransfer(in)
+				}
+			}
+			if err != nil || len(tx.LotFlows) == 0 {
+				t.Fatalf("fixture failed: %+v %v", tx, err)
+			}
+			amount := tx.LotFlows[0].Amount
+			tx.LotFlows[0].Amount++
+			got, proof, ok := d.TransactionWithDurability(tx.Hash)
+			if !ok || proof.Status != "pending_durable" || got.LotFlows[0].Amount != amount {
+				t.Fatalf("%s mutated original: %+v %+v", kind, got, proof)
+			}
+			cold, err := NewPersistentDevnet(cfg, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, status, ok := cold.TransactionWithDurability(tx.Hash)
+			if !ok || status.Status != "pending_durable" || restored.LotFlows[0].Amount != amount {
+				t.Fatalf("%s cold original differs: %+v %+v", kind, restored, status)
+			}
+		})
+	}
+}

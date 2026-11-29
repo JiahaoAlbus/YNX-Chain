@@ -44,6 +44,11 @@ func (d *Devnet) FaucetRequestsBatch(inputs []FaucetRequestInput) []FaucetReques
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	defer func() {
+		for i := range results {
+			results[i].Transaction = cloneReadTransaction(results[i].Transaction)
+		}
+	}()
 	undos := []transferUndo{}
 	needsCheckpoint := make([]bool, len(inputs))
 	needsWrite := false

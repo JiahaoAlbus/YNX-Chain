@@ -636,7 +636,7 @@ func (d *Devnet) ExplorerSummary() ExplorerSummary {
 func (d *Devnet) LatestBlock() Block {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.blocks[len(d.blocks)-1]
+	return cloneReadBlock(d.blocks[len(d.blocks)-1])
 }
 
 func (d *Devnet) BlockByHeight(height uint64) (Block, bool) {
@@ -645,7 +645,7 @@ func (d *Devnet) BlockByHeight(height uint64) (Block, bool) {
 	if height >= uint64(len(d.blocks)) {
 		return Block{}, false
 	}
-	return d.blocks[height], true
+	return cloneReadBlock(d.blocks[height]), true
 }
 
 func (d *Devnet) BlockByHash(hash string) (Block, bool) {
@@ -653,7 +653,7 @@ func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 	defer d.mu.RUnlock()
 	for _, block := range d.blocks {
 		if strings.EqualFold(block.Hash, hash) || strings.EqualFold("0x"+strings.TrimPrefix(block.Hash, "0x"), hash) {
-			return block, true
+			return cloneReadBlock(block), true
 		}
 	}
 	return Block{}, false
@@ -665,13 +665,13 @@ func (d *Devnet) Transaction(hash string) (Transaction, bool) {
 	for _, block := range d.blocks {
 		for _, tx := range block.Transactions {
 			if tx.Hash == hash {
-				return tx, true
+				return cloneReadTransaction(tx), true
 			}
 		}
 	}
 	for _, tx := range d.pending {
 		if tx.Hash == hash {
-			return tx, true
+			return cloneReadTransaction(tx), true
 		}
 	}
 	return Transaction{}, false
@@ -691,7 +691,7 @@ func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
 		for _, tx := range block.Transactions {
 			for _, log := range tx.Logs {
 				if evmLogMatchesFilter(log, filter) {
-					logs = append(logs, log)
+					logs = append(logs, cloneReadLog(log))
 				}
 			}
 		}
@@ -707,11 +707,11 @@ func (d *Devnet) RecentTransactions(limit int) []Transaction {
 	}
 	txs := make([]Transaction, 0, limit)
 	for i := len(d.pending) - 1; i >= 0 && len(txs) < limit; i-- {
-		txs = append(txs, d.pending[i])
+		txs = append(txs, cloneReadTransaction(d.pending[i]))
 	}
 	for i := len(d.blocks) - 1; i >= 0 && len(txs) < limit; i-- {
 		for j := len(d.blocks[i].Transactions) - 1; j >= 0 && len(txs) < limit; j-- {
-			txs = append(txs, d.blocks[i].Transactions[j])
+			txs = append(txs, cloneReadTransaction(d.blocks[i].Transactions[j]))
 		}
 	}
 	return txs
@@ -954,10 +954,10 @@ func (d *Devnet) faucet(address string, amount int64, requestHash string) (Trans
 			_, uncertain := d.uncertainTransactions[requestHash]
 			if uncertain || (d.dataDir != "" && !d.transactionCheckpointCovers(existing)) {
 				if err := d.confirmTransactionPersistenceLocked(); err != nil {
-					return existing, true, err
+					return cloneReadTransaction(existing), true, err
 				}
 			}
-			return existing, true, nil
+			return cloneReadTransaction(existing), true, nil
 		}
 	}
 	tx, undo, err := d.stageFaucetLocked(address, amount, requestHash)
@@ -965,7 +965,7 @@ func (d *Devnet) faucet(address string, amount int64, requestHash string) (Trans
 		return Transaction{}, false, err
 	}
 	tx, err = d.persistTransferLocked(tx, undo)
-	return tx, false, err
+	return cloneReadTransaction(tx), false, err
 }
 
 // stageFaucetLocked mutates only the account/lot/pending state. Its caller must
@@ -1035,7 +1035,8 @@ func (d *Devnet) Transfer(from, to string, amount int64) (Transaction, error) {
 	d.account(validator).Balance += fee
 	tx := d.newTxLocked("transfer", from, to, amount, fee, flows, "native transfer")
 	d.pending = append(d.pending, tx)
-	return d.persistTransferLocked(tx, undo)
+	tx, err = d.persistTransferLocked(tx, undo)
+	return cloneReadTransaction(tx), err
 }
 
 func (d *Devnet) SubmitSignedTransfer(input SignedTransferInput) (Transaction, bool, error) {
@@ -1083,10 +1084,10 @@ func (d *Devnet) SubmitSignedTransfer(input SignedTransferInput) (Transaction, b
 		_, uncertain := d.uncertainTransactions[input.Hash]
 		if uncertain || (d.dataDir != "" && !d.transactionCheckpointCovers(existing)) {
 			if err := d.confirmTransactionPersistenceLocked(); err != nil {
-				return existing, false, err
+				return cloneReadTransaction(existing), false, err
 			}
 		}
-		return existing, true, nil
+		return cloneReadTransaction(existing), true, nil
 	}
 	if err := d.verifyPQTransferLocked(input); err != nil {
 		return Transaction{}, false, err
@@ -1096,7 +1097,7 @@ func (d *Devnet) SubmitSignedTransfer(input SignedTransferInput) (Transaction, b
 		return Transaction{}, false, err
 	}
 	tx, err = d.persistTransferLocked(tx, undo)
-	return tx, false, err
+	return cloneReadTransaction(tx), false, err
 }
 
 // applySignedTransferLocked runs business rules after its caller authenticates
@@ -3093,6 +3094,7 @@ func (d *Devnet) ProduceBlock() Block {
 	}
 	d.blocks = append(d.blocks, block)
 	d.markValidatorProducedBlockLocked(validator, block.Height, block.Time)
+	result := cloneReadBlock(block)
 	d.mu.Unlock()
 
 	// The block is committed in memory before the durable full-state checkpoint.
@@ -3103,7 +3105,7 @@ func (d *Devnet) ProduceBlock() Block {
 	d.mu.Lock()
 	d.recordPersistenceErrorLocked(persistErr)
 	d.mu.Unlock()
-	return block
+	return result
 }
 
 func (d *Devnet) account(address string) *Account {

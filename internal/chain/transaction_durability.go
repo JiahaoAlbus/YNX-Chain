@@ -142,6 +142,7 @@ func (d *Devnet) TransactionWithDurability(hash string) (Transaction, Transactio
 		status.Status = "not_found"
 		return tx, status, false
 	}
+	tx = cloneReadTransaction(tx)
 	status.ExecutionHeight = tx.BlockNum
 	if status.ExecutionHeight == 0 {
 		status.ExecutionHeight = d.accountExecutionHeightLocked()
