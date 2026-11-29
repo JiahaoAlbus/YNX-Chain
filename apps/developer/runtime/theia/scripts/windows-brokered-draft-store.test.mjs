@@ -66,6 +66,27 @@ test('a transient snapshot read failure does not present an older draft as recov
  assert.deepEqual([...f.records],before);assert.equal(f.commits,2);
  const recovered=await store.list();assert.equal(recovered.status,'ready');assert.equal(recovered.entries[0].text,'newer');
 });
+test('a draft committed after inventory is not hidden by an empty recovery result',async()=>{
+ const f=fixture(),list=f.channel.draftList.bind(f.channel);let inserted=false;
+ f.channel.draftList=async()=>{
+  const names=await list();
+  if(!inserted){inserted=true;const data={schema:1,workspaceHash:hash(env.YNX_LOCAL_WORKSPACE),generation:1,entries:[{uri:'untitled:one',text:'new draft',baseHash:null}]};f.records.set('a.json',Buffer.from(JSON.stringify({data,sha256:hash(JSON.stringify(data))})));}
+  return names;
+ };
+ const store=f.store(),first=await store.list();assert.equal(first.status,'unavailable');assert.deepEqual(first.entries,[]);
+ const next=await store.list();assert.equal(next.status,'ready');assert.equal(next.entries[0].text,'new draft');
+});
+test('an existing snapshot replaced while reading is not shown as the newest draft',async()=>{
+ const f=fixture(),store=f.store();await store.upsert({uri:'untitled:one',text:'older',baseHash:null});
+ const read=f.channel.draftRead.bind(f.channel);let replaced=false;
+ f.channel.draftRead=async name=>{
+  const bytes=await read(name);
+  if(!replaced){replaced=true;const data=JSON.parse(bytes).data;data.generation=3;data.entries[0].text='newer';f.records.set(name,Buffer.from(JSON.stringify({data,sha256:hash(JSON.stringify(data))})));}
+  return bytes;
+ };
+ const first=await store.list();assert.equal(first.status,'unavailable');assert.deepEqual(first.entries,[]);
+ const next=await store.list();assert.equal(next.status,'ready');assert.equal(next.entries[0].text,'newer');
+});
 test('a broker failure while checking a draft location remains retryable',async()=>{
  const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'original',baseHash:null};await store.upsert(entry);
  const check=f.channel.draftCheck.bind(f.channel);let unavailable=true;

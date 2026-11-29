@@ -58,6 +58,14 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
         damaged.push(name);
       }
     }
+    // A different workbench can commit between inventory and individual reads.
+    // Do not present a partial observation as the newest recoverable draft.
+    const currentNames = await this.call(() => this.channel.draftList());
+    if (JSON.stringify([...names].sort()) !== JSON.stringify([...currentNames].sort())) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
+    for (const row of expected) {
+      const current = await this.call(() => this.channel.draftRead(row.name));
+      if (hash(current) !== row.sha256) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
+    }
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');
     if (!valid.length && damaged.length) throw fault('RECOVERY_DAMAGED', 'Draft backups need review. Existing backups have been kept.');
