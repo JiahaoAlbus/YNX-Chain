@@ -92,6 +92,10 @@ class WalletGatewayArtifactControls(unittest.TestCase):
             top_pass = next(i for i, e in enumerate(late) if e.get('Test') == artifact.TOP and e.get('Action') == 'pass')
             late[top_pass+1:top_pass+1] = fragments; mutated.append(late)
             after_package = copy.deepcopy(original); after_package.append({'Package': artifact.PACKAGE, 'Action': 'output', 'Output': 'late\n'}); mutated.append(after_package)
+            overlapping = copy.deepcopy(original)
+            validation_run = next(i for i, e in enumerate(overlapping) if e.get('Test') == artifact.VALIDATION and e.get('Action') == 'run')
+            fixture_pass = next(i for i, e in enumerate(overlapping) if e.get('Test') == artifact.TOP and e.get('Action') == 'pass')
+            overlapping.insert(fixture_pass, overlapping.pop(validation_run)); mutated.append(overlapping)
             for case in mutated:
                 with self.subTest(case=case), self.assertRaises((ValueError, json.JSONDecodeError)):
                     artifact.fixture_from_events(encode(case))

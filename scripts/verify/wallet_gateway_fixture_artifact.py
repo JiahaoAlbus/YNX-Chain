@@ -78,6 +78,9 @@ def fixture_from_events(raw):
         need(len(found) == 2 and [x[1] for x in found] == ['run', 'pass'] and
              boundaries[0][0] < found[0][0] < found[1][0] < boundaries[1][0], 'Go test lifecycle differs')
         positions[name] = (found[0][0], found[1][0])
+    # These original top-level tests do not call t.Parallel. The Go runner
+    # completes the fixture test before starting its validation test.
+    need(positions[TOP][1] < positions[VALIDATION][0], 'Go top-level test order differs')
     for name in CASES:
         need(positions[VALIDATION][0] < positions[name][0] < positions[name][1] < positions[VALIDATION][1],
              'Go subtest outside parent')
