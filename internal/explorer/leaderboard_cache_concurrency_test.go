@@ -15,6 +15,25 @@ import (
 	"time"
 )
 
+// Recorder.Code defaults to 200 even when a canceled admission writes
+// nothing. Record actual writes separately so that outcome cannot masquerade
+// as a successful response.
+type leaderboardWriteRecorder struct {
+	*httptest.ResponseRecorder
+	wroteHeader bool
+	wroteBody   bool
+}
+
+func (w *leaderboardWriteRecorder) WriteHeader(status int) {
+	w.wroteHeader = true
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func (w *leaderboardWriteRecorder) Write(data []byte) (int, error) {
+	w.wroteBody = true
+	return w.ResponseRecorder.Write(data)
+}
+
 // Synthetic loopback RPC and indexer; this exercises the actual Explorer HTTP
 // handler and cache, without operating a real chain or account.
 func TestLeaderboardFreshCacheSurvivesSlowLargerRefresh(t *testing.T) {
@@ -147,16 +166,18 @@ func TestLeaderboardColdSingleFlightAndCancelableWaiter(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	canceled := make(chan int, 1)
+	canceled := make(chan *leaderboardWriteRecorder, 1)
 	go func() {
-		w := httptest.NewRecorder()
+		w := &leaderboardWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/accounts?limit=10", nil).WithContext(ctx))
-		canceled <- w.Code
+		canceled <- w
 	}()
 	select {
-	case code := <-canceled:
-		if code != http.StatusBadGateway {
-			t.Fatalf("canceled status=%d", code)
+	case observed := <-canceled:
+		if !observed.wroteHeader && !observed.wroteBody {
+			// Canceled while awaiting admission; the handler emitted nothing.
+		} else if observed.Code != http.StatusBadGateway || !observed.wroteHeader || !observed.wroteBody || !strings.Contains(observed.Body.String(), `"code":"leaderboard_unavailable"`) {
+			t.Fatalf("canceled status=%d header=%v bodyWritten=%v body=%q", observed.Code, observed.wroteHeader, observed.wroteBody, observed.Body.String())
 		}
 	case <-time.After(time.Second):
 		releaseOnce.Do(func() { close(release) })
