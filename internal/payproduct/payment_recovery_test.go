@@ -306,6 +306,33 @@ func TestPaymentOutcomeHTTPRequiresFreshOriginalPayerProof(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &outcome) != nil || outcome.Status != "committed" || p.writes != 1 {
 		t.Fatal("HTTP original readback failed or resubmitted", w.Code, w.Body)
 	}
+	if err := s.store.Update(func(data *Snapshot) error {
+		slot := paymentDispatchSlot(invoice.ID)
+		record := data.BusinessDispatches[slot]
+		record.Phase = "unknown"
+		data.BusinessDispatches[slot] = record
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.ready = false
+	req = httptest.NewRequest("GET", "/v1/invoices/"+invoice.ID+"/payment-outcome", nil)
+	signPayGatewayRequest(t, req, nil, account, now, "contradiction-outcome-nonce")
+	w = httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"PAYMENT_ORIGINAL_RECONCILE_REQUIRED"`) || strings.Contains(w.Body.String(), `"status":"committed"`) || p.writes != 1 {
+		t.Fatalf("contradictory outcome HTTP: %d %s", w.Code, w.Body)
+	}
+	if err := s.store.Update(func(data *Snapshot) error {
+		slot := paymentDispatchSlot(invoice.ID)
+		record := data.BusinessDispatches[slot]
+		record.Phase = "confirmed"
+		data.BusinessDispatches[slot] = record
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.ready = true
 	var savedInvoice Invoice
 	if err := s.store.Update(func(data *Snapshot) error {
 		savedInvoice = data.Invoices[invoice.ID]

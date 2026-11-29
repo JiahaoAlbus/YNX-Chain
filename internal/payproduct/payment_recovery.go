@@ -9,6 +9,8 @@ import (
 	"net/http"
 )
 
+var errPaymentOutcomeNeedsReconciliation = errors.New("original payment and saved settlement require reconciliation")
+
 type paymentDispatch struct {
 	Provider        string              `json:"provider"`
 	InvoiceID       string              `json:"invoiceId"`
@@ -158,7 +160,7 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 		}
 	}
 	if record.Phase != "confirmed" && (invoice.Status == "committed" || invoice.Status == "late_payment_review" || invoice.Settlement != nil) {
-		return PaymentOutcome{}, errors.New("original payment and saved settlement require reconciliation")
+		return PaymentOutcome{}, errPaymentOutcomeNeedsReconciliation
 	}
 	status := "unknown"
 	if record.Phase == "confirmed" {
@@ -196,6 +198,10 @@ func (s *Server) paymentOutcome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.service.ReconcilePaymentOutcome(r.Context(), session, r.PathValue("id"))
+	if errors.Is(err, errPaymentOutcomeNeedsReconciliation) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "PAYMENT_ORIGINAL_RECONCILE_REQUIRED", "code": "PAYMENT_ORIGINAL_RECONCILE_REQUIRED"})
+		return
+	}
 	respond(w, http.StatusOK, out, err)
 }
 
