@@ -24,8 +24,11 @@ if (process.argv[2] === '--ynx-watchdog') {
   channel.on('error',()=>{if(target)target.kill('SIGTERM');});
   channel.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(message.kind!=='target'||target)continue;
     target=spawn(message.executable,message.args,{cwd:message.cwd,env:message.env,stdio:'inherit'});
-    target.once('error',error=>send({op:'target-exit',error:error.message}));
-    target.once('close',(code,signal)=>send({op:'target-exit',code,signal}));
+    let targetError;
+    // ChildProcess emits both error and close after a failed spawn. Publish
+    // one original result only after the corresponding close has arrived.
+    target.once('error',error=>{targetError=error;});
+    target.once('close',(code,signal)=>send({op:'target-exit',code,signal,...(targetError?{error:targetError.message}:{})}));
   }});
   channel.on('close',()=>{if(target)target.kill('SIGTERM');});
 } else {
