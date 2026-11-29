@@ -16,6 +16,7 @@ const top = [
   'TestReadyPacerRejectsInvalidModeAndInterval',
   'TestReadyCadenceIntervalRateBoundaries',
   'TestReadyPoolDirectCallRejectsCadenceAbovePlanBound',
+  'TestReadyPacingOfferPlanSpan',
   'TestReadyPacingWaitRejectsCancelledContext',
   'TestReadyPacingWaitStopsOnCancellation',
   'TestReadyPacingOptionsRejectIncompatibleModes',
@@ -40,15 +41,15 @@ function complete() {
   return rows;
 }
 
-test('accepts exactly eleven top-level and nine subtest lifecycles', () => {
-  assert.deepEqual(checkReadyPacingEvents(encode(complete()), 0), {package: pkg, topPassed: 11, subtestsPassed: 9, skipped: 0});
+test('accepts exactly twelve top-level and nine subtest lifecycles', () => {
+  assert.deepEqual(checkReadyPacingEvents(encode(complete()), 0), {package: pkg, topPassed: 12, subtestsPassed: 9, skipped: 0});
 });
 
 test('accepts correctly typed build output interleaved with tests and without attribution', () => {
   const rows = complete();
   rows.splice(4, 0, {Action:'build-output', ImportPath:'', Output:'diagnostic during test\n'});
   rows.push({Action:'build-output', ImportPath:'', Output:'late diagnostic\n'});
-  assert.equal(checkReadyPacingEvents(encode(rows), 0).topPassed, 11);
+  assert.equal(checkReadyPacingEvents(encode(rows), 0).topPassed, 12);
 });
 
 test('rejects build-output with missing or incorrectly typed fields', () => {
@@ -67,12 +68,14 @@ test('rejects build-output with missing or incorrectly typed fields', () => {
 test('rejects missing, duplicate, unknown, skipped and failed test events', () => {
   const rows = complete(), first = top[0];
   const missing = rows.filter(row => row.Test !== first);
+  const missingSpan = rows.filter(row => row.Test !== 'TestReadyPacingOfferPlanSpan');
   const duplicateRun = [...rows.slice(0, 4), event('run', first), ...rows.slice(4)];
+  const duplicateSpan = [...rows.slice(0, -1), event('run', 'TestReadyPacingOfferPlanSpan'), rows.at(-1)];
   const duplicatePass = [...rows.slice(0, -1), event('pass', first), rows.at(-1)];
   const extra = [...rows.slice(0, -1), event('run', 'TestUnselected'), rows.at(-1)];
   const skipped = rows.map(row => row.Test === first && row.Action === 'pass' ? {...row, Action: 'skip'} : row);
   const failed = rows.map(row => row.Test === first && row.Action === 'pass' ? {...row, Action: 'fail'} : row);
-  for (const changed of [missing, duplicateRun, duplicatePass, extra, skipped, failed]) {
+  for (const changed of [missing, missingSpan, duplicateRun, duplicateSpan, duplicatePass, extra, skipped, failed]) {
     assert.throws(() => checkReadyPacingEvents(encode(changed), 0));
   }
 });
@@ -121,7 +124,7 @@ test('CLI reads bounded regular bytes and refuses nonzero exit and missing files
     const run = (target, code) => spawnSync(process.execPath, [script, target, code], {encoding: 'utf8', timeout: 5000});
     const success = run(file, '0');
     assert.equal(success.status, 0, success.stderr);
-    assert.equal(JSON.parse(success.stdout).topPassed, 11);
+    assert.equal(JSON.parse(success.stdout).topPassed, 12);
     const nonzero = run(path.join(dir, 'absent'), '9');
     assert.notEqual(nonzero.status, 0);
     assert.match(nonzero.stderr, /go test exit was 9/);

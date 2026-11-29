@@ -109,7 +109,7 @@ jobs:
           go env GOVERSION GOOS GOARCH CGO_ENABLED
           set +e
           go test -p 1 ./cmd/ynx-consensus-perf-client \
-            -run '^(TestReadyPacer(RelativeRetainsPreviousSchedule|ShortJitterRetainsCadence|LongStallDiscardsMissedSlots|CatchupIsBounded|RejectsInvalidModeAndInterval)|TestReadyCadenceIntervalRateBoundaries|TestReadyPoolDirectCallRejectsCadenceAbovePlanBound|TestReadyPacing(WaitRejectsCancelledContext|WaitStopsOnCancellation|OptionsRejectIncompatibleModes|PreCancelledPoolClosesQueues))$' \
+            -run '^(TestReadyPacer(RelativeRetainsPreviousSchedule|ShortJitterRetainsCadence|LongStallDiscardsMissedSlots|CatchupIsBounded|RejectsInvalidModeAndInterval)|TestReadyCadenceIntervalRateBoundaries|TestReadyPoolDirectCallRejectsCadenceAbovePlanBound|TestReadyPacing(WaitRejectsCancelledContext|WaitStopsOnCancellation|OptionsRejectIncompatibleModes|PreCancelledPoolClosesQueues|OfferPlanSpan))$' \
             -count=1 -timeout=45s -json > "$RUNNER_TEMP/ready-pacing-events.jsonl"
           test_status=$?
           cat "$RUNNER_TEMP/ready-pacing-events.jsonl"

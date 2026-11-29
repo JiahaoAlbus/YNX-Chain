@@ -10,6 +10,7 @@ const top = [
   'TestReadyPacerRejectsInvalidModeAndInterval',
   'TestReadyCadenceIntervalRateBoundaries',
   'TestReadyPoolDirectCallRejectsCadenceAbovePlanBound',
+  'TestReadyPacingOfferPlanSpan',
   'TestReadyPacingWaitRejectsCancelledContext',
   'TestReadyPacingWaitStopsOnCancellation',
   'TestReadyPacingOptionsRejectIncompatibleModes',

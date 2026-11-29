@@ -926,11 +926,8 @@ func execute(o options) error {
 		if err != nil {
 			return err
 		}
-		if o.offeredRate > 0 && float64(o.rounds*(len(txs)-1))/o.offeredRate >= o.timeout.Seconds() {
-			return errors.New("planned offering span cannot fit the complete configured timeout")
-		}
-		if len(txs)*o.rounds > maxTransactions {
-			return errors.New("total round transactions exceed bounded input limit")
+		if err := validateOfferPlan(o.senderMode, len(txs), o.rounds, maxTransactions, o.offeredRate, o.timeout); err != nil {
+			return err
 		}
 		var pool *ephemeralSenderPool
 		if o.rounds > 1 {
