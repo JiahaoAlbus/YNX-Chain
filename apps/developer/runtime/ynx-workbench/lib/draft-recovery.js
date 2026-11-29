@@ -335,6 +335,12 @@ class DraftRecoveryContribution {
         const copy = await this.editors.open(recovered, { mode: 'reveal', preview: false });
         if (copy.editor.document.dirty) throw Error('The recovered draft is already open with unsaved changes.');
         copy.editor.document.applySnapshot({ value: entry.text });
+        if (result.status === 'read-only') {
+          // The older snapshot is still the durable original. A damaged store
+          // cannot accept a copy or retire that snapshot; keep the editor open.
+          try { Promise.resolve(this.messages.warn('The recovered copy is not backed up automatically. Save it before closing this window.')).catch(() => {}); } catch {}
+          continue;
+        }
         await this.service.upsert({ uri: recovered.toString(), text: entry.text, baseHash: null });
         await this.service.remove(entry.uri);
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}

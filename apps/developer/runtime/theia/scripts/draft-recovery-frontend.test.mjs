@@ -585,3 +585,11 @@ test('real damaged backup with no valid entries displays its warning and preserv
  const contribution=new DraftRecoveryContribution({open:()=>assert.fail('no draft should open')},store,{warn:message=>warnings.push(message)},{});
  await contribution.restore();assert.equal(warnings.length,1);assert.match(warnings[0],/backups need review/);assert.equal(await readFile(file,'utf8'),original);
 });
+test('read-only recovery opens a changed-file draft as a copy without altering either archive',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-readonly-recover-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');
+ await store.upsert({uri,baseHash:base.hash,text:'unsaved original draft'});const archive=join(profile,'ynx-draft-recovery-v1'),original=await readFile(join(archive,'a.json'));await writeFile(join(archive,'b.json'),'{damaged');await writeFile(file,'changed on disk');
+ const applied=[],opened=[],warnings=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(value){applied.push(value.value);}}}};}};
+ const contribution=new DraftRecoveryContribution(editors,store,{warn:message=>warnings.push(message),info(){}},{});assert.equal(await contribution.restore(),'read-only');assert.deepEqual(applied,['unsaved original draft']);assert.equal(opened.length,2);assert.match(opened[1],/^untitled:/);assert.equal(warnings.length,2);assert.match(warnings[1],/not backed up automatically/);assert.deepEqual(await readFile(join(archive,'a.json')),original);assert.equal(await readFile(join(archive,'b.json'),'utf8'),'{damaged');assert.equal(await readFile(file,'utf8'),'changed on disk');
+});
