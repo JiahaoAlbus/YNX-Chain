@@ -5,6 +5,13 @@
 import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const requireValue=(ok,message)=>{if(!ok)throw Error(message);};
+const validPacingMode=mode=>mode==='relative'||mode==='bounded-cadence';
+// Receipt argv is the launcher's retained declaration; source and process
+// provenance must still be established by the caller's existing contract.
+export function requirePacingBinding(receipt,report){
+ requireValue(validPacingMode(receipt?.pacingMode)&&report?.pacingMode===receipt.pacingMode,'pacing mode missing or inconsistent');
+ requireValue(Array.isArray(receipt.clientModeArguments)&&JSON.stringify(receipt.clientModeArguments)===JSON.stringify(['-sender-mode','ready-pool','-inclusion-mode','block-scan','-pacing-mode',receipt.pacingMode]),'pacing mode argv missing, duplicated or inconsistent');
+}
 function signedBytes(text){
  requireValue(typeof text==='string'&&text.length>0,'signed bytes missing');
  const bytes=Buffer.from(text,'base64');
@@ -22,6 +29,7 @@ export function qualifySameControlReadback({receipt,report,manifestRaw,journalRa
  requireValue(receipt.firstCause===null&&receipt.allGroupsGone===true&&Array.isArray(receipt.processes)&&receipt.processes.length>0&&receipt.processes.every(p=>p.exited===true&&p.groupGone===true),'window not fully retired');
  const {count,rounds}=receipt,n=count*rounds;
  requireValue(Number.isSafeInteger(count)&&count>0&&Number.isSafeInteger(rounds)&&rounds>=2&&rounds<=32&&n<=2048&&receipt.senderMode==='ready-pool'&&receipt.inclusionMode==='block-scan'&&!receipt.terminalStream&&!receipt.reuseResultSlots&&!receipt.segmentedIntents,'not original bounded full-history pair');
+ requirePacingBinding(receipt,report);
  requireValue(report.chainId===manifest.chainId&&report.genesisSha256===manifest.genesisHash&&report.roundsRequested===rounds&&report.roundsCompleted===rounds&&report.setupErrors?.length===0,'report fixture/completion mismatch');
  const lines=journalRaw.toString('utf8').split('\n');
  requireValue(lines.pop()===''&&lines.length===n+1,'complete signed input inventory required');
@@ -57,9 +65,10 @@ export function qualifySameControlReadback({receipt,report,manifestRaw,journalRa
  requireValue(s&&s.input===n&&s.effectiveBusinessIncluded===effective&&s.finalSubmitted===qualified,'claimed business totals differ from full identity readback');
  requireValue(Number.isFinite(s.measurementWindowSeconds)&&s.measurementWindowSeconds>0,'measurement window unavailable');
  requireValue(Math.abs(s.finalSubmittedPerMeasurementSecond-qualified/s.measurementWindowSeconds)<1e-8,'claimed final rate mismatch');
- return {controls:{count,rounds,offeredRate:receipt.offeredRate,stateLayout:receipt.stateLayout,senderMode:receipt.senderMode,inclusionMode:receipt.inclusionMode,terminalStream:!!receipt.terminalStream,reuseResultSlots:!!receipt.reuseResultSlots,gomaxprocs:receipt.caps?.gomaxprocs,gogc:receipt.caps?.gogc,gomemlimit:receipt.caps?.gomemlimit,clientTimeout:receipt.caps?.clientTimeout,clientConcurrency:receipt.caps?.clientConcurrency,clientObservers:receipt.caps?.clientObservers},inputIdentities:n,uniqueSignedByteHashes:hashes.size,effectiveBusinessIncluded:effective,qualifiedClientFinal:qualified,fullWindowClientFinalTPS:qualified/s.measurementWindowSeconds,inclusionMs:percentiles(inclusion),clientFinalMs:percentiles(final),offerToClientFinalMs:percentiles(offerFinal),identityReadback:'complete journal-to-report exact signed bytes/hash/index/sender/nonce binding',signatureAndConsensusVerification:'reported by pinned Go client; not independently repeated by this JavaScript consumer',independentStoppedNodeReplay:null,independentBFTReverification:null,steadyStateTPS:null};
+ return {controls:{count,rounds,offeredRate:receipt.offeredRate,stateLayout:receipt.stateLayout,senderMode:receipt.senderMode,pacingMode:receipt.pacingMode,inclusionMode:receipt.inclusionMode,terminalStream:!!receipt.terminalStream,reuseResultSlots:!!receipt.reuseResultSlots,gomaxprocs:receipt.caps?.gomaxprocs,gogc:receipt.caps?.gogc,gomemlimit:receipt.caps?.gomemlimit,clientTimeout:receipt.caps?.clientTimeout,clientConcurrency:receipt.caps?.clientConcurrency,clientObservers:receipt.caps?.clientObservers},inputIdentities:n,uniqueSignedByteHashes:hashes.size,effectiveBusinessIncluded:effective,qualifiedClientFinal:qualified,fullWindowClientFinalTPS:qualified/s.measurementWindowSeconds,inclusionMs:percentiles(inclusion),clientFinalMs:percentiles(final),offerToClientFinalMs:percentiles(offerFinal),identityReadback:'complete journal-to-report exact signed bytes/hash/index/sender/nonce binding',signatureAndConsensusVerification:'reported by pinned Go client; not independently repeated by this JavaScript consumer',independentStoppedNodeReplay:null,independentBFTReverification:null,steadyStateTPS:null};
 }
 export function compareSameControlReadbacks(before,after){
+ requireValue(validPacingMode(before?.controls?.pacingMode)&&validPacingMode(after?.controls?.pacingMode),'comparison pacing mode missing or invalid');
  requireValue(JSON.stringify(before.controls)===JSON.stringify(after.controls),'comparison workload/runtime controls differ');
  requireValue(before.inputIdentities===after.inputIdentities&&before.qualifiedClientFinal===before.inputIdentities&&after.qualifiedClientFinal===after.inputIdentities,'matched complete business windows required');
  return {before,after,fullWindowRateChangePercent:(after.fullWindowClientFinalTPS/before.fullWindowClientFinalTPS-1)*100,clientFinalP95ChangeMs:after.clientFinalMs.p95-before.clientFinalMs.p95,interpretation:'Finite-window client comparison only; actual source/configuration/fixture policy must be bound separately. No sustained capacity, independent BFT proof or ten-minute claim.'};

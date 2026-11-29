@@ -45,6 +45,7 @@ type options struct {
 	concurrency                                                                  int
 	rounds                                                                       int
 	senderMode                                                                   string
+	pacingMode                                                                   string
 	inclusionMode                                                                string
 	observers                                                                    int
 	offeredRate                                                                  float64
@@ -177,6 +178,7 @@ type report struct {
 	DurableReadback      durableReaderStats      `json:"durableReadback"`
 	GroupedObservation   groupedObservationStats `json:"groupedObservation"`
 	SenderMode           string                  `json:"senderMode"`
+	PacingMode           string                  `json:"pacingMode"`
 	InclusionMode        string                  `json:"inclusionMode"`
 	ReadySenders         readySenderStats        `json:"readySenders"`
 	RetentionMode        string                  `json:"retentionMode,omitempty"`
@@ -218,6 +220,7 @@ func main() {
 	flag.DurationVar(&o.poll, "poll", 100*time.Millisecond, "transaction observation interval (50ms..1s)")
 	flag.IntVar(&o.rounds, "rounds", 1, "bounded rounds using retained fixture senders (1..32; total transactions at most 2048); each round waits for durable finality")
 	flag.StringVar(&o.senderMode, "sender-mode", "rounds", "sender scheduling: rounds or ready-pool (one in-flight nonce per account)")
+	flag.StringVar(&o.pacingMode, "pacing-mode", "relative", "ready-pool pacing: relative or bounded-cadence (at most four-offer catch-up)")
 	flag.StringVar(&o.inclusionMode, "inclusion-mode", "tx-query", "inclusion discovery: tx-query or block-scan (paced, four observers)")
 	flag.BoolVar(&o.terminalStream, "terminal-stream", false, "retain segmented terminal evidence beside output (ready-pool only; existing run limits unchanged)")
 	flag.BoolVar(&o.segmentedIntents, "segmented-intents", false, "durable signed-input segments; requires ready-pool, terminal-stream and slot reuse; finite caps unchanged")
@@ -234,6 +237,18 @@ func main() {
 }
 
 func validateOptions(o options) error {
+	mode, err := normalizeReadyPacingMode(o.pacingMode)
+	if err != nil {
+		return err
+	}
+	if mode == "bounded-cadence" {
+		if pqWholeCaseSelected(o) || o.senderMode != "ready-pool" {
+			return errors.New("bounded cadence requires classic ready-pool mode")
+		}
+		if _, err := readyCadenceInterval(o.offeredRate); err != nil {
+			return err
+		}
+	}
 	if pqWholeCaseSelected(o) {
 		return validatePQWholeCaseOptions(o)
 	}
@@ -819,6 +834,9 @@ func qualifiedBusinessFinal(r transactionResult) bool {
 
 func execute(o options) error {
 	if pqWholeCaseSelected(o) {
+		if err := validateOptions(o); err != nil {
+			return err
+		}
 		return executePQWholeCase(o)
 	}
 	if o.inclusionMode == "" {
@@ -1010,6 +1028,10 @@ func execute(o options) error {
 			}
 		}
 		r.SenderMode = o.senderMode
+		r.PacingMode, _ = normalizeReadyPacingMode(o.pacingMode)
+		if r.PacingMode == "bounded-cadence" {
+			r.Interpretation = append(r.Interpretation, "Bounded cadence compensates short wake jitter, limits catch-up to four offers and drops stale slots; this is not a throughput or finality claim.")
+		}
 		r.InclusionMode = o.inclusionMode
 		if o.senderMode == "ready-pool" {
 			r.LoadMode = "paced_ready_sender_pool_and_grouped_observation"

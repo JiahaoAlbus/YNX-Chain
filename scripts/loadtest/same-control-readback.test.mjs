@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
-import {qualifySameControlReadback,compareSameControlReadbacks} from './same-control-readback.mjs';
+import {qualifySameControlReadback,compareSameControlReadbacks,requirePacingBinding} from './same-control-readback.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 // Deliberately unsigned format fixtures: these test refusal/binding, never crypto.
 function fixture(){
@@ -10,7 +10,7 @@ function fixture(){
   journal.push(JSON.stringify({index,sender:0,round:index+1,hash:h,transaction:bytes.toString('base64')}));
   transactions.push({index,round:index+1,hash:h,signedTransaction:bytes.toString('base64'),height:index+1,executionCode:0,quorumVerified:true,transactionProofVerified:true,durableStateVerified:true,durableStateHeight:index+1,durableSnapshotSha256:'fixture',durableStoreFormat:'block-journal',durableInfoVerified:true,durableInfoHeight:index+1,blockHash:'block'+index,blockTxIndex:0,blockTxTotal:1,inclusionMs:10+index,confirmationMs:20+index,queueDelayMs:2,status:'confirmed',confirmedObservedAt:'fixture',checkTxIdentityVerified:true,checkTxCode:0});
  }
- return {manifestRaw,journalRaw:Buffer.from(journal.join('\n')+'\n'),receipt:{firstCause:null,allGroupsGone:true,processes:[{exited:true,groupGone:true}],count:1,rounds:2,senderMode:'ready-pool',inclusionMode:'block-scan'},report:{chainId:'ynx_6423-1',genesisSha256:'genesis',roundsRequested:2,roundsCompleted:2,setupErrors:[],transactions,summary:{input:2,effectiveBusinessIncluded:2,finalSubmitted:2,measurementWindowSeconds:1,finalSubmittedPerMeasurementSecond:2}}};
+ return {manifestRaw,journalRaw:Buffer.from(journal.join('\n')+'\n'),receipt:{firstCause:null,allGroupsGone:true,processes:[{exited:true,groupGone:true}],count:1,rounds:2,senderMode:'ready-pool',pacingMode:'relative',inclusionMode:'block-scan',clientModeArguments:['-sender-mode','ready-pool','-inclusion-mode','block-scan','-pacing-mode','relative']},report:{pacingMode:'relative',chainId:'ynx_6423-1',genesisSha256:'genesis',roundsRequested:2,roundsCompleted:2,setupErrors:[],transactions,summary:{input:2,effectiveBusinessIncluded:2,finalSubmitted:2,measurementWindowSeconds:1,finalSubmittedPerMeasurementSecond:2}}};
 }
 test('complete byte identities qualify only report-level counts with independent proof unknown',()=>{const r=qualifySameControlReadback(fixture());assert.equal(r.qualifiedClientFinal,2);assert.equal(r.independentBFTReverification,null);assert.equal(r.steadyStateTPS,null);assert.equal(r.offerToClientFinalMs.p95,23);});
 test('duplicate, mismatched, incomplete and late-publication evidence cannot inflate finals',()=>{
@@ -26,6 +26,28 @@ test('comparison refuses changed workload controls and incomplete business windo
  assert.throws(()=>compareSameControlReadbacks(before,after),/controls differ/);
  after.controls=before.controls;after.qualifiedClientFinal=1;
  assert.throws(()=>compareSameControlReadbacks(before,after),/complete business windows/);
+});
+
+test('pacing mode must be bound to the report, receipt and unique canonical argv',()=>{
+ const basic=()=>({receipt:{pacingMode:'relative',clientModeArguments:['-sender-mode','ready-pool','-inclusion-mode','block-scan','-pacing-mode','relative']},report:{pacingMode:'relative'}});
+ const bounded=basic();bounded.receipt.pacingMode='bounded-cadence';bounded.report.pacingMode='bounded-cadence';bounded.receipt.clientModeArguments[5]='bounded-cadence';
+ assert.doesNotThrow(()=>requirePacingBinding(bounded.receipt,bounded.report));
+ const mutations=[
+  x=>delete x.receipt.pacingMode,
+  x=>delete x.report.pacingMode,
+  x=>x.receipt.pacingMode='unknown',
+  x=>x.report.pacingMode='bounded-cadence',
+  x=>delete x.receipt.clientModeArguments,
+  x=>x.receipt.clientModeArguments.pop(),
+  x=>x.receipt.clientModeArguments.push('-pacing-mode','relative'),
+  x=>x.receipt.clientModeArguments[5]='bounded-cadence',
+ ];
+ for(const mutate of mutations){const x=basic();mutate(x);assert.throws(()=>requirePacingBinding(x.receipt,x.report),/pacing mode/);}
+ const old={controls:{pacingMode:'relative'},inputIdentities:1,qualifiedClientFinal:1,fullWindowClientFinalTPS:1,clientFinalMs:{p95:1}},changed=structuredClone(old);
+ changed.controls.pacingMode='bounded-cadence';
+ assert.throws(()=>compareSameControlReadbacks(old,changed),/controls differ/);
+ const missing=structuredClone(old);delete missing.controls.pacingMode;
+ assert.throws(()=>compareSameControlReadbacks(missing,missing),/pacing mode missing/);
 });
 
 test('baseline proof binding refuses another observation, changed bytes or incomplete actual verifier',async()=>{

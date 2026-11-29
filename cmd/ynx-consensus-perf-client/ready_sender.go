@@ -206,6 +206,22 @@ type readySenderStats struct {
 // There is one reserved/in-flight nonce per sender, with no whole-round barrier.
 // Unknown/rejected/failed/timed-out senders are quarantined while peers continue.
 func runReadySenderPool(ctx context.Context, o options, p *ephemeralSenderPool, txs []cmttypes.Tx, results []transactionResult, submit func(int) (time.Time, bool), observe func(int, <-chan acceptedObservation, func(int))) (stats readySenderStats, runErr error) {
+	mode, modeErr := normalizeReadyPacingMode(o.pacingMode)
+	if modeErr != nil {
+		return stats, modeErr
+	}
+	var pacer *readyOfferPacer
+	if mode == "bounded-cadence" {
+		interval, err := readyCadenceInterval(o.offeredRate)
+		if err != nil {
+			return stats, err
+		}
+		var pacingErr error
+		pacer, pacingErr = newReadyOfferPacer(mode, time.Time{}, interval)
+		if pacingErr != nil {
+			return stats, pacingErr
+		}
+	}
 	if p == nil || p.stopped || o.rounds < 2 || o.rounds > 32 || o.offeredRate <= 0 || o.observers < 1 || o.observers > 4 || o.concurrency < 1 || o.concurrency > 4 || len(p.pending) == 0 || len(txs) != len(results) || len(p.pending)*o.rounds > maxTransactions {
 		return stats, errors.New("invalid bounded ready sender plan")
 	}
@@ -367,6 +383,9 @@ func runReadySenderPool(ctx context.Context, o options, p *ephemeralSenderPool, 
 	}
 	nextOffer := time.Now()
 	interval := time.Duration(float64(time.Second) / o.offeredRate)
+	if pacer != nil {
+		pacer.target = nextOffer
+	}
 	for len(ready) > 0 || active > 0 {
 		// Recycle completed senders promptly, even while other initial accounts
 		// are still being offered. No first-round/global readiness barrier.
@@ -489,8 +508,13 @@ func runReadySenderPool(ctx context.Context, o options, p *ephemeralSenderPool, 
 			jobs <- index
 			stats.Supply.DispatchAttempts++
 			stats.Supply.DispatchNs += time.Since(dispatchStarted).Nanoseconds()
-			// A stalled account cannot cause a catch-up burst when it returns.
-			nextOffer = now.Add(interval)
+			if pacer == nil {
+				// Preserve the existing default schedule exactly.
+				nextOffer = now.Add(interval)
+			} else {
+				pacer.advance(now)
+				nextOffer = pacer.target
+			}
 		}
 	}
 	stopSubmitting()
