@@ -1234,10 +1234,20 @@ func (a *Application) applyTransactionAt(state executionState, payload []byte, h
 }
 
 func (a *Application) applyAuthorizedTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
-	return a.applyNativeTransfer(state, tx, transactionHash, height, blockTime, false)
+	// Both PQ transfer entry paths detach the trace map before authorization.
+	return a.executeNativeTransfer(state, tx, transactionHash, height, blockTime, nativeTransferOptions{traceOwned: true})
 }
 
 func (a *Application) applyNativeTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time, moveFeeLots bool) (executionState, transactionExecution, error) {
+	return a.executeNativeTransfer(state, tx, transactionHash, height, blockTime, nativeTransferOptions{moveFeeLots: moveFeeLots})
+}
+
+type nativeTransferOptions struct {
+	moveFeeLots bool
+	traceOwned  bool
+}
+
+func (a *Application) executeNativeTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time, options nativeTransferOptions) (executionState, transactionExecution, error) {
 	if a.bootstrap.refusesUnregisteredInitialRecipient(state.accountPolicy, tx.To) {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, errors.New("reserved PQ recipient must complete its Genesis-bound initial registration before funding"))
 	}
@@ -1297,14 +1307,16 @@ func (a *Application) applyNativeTransfer(state executionState, tx SignedTransac
 	if err := moveNativeLots(from, to, senderLotKeys, tx.Amount); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
-	if moveFeeLots {
+	if options.moveFeeLots {
 		if err := moveNativeLots(from, fee, senderLotKeys, tx.Fee); err != nil {
 			return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 		}
 	}
 
-	// The trace lineage tracks the actual original signed transaction. Account/lot paths remain immutable.
-	state.traceLots = cloneTraceLots(state.traceLots)
+	// Publish trace updates only after both fallible lot movements have succeeded.
+	if !options.traceOwned {
+		state.traceLots = cloneTraceLots(state.traceLots)
+	}
 	for _, lotID := range senderLotKeys {
 		if from.lot(lotID) < sender.lot(lotID) {
 			if lot, ok := state.traceLots[lotID]; ok {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,54 @@ func TestPQProofHistoryWholeOwnsAppendedMemberHistory(t *testing.T) {
 		!bytes.Equal(before, batchCandidateJSON(t, prior)) ||
 		!bytes.Equal(leftBefore, batchCandidateJSON(t, left)) {
 		t.Fatal("Whole wrote through the caller or a sibling candidate")
+	}
+}
+
+func TestPQProofHistoryWholeTracesOnlySuccessfulMembers(t *testing.T) {
+	f := activeABCIWholeFixture(t)
+	input := f.a.cloneExecutionState()
+	ownerIndex, found := accountIndex(input.accounts, f.owner)
+	if !found {
+		t.Fatal("missing owner in execution fixture")
+	}
+	input.accounts[ownerIndex].Lots = map[string]int64{"lot-a": 1, "lot-b": 2}
+	input.traceLots = map[string]chain.TrustTraceLot{
+		"lot-a": {LastInbound: "original-a"},
+		"lot-b": {LastInbound: "original-b"},
+	}
+	before := batchCandidateJSON(t, input)
+	wire := abciWhole(t, f,
+		f.transferMessage(t, false, 2, 1),
+		f.transferMessage(t, false, 3, 1),
+		f.transferMessage(t, false, 4, 2), // One traceable unit remains despite sufficient balance.
+		f.transferMessage(t, false, 5, 1),
+	)
+	payload := mustPQEnvelope(t, PQWholeType, wire)
+	next, result, err := f.a.applyTransaction(input, payload, 3, time.Unix(3, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var execution PQBatchExecutionResult
+	if err := json.Unmarshal(result.resultData, &execution); err != nil {
+		t.Fatal(err)
+	}
+	if len(execution.Results) != 4 {
+		t.Fatalf("unexpected member result count: %d", len(execution.Results))
+	}
+	first, second, rejected, subsequent := execution.Results[0], execution.Results[1], execution.Results[2], execution.Results[3]
+	if first.Outcome != "admitted" || second.Outcome != "admitted" ||
+		rejected.Outcome != "rejected" || !strings.Contains(rejected.Error, "insufficient traceable YNXT lot balance") ||
+		subsequent.Outcome != "rejected" || !strings.Contains(subsequent.Error, "must equal next account nonce 4") {
+		t.Fatalf("unexpected member outcomes: %+v", execution.Results)
+	}
+	owner, _ := nativeAccountAt(next, f.owner)
+	if owner.lot("lot-a") != 0 || owner.lot("lot-b") != 1 ||
+		next.traceLots["lot-a"].LastInbound != first.TransactionHash ||
+		next.traceLots["lot-b"].LastInbound != second.TransactionHash {
+		t.Fatal("failed member changed a successful member's balance or lineage")
+	}
+	if !bytes.Equal(before, batchCandidateJSON(t, input)) {
+		t.Fatal("Whole wrote through its input candidate")
 	}
 }
 
