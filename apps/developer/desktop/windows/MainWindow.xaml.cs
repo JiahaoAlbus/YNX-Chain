@@ -181,7 +181,7 @@ public partial class MainWindow : Window
             ready = false; Status.Text = error.Message;
             if (localSession != null && !localPresented)
             {
-                var failed = localSession; localSession = null; await failed.DisposeAsync();
+                if (!await RetireUnpresentedLocalSession()) return;
                 Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
                 MessageBox.Show(this, error.Message + "\n\nOriginal project and task records were retained.", "Local project could not open", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
@@ -193,6 +193,16 @@ public partial class MainWindow : Window
         if (localRetirementStarted) return;
         ready = true; localPresented = true; LocalRetryDraft.Visibility = Visibility.Collapsed; LocalLeaveDraft.Visibility = Visibility.Collapsed;
         LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested();
+    }
+    async Task<bool> RetireUnpresentedLocalSession()
+    {
+        var original = localSession;
+        if (original == null || localPresented || localRetirementStarted) return false;
+        ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; localRetirementStarted = true;
+        try { await original.DisposeAsync(); }
+        catch (Exception error) { Status.Text = "Original project closure is unconfirmed; its data and session are retained: " + error.Message; return false; }
+        if (localSession != original) { Status.Text = "Original project closure is unconfirmed; its data and session are retained."; return false; }
+        localSession = null; localRetirementStarted = false; return true;
     }
     async void RetryLocalDraft(object sender, RoutedEventArgs e)
     {
@@ -347,7 +357,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error) {
             localPreparing = false;
-            if (localSession != null && !localPresented) { var failed = localSession; localSession = null; await failed.DisposeAsync(); Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
+            if (localSession != null && !localPresented) { if (!await RetireUnpresentedLocalSession()) return; Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
             else if (localSession != null && ready) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
             else if (localSession != null) { Status.Text = "Original project closure is unconfirmed; its data and session are retained."; }
             else if (LocalLoadingShield.Visibility == Visibility.Visible) Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");

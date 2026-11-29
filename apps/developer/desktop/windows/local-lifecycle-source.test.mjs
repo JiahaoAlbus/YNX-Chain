@@ -54,3 +54,10 @@ test('Windows project changes disable the original editor before session retirem
  assert.match(navigation,/if \(localRetirementStarted\) return/);assert.match(navigation,/expected != generation \|\| closed \|\| localRetirementStarted/);
  const present=window.slice(window.indexOf('void PresentLocalWorkbench'),window.indexOf('async void RetryLocalDraft'));assert.match(present,/if \(localRetirementStarted\) return/);
 });
+test('a failed unpresented Windows session remains owned until retirement succeeds',async()=>{
+ const window=await read('MainWindow.xaml.cs'),start=window.indexOf('async Task<bool> RetireUnpresentedLocalSession'),end=window.indexOf('async void RetryLocalDraft',start),retire=window.slice(start,end);
+ const mark=retire.indexOf('localRetirementStarted = true'),dispose=retire.indexOf('await original.DisposeAsync()'),failure=retire.indexOf('catch (Exception error)'),clear=retire.indexOf('localSession = null');
+ assert.ok(start>=0&&mark>=0&&dispose>mark&&failure>dispose&&clear>failure);assert.match(retire.slice(failure,clear),/return false/);assert.match(retire.slice(0,mark),/LocalLoadingShield.Visibility = Visibility.Visible/);
+ const navigation=window.slice(window.indexOf('async void NavigationCompleted'),window.indexOf('void PresentLocalWorkbench'));const open=window.slice(window.indexOf('async void OpenLocalFolder'),window.indexOf('async Task LocalCommand'));
+ assert.match(navigation,/if \(!await RetireUnpresentedLocalSession\(\)\) return/);assert.match(open,/if \(!await RetireUnpresentedLocalSession\(\)\) return/);
+});
