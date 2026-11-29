@@ -21,7 +21,13 @@ function createTsOperationJournal(env = process.env) {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== allowedLinks || stat.size > 16384) throw fault('Unsafe TypeScript task record.');
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    try { const opened = fs.fstatSync(fd); if (opened.dev !== stat.dev || opened.ino !== stat.ino) throw fault('TypeScript task record changed.'); return JSON.parse(fs.readFileSync(fd, 'utf8')); }
+    try {
+      const same = opened => opened.isFile() && opened.uid === process.getuid() && !(opened.mode & 0o077) && opened.nlink === allowedLinks && opened.size <= 16384 && ['dev','ino','mode','size','mtimeMs','ctimeMs'].every(key => opened[key] === stat[key]);
+      if (!same(fs.fstatSync(fd))) throw fault('TypeScript task record changed.');
+      const bytes = fs.readFileSync(fd, 'utf8');
+      if (!same(fs.fstatSync(fd))) throw fault('TypeScript task record changed.');
+      return JSON.parse(bytes);
+    }
     finally { fs.closeSync(fd); }
   }
   function scope(create) {

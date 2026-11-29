@@ -12,6 +12,18 @@ const require = createRequire(import.meta.url);
 const journalPath = require.resolve('./ts-operation-journal.cjs');
 const { createTsOperationJournal } = require(journalPath);
 const posixOnly = process.platform === 'win32' ? 'Windows requires the protected host storage owner.' : false;
+test('journal refuses a record whose permissions change before its descriptor opens',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const target=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json'),native=require('node:fs'),open=native.openSync;let raced=false;
+ try {native.openSync=function(file,...args){if(file===target&&!raced){raced=true;native.chmodSync(file,0o644);}return open.call(this,file,...args);};assert.throws(()=>f.journal.read(),/record changed|Unsafe TypeScript task record/);assert.equal(raced,true);}
+ finally {native.openSync=open;await fs.chmod(target,0o600);}
+ assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
+}));
+test('journal refuses a record changed while its open descriptor is read',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const target=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json'),native=require('node:fs'),open=native.openSync,read=native.readFileSync;let descriptor,raced=false;
+ try {native.openSync=function(file,...args){const fd=open.call(this,file,...args);if(file===target)descriptor=fd;return fd;};native.readFileSync=function(file,...args){const bytes=read.call(this,file,...args);if(file===descriptor&&!raced){raced=true;native.chmodSync(target,0o644);}return bytes;};assert.throws(()=>f.journal.read(),/record changed/);assert.equal(raced,true);}
+ finally {native.openSync=open;native.readFileSync=read;await fs.chmod(target,0o600);}
+ assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
+}));
 
 async function fixture(run) {
  const base = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-journal-'))), workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
