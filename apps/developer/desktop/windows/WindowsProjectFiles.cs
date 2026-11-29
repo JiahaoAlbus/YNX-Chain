@@ -144,6 +144,11 @@ internal sealed class WindowsProjectFiles
         // remain intact; it never authorizes a new file or reconciliation.
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException || error is Win32Exception win && win.NativeErrorCode is 2 or 3)
         { return new PendingSave(id, path, original, replacement, null, "missing"); }
+        // Access denial, sharing violations and other I/O failures do not
+        // establish absence or a completed write. Keep this record visible
+        // without preventing review of the other protected backups.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        { return new PendingSave(id, path, original, replacement, null, "unavailable"); }
     }
     internal static string ClassifyPending(string current, string original, string replacement)
         => current == original ? "original" : current == replacement ? "replacement" : "unknown";

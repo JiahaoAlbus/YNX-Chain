@@ -121,7 +121,7 @@ function createProjectFileClient(stream) {
               typeof row.Path !== 'string' || !row.Path || row.Path.length > 32760 || row.Path.includes('\\') || row.Path.split('/').some(part => !part || part === '.' || part === '..') ||
               !digest(row.OriginalSha256) || !digest(row.ReplacementSha256)) throw fail('Invalid original save recovery record.');
           ids.add(row.Id);
-          const expected = row.CurrentSha256 === null ? 'missing' : !digest(row.CurrentSha256) ? null :
+          const expected = row.CurrentSha256 === null && ['missing', 'unavailable'].includes(row.State) ? row.State : !digest(row.CurrentSha256) ? null :
             row.CurrentSha256 === row.OriginalSha256 ? 'original' : row.CurrentSha256 === row.ReplacementSha256 ? 'replacement' : 'unknown';
           if (!expected || row.State !== expected) throw fail('Invalid original save recovery state.');
         }

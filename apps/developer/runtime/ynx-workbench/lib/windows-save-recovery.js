@@ -1,4 +1,10 @@
 const { readProjectContext } = require('./bounded-project-context');
+function decodeRecoveryText(bytes) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  if (text.includes('\0')) throw Error('This backup is not a supported text file.');
+  return { text, encoding };
+}
 
 // Recovery inventory is read-only. A missing target or matching bytes are not
 // proof that an interrupted save may be replayed or its backup retired.
@@ -38,7 +44,7 @@ class WindowsSaveRecovery {
     try {
       const records = await this.records();
       if (!records.length) return await this.messages.info('No interrupted project saves were found.');
-      const descriptions = { missing: 'target missing', original: 'original contents observed', replacement: 'replacement contents observed', unknown: 'current contents differ' };
+      const descriptions = { missing: 'target missing', unavailable: 'target unavailable', original: 'original contents observed', replacement: 'replacement contents observed', unknown: 'current contents differ' };
       const lines = records.slice(0, 10).map(row => `${String(row.Path).slice(0, 200)}: ${descriptions[row.State] || 'unresolved'}`);
       if (records.length > lines.length) lines.push(`…and ${records.length - lines.length} more.`);
       const action = 'Open recovery copy';
@@ -62,14 +68,13 @@ class WindowsSaveRecovery {
       if (typeof encoded !== 'string' || encoded.length > Math.ceil(16 * 1024 * 1024 / 3) * 4) throw Error('The original backup is unavailable.');
       const raw = atob(encoded); if (btoa(raw) !== encoded) throw Error('The original backup is invalid.');
       const bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (text.includes('\0')) throw Error('This backup is not a supported text file.');
+      const { text, encoding } = decodeRecoveryText(bytes);
       const stillBound = await readProjectContext(this.context, 1000);
       if (this.stopped || stillBound?.mode !== 'local' || stillBound.platform !== 'win32' || stillBound.workspace !== this.binding) throw Error('The original local project changed.');
       attempted = true;
       await this.drafts.createRecoveryCopy(text, selected.Path.split('/').pop());
       this.copyAttempts.delete(selected.Id); attempted = false;
-      return await this.messages.info('A recovery copy was backed up and opened. The interrupted save and its original backup remain unchanged.');
+      return await this.messages.info(`A recovery copy was backed up and opened (${encoding.toUpperCase()} source). Check the encoding when saving the copy. The interrupted save and its original backup remain unchanged.`);
     } catch (error) {
       if (attempted && (this.classify.isRetryableError?.(error) || this.classify.isConflictError?.(error))) attempted = false;
       if (reserved && !attempted) this.copyAttempts.delete(selected.Id);
@@ -78,4 +83,4 @@ class WindowsSaveRecovery {
   }
   onStop() { this.stopped = true; this.binding = undefined; }
 }
-module.exports = { WindowsSaveRecovery };
+module.exports = { WindowsSaveRecovery, decodeRecoveryText };

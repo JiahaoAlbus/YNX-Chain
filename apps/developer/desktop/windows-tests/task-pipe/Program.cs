@@ -19,8 +19,12 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
     }
     var present = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => new WindowsProjectFiles.Snapshot(Array.Empty<byte>(), after));
     Check(present.State == "replacement" && present.CurrentSha256 == after, "Observed save target was not classified.");
-    try { _ = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => throw new UnauthorizedAccessException()); throw new Exception("Inaccessible save target was reported missing."); } catch (UnauthorizedAccessException) { }
-    Console.WriteLine("Missing original save targets remain visible and unresolved; access errors remain errors.");
+    foreach (Exception unavailable in new Exception[] { new UnauthorizedAccessException(), new IOException("read failed"), new System.ComponentModel.Win32Exception(32), new System.ComponentModel.Win32Exception(5) })
+    {
+        var result = WindowsProjectFiles.InspectPendingRecord("id", "file", before, after, _ => throw unavailable);
+        Check(result.State == "unavailable" && result.CurrentSha256 == null && result.OriginalSha256 == before && result.ReplacementSha256 == after, "Inaccessible save target was not kept separately from missing.");
+    }
+    Console.WriteLine("Missing and inaccessible original save targets remain visible and unresolved.");
 }
 {
     var original = new string('a', 64); var replacement = new string('b', 64);
@@ -377,6 +381,15 @@ if (OperatingSystem.IsWindows())
         Check(!File.Exists(fixtureFile) && File.ReadAllText(movedFixture) == "finish" && projectFiles.InspectPending().Single().Id == missingSave.Id, "Missing target recovery changed retained data.");
         Console.WriteLine("Windows missing-target save backup remained available without recreating the target.");
         File.Move(movedFixture, fixtureFile);
+        using (var busyTarget = new FileStream(fixtureFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var unavailableSave = projectFiles.InspectPending().Single();
+            Check(unavailableSave.State == "unavailable" && unavailableSave.CurrentSha256 == null, "A locked target was reported missing or completed.");
+            Check(Encoding.UTF8.GetString(projectFiles.ReadPendingBackup(unavailableSave.Id).Content) == "after", "An inaccessible target hid its original backup.");
+            try { projectFiles.ReconcilePending(unavailableSave.Id, savedHash); throw new Exception("An inaccessible target was reconciled."); } catch (IOException) { }
+            try { projectFiles.RestorePending(unavailableSave.Id, savedHash); throw new Exception("An inaccessible target was restored."); } catch (IOException) { }
+        }
+        Console.WriteLine("Windows unavailable save target retained its readable backup and remained unresolved.");
         File.WriteAllText(fixtureFile, "partial"); var unresolved = projectFiles.InspectPending().Single();
         Check(unresolved.State == "unknown", "Interrupted save was incorrectly resolved.");
         try { projectFiles.SaveExisting("fixture.txt", unresolved.CurrentSha256, Encoding.UTF8.GetBytes("new")); throw new Exception("Pending save did not block an overwrite."); } catch (IOException) { }

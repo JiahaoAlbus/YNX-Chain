@@ -126,9 +126,15 @@ for(const [label,invoke,invalid] of [
 test('save recovery inventory preserves a missing target beside an observed original',async()=>{
  const original=hash('original'),replacement=hash('replacement');
  const rows=[{Id:'a'.repeat(32),Path:'missing.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:null,State:'missing'},
-  {Id:'b'.repeat(32),Path:'src/main.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:original,State:'original'}];
+  {Id:'b'.repeat(32),Path:'src/main.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:original,State:'original'},
+  {Id:'c'.repeat(32),Path:'busy.cpp',OriginalSha256:original,ReplacementSha256:replacement,CurrentSha256:null,State:'unavailable'}];
  const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:rows})+'\n'));
  try{assert.deepEqual(await channel.pending(),rows);}finally{channel.close();}
+});
+test('save recovery does not treat an inaccessible target as an observed original',async()=>{
+ const row={Id:'a'.repeat(32),Path:'busy.cpp',OriginalSha256:hash('original'),ReplacementSha256:hash('replacement'),CurrentSha256:hash('original'),State:'unavailable'};
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:[row]})+'\n'));
+ await assert.rejects(channel.pending(),/Invalid original save recovery state/);await assert.rejects(channel.read('file'),/unavailable/);
 });
 test('save recovery inventory rejects a missing target mislabeled as completed',async()=>{
  const row={Id:'a'.repeat(32),Path:'missing.cpp',OriginalSha256:hash('original'),ReplacementSha256:hash('replacement'),CurrentSha256:null,State:'replacement'};

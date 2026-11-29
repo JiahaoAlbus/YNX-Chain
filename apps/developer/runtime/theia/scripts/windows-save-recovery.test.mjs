@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { WindowsSaveRecovery } = require('../../ynx-workbench/lib/windows-save-recovery');
+const { WindowsSaveRecovery, decodeRecoveryText } = require('../../ynx-workbench/lib/windows-save-recovery');
 const binding = { mode: 'local', platform: 'win32', workspace: 'C:\\project' };
 
 test('interrupted save review presents both missing and observed targets without changing either', async () => {
- const rows = [{Path:'missing.cpp',State:'missing'},{Path:'src/main.cpp',State:'original'}], notices=[], calls=[];
+ const rows = [{Path:'missing.cpp',State:'missing'},{Path:'src/main.cpp',State:'original'},{Path:'busy.cpp',State:'unavailable'}], notices=[], calls=[];
  const view = new WindowsSaveRecovery({getContext:async()=>binding}, {list:async()=>{calls.push('list');return rows;}},
   {warn:value=>{notices.push(value);return new Promise(()=>{});},info:value=>{notices.push(value);}});
  let command; view.registerCommands({registerCommand(descriptor,handler){if(descriptor.id==='ynx.windows.reviewInterruptedSaves')command={descriptor,handler};}});
  await view.initialize(); assert.equal(command.handler.isEnabled(),true);assert.equal(calls.length,1);assert.match(notices[0],/backups are retained/);
  const review=command.handler.execute();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,2);
- assert.match(notices[1],/missing.cpp: target missing/);assert.match(notices[1],/main.cpp: original contents observed/);assert.match(notices[1],/do not confirm file identity/);
+ assert.match(notices[1],/missing.cpp: target missing/);assert.match(notices[1],/main.cpp: original contents observed/);assert.match(notices[1],/busy.cpp: target unavailable/);assert.match(notices[1],/do not confirm file identity/);
  view.onStop();assert.equal(command.handler.isEnabled(),false);void review;
 });
 test('an explicitly selected original backup opens through the durable draft owner',async()=>{
@@ -38,6 +38,22 @@ test('binary backup is retained and never passed to the draft editor',async()=>{
  const view=new WindowsSaveRecovery({getContext:async()=>binding},{list:async()=>[row],backup:async()=>btoa('\x00')},
   {warn(){},info(){}},{show:async items=>items[0]}, {createRecoveryCopy:async()=>writes++});
  await view.initialize();await view.openCopy();assert.equal(writes,0);
+});
+test('recovery decodes UTF-8 and BOM-marked UTF-16 without altering the stored backup',()=>{
+ const cases=[
+  [Buffer.from('文本 🧪','utf8'),'utf-8'],
+  [Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('文本 🧪','utf16le')]),'utf-16le'],
+  [Buffer.concat([Buffer.from([0xfe,0xff]),Buffer.from('文本 🧪','utf16le').swap16()]),'utf-16be'],
+ ];
+ for(const [input,encoding] of cases){const original=Buffer.from(input),result=decodeRecoveryText(input);assert.equal(result.text,'文本 🧪');assert.equal(result.encoding,encoding);assert.deepEqual(input,original);}
+ assert.throws(()=>decodeRecoveryText(Buffer.from([0xff,0xfe,0x00])),/encoded|valid|encoding/i);
+});
+test('a BOM-marked UTF-16 backup opens through the durable draft owner',async()=>{
+ const row={Id:'a'.repeat(32),Path:'locked.txt',OriginalSha256:'b'.repeat(64),State:'unavailable'},notices=[],copies=[];
+ const bytes=Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('原始文本','utf16le')]);
+ const view=new WindowsSaveRecovery({getContext:async()=>binding},{list:async()=>[row],backup:async()=>bytes.toString('base64')},
+  {warn:value=>notices.push(value),info:value=>notices.push(value)},{show:async items=>items[0]},{createRecoveryCopy:async(text,name)=>copies.push([text,name])});
+ await view.initialize();await view.openCopy();assert.deepEqual(copies,[['原始文本','locked.txt']]);assert.match(notices.at(-1),/UTF-16LE source/);
 });
 test('hosted workspaces never query the local save inventory',async()=>{
  let calls=0;const view=new WindowsSaveRecovery({getContext:async()=>({mode:'hosted'})},{list:async()=>{calls++;return [];}},{warn(){throw Error('unexpected');}});
