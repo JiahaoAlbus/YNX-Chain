@@ -114,7 +114,7 @@ test('delayed empty snapshot blocks readiness until actual Ext acknowledgement a
   assert.ok(Number.isSafeInteger(generation) && generation > 0);
   assert.deepEqual(f.snapshots, [[], []]);
   assert.equal(await f.restoration.wait(generation), generation);
-  assert.equal(f.queries, 1); assert.deepEqual(f.ext.taskExecutions, []);
+  assert.equal(f.queries, 3); assert.deepEqual(f.ext.taskExecutions, []);
 });
 test('a concurrent task snapshot request waits for original restoration acknowledgement',async t=>{
  const query=deferred(),ack=deferred(),f=fixture({query:()=>query.promise,init:(_values,count)=>count===1?ack.promise:undefined});t.after(f.close);
@@ -130,7 +130,7 @@ test('a concurrent task snapshot retires with the original session before its qu
  await assert.rejects(later.promise,/session changed/);assert.equal(f.queries,1);query.resolve([]);
 });
 test('a later task snapshot rejects if its original session retires while querying',async t=>{
- const pending=deferred();let calls=0;const f=fixture({query:()=>++calls===1?Promise.resolve([]):pending.promise});t.after(f.close);await f.restoration.wait();const later=observe(f.main.$taskExecutions());await tick();assert.equal(calls,2);f.mainRpc.dispose();
+ const pending=deferred();let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):pending.promise});t.after(f.close);await f.restoration.wait();const later=observe(f.main.$taskExecutions());await tick();assert.equal(calls,3);f.mainRpc.dispose();
  await assert.rejects(later.promise,/session changed/);pending.resolve([]);
 });
 
@@ -389,6 +389,29 @@ test('duplicate custom start during initial restoration invokes the original cal
  f.ext.customExecutionFunctions.set('initial-custom',async()=>{calls++;return{};});const task=config('initial custom',{executionType:'customExecution',executionId:'initial-custom'}),barrier=f.restoration.wait();
  f.client.onTaskCreated({taskId:110,terminalId:15,config:task});f.client.onTaskCreated({taskId:110,terminalId:15,config:task});query.resolve([]);await barrier;
  assert.equal(calls,1);assert.deepEqual(f.trace,['pty attached','start:initial custom']);assert.deepEqual([...f.ext.executions.keys()],[110]);
+});
+test('a later barrier discovers an original running task when its start event was lost',async t=>{
+ let visible=false;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:111,config:config('lost start')}]:[])});t.after(f.close);
+ const generation=await f.restoration.wait();assert.equal(f.ext.taskExecutions.length,0);visible=true;
+ assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual([...f.ext.executions.keys()],[111]);assert.equal(f.ext.taskExecutions[0].task.name,'lost start');
+});
+test('a stale refreshed snapshot cannot revive a task ended while the query was pending',async t=>{
+ const pending=deferred();let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):pending.promise});t.after(f.close);
+ const generation=await f.restoration.wait(),barrier=f.restoration.wait(generation);await tick();f.client.onTaskExit({taskId:112});
+ pending.resolve([{taskId:112,config:config('already ended')}]);assert.equal(await barrier,generation);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('absence from a later running snapshot never proves an original task ended',async t=>{
+ let visible=true;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:113,config:config('original running')}]:[])});t.after(f.close);
+ const generation=await f.restoration.wait();visible=false;await f.restoration.wait(generation);assert.deepEqual([...f.ext.executions.keys()],[113]);
+});
+test('a refreshed task ending during initialization is removed after its original acknowledgement',async t=>{
+ const gate=deferred();let visible=false;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:114,config:config('refresh then end')}]:[]),init:(_values,count)=>count===3?gate.promise:undefined});t.after(f.close);
+ const generation=await f.restoration.wait();visible=true;const barrier=observe(f.restoration.wait(generation));await tick();await tick();assert.equal(barrier.settled,false);
+ f.client.onTaskExit({taskId:114});gate.resolve();await barrier.promise;assert.equal(f.ext.taskExecutions.length,0);assert.deepEqual(f.trace,['end:refresh then end']);
+});
+test('a failed refreshed query retains the original failure and cannot return ready',async t=>{
+ const failure=Error('original refresh unavailable');let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):Promise.reject(failure)});t.after(f.close);
+ const generation=await f.restoration.wait();await assert.rejects(f.restoration.wait(generation),error=>error===failure);await assert.rejects(f.restoration.wait(generation),error=>error===failure);
 });
 
 test('normal owned frontend installs and registers restoration and original prebuild includes this regression', () => {

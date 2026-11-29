@@ -61,6 +61,20 @@ function createTaskRestoration() {
         if (seen) seen.set(id,signature);
         if (key === '$onDidEndTask') record.known.delete(id);
       };
+      record.refresh = async () => {
+        try {
+          const snapshot=await Promise.race([Promise.resolve().then(()=>query.call(host)),retired]);current();
+          if(!Array.isArray(snapshot))throw Error('Task restoration did not return a running-task snapshot.');
+          const pending=record.liveTail.then(async()=>{
+            current();const additions=snapshot.filter(value=>!record.known.has(value.id)&&!record.ended.has(value.id));
+            if(additions.length){
+              await Promise.race([proxy.$initLoadedTasks(additions),retired]);current();
+              for(const value of additions)record.known.add(value.id);
+            }
+          }).catch(error=>{fail(error);throw record.error;});
+          record.liveTail=pending;void pending.catch(()=>{});await pending;
+        } catch(error) { fail(error);throw record.error; }
+      };
       // The framework classifies watcher calls as notifications by name. Use
       // the same session's request transport when draining the initial queue,
       // so even asynchronous custom-start handlers acknowledge actual completion.
@@ -107,6 +121,9 @@ function createTaskRestoration() {
     if (changed()) throw Error('Task restoration session changed. Reload the window before retrying.');
     for (const record of current) if (record.failed) throw record.error;
     await Promise.all(current.map(record => record.ready));
+    // A later snapshot can reveal a running original whose start event was
+    // lost. Only add confirmed handles; absence never proves termination.
+    await Promise.all(current.map(record => record.refresh()));
     // Also order watcher notifications sent after the initial restoration with
     // this command's response, including tasks ending just before a retry.
     for (;;) {
