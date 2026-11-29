@@ -7,7 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 // replayed while the channel is unavailable.
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let socket, cursor = 0, attached = false, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '';
+  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '';
   const write = text => output.fire(text), send = value => { if (socket && !socket.destroyed) socket.write(JSON.stringify(value) + '\n'); };
   const unavailable = () => { if (!closed && !warned) { warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n'); } };
   const reconnect = () => {
@@ -26,23 +26,29 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     socket.on('error', () => {});
     socket.on('connect', () => send({ op: 'attach', request: control.request, token: control.token, cursor }));
     socket.on('data', chunk => {
-      buffer += chunk; if (Buffer.byteLength(buffer) > 256 * 1024) { socket.destroy(); return; }
+      buffer += chunk;
       for (let at; (at = buffer.indexOf('\n')) >= 0;) {
+        if (Buffer.byteLength(buffer.slice(0, at)) > 256 * 1024) { socket.destroy(); return; }
         let frame; try { frame = JSON.parse(buffer.slice(0, at)); } catch { socket.destroy(); return; } buffer = buffer.slice(at + 1);
-        if (frame.op === 'attached' && !attached) { attached = true; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
-        else if (frame.op === 'gap' && attached && Number.isSafeInteger(frame.droppedBytes) && frame.droppedBytes > 0) { cursor += frame.droppedBytes; decoder.end(); write('\r\n[Earlier terminal output is unavailable.]\r\n'); }
-        else if (frame.op === 'output' && attached && frame.offset === cursor && typeof frame.data === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(frame.data)) { const bytes = Buffer.from(frame.data, 'base64'); cursor += bytes.length; write(decoder.write(bytes)); }
-        else if (frame.op === 'exit' && attached && !ended) { ended = frame; exitSeen = true; pendingHigh = ''; write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
-        else if (frame.op === 'exit' && attached && ended) {
+        if (frame?.op === 'attached' && !attached && Number.isSafeInteger(frame.first) && Number.isSafeInteger(frame.next) && frame.first >= 0 && frame.next >= frame.first && cursor <= frame.next) { attached = true; replayFirst = frame.first; replayEnd = frame.next; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
+        else if (frame?.op === 'gap' && attached && cursor < replayFirst && Number.isSafeInteger(frame.droppedBytes) && frame.droppedBytes > 0 && Number.isSafeInteger(cursor + frame.droppedBytes) && cursor + frame.droppedBytes === replayFirst) { cursor += frame.droppedBytes; decoder.end(); write('\r\n[Earlier terminal output is unavailable.]\r\n'); }
+        else if (frame?.op === 'output' && attached && cursor >= replayFirst && frame.offset === cursor && typeof frame.data === 'string') {
+          const bytes = Buffer.from(frame.data, 'base64');
+          if (bytes.toString('base64') !== frame.data || !Number.isSafeInteger(cursor + bytes.length)) { socket.destroy(); return; }
+          cursor += bytes.length; write(decoder.write(bytes));
+        }
+        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; pendingHigh = ''; write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
+        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && ended) {
           if (frame.code !== ended.code || frame.signal !== ended.signal || frame.recoveryError !== ended.recoveryError || frame.unknownSignal !== ended.unknownSignal) {
             retirementUncertain = true; write('\r\n[Original task exit changed; its record is retained for review.]\r\n'); socket.destroy(); return;
           }
           exitSeen = true;
         }
-        else if (frame.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
-        else if (frame.op === 'error') { if(frame.controlUnknown===true){inputUncertain=true;pendingHigh='';}if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
+        else if (frame?.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
+        else if (frame?.op === 'error' && attached) { if(frame.controlUnknown===true){inputUncertain=true;pendingHigh='';}if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else { socket.destroy(); return; }
       }
+      if (Buffer.byteLength(buffer) > 256 * 1024) socket.destroy();
     });
     socket.on('close', () => {
       attached = false; pendingHigh = '';
