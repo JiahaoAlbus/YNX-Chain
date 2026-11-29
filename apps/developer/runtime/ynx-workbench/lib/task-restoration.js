@@ -1,6 +1,12 @@
 // Restore task handles before native commands inspect the plugin API snapshot.
 // Keep this adapter in the owned source/bundle pipeline, never in node_modules.
 const COMMAND = 'ynx.workbench.awaitTaskRestoration';
+// DTO object key order can differ between watcher and snapshot serialization.
+// Array order and every JSON value remain significant to the original task.
+const stableJson = value => JSON.stringify(value, (_key, item) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const sorted=Object.create(null);for(const key of Object.keys(item).sort())sorted[key]=item[key];return sorted;
+});
 function createTaskRestoration() {
   const records = new Map(), installed = new WeakSet(), proxySessions = new WeakMap();
   let generation = 0;
@@ -41,7 +47,7 @@ function createTaskRestoration() {
         retire(record.error);
       };
       const confirmIdentity = execution => {
-        const identity=JSON.stringify(execution.task);
+        const identity=stableJson(execution.task);
         if(typeof identity!=='string')throw Error('Original task identity is unavailable. Reload the window before retrying.');
         if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
         record.identities.set(execution.id,identity);
@@ -58,7 +64,7 @@ function createTaskRestoration() {
         if (execution) confirmIdentity(execution);
         if (key === '$onDidStartTaskProcess' && record.processEnded.has(id)) return;
         const seen = key === '$onDidStartTask' ? record.started : key === '$onDidStartTaskProcess' ? record.processStarted : key === '$onDidEndTaskProcess' ? record.processEnded : undefined;
-        const signature = seen && JSON.stringify(values);
+        const signature = seen && stableJson(values);
         if (seen?.has(id)) {
           if (seen.get(id)!==signature) throw Error('Conflicting events for the original task. Reload the window before retrying.');
           return;

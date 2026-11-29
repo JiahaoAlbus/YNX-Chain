@@ -422,6 +422,24 @@ test('a refreshed task ID with different configuration cannot silently replace t
  const generation=await f.restoration.wait();task=config('different task');await assert.rejects(f.restoration.wait(generation),/Conflicting.*task/);
  assert.equal(f.ext.taskExecutions.length,1);assert.equal(f.ext.taskExecutions[0].task.name,'original task');
 });
+test('the same task configuration with reordered object keys remains the original identity',async t=>{
+ const original=config('same task',{options:{cwd:'/project',env:{FIRST:'a',SECOND:'b'}}});let task=original;
+ const f=fixture({query:()=>Promise.resolve([{taskId:118,config:task}])});t.after(f.close);const generation=await f.restoration.wait();
+ task=Object.fromEntries(Object.entries(original).reverse());task.options={env:{SECOND:'b',FIRST:'a'},cwd:'/project'};
+ assert.equal(await f.restoration.wait(generation),generation);assert.equal(f.ext.taskExecutions.length,1);assert.equal(f.ext.taskExecutions[0].task.name,'same task');
+});
+test('reordered keys in a repeated task event are deduplicated without rerunning it',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait();let calls=0;
+ f.ext.customExecutionFunctions.set('ordered-custom',async()=>{calls++;return{};});
+ const task=config('ordered custom',{executionType:'customExecution',executionId:'ordered-custom',options:{cwd:'/project',env:{FIRST:'a',SECOND:'b'}}});
+ const reordered=Object.fromEntries(Object.entries(task).reverse());reordered.options={env:{SECOND:'b',FIRST:'a'},cwd:'/project'};
+ f.client.onTaskCreated({taskId:119,terminalId:16,config:task});f.client.onTaskCreated({taskId:119,terminalId:16,config:reordered});
+ await f.restoration.wait(generation);assert.equal(calls,1);assert.deepEqual(f.trace,['pty attached','start:ordered custom']);
+});
+test('a changed argument order remains a conflicting original task identity',async t=>{
+ let task=config('arguments',{args:['first','second']});const f=fixture({query:()=>Promise.resolve([{taskId:120,config:task}])});t.after(f.close);
+ const generation=await f.restoration.wait();task=config('arguments',{args:['second','first']});await assert.rejects(f.restoration.wait(generation),/Conflicting identity/);assert.equal(f.ext.taskExecutions.length,1);
+});
 test('conflicting identities in the initial snapshot are rejected before handles are published',async t=>{
  const f=fixture({snapshot:[{taskId:117,config:config('first')},{taskId:117,config:config('different')}]});t.after(f.close);
  await assert.rejects(f.restoration.wait(),/Conflicting identity/);assert.equal(f.ext.taskExecutions.length,0);
