@@ -29,7 +29,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     try {
       await rpc({ op: 'inspect', request, cursor }, false, state => {
       if (closed) return;
-      if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') throw Error('Invalid original task state.');
+      if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean' || state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) throw Error('Invalid original task state.');
       if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) throw Error('Invalid original task exit.');
       // Validate the whole response before committing cursor or visible text.
       // Otherwise a truncated response can consume output that a later read
@@ -42,7 +42,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         pieces.push(bytes);
       }
       if (nextCursor !== state.next) throw Error('Incomplete original task output.');
-      unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended;
+      unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) pendingHigh = '';
       if (ready) unavailable = false;
       if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and earlier output is unavailable.' : 'Earlier original task output is unavailable.');

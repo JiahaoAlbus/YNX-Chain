@@ -48,6 +48,21 @@ internal static class WindowsTaskControlRaceTests
         try { coldOwner.Acknowledge(retireRequest); throw new Exception("Cold recovery accepted an unfinished retirement."); } catch (IOException) { }
         if (retireJournal.UnreviewedExit(retireRequest) != 0) throw new IOException("Cold recovery erased the original completion.");
         Console.WriteLine("A failed worker retirement retained the original completion record.");
+
+        var drainJournal = new FixtureJournal(); var drainRequest = Guid.NewGuid().ToString("D");
+        var drainOwner = new WindowsTaskSupervisor(drainJournal, Environment.CurrentDirectory, () => {
+            var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('FIRST').toString('base64')}));console.log(JSON.stringify({op:'exit',code:7}));setTimeout(()=>{console.log(JSON.stringify({op:'output',data:Buffer.from('TAIL').toString('base64')}));process.exit(0)},800);process.stdin.resume()});"); return start;
+        });
+        drainOwner.Prepare(drainRequest); var drainFrame = JsonSerializer.Serialize(new { op = "start", request = drainRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await drainOwner.StartAsync(drainRequest, drainFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (drainOwner.Inspect(drainRequest, 0).ExitCode != 7) { if (DateTime.UtcNow > deadline) throw new IOException("Original exit was not observed."); await Task.Delay(5); }
+        if (drainOwner.Inspect(drainRequest, 0).Ended || !drainOwner.Inspect(drainRequest, 0).Draining) throw new IOException("Original task was offered for acknowledgement before output drained.");
+        try { drainOwner.Acknowledge(drainRequest); throw new Exception("Original task was acknowledged before its output drained."); } catch (IOException) { }
+        if (drainJournal.UnreviewedExit(drainRequest) != 7) throw new IOException("Original completion disappeared while output was draining.");
+        while (!drainOwner.Inspect(drainRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Original output did not finish draining."); await Task.Delay(10); }
+        var drained = drainOwner.Inspect(drainRequest, 0); if (drained.Unknown || Encoding.UTF8.GetString(drained.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "FIRSTTAIL") throw new IOException("Original output was lost after its exit frame.");
+        drainOwner.Acknowledge(drainRequest); Console.WriteLine("Original output drained after its exit frame before acknowledgement.");
     }
 
     sealed class FaultWorker : IWindowsTaskWorker

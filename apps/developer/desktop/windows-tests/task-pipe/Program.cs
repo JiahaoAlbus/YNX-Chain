@@ -206,7 +206,7 @@ Console.WriteLine("Original task journal transitions, identity and incomplete re
     var lines = Encoding.UTF8.GetString(replies.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
     Check(lines.Length == 3 && !Encoding.UTF8.GetString(replies.ToArray()).Contains(relayPipe.Capability), "Relay leaked its capability or lost a response.");
     using var initial = JsonDocument.Parse(lines[0]); using var observed = JsonDocument.Parse(lines[1]); using var recovered = JsonDocument.Parse(lines[2]);
-    Check(initial.RootElement.GetProperty("active").GetString() == relayRequest && observed.RootElement.GetProperty("request").GetString() == relayRequest && recovered.RootElement.GetProperty("active").GetString() == relayRequest && relayJournal.Starts == 1 && relayJournal.Targets == 0, "Relay changed or repeated the original task.");
+    Check(initial.RootElement.GetProperty("active").GetString() == relayRequest && observed.RootElement.GetProperty("request").GetString() == relayRequest && !observed.RootElement.GetProperty("draining").GetBoolean() && recovered.RootElement.GetProperty("active").GetString() == relayRequest && relayJournal.Starts == 1 && relayJournal.Targets == 0, "Relay changed or repeated the original task.");
     foreach (var blockedOperation in new[] { "prepare", "start", "abandon-prepared", "failure" })
     {
         using var invalid = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = blockedOperation, request = relayRequest }) + "\n"));

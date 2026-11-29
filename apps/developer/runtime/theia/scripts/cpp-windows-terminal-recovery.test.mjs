@@ -38,6 +38,13 @@ test('unknown completion does not truncate a character split across retained out
  try{await waitFor(()=>viewUi.text().includes('outcome remains unknown'));assert.equal(view.ended,false);confirmed=true;await waitFor(()=>view.ended);assert.match(viewUi.text(),/😀/);assert.doesNotMatch(viewUi.text(),/�/);assert.deepEqual(calls.filter(frame=>frame.op==='inspect').map(frame=>frame.cursor),[0,2]);}
  finally{view.pty.close();}
 });
+test('a draining original task rejects input until its tail and confirmed exit arrive',async()=>{
+ const request=randomUUID(),calls=[];let drained=false;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:drained?4:0,output:drained?[{offset:0,data:Buffer.from('TAIL').toString('base64')}]:[],ended:drained,code:7,unknown:false,outputUnavailable:false,draining:!drained};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('control must not be sent');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>calls.some(frame=>frame.op==='inspect'));view.pty.handleInput('do not send');assert.equal(await view.acknowledge(),false);drained=true;await waitFor(()=>view.ended);assert.match(viewUi.text(),/TAIL/);assert.equal(await view.acknowledge(),true);assert.equal(calls.filter(frame=>frame.op==='input'||frame.op==='resize').length,0);}
+ finally{view.pty.close();}
+});
 test('an incomplete snapshot cannot advance the original output cursor or display partial output',async()=>{
  const request=randomUUID(),calls=[],bytes=Buffer.from('ORIGINAL OUTPUT'),uiState=ui();let polls=0;
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:polls===1?bytes.length+1:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:polls>1,...(polls>1?{code:0}:{}),unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};

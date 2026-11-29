@@ -24,12 +24,12 @@ internal sealed class WindowsTaskSupervisor
     Operation? operation;
     string? preparedRequest;
     internal sealed record Chunk(long Offset, byte[] Bytes);
-    internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable);
+    internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable, bool Draining);
     sealed class Operation
     {
         public required string Request;
         public IWindowsTaskWorker? Worker;
-        public bool TargetRecorded, Ended, Unknown;
+        public bool TargetRecorded, ExitObserved, Ended, Unknown;
         public uint? ExitCode;
         public long First, Next;
         public int Size;
@@ -114,7 +114,7 @@ internal sealed class WindowsTaskSupervisor
         try
         {
             IWindowsTaskWorker worker;
-            lock (gate) { if (operation != state || state.Worker == null || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; onDispatch?.Invoke(); }
+            lock (gate) { if (operation != state || state.Worker == null || state.ExitObserved || state.Ended || state.Unknown) throw new IOException("Original task control is unavailable."); worker = state.Worker; onDispatch?.Invoke(); }
             await worker.StandardInput.WriteLineAsync(frame).ConfigureAwait(false); await worker.StandardInput.FlushAsync().ConfigureAwait(false);
         }
         finally { inputGate.Release(); }
@@ -151,7 +151,10 @@ internal sealed class WindowsTaskSupervisor
             }
             if (line.Length != 0) throw new IOException("Original worker frame was truncated.");
             await state.Worker.WaitForExitAsync().ConfigureAwait(false);
-            lock (gate) if (!state.Ended) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
+            lock (gate) if (operation == state) {
+                if (state.ExitObserved && !state.Unknown) state.Ended = true;
+                else if (!state.ExitObserved) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
+            }
         }
         catch (Exception error) { lock (gate) if (operation == state) { state.Unknown = true; try { journal.RecordFailure(state.Request, error.Message); } catch { } } }
     }
@@ -160,7 +163,7 @@ internal sealed class WindowsTaskSupervisor
         using var document = JsonDocument.Parse(bytes); var frame = document.RootElement; var op = frame.GetProperty("op").GetString();
         lock (gate)
         {
-            if (operation != state || state.Ended) throw new IOException("Original worker identity changed.");
+            if (operation != state || state.Ended || state.ExitObserved && op != "output") throw new IOException("Original worker identity changed.");
             if (op == "started")
             {
                 if (state.TargetRecorded || !frame.GetProperty("pid").TryGetInt32(out var pid) || pid <= 1) throw new IOException("Original target identity is invalid.");
@@ -176,7 +179,7 @@ internal sealed class WindowsTaskSupervisor
             else if (op == "exit")
             {
                 if (!state.TargetRecorded || !frame.GetProperty("code").TryGetUInt32(out var code)) throw new IOException("Original task exit is not proven.");
-                journal.Finish(state.Request, code); state.Ended = true; state.Unknown = false; state.ExitCode = code;
+                journal.Finish(state.Request, code); state.ExitObserved = true; state.Unknown = false; state.ExitCode = code;
                 state.Worker!.StandardInput.Close();
             }
             else if (op == "unknown" || op == "error") { state.Unknown = true; var reason = frame.TryGetProperty("reason", out var detail) && detail.ValueKind == JsonValueKind.String ? detail.GetString() : "Original worker reported an unresolved result."; journal.RecordFailure(state.Request, reason ?? "Original worker reported an unresolved result."); }
@@ -187,8 +190,8 @@ internal sealed class WindowsTaskSupervisor
     {
         lock (gate)
         {
-            if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), false, null, true, true);
-            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, journal.RetirementPending(request), true);
+            if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), false, null, true, true, false);
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), true, oldCode, journal.RetirementPending(request), true, false);
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
             var output = new List<Chunk>();
@@ -197,7 +200,7 @@ internal sealed class WindowsTaskSupervisor
                 var skipped = Math.Max(0, cursor - chunk.Offset); if (skipped >= chunk.Bytes.Length) continue; var skip = (int)skipped;
                 var copy = new byte[chunk.Bytes.Length - skip]; Buffer.BlockCopy(chunk.Bytes, skip, copy, 0, copy.Length); output.Add(new Chunk(chunk.Offset + skip, copy));
             }
-            return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false);
+            return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
         }
     }
     public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
