@@ -109,6 +109,7 @@ internal sealed class WindowsProjectFiles
         WindowsLocalProject.CreatePrivateDirectory(backups, owner, allowExisting: true);
         using var backupsLease = OpenHandle(backups, true, false);
         var pending = PendingRecords(backups).ToList();
+        if (pending.Count >= 10000) throw new IOException("Too many original project saves remain unresolved.");
         if (recovering != null && !pending.Any(record => record.Id == recovering && string.Equals(record.Record.Path, relative, StringComparison.OrdinalIgnoreCase) && record.Record.OriginalSha256 == Hash(content)))
             throw new IOException("Original save record changed before recovery.");
         if (pending.Any(record => string.Equals(record.Record.Path, relative, StringComparison.OrdinalIgnoreCase) && record.Id != recovering))
@@ -212,10 +213,24 @@ internal sealed class WindowsProjectFiles
         WindowsLocalProject.CreatePrivateDirectory(backups, owner, allowExisting: true);
     }
     [SupportedOSPlatform("windows")]
-    IEnumerable<(string Id, SaveRecord Record)> PendingRecords(string backups)
+    IEnumerable<(string Id, SaveRecord Record)> PendingRecords(string backups) => LimitUnresolved(ScanRecords(backups));
+    internal static IEnumerable<T> LimitUnresolved<T>(IEnumerable<T?> records, int limit = 10000) where T : struct
     {
-        var paths = Directory.GetFiles(backups, "*.json"); if (paths.Length > 10000) throw new IOException("Project save history exceeds its limit.");
-        foreach (var path in paths)
+        if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit));
+        var count = 0;
+        foreach (var record in records)
+        {
+            if (!record.HasValue) continue;
+            if (++count > limit) throw new IOException("Too many original project saves remain unresolved.");
+            yield return record.Value;
+        }
+    }
+    [SupportedOSPlatform("windows")]
+    IEnumerable<(string Id, SaveRecord Record)?> ScanRecords(string backups)
+    {
+        // Confirmed backups are retained indefinitely. Enumerate history
+        // incrementally, validate every record, and bound only unresolved ones.
+        foreach (var path in Directory.EnumerateFiles(backups, "*.json"))
         {
             var id = Path.GetFileNameWithoutExtension(path);
             if (id.Length != 32 || id.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f'))) throw new IOException("Original save record name is invalid.");
@@ -232,6 +247,7 @@ internal sealed class WindowsProjectFiles
                 using var doc = JsonDocument.Parse(done); var completion = doc.RootElement;
                 var result = completion.GetProperty("sha256").GetString();
                 if (completion.GetProperty("version").GetInt32() != 1 || completion.GetProperty("id").GetString() != id || (result != record.OriginalSha256 && result != record.ReplacementSha256)) throw new IOException("Original save completion changed.");
+                yield return null;
                 continue;
             }
             yield return (id, record);

@@ -11,6 +11,19 @@ if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
+    var visited = 0;
+    IEnumerable<int?> History()
+    {
+        for (var i = 0; i < 10050; i++) { visited++; yield return null; }
+        visited++; yield return 1; visited++; yield return 2;
+    }
+    Check(WindowsProjectFiles.LimitUnresolved(History()).SequenceEqual(new[] { 1, 2 }) && visited == 10052, "Confirmed history hid unresolved saves or was subject to the unresolved limit.");
+    try { _ = WindowsProjectFiles.LimitUnresolved(new int?[] { null, 1, 2, 3 }, 2).ToArray(); throw new Exception("Unresolved save bound was bypassed."); } catch (IOException) { }
+    IEnumerable<int?> DamagedHistory() { yield return null; throw new IOException("damaged confirmed record"); }
+    try { _ = WindowsProjectFiles.LimitUnresolved(DamagedHistory()).ToArray(); throw new Exception("Damaged completed history was skipped."); } catch (IOException error) when (error.Message == "damaged confirmed record") { }
+    Console.WriteLine("Completed project save history remains validated without exhausting the unresolved limit.");
+}
+{
     var before = new string('a', 64); var after = new string('b', 64);
     foreach (Exception missing in new Exception[] { new FileNotFoundException(), new DirectoryNotFoundException(), new System.ComponentModel.Win32Exception(2), new System.ComponentModel.Win32Exception(3) })
     {
