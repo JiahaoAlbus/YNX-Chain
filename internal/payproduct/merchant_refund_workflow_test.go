@@ -12,6 +12,27 @@ import (
 	"time"
 )
 
+func TestMerchantReconciliationDoesNotTreatUnpaidInvoiceAsNet(t *testing.T) {
+	s, merchant, invoice, payment := settlementClaimFixture(t)
+	verifier := &controlledMerchantVerifier{account: merchant.PayoutAddress, binding: strings.Repeat("c", 64), now: s.now, deadline: s.now().Add(time.Minute)}
+	verifier.active.Store(true)
+	server := newMerchantBusinessServer(s, verifier)
+	carrier := merchantQASession(t, server, merchant, "")
+	check := func(net string) {
+		t.Helper()
+		w := merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
+		rows, err := csv.NewReader(strings.NewReader(w.Body.String())).ReadAll()
+		if w.Code != 200 || err != nil || len(rows) != 2 || rows[1][0] != invoice.ID || rows[1][3] != "100" || rows[1][6] != net {
+			t.Fatalf("reconciliation expected net %s: HTTP %d %q %v", net, w.Code, w.Body, err)
+		}
+	}
+	check("0")
+	if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {
+		t.Fatal(err)
+	}
+	check("100")
+}
+
 func TestMerchantAnalyticsRejectsMissingOrChangedPaymentEvidence(t *testing.T) {
 	for _, change := range []string{"missing", "wrong-intent"} {
 		t.Run(change, func(t *testing.T) {

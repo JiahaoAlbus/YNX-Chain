@@ -503,6 +503,7 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	financials := make(map[string]PaymentFinancials, len(items))
 	for _, invoice := range items {
 		if invoice.Status == "committed" && invoice.Settlement == nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_TOTALS_UNAVAILABLE", "code": "MERCHANT_TOTALS_UNAVAILABLE"})
@@ -525,6 +526,7 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_OUTCOME_UNCONFIRMED", "code": "MERCHANT_REFUND_OUTCOME_UNCONFIRMED"})
 			return
 		}
+		financials[invoice.ID] = value
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=ynx-pay-reconciliation.csv")
@@ -533,7 +535,7 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 	for _, v := range items {
 		tx := ""
 		block := ""
-		refunded := int64(0)
+		value := financials[v.ID]
 		refundReceipts := []string{}
 		if v.Settlement != nil {
 			tx = v.Settlement.TransactionHash
@@ -541,12 +543,11 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, refund := range state.Refunds {
 			if refund.InvoiceID == v.ID && refund.Status == "refunded" && refund.Evidence != nil {
-				refunded += refund.Amount
 				refundReceipts = append(refundReceipts, refund.Evidence.ReceiptID)
 			}
 		}
 		sort.Strings(refundReceipts)
-		_ = cw.Write([]string{v.ID, v.CentralID, v.MerchantID, strconv.FormatInt(v.Amount, 10), strconv.FormatInt(v.Fee, 10), strconv.FormatInt(refunded, 10), strconv.FormatInt(v.Amount-refunded, 10), v.Status, tx, block, strings.Join(refundReceipts, ";"), v.CreatedAt.Format(time.RFC3339), v.ExpiresAt.Format(time.RFC3339)})
+		_ = cw.Write([]string{v.ID, v.CentralID, v.MerchantID, strconv.FormatInt(v.Amount, 10), strconv.FormatInt(v.Fee, 10), strconv.FormatInt(value.RefundedPrincipal, 10), strconv.FormatInt(value.NetPrincipal, 10), v.Status, tx, block, strings.Join(refundReceipts, ";"), v.CreatedAt.Format(time.RFC3339), v.ExpiresAt.Format(time.RFC3339)})
 	}
 	cw.Flush()
 }
