@@ -60,7 +60,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     await owner.start();
     if (cancelRequested) owner.cancel();
     if (!outerAlive) return;
-    bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '';
+    bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '', nextOutput, replayEnd;
     bridge.on('error', () => detach());
     bridge.on('connect', () => send({ op: 'attach', request, token, cursor: 0 }));
     bridge.on('data', chunk => {
@@ -69,10 +69,22 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         if (Buffer.byteLength(pending.slice(0, at)) > 256 * 1024) { detach(); return; }
         let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
         if (!frame || typeof frame !== 'object' || Array.isArray(frame) || (frame.op === 'output' && (typeof frame.data !== 'string' || Buffer.from(frame.data, 'base64').toString('base64') !== frame.data))) { detach(); return; }
-        if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
+        if (frame.op === 'attached') {
+          if (nextOutput !== undefined || !Number.isSafeInteger(frame.first) || !Number.isSafeInteger(frame.next) || frame.first < 0 || frame.next < frame.first) { detach(); return; }
+          nextOutput = frame.first; replayEnd = frame.next; if (frame.first > 0) outputGap = true;
+        }
+        else if (nextOutput === undefined) { detach(); return; }
+        else if (frame.op === 'output' && outerAlive) {
+          const bytes = Buffer.from(frame.data, 'base64');
+          if (frame.offset !== nextOutput || !Number.isSafeInteger(nextOutput + bytes.length)) { detach(); return; }
+          nextOutput += bytes.length; runtime.stdout.write(bytes);
+        }
         else if (frame.op === 'gap' && outerAlive) { outputGap = true; runtime.stdout.write('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
         else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)controlUncertain=true;if(frame.retirementUnknown===true)retirementUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
-        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) send({ op: 'ack' }); else detach(); });
+        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) {
+          if (nextOutput < replayEnd) { detach(); return; }
+          runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) send({ op: 'ack' }); else detach(); });
+        }
         else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
       }
       if (Buffer.byteLength(pending) > 256 * 1024) detach();

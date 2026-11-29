@@ -36,12 +36,22 @@ async function reconnectableSupervisorFixture(){
 }
 test('reconnectable supervisor accepts coalesced output frames and acknowledges after delivery',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge}=f;
- const output={op:'output',data:Buffer.alloc(16384,65).toString('base64')};
- bridge.emit('data',Array.from({length:20},()=>JSON.stringify(output)+'\n').join('')+JSON.stringify({op:'exit',code:0,signal:null})+'\n');
+ const output={op:'output',offset:0,data:Buffer.alloc(16384,65).toString('base64')};
+ bridge.emit('data',JSON.stringify({op:'attached',first:0,next:20*16384,exited:true})+'\n'+Array.from({length:20},(_,i)=>JSON.stringify({...output,offset:i*16384})+'\n').join('')+JSON.stringify({op:'exit',code:0,signal:null})+'\n');
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(f.getOutputBytes(),20*16384);assert.equal(bridge.destroyed,false);assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='ack'));
  bridge.emit('data',JSON.stringify({op:'output',data:'A'.repeat(256*1024)})+'\n'+JSON.stringify(output)+'\n');
  assert.equal(bridge.destroyed,true);assert.equal(f.getOutputBytes(),20*16384);f.close();
+});
+test('reconnectable supervisor never acknowledges missing or reordered output',async()=>{
+ const cases=[
+  [{op:'attached',first:0,next:3,exited:true},{op:'exit',code:0}],
+  [{op:'attached',first:0,next:3,exited:true},{op:'exit',code:0},{op:'output',offset:0,data:Buffer.from('abc').toString('base64')}],
+  [{op:'attached',first:0,next:3,exited:true},{op:'output',offset:1,data:Buffer.from('abc').toString('base64')},{op:'exit',code:0}],
+  [{op:'attached',first:0,next:3,exited:true},{op:'output',offset:0,data:Buffer.from('abc').toString('base64')},{op:'output',offset:0,data:Buffer.from('abc').toString('base64')},{op:'exit',code:0}],
+  [{op:'attached',first:3,next:6,exited:true},{op:'gap',droppedBytes:3},{op:'output',offset:3,data:Buffer.from('abc').toString('base64')},{op:'exit',code:0}],
+ ];
+ for(const frames of cases){const f=await reconnectableSupervisorFixture();f.bridge.emit('data',frames.map(frame=>JSON.stringify(frame)+'\n').join(''));await new Promise(resolve=>setImmediate(resolve));assert.equal(f.bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);f.close();}
 });
 test('reconnectable supervisor retains the original task on invalid output frames',async()=>{
  for(const frame of [null,[],{op:'output'},{op:'output',data:12},{op:'output',data:'invalid!'}]){
