@@ -31,6 +31,13 @@ test('Go backend issues distinct markers and rejects caller supplied or wrong-sc
   await assert.rejects(server.run({ ...config, _scope: pathToFileURL('/private/tmp/other').toString() }), /identity is unavailable/);
   assert.equal(seen.length, 2);
 });
+test('compiled plugin host delivers observed Go exit only to the same execution identity',async t=>{
+ const {Host}=await compiled(t),ext=new Host({getProxy:()=>({})},{}),events=[],marker=randomUUID(),other=randomUUID();
+ const task={type:'ynx-go',source:'YNX Go',scope:'file:///project',label:'Go',runId:randomUUID(),stage:'run',executionType:'process',command:'/usr/bin/true',args:[],__ynxGoExecution:marker};
+ ext.onDidEndTaskProcess(event=>events.push(['exit',event.exitCode,event.execution.task.definition.__ynxGoExecution]));ext.onDidEndTask(event=>events.push(['end',event.execution.task.definition.__ynxGoExecution]));
+ await ext.$initLoadedTasks([{id:71,task:{...task,__ynxGoExecution:other}}]);assert.throws(()=>ext.$ynxDeliverObservedGoExit({id:71,task},7),/identity is unresolved/);assert.deepEqual(events,[]);
+ ext.$onDidEndTask(71);events.length=0;assert.deepEqual(ext.$ynxDeliverObservedGoExit({id:71,task},7),{execution:marker});assert.deepEqual(events,[['exit',7,marker],['end',marker]]);assert.equal(ext.taskExecutions.length,0);
+});
 async function compiled(t) {
   const dir = await mkdtemp(join(tmpdir(), 'ynx-cpp-terminate-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const host = require.resolve('@theia/plugin-ext/lib/plugin/tasks/tasks'), main = require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main');

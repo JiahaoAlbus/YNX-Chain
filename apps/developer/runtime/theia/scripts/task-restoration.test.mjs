@@ -1,16 +1,19 @@
 import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { createRequire, Module } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { mkdtemp,realpath,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import vm from 'node:vm';
+import { transformCustomTaskFetch } from './cpp-custom-task-fetch-build.mjs';
 
 const require = createRequire(import.meta.url);
 require('reflect-metadata');
 const { createTaskRestoration, COMMAND } = require('../../ynx-workbench/lib/task-restoration');
-const { TasksExtImpl } = require('@theia/plugin-ext/lib/plugin/tasks/tasks');
+const taskExtPath=require.resolve('@theia/plugin-ext/lib/plugin/tasks/tasks'),taskExtModule=new Module(taskExtPath);
+taskExtModule.filename=taskExtPath;taskExtModule.paths=Module._nodeModulePaths(dirname(taskExtPath));taskExtModule._compile(transformCustomTaskFetch(readFileSync(taskExtPath,'utf8')),taskExtPath);
+const { TasksExtImpl } = taskExtModule.exports;
 const { RPCProtocolImpl } = require('@theia/plugin-ext/lib/common/rpc-protocol');
 const apiRpc = require('@theia/plugin-ext/lib/common/plugin-api-rpc');
 const { BasicChannel } = require('@theia/core/lib/common/message-rpc/channel');
@@ -75,6 +78,10 @@ function fixture(options = {}, restoration = createTaskRestoration()) {
       snapshots.push(executions.map(value => value.id));
       if (options.init) await options.init(executions, snapshots.length);
       return super.$initLoadedTasks(executions);
+    }
+    $ynxDeliverObservedGoExit(execution,code) {
+      const result=super.$ynxDeliverObservedGoExit(execution,code);
+      return options.exitAck ? options.exitAck(result) : result;
     }
   }
   const ext = new Ext(extRpc, { attachPtyToTerminal() { trace.push('pty attached'); } });
@@ -194,6 +201,34 @@ test('a matched Go exit and task end arriving before start are delivered once in
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('finished Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'});
  f.client.onDidEndTaskProcess({taskId:233,code:7,config:task});f.client.onTaskExit({taskId:233});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
  f.client.onTaskCreated({taskId:233,config:task,terminalId:2});assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['start:finished Go','exit:7','end:finished Go']);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('matching original Go process and task exit events restore the result without a start notification',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:234,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);assert.equal(await f.restoration.wait(generation),generation);
+ assert.deepEqual(f.trace,['exit:7','end:fast Go']);assert.equal(f.ext.taskExecutions.length,0);
+ f.client.onTaskCreated({taskId:234,config:task,terminalId:123});await f.restoration.wait(generation);assert.deepEqual(f.trace,['exit:7','end:fast Go']);
+});
+test('observed Go exits cannot complete a different pre-existing plugin execution with the same ID',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('actual Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),foreign=config('foreign Go',{__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:235,code:7,processId:123,terminalId:123,config:task};
+ await f.ext.$initLoadedTasks([{id:235,task:foreign}]);f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);
+ await assert.rejects(f.restoration.wait(generation),/identity|unresolved/);assert.deepEqual(f.trace,[]);assert.equal(f.ext.taskExecutions[0].task.name,'foreign Go');
+});
+for(const field of ['processId','terminalId','code','config'])test(`unmatched original Go exit ${field} stays unresolved`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('actual Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),first={taskId:236,code:7,processId:123,terminalId:123,config:task};
+ const second={...first,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:first[field]+1};f.client.onDidEndTaskProcess(first);f.client.onTaskExit(second);
+ await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('the real Go caller receives a matched exit before its launch acknowledgement',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),configDto=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:237,code:7,processId:123,terminalId:123,config:configDto};
+ const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');
+ const task=new Task({type:'ynx-go',runId:configDto.runId,stage:'run',target:'.'},{uri:{scheme:'file',fsPath:'/project'}},'fast Go','YNX Go',new ProcessExecution('/usr/bin/true'),[]);let reply,observed;
+ f.ext.onDidEndTaskProcess(value=>{observed=value.execution;});const api={tasks:{onDidEndTaskProcess:f.ext.onDidEndTaskProcess,onDidEndTask:f.ext.onDidEndTask,onDidStartTask:f.ext.onDidStartTask,executeTask(){return new Promise(resolve=>reply=resolve);}}};
+ const result=executeGoTask(api,task,{cancelled:false});await tick();f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.ok(observed);reply(observed);assert.equal(await result,7);
+});
+test('a lost matched Go exit acknowledgement remains unknown and is never replayed',async t=>{
+ const failure=Error('original exit acknowledgement lost');let calls=0;const f=fixture({exitAck(){calls++;throw failure;}});t.after(f.close);const generation=await f.restoration.wait(),task=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:238,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await assert.rejects(f.restoration.wait(generation),error=>error===failure || /original exit acknowledgement lost/.test(error.message));
+ assert.deepEqual(f.trace,['exit:7','end:fast Go']);await assert.rejects(f.restoration.wait(generation));assert.equal(calls,1);
 });
 test('a Go exit cannot be assigned to a different backend execution with the same task ID',async t=>{
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),old=config('old Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),next={...old,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'};
