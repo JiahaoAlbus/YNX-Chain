@@ -299,7 +299,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     try { await operation.verify(); }
     catch(cause) {
      const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
-     error.exitCode=exitCode;throw error;
+     error.code='YNX_GO_TEST_UNVERIFIED';error.exitCode=exitCode;throw error;
     }
     return {exitCode};
    }

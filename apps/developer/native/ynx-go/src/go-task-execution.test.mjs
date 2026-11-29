@@ -1046,3 +1046,15 @@ test('Go Test reports changed source after its original process ends',async()=>{
 test('Go Test reports changed module descriptor after its original process ends',async()=>{
  const f=await moduleSaveFixture('go.sum');try{f.hooks.execute=async(task,execution,listeners)=>{await writeFile(f.descriptor.uri.fsPath,'changed during test');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;};await assert.rejects(f.workflow.test(),error=>error.exitCode===1 && /Save the Go sources/.test(error.cause?.message));assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);}finally{await f.close();}
 });
+test('Go Test command retains an unverified test exit without reporting a normal success',async()=>{
+ for(const observedExitCode of [0,1]){
+  const errors=[],failure=Object.assign(Error('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{code:'YNX_GO_TEST_UNVERIFIED',exitCode:observedExitCode});
+  const commands=await commandFixture({test:async()=>{throw failure;}},{showErrorMessage:message=>errors.push(message)});
+  const result=await commands.get('ynx.go.test')();assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,observedExitCode);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.match(errors[0],/could not be verified/);
+ }
+});
+test('Go Test command carries the original task exit when a source changes during execution',async()=>{
+ const f=await requestFixture();try{const errors=[];f.hooks.execute=async(task,execution,listeners)=>{await writeFile(f.document.uri.fsPath,'package main\n// changed during test\n');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:3});});return execution;};
+  const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,3);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.deepEqual(f.executions,['test']);assert.match(errors[0],/could not be verified/);
+ }finally{await f.close();}
+});
