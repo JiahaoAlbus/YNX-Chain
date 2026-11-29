@@ -158,7 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts)$'
+          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts|TestNativeTransferLotOrderAcrossAmountFeeAndLineage)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/consensus > "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"; then
             cat "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"
             exit 1
@@ -173,6 +173,7 @@ jobs:
               'TestNativeReceiptInsertionDifferentialAndIsolation': (),
               'TestNativeReceiptInsertionPriorVersionsRemainDetached': (),
               'TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts': ('atomic-json', 'snapshot-journal', 'block-journal'),
+              'TestNativeTransferLotOrderAcrossAmountFeeAndLineage': ('distinct-fee', 'sender-as-fee', 'receiver-as-fee'),
           }
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus', children)
           PY

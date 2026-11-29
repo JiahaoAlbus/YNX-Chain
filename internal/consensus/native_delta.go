@@ -126,9 +126,9 @@ func (a nativeAccountValue) lotKeys() []string {
 	sort.Strings(keys)
 	return keys
 }
-func moveNativeLots(sender, receiver *nativeAccountValue, amount int64) error {
+func moveNativeLots(sender, receiver *nativeAccountValue, senderLotKeys []string, amount int64) error {
 	remaining := amount
-	for _, id := range sender.lotKeys() {
+	for _, id := range senderLotKeys {
 		if remaining == 0 {
 			break
 		}

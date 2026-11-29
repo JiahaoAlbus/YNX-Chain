@@ -1291,18 +1291,21 @@ func (a *Application) applyNativeTransfer(state executionState, tx SignedTransac
 	}
 	from := &working[0]
 	to, fee := local(tx.To), local(a.feeRecipient)
-	if err := moveNativeLots(from, to, tx.Amount); err != nil {
+	// Both movements update balances for existing sender keys and keep zero
+	// entries. Reuse their order, including keys added by earlier transactions.
+	senderLotKeys := sender.lotKeys()
+	if err := moveNativeLots(from, to, senderLotKeys, tx.Amount); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
 	if moveFeeLots {
-		if err := moveNativeLots(from, fee, tx.Fee); err != nil {
+		if err := moveNativeLots(from, fee, senderLotKeys, tx.Fee); err != nil {
 			return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 		}
 	}
 
 	// The trace lineage tracks the actual original signed transaction. Account/lot paths remain immutable.
 	state.traceLots = cloneTraceLots(state.traceLots)
-	for _, lotID := range sender.lotKeys() {
+	for _, lotID := range senderLotKeys {
 		if from.lot(lotID) < sender.lot(lotID) {
 			if lot, ok := state.traceLots[lotID]; ok {
 				lot.LastInbound = transactionHash

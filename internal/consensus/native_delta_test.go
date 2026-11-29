@@ -182,6 +182,84 @@ func TestNativeDeltaLateFeeFailurePreservesPriorOverlay(t *testing.T) {
 	}
 }
 
+func TestNativeTransferLotOrderAcrossAmountFeeAndLineage(t *testing.T) {
+	senderKey, donorKey := deterministicPrivateKey(173), deterministicPrivateKey(174)
+	sender, donor := mustNativeAddress(t, senderKey), mustNativeAddress(t, donorKey)
+	receiver := mustNativeAddress(t, deterministicPrivateKey(175))
+	fee := mustNativeAddress(t, deterministicPrivateKey(176))
+	app := &Application{migration: chain.ConsensusMigrationState{Network: chain.DefaultNetworkConfig("testnet")}, feeRecipient: donor}
+	accounts := []chain.ConsensusAccount{
+		{Address: sender, Balance: 9, Lots: map[string]int64{"lot-a": 0, "lot-b": 2, "lot-d": 4, "lot-z": 3}},
+		{Address: donor, Balance: 7, Lots: map[string]int64{"lot-c": 7}},
+	}
+	sort.Slice(accounts, func(i, j int) bool { return accounts[i].Address < accounts[j].Address })
+	trace := make(map[string]chain.TrustTraceLot)
+	for _, id := range []string{"lot-a", "lot-b", "lot-c", "lot-d", "lot-z"} {
+		trace[id] = chain.TrustTraceLot{LastInbound: "original"}
+	}
+	input := executionState{accounts: accounts, traceLots: trace}
+	signed := func(key *secp256k1.PrivateKey, to string, amount int64) []byte {
+		t.Helper()
+		tx, err := NewSignedTransfer(key, app.migration.Network.ChainID, to, amount, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := EncodeSignedTransaction(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	prior, _, err := app.applyTransaction(input, signed(donorKey, sender, 3), 2, time.Unix(2, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	funded, _ := nativeAccountAt(prior, sender)
+	if _, inBase := funded.account.Lots["lot-c"]; inBase || funded.lot("lot-c") != 3 {
+		t.Fatal("expected the incoming lot to exist only in the sender delta")
+	}
+	before := batchCandidateJSON(t, prior)
+	raw := signed(senderKey, receiver, 5)
+	hash := SignedTransactionHash(raw)
+	for _, tc := range []struct {
+		name      string
+		recipient string
+		wantLotD  int64
+	}{
+		{"distinct-fee", fee, 3},
+		{"sender-as-fee", sender, 4},
+		{"receiver-as-fee", receiver, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app.feeRecipient = tc.recipient
+			next, _, err := app.applyTransaction(prior, raw, 3, time.Unix(3, 0).UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, _ := nativeAccountAt(next, sender)
+			to, _ := nativeAccountAt(next, receiver)
+			feeAccount, _ := nativeAccountAt(next, tc.recipient)
+			if from.lot("lot-b") != 0 || from.lot("lot-c") != 0 || from.lot("lot-d") != tc.wantLotD ||
+				to.lot("lot-b") != 2 || to.lot("lot-c") != 3 ||
+				(tc.recipient != sender && feeAccount.lot("lot-d") != 1) {
+				t.Fatal("amount and fee consumed the wrong ordered lots")
+			}
+			for id, previous := range prior.traceLots {
+				want := previous.LastInbound
+				if id == "lot-b" || id == "lot-c" || (id == "lot-d" && tc.recipient != sender) {
+					want = hash
+				}
+				if got := next.traceLots[id].LastInbound; got != want {
+					t.Fatalf("lot %s lineage = %q, want %q", id, got, want)
+				}
+			}
+			if len(next.nativeTransfers) != len(prior.nativeTransfers)+1 || !bytes.Equal(batchCandidateJSON(t, prior), before) {
+				t.Fatal("native receipt or input candidate isolation changed")
+			}
+		})
+	}
+}
+
 func TestNativeDeltaFanInZeroLotsAndOwnedMaterialization(t *testing.T) {
 	var keys []*secp256k1.PrivateKey
 	var accounts []chain.ConsensusAccount
