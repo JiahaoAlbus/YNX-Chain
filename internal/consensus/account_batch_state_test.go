@@ -79,6 +79,71 @@ func TestPQProofHistoryWholeCarriesNativeAccountDelta(t *testing.T) {
 	}
 }
 
+func TestPQProofHistoryWholeOwnsAppendedMemberHistory(t *testing.T) {
+	f := activeABCIWholeFixture(t)
+	seed := make([][]byte, 32)
+	for i := range seed {
+		seed[i] = f.transferMessage(t, false, uint64(i+2), 1)
+	}
+	commitSponsorBlock(t, f.a, 3, time.Unix(3, 0).UTC(), mustPQEnvelope(t, PQWholeType, abciWhole(t, f, seed...)))
+
+	prior := f.a.cloneExecutionState()
+	prefix := len(prior.pqHistory)
+	backing := make([]PQCommittedAuthorization, prefix+1)
+	copy(backing, prior.pqHistory)
+	backing[prefix].ABCITransactionHash = "outside the visible history"
+	prior.pqHistory = backing[:prefix]
+	if newPQWholeMemberIndex(prior, 4) == nil {
+		t.Fatal("seed must exercise the indexed history path")
+	}
+	before := batchCandidateJSON(t, prior)
+
+	branch := func(amount uint64) executionState {
+		wire := abciWhole(t, f,
+			f.transferMessage(t, false, 34, amount),
+			f.transferMessage(t, false, 35, 999),
+			f.transferMessage(t, false, 35, 1),
+			f.transferMessage(t, false, 37, 1),
+		)
+		payload := mustPQEnvelope(t, PQWholeType, wire)
+		next, result, err := f.a.applyTransaction(prior, payload, 4, time.Unix(4, 0).UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(next.pqHistory) != prefix+2 ||
+			!reflect.DeepEqual(next.pqHistory[:prefix], prior.pqHistory) ||
+			len(next.nativeTransfers) != len(prior.nativeTransfers)+2 {
+			t.Fatal("Whole changed prior history or recorded a rejected member")
+		}
+		var out PQBatchExecutionResult
+		if err := json.Unmarshal(result.resultData, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Results) != 4 ||
+			out.Results[1].Outcome != "rejected" || out.Results[3].Outcome != "rejected" ||
+			out.Results[0].TransactionHash != next.pqHistory[prefix].Transaction.Hash ||
+			out.Results[2].TransactionHash != next.pqHistory[prefix+1].Transaction.Hash ||
+			next.pqHistory[prefix].Transaction.Amount != int64(amount) {
+			t.Fatal("member outcomes do not match the appended history in order")
+		}
+		return next
+	}
+	left := branch(1)
+	leftBefore := batchCandidateJSON(t, left)
+	right := branch(2)
+	right.pqHistory[0].ABCITransactionHash = "changed right history"
+	right.nativeTransfers[0].Amount++
+	for key, lot := range right.traceLots {
+		lot.LastInbound = "changed right trace"
+		right.traceLots[key] = lot
+	}
+	if backing[prefix].ABCITransactionHash != "outside the visible history" ||
+		!bytes.Equal(before, batchCandidateJSON(t, prior)) ||
+		!bytes.Equal(leftBefore, batchCandidateJSON(t, left)) {
+		t.Fatal("Whole wrote through the caller or a sibling candidate")
+	}
+}
+
 func TestABCIWholeHistoryProofEffectsAndAppendOnlyCoverage(t *testing.T) {
 	f := activeABCIWholeFixture(t)
 	wire := abciWhole(t, f, f.transferMessage(t, false, 2, 2), f.transferMessage(t, false, 4, 2), f.transferMessage(t, false, 3, 2), f.transferMessage(t, false, 5, 2))

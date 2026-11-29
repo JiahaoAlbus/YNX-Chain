@@ -134,9 +134,8 @@ func pqWholeNativeReceiptContains(state executionState, index *pqWholeMemberInde
 	return exists
 }
 
-// Called only after the original isolated member clone, original native
-// execution and successful history append. Those callees preserve old entries;
-// this is not a public rebind operation or a way to adopt an arbitrary state.
+// Called only after successful native execution and append to the Whole's own
+// history. Each captured slice retains its original length and entries.
 // A mismatch drops the derived view so subsequent members use original queries.
 func advancePQWholeMemberIndex(index *pqWholeMemberIndex, before, after executionState, hash string) *pqWholeMemberIndex {
 	if !index.matches(before) || len(after.pqHistory) != len(before.pqHistory)+1 || after.pqHistory[len(before.pqHistory)].Transaction.Hash != hash {

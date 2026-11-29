@@ -145,16 +145,8 @@ func parseConsensusBatchMemberMemo(memo string) (string, uint32, error) {
 	return hash, uint32(index), nil
 }
 
-// Detach mutable history and trace data for a member attempt. Native account
-// updates already own the paths they change, so the next member can read the
-// preceding delta without materializing the full account table.
-func cloneBatchTransferCandidate(state executionState) executionState {
-	state.traceLots = cloneTraceLots(state.traceLots)
-	state.nativeTransfers = append([]BFTNativeTransfer(nil), state.nativeTransfers...)
-	state.pqHistory = clonePQHistory(state.pqHistory)
-	return state
-}
-
+// The transaction entry point has already detached the mutable collections.
+// Each successful member extends this Whole's private authorization history.
 func (a *Application) applyPQWhole(state executionState, payload, wire []byte, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
 	fail := func(err error) (executionState, transactionExecution, error) {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
@@ -194,7 +186,8 @@ func (a *Application) applyPQWhole(state executionState, payload, wire []byte, h
 			}
 			if memberErr == nil {
 				native := SignedTransaction{Version: SignedTransactionVersion, ChainID: a.migration.Network.ChainID, Type: SignedTransactionType, From: transfer.From, To: transfer.To, Amount: int64(transfer.Amount), Fee: int64(transfer.Fee), Nonce: transfer.Nonce}
-				candidate, _, executionErr := a.applyAuthorizedTransfer(cloneBatchTransferCandidate(state), native, memberHash, height, blockTime)
+				// Native execution owns its account updates, trace edits and receipt insertion.
+				candidate, _, executionErr := a.applyAuthorizedTransfer(state, native, memberHash, height, blockTime)
 				memberErr = executionErr
 				if memberErr == nil {
 					tx := chain.Transaction{Hash: memberHash, Type: SignedTransactionType, From: native.From, To: native.To, Amount: native.Amount, Fee: native.Fee, Nonce: native.Nonce, BlockNum: uint64(height), Timestamp: blockTime.UTC(), Memo: consensusBatchMemberMemo(hash, result.Index)}

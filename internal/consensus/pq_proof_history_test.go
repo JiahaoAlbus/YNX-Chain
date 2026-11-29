@@ -81,7 +81,7 @@ func TestPQProofHistoryIndexMatchesOriginalQueriesAndFallsBack(t *testing.T) {
 	if newPQWholeMemberIndex(s, 1) != nil || newPQWholeMemberIndex(executionState{}, 16) != nil {
 		t.Fatal("single/small batch built full history index")
 	}
-	foreign := cloneBatchTransferCandidate(s)
+	foreign := cloneExecutionStateValue(s)
 	foreign.pqHistory[0].Transaction.Hash = "foreign-history"
 	foreign.nativeTransfers = insertNativeTransferReceipt(foreign.nativeTransfers, BFTNativeTransfer{TransactionHash: "foreign-receipt"})
 	if !pqWholeHistoryContains(foreign, index, "foreign-history") || !pqWholeNativeReceiptContains(foreign, index, "foreign-receipt") {
@@ -93,7 +93,7 @@ func TestPQProofHistoryIndexMatchesOriginalQueriesAndFallsBack(t *testing.T) {
 	if !pqWholeHistoryContains(s, &incomplete, "hash-001") || !pqWholeNativeReceiptContains(s, &incomplete, "hash-001") {
 		t.Fatal("incomplete table became authority")
 	}
-	unordered := cloneBatchTransferCandidate(s)
+	unordered := cloneExecutionStateValue(s)
 	unordered.nativeTransfers[0], unordered.nativeTransfers[63] = unordered.nativeTransfers[63], unordered.nativeTransfers[0]
 	bad := newPQWholeMemberIndex(unordered, 16)
 	if bad.transferComplete {
@@ -109,7 +109,7 @@ func TestPQProofHistoryIndexMatchesOriginalQueriesAndFallsBack(t *testing.T) {
 func TestPQProofHistoryIndexAdvanceIsPersistentAndCandidateBound(t *testing.T) {
 	s := indexedWholeHistoryFixture()
 	index := newPQWholeMemberIndex(s, 16)
-	left, right := cloneBatchTransferCandidate(s), cloneBatchTransferCandidate(s)
+	left, right := cloneExecutionStateValue(s), cloneExecutionStateValue(s)
 	for _, c := range []struct {
 		state *executionState
 		hash  string
@@ -130,7 +130,7 @@ func TestPQProofHistoryIndexAdvanceIsPersistentAndCandidateBound(t *testing.T) {
 	if advancePQWholeMemberIndex(index, left, right, "right") != nil {
 		t.Fatal("stale before generation adopted")
 	}
-	if advancePQWholeMemberIndex(index, s, cloneBatchTransferCandidate(s), "missing") != nil {
+	if advancePQWholeMemberIndex(index, s, cloneExecutionStateValue(s), "missing") != nil {
 		t.Fatal("unappended candidate adopted")
 	}
 }
