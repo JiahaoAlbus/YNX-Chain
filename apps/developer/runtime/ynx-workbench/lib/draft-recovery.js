@@ -299,6 +299,7 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
+    let generation = result.generation;
     // A prior copy write may have succeeded even when its acknowledgement was
     // lost. Identical text is not proof that an untitled draft belongs to that
     // original, so preserve both and do not replay migration automatically.
@@ -351,8 +352,14 @@ class DraftRecoveryContribution {
           try { Promise.resolve(this.messages.warn('The recovered copy is not backed up automatically. Save it before closing this window.')).catch(() => {}); } catch {}
           continue;
         }
-        await this.service.upsert({ uri: recovered.toString(), text: entry.text, baseHash: null });
-        await this.service.remove(entry.uri);
+        const recoveredEntry = { uri: recovered.toString(), text: entry.text, baseHash: null };
+        if (typeof this.service.relocate === 'function') {
+          if (!Number.isSafeInteger(generation) || generation<1) throw Error('Original draft generation is unavailable. Existing backups were kept.');
+          const receipt=await this.service.relocate(entry.uri, entry, recoveredEntry, generation);
+          if (!receipt || receipt.status!=='saved' || receipt.generation!==generation+1) throw Error('Original draft relocation acknowledgement is unavailable. Existing backups were kept.');
+          generation=receipt.generation;
+        }
+        else { await this.service.upsert(recoveredEntry); await this.service.remove(entry.uri); }
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }

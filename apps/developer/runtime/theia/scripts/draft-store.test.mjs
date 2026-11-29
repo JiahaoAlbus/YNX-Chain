@@ -42,6 +42,14 @@ test('new store instance recovers latest fsynced draft without touching saved Un
   assert.equal((await stat(join(f.archive, 'a.json'))).mode & 0o777, 0o600);
   assert.equal((await stat(join(f.archive, 'b.json'))).mode & 0o777, 0o600);
 });
+test('draft relocation commits original removal and recovered copy together without replacing conflicts',async()=>{
+ const f=await fixture(),lease=async(_directory,task)=>task(),store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:lease}),expected={uri:f.uri,baseHash:f.baseHash,text:'original draft'},copy={uri:'untitled:Recovered-original',baseHash:null,text:expected.text};await store.upsert(expected);
+ await assert.rejects(f.store.relocate(f.uri,expected,copy,1),{code:'RECOVERY_UNAVAILABLE'});assert.deepEqual((await f.store.list()).entries,[expected]);
+ await assert.rejects(store.relocate(f.uri,{...expected,baseHash:'f'.repeat(64)},copy,1),{code:'RECOVERY_STALE'});assert.deepEqual((await store.list()).entries,[expected]);
+ await store.upsert(expected);await assert.rejects(store.relocate(f.uri,expected,copy,1),{code:'RECOVERY_STALE'});assert.deepEqual((await store.list()).entries,[expected]);
+ const receipt=await store.relocate(f.uri,expected,copy,2);assert.equal(receipt.status,'saved');const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:lease});assert.deepEqual((await reopened.list()).entries,[copy]);assert.equal(await readFile(f.path,'utf8'),f.original);
+ await assert.rejects(reopened.relocate(f.uri,expected,copy,2),{code:'RECOVERY_STALE'});assert.deepEqual((await reopened.list()).entries,[copy]);
+});
 test('draft recovery refuses an archive swapped for a foreign link after inspection',async()=>{
  const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
  const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',foreign=join(f.other,'foreign.json'),before=await readFile(target,'utf8'),envelope=JSON.parse(before);

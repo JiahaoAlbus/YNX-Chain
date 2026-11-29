@@ -92,7 +92,7 @@ class DraftRecoveryStore {
     return { generation: valid[0]?.generation || 0, entries: valid[0]?.entries || [], damaged: [...new Set([...damaged, ...pending.map(name => join(scope.directory, name))])] };
   }
   async list() {
-    try { const state = await this.operation(() => this.load(), true); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
+    try { const state = await this.operation(() => this.load(), true); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, generation: state.generation, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
     catch (error) { return { status: 'unavailable', entries: [], warning: typeof error?.message === 'string' && error.message ? error.message : 'Draft recovery is unavailable. Existing backups have been kept.' }; }
   }
   async getBaseline(uri, loadedText) {
@@ -150,6 +150,18 @@ class DraftRecoveryStore {
       const state = await this.load(), previous = state.entries.find(item => item.uri === entry.uri);
       if (previous && previous.baseHash !== entry.baseHash) throw fault('RECOVERY_STALE', 'Another recovered draft must be reviewed before replacing it.');
       return this.persistOriginal([...state.entries.filter(item => item.uri !== entry.uri), { uri: entry.uri, text: entry.text, baseHash: entry.baseHash }], state);
+    });
+  }
+  supportsAtomicRelocation() { return typeof this.processLease === 'function'; }
+  relocate(source, expected, copy, generation) {
+    if(!this.supportsAtomicRelocation())return Promise.reject(fault('RECOVERY_UNAVAILABLE','Atomic draft relocation is unavailable on this host. Original backups were kept.'));
+    return this.operation(async () => {
+      if(!Number.isSafeInteger(generation) || generation<1)throw fault('RECOVERY_STALE','The original draft generation is unavailable. Existing backups were kept.');
+      await this.validate(expected);await this.validate(copy);await this.path(source);await this.path(copy.uri,true);
+      if(source!==expected.uri || new URL(source).protocol!=='file:' || new URL(copy.uri).protocol!=='untitled:' || copy.baseHash!==null || copy.text!==expected.text || source===copy.uri)throw fault('RECOVERY_SCOPE','Invalid original draft relocation.');
+      const state=await this.load(),original=state.entries.find(entry=>entry.uri===source);
+      if(state.generation!==generation || !original || original.text!==expected.text || original.baseHash!==expected.baseHash || state.entries.some(entry=>entry.uri===copy.uri))throw fault('RECOVERY_STALE','The original draft or recovered copy changed. Existing backups were kept.');
+      return this.persistOriginal([...state.entries.filter(entry=>entry.uri!==source),{uri:copy.uri,text:copy.text,baseHash:null}],state);
     });
   }
   remove(uri) {

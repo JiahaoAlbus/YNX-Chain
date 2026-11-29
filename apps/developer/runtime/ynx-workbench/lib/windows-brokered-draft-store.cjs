@@ -12,6 +12,8 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
     super({ workspace: env.YNX_LOCAL_WORKSPACE, profile: env.YNX_LOCAL_PROFILE, localProjectId: env.YNX_LOCAL_PROJECT_ID });
     this.channel = channel; this.env = env; this.requests = Promise.resolve(); this.queued = 0;
   }
+  // The native broker compares the observed snapshot set while committing.
+  supportsAtomicRelocation() { return true; }
   call(operation) {
     if (this.queued >= 256) return Promise.reject(fault('RECOVERY_LIMIT', 'Too many draft requests are pending.'));
     this.queued++;

@@ -23,13 +23,18 @@ function fixture() {
 }
 test('original snapshot format saves, reopens and rejects a stale baseline without replacing the draft',async()=>{
  const f=fixture(),store=f.store(),baseline=await store.getBaseline(uri,'before\n');assert.equal(baseline.hash,hash(f.files.get(uri)));
- assert.deepEqual(await store.list(),{status:'ready',entries:[],warning:undefined});
+ assert.deepEqual(await store.list(),{status:'ready',entries:[],generation:0,warning:undefined});
  await store.upsert({uri,text:'unsaved 一',baseHash:baseline.hash});
  const first=JSON.parse(f.records.get('a.json'));assert.equal(first.data.workspaceHash,hash(env.YNX_LOCAL_WORKSPACE));assert.equal(first.sha256,hash(JSON.stringify(first.data)));
  const reopened=f.store();assert.equal((await reopened.list()).entries[0].text,'unsaved 一');
  await assert.rejects(reopened.upsert({uri,text:'overwrite',baseHash:'a'.repeat(64)}),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);
  await reopened.upsert({uri,text:'later',baseHash:baseline.hash});assert.equal((await f.store().list()).entries[0].text,'later');assert.equal(f.commits,2);
  await f.store().remove(uri);assert.deepEqual((await f.store().list()).entries,[]);assert.equal(f.commits,3);
+});
+test('brokered draft relocation uses one snapshot commit and preserves stale originals',async()=>{
+ const f=fixture(),store=f.store(),expected={uri,text:'unsaved',baseHash:hash(f.files.get(uri))},copy={uri:'untitled:Recovered-original',text:'unsaved',baseHash:null};await store.upsert(expected);
+ await assert.rejects(store.relocate(uri,{...expected,baseHash:'a'.repeat(64)},copy,1),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);assert.deepEqual((await f.store().list()).entries,[expected]);
+ await store.relocate(uri,expected,copy,1);assert.equal(f.commits,2);assert.deepEqual((await f.store().list()).entries,[copy]);assert.equal(f.files.get(uri).toString(),'before\r\n');
 });
 test('original pending or damaged snapshots are retained and block writes',async()=>{
  const f=fixture(),store=f.store();await store.upsert({uri:'untitled:Untitled-1',text:'first',baseHash:null});

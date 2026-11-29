@@ -8,6 +8,15 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { withDraftProcessLease } = require('../../ynx-workbench/lib/draft-process-lease');
 const { DraftRecoveryStore } = require('../../ynx-workbench/lib/draft-store');
+test('atomic relocation waits for an independently held real draft lease',{skip:process.platform!=='darwin',timeout:30000},async()=>{
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-relocate-lease-')),workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
+ const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const file=join(workspace,'main.js');await writeFile(file,'original');const uri=require('node:url').pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile,processLease:(dir,task)=>withDraftProcessLease(dir,task,helper)}),expected={uri,text:'unsaved',baseHash:(await store.getBaseline(uri,'original')).hash},copy={uri:'untitled:Recovered-lease',text:'unsaved',baseHash:null};await store.upsert(expected);
+ const leasePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url)),directory=join(profile,'ynx-draft-recovery-v1'),code="const {withDraftProcessLease}=require(process.argv[1]);withDraftProcessLease(process.argv[2],()=>new Promise(r=>{process.send('locked');process.once('message',r)}),process.argv[3]).then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});";
+ const child=spawn(process.execPath,['-e',code,leasePath,directory,helper],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>child.once('exit',resolve));
+ try{assert.equal(await new Promise((resolve,reject)=>{child.once('message',resolve);child.once('error',reject);}), 'locked');await assert.rejects(store.relocate(uri,expected,copy,1),{code:'RECOVERY_BUSY'});assert.equal((await store.list()).status,'unavailable');child.send('release');assert.equal(await exited,0);assert.deepEqual((await store.list()).entries,[expected]);await store.relocate(uri,expected,copy,1);assert.deepEqual((await store.list()).entries,[copy]);assert.equal(await readFile(file,'utf8'),'original');}
+ finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await exited;}}
+});
 
 test('a missing helper or replaced lock cannot authorize a draft mutation',async()=>{
  const dir=await realpath(await mkdtemp('/private/tmp/ynx-draft-lease-invalid-')),outside=join(dir,'outside'),lock=join(dir,'.commit.lock');let calls=0;
