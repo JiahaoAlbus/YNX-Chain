@@ -11,20 +11,21 @@ function projectRelative(uri, context) {
   if (target.protocol !== 'file:' || root.protocol !== 'file:' || root.search || root.hash || target.search || target.hash) throw Error('The original Windows project binding is invalid.');
   if (target.host.toLowerCase() !== root.host.toLowerCase()) return null;
   let a, b; try { a = decodeURIComponent(target.pathname); b = decodeURIComponent(root.pathname).replace(/\/+$/, ''); } catch { throw Error('The original Windows project binding is invalid.'); }
-  if (a.length <= b.length || a[b.length] !== '/') return null;
+  const actualParts = a.split('/'), rootParts = b.split('/');
+  if (actualParts.length <= rootParts.length) return null;
   // JavaScript's Unicode case folding is not Windows filesystem identity.
   // Accept ASCII drive/path case changes, but require exact non-ASCII root
   // characters until the native owner can compare those names directly.
-  for (let i = 0; i < b.length; i++) {
-    const actual = a[i], expected = b[i];
+  for (let i = 0; i < rootParts.length; i++) {
+    const actual = actualParts[i], expected = rootParts[i];
     if (actual === expected) continue;
-    if (actual.charCodeAt(0) < 128 && expected.charCodeAt(0) < 128) {
-      if (actual.toLowerCase() === expected.toLowerCase()) continue;
-      return null;
-    }
-    throw Error('The original Windows project path casing cannot be confirmed.');
+    const asciiFold = value => value.replace(/[A-Z]/g, char => char.toLowerCase());
+    if (asciiFold(actual) === asciiFold(expected)) continue;
+    if ((/[^\x00-\x7f]/.test(actual) || /[^\x00-\x7f]/.test(expected)) && actual.toLowerCase() === expected.toLowerCase())
+      throw Error('The original Windows project path casing cannot be confirmed.');
+    return null;
   }
-  const relative = a.slice(b.length + 1);
+  const relative = actualParts.slice(rootParts.length).join('/');
   if (!relative || relative.includes('\\') || relative.split('/').some(part => !part || part === '.' || part === '..')) throw Error('The original project file path is invalid.');
   return relative;
 }
@@ -79,7 +80,7 @@ function protectResource(resource, relative, rpc, helpers) {
       if (closed || uncertain) throw Error('The original project file is unavailable; review the retained save before retrying.');
       let row;
       try { row = await rpc.read(relative); }
-      catch (error) { if (helpers.isNotFound?.(error)) throw helpers.notFound(resource.uri, error); throw error; }
+      catch (error) { if (helpers.isNotFound?.(error)) throw helpers.notFound(resource.uri, error); if (helpers.isDenied?.(error)) throw helpers.denied(resource.uri, error); throw error; }
       acquired = row?.lease;
       if (!row || !validLease(acquired) || !validDigest(row.sha256)) throw Error('The original file identity is invalid.');
       const content = canonicalBytes(row.content);
@@ -122,6 +123,7 @@ function protectResource(resource, relative, rpc, helpers) {
       try { receipt = await rpc.save(relative, digest, oldLease, base64(contentBytes)); }
       catch (error) {
         if (helpers.isConflict?.(error)) { uncertain = false; warnConflict(); throw Error('The project file changed. Your editor changes remain open; review the original file before saving again.', { cause: error }); }
+        if (helpers.isDenied?.(error)) { uncertain = false; throw helpers.denied(resource.uri, error, 'write'); }
         throw error;
       }
       if (!receipt || !validLease(receipt.lease) || receipt.lease === oldLease || receipt.sha256 !== expectedOutput) throw Error('The original identified save is unresolved.');

@@ -47,8 +47,9 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     const identifiedRpc = require('./windows-identified-file-rpc.cjs');
     const { ApplicationError } = require('@theia/core/lib/common/application-error');
     bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-identified-file', () => identifiedRpc.identifiedFileRpc(channel,
-      error => ApplicationError.fromJson(identifiedRpc.IDENTIFIED_NOT_FOUND, { message: error.message }),
-      error => ApplicationError.fromJson(require('./windows-identified-protocol').IDENTIFIED_CONFLICT, { message: error.message }))));
+      () => ApplicationError.fromJson(identifiedRpc.IDENTIFIED_NOT_FOUND, { message: 'The original project file was not found.' }),
+      () => ApplicationError.fromJson(require('./windows-identified-protocol').IDENTIFIED_CONFLICT, { message: 'The original project file changed before writing.' }),
+      () => ApplicationError.fromJson(require('./windows-identified-protocol').IDENTIFIED_DENIED, { message: 'Permission to access the original project file was denied.' }))));
     const fileErrors = require('@theia/filesystem/lib/common/files');
     const { FileSystemProvider } = fileErrors;
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');

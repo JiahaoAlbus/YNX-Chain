@@ -14,14 +14,16 @@ static void Check(bool value, string message) { if (!value) throw new Exception(
     var identityConflictCalls = 0; var identityConflictContent = Encoding.UTF8.GetBytes("original");
     var conflictBroker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(identityConflictContent, new string('a', 64)), _ => throw new IOException(), _ => throw new IOException(),
         (_, _, _) => throw new IOException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(),
-        saveIdentified: (_, _, _, _) => { identityConflictCalls++; throw new WindowsProjectConflictException("replaced"); });
+        saveIdentified: (path, _, _, _) => { identityConflictCalls++; if (path == "denied") throw new WindowsProjectDeniedException("denied", new UnauthorizedAccessException()); if (path == "unknown") throw new IOException("unknown"); throw new WindowsProjectConflictException("replaced"); });
     var conflictFrames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save-identified", path = "file", expected = new string('a', 64), lease = Guid.NewGuid().ToString("D"), content = "" }),
-        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "file" }) };
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "file" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save-identified", path = "denied", expected = new string('a', 64), lease = Guid.NewGuid().ToString("D"), content = "" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save-identified", path = "unknown", expected = new string('a', 64), lease = Guid.NewGuid().ToString("D"), content = "" }) };
     using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", conflictFrames) + "\n")); using var output = new MemoryStream();
     await conflictBroker.RunAsync(input, output, CancellationToken.None);
     var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-    using var identityFirstReply = JsonDocument.Parse(replies[0]); using var identitySecondReply = JsonDocument.Parse(replies[1]);
-    Check(identityConflictCalls == 1 && identityFirstReply.RootElement.GetProperty("code").GetString() == "PROJECT_CONFLICT" && identitySecondReply.RootElement.GetProperty("ok").GetBoolean() && Encoding.UTF8.GetString(identityConflictContent) == "original", "A proven prewrite conflict was confused with an unknown write or closed reads.");
+    using var identityFirstReply = JsonDocument.Parse(replies[0]); using var identitySecondReply = JsonDocument.Parse(replies[1]); using var identityThirdReply = JsonDocument.Parse(replies[2]); using var identityFourthReply = JsonDocument.Parse(replies[3]);
+    Check(identityConflictCalls == 3 && identityFirstReply.RootElement.GetProperty("code").GetString() == "PROJECT_CONFLICT" && identitySecondReply.RootElement.GetProperty("ok").GetBoolean() && identityThirdReply.RootElement.GetProperty("code").GetString() == "PROJECT_NO_PERMISSIONS" && identityFourthReply.RootElement.GetProperty("code").GetString() == "PROJECT_WRITE_UNKNOWN" && Encoding.UTF8.GetString(identityConflictContent) == "original", "Prewrite conflict, permission denial and unknown write were conflated.");
     Console.WriteLine("Original file identity conflict remained prewrite and left project reads available.");
 }
 {
@@ -86,17 +88,19 @@ WindowsAppContainerNativeTests.Run();
 {
     var reconciliations = 0;
     var missing = new WindowsProjectFileBroker(_ => throw new FileNotFoundException(), _ => throw new System.ComponentModel.Win32Exception(3), _ => throw new UnauthorizedAccessException(),
-        (_, _, _) => throw new FileNotFoundException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { reconciliations++; throw new IOException("Completion marker outcome unknown."); }, (_, _) => throw new IOException());
+        (_, _, _) => throw new FileNotFoundException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { reconciliations++; throw new IOException("Completion marker outcome unknown."); }, (_, _) => throw new IOException(),
+        readIdentified: _ => throw new System.ComponentModel.Win32Exception(5));
     var frames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read", path = "missing" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "stat", path = "missing" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "list", path = "denied" }),
+        JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "read-identified", path = "denied" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "save", path = "missing", expected = new string('a', 64), content = "" }),
         JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "reconcile", record = Guid.NewGuid().ToString("D"), expected = new string('a', 64) }) };
     using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", frames) + "\n")); using var output = new MemoryStream();
     await missing.RunAsync(input, output, CancellationToken.None);
     var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
     var codes = lines.Select(line => { using var doc = JsonDocument.Parse(line); return doc.RootElement.GetProperty("code").GetString(); }).ToArray();
-    Check(codes.SequenceEqual(new[] { "PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_REQUEST_FAILED", "PROJECT_WRITE_UNKNOWN", "PROJECT_WRITE_UNKNOWN" }) && reconciliations == 1, "Missing, denied or unknown project results were conflated.");
+    Check(codes.SequenceEqual(new[] { "PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_NO_PERMISSIONS", "PROJECT_NO_PERMISSIONS", "PROJECT_WRITE_UNKNOWN", "PROJECT_WRITE_UNKNOWN" }) && reconciliations == 1, "Missing, denied or unknown project results were conflated.");
     Console.WriteLine("Original project broker distinguishes confirmed missing reads from unknown writes.");
 }
 {
@@ -444,6 +448,14 @@ if (OperatingSystem.IsWindows())
         try { projectFiles.SaveIdentified("fixture.txt", same.Sha256, same.Lease, Encoding.UTF8.GetBytes("replayed")); throw new Exception("Original save identity was replayed."); } catch (IOException) { }
         projectFiles.ReleaseIdentified(savedIdentity.Lease); File.WriteAllText(fixtureFile, "after");
         Console.WriteLine("Windows original file identity rejects same-content replacement and consumes each save token.");
+        var readOnlyIdentity = projectFiles.ReadIdentified("fixture.txt"); var originalAttributes = File.GetAttributes(fixtureFile);
+        try {
+            File.SetAttributes(fixtureFile, originalAttributes | FileAttributes.ReadOnly);
+            try { projectFiles.SaveIdentified("fixture.txt", readOnlyIdentity.Sha256, readOnlyIdentity.Lease, Encoding.UTF8.GetBytes("denied")); throw new Exception("Read-only original was overwritten."); }
+            catch (WindowsProjectDeniedException) { }
+            Check(File.ReadAllText(fixtureFile) == "after", "Prewrite access denial changed the original file.");
+        } finally { File.SetAttributes(fixtureFile, originalAttributes); }
+        Console.WriteLine("Windows prewrite permission denial preserved the original file.");
         var reopened = WindowsLocalProject.Open(testWorkspace);
         Check(!reopened.Fresh && reopened.ProjectId == localProject.ProjectId && reopened.Profile == localProject.Profile,
             "Reopening did not preserve the original project identity.");

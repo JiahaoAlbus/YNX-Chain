@@ -217,23 +217,29 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
         const { toStream, Readable } = require('@theia/core/lib/common/stream');
         const { ApplicationError } = require('@theia/core/lib/common/application-error');
         const { ResourceError } = require('@theia/core/lib/common/resource');
-        const { IDENTIFIED_NOT_FOUND, IDENTIFIED_CONFLICT } = require('./windows-identified-protocol');
+        const { FileOperationError } = require('@theia/filesystem/lib/common/files');
+        const { IDENTIFIED_NOT_FOUND, IDENTIFIED_CONFLICT, IDENTIFIED_DENIED } = require('./windows-identified-protocol');
         const { FileSystemMainImpl } = require('@theia/plugin-ext/lib/main/browser/file-system-main-impl');
         const { URI: VSCodeURI } = require('@theia/core/shared/vscode-uri');
         const URI = require('@theia/core/lib/common/uri').default;
         const contextApi = context.container.get(LocalWorkspaceContextApi);
         const identifiedRpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-identified-file');
         const isConflict = error => ApplicationError.is(error) && error.code === IDENTIFIED_CONFLICT;
+        const isNotFound = error => ApplicationError.is(error) && error.code === IDENTIFIED_NOT_FOUND;
+        const isDenied = error => ApplicationError.is(error) && error.code === IDENTIFIED_DENIED;
         const identifiedEditor = require('./windows-identified-editor');
         conflictNotifier = identifiedEditor.createConflictNotifier(context.container.get(MessageService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'));
         uninstall = identifiedEditor.install(context.container.get(FileResourceResolver),
           contextApi, identifiedRpc,
           { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, onConflict: conflictNotifier.notify, crypto: globalThis.crypto,
-            isNotFound: error => ApplicationError.is(error) && error.code === IDENTIFIED_NOT_FOUND,
+            isNotFound,
             isConflict,
+            isDenied,
+            denied: (_uri, error, operation) => new FileOperationError(`Permission to ${operation === 'write' ? 'write' : 'read'} the original project file was denied.`, 6 /* FILE_PERMISSION_DENIED */, { cause: error }),
             notFound: (uri, error) => ResourceError.NotFound({ message: error.message, data: { uri } }) });
         uninstallExtension = require('./windows-identified-extension').install(FileSystemMainImpl.prototype, contextApi, identifiedRpc,
-          { toUri: raw => new URI(VSCodeURI.revive(raw)), wrap: value => BinaryBuffer.wrap(value), isConflict, crypto: globalThis.crypto });
+          { toUri: raw => new URI(VSCodeURI.revive(raw)), wrap: value => BinaryBuffer.wrap(value), isConflict, isNotFound, isDenied,
+            fileError: (kind, original) => { const error = Error(original.message, { cause: original }); error.name = kind === 'missing' ? 'EntryNotFound' : 'NoPermissions'; return error; }, crypto: globalThis.crypto });
       },
       onStop() { uninstallExtension?.(); uninstall?.(); conflictNotifier?.dispose(); },
     };

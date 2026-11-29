@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 // Execute the installed Theia FileResource source without browser-only dialog
@@ -24,7 +25,7 @@ const URI = require('@theia/core/lib/common/uri').default;
 const { EncodingService } = require('@theia/core/lib/common/encoding-service');
 const { BinaryBuffer, BinaryBufferReadable } = require('@theia/core/lib/common/buffer');
 const { toStream, consumeStream, Readable } = require('@theia/core/lib/common/stream');
-const { Resource, ResourceError } = require('@theia/core/lib/common/resource');
+const { Resource, ResourceError, DefaultResourceProvider } = require('@theia/core/lib/common/resource');
 const { protectResource, projectRelative, install, createConflictNotifier } = require('../../ynx-workbench/lib/windows-identified-editor');
 const helpers = { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, crypto: webcrypto };
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -64,6 +65,13 @@ test('a proven prewrite conflict preserves edits and allows an explicit reread',
  assert.deepEqual(notices,[[r.uri.toString(),'edit']]);
  await assert.rejects(r.saveContents('edit'),/read before saving/);await r.readContents();await r.saveContents('edit');assert.equal(f.bytes.toString(),'edit');r.dispose();
 });
+test('a proven prewrite denial preserves the editor and permits an explicit reread',async()=>{
+ const {FileOperationError}=require('@theia/filesystem/lib/common/files');const f=fixture(),r=f.raw(),marker=Error('denied');let first=true;
+ const rpc={...f.rpc,async save(...args){if(first){first=false;throw marker;}return f.rpc.save(...args);}};
+ protectResource(r,'main.cpp',rpc,{...helpers,isDenied:error=>error===marker,denied:()=>new FileOperationError('permission denied',6)});await r.readContents();
+ await assert.rejects(r.saveContents('edit'),error=>error instanceof FileOperationError&&error.fileOperationResult===6);assert.equal(f.bytes.toString(),'original');
+ await assert.rejects(r.saveContents('edit'),/read before saving/);await r.readContents();await r.saveContents('edit');assert.equal(f.bytes.toString(),'edit');r.dispose();
+});
 test('conflict recovery is user-selected, durably delegated once, and not repeated after an unknown receipt',async()=>{
  const notes=[],calls=[];let choose;const messages={warn(message,action){notes.push(message);return action?new Promise(resolve=>choose=resolve):Promise.resolve();},info(message){notes.push(message);}};
  const notifier=createConflictNotifier(messages,{async createRecoveryCopy(text,name){calls.push([text,name]);throw Error('receipt lost');}});
@@ -92,6 +100,11 @@ test('only a confirmed missing original becomes the framework not-found error',a
  protectResource(other,'main.cpp',{async read(){throw denied;},async release(){}},{...helpers,isNotFound:error=>error===marker,notFound:()=>{throw Error('wrong classification');}});
  await assert.rejects(other.readContents(),error=>error===denied);other.dispose();
 });
+test('a confirmed denied original remains a permission error rather than a missing file',async()=>{
+ const {FileOperationError}=require('@theia/filesystem/lib/common/files');const f=fixture(),r=f.raw(),marker=Error('denied');
+ protectResource(r,'main.cpp',{async read(){throw marker;},async release(){}},{...helpers,isDenied:error=>error===marker,denied:()=>new FileOperationError('permission denied',6)});
+ await assert.rejects(r.readContents(),error=>error instanceof FileOperationError&&error.fileOperationResult===6);r.dispose();
+});
 test('only Windows local project files are routed and resolver installation can be removed',async()=>{
  const context={mode:'local',platform:'win32',workspaceUri:'file:///C:/project'};
  assert.equal(projectRelative(new URI('file:///c:/project/src/a.cpp'),context),'src/a.cpp');assert.equal(projectRelative(new URI('file:///C:/other/a.cpp'),context),null);
@@ -102,7 +115,12 @@ test('project-root matching never treats JavaScript Unicode folding as Windows f
  const context={mode:'local',platform:'win32',workspaceUri:'file:///C:/%E9%A1%B9%E7%9B%AE'};
  assert.equal(projectRelative(new URI('file:///c:/%E9%A1%B9%E7%9B%AE/main.cpp'),context),'main.cpp');
  const uncertain={mode:'local',platform:'win32',workspaceUri:'file:///C:/%E2%84%AA'};
+ assert.equal(path.win32.relative('C:\\K','C:\\k\\main.cpp'),'main.cpp');
  assert.throws(()=>projectRelative(new URI('file:///C:/k/main.cpp'),uncertain),/casing cannot be confirmed/);
+ const lengthChanging={mode:'local',platform:'win32',workspaceUri:'file:///C:/%C4%B0'};
+ assert.equal(path.win32.relative('C:\\İ','C:\\i\u0307\\main.cpp'),'main.cpp');
+ assert.throws(()=>projectRelative(new URI('file:///C:/i%CC%87/main.cpp'),lengthChanging),/casing cannot be confirmed/);
+ assert.equal(projectRelative(new URI('file:///C:/AppData/settings.json'),context),null);
 });
 test('resolver installs the identity-backed path before the real resource reads or writes',async()=>{
  const f=fixture();let calls=0;const resolver={async resolve(){calls++;return f.raw();}},context={mode:'local',platform:'win32',workspaceUri:'file:///C:/project'};
@@ -112,4 +130,11 @@ test('resolver installs the identity-backed path before the real resource reads 
  const blocked=await resolver.resolve(new URI('file:///C:/project/main.cpp'));
  await assert.rejects(blocked.readContents(),/binding is unavailable/);await assert.rejects(blocked.saveContents('no'),/binding is unavailable/);
  assert.equal(calls,2);assert.equal(f.saveCount,1);blocked.dispose();missing();
+});
+test('real resource provider does not fall through on length-changing Unicode ambiguity',async()=>{
+ const f=fixture();let fallback=0;const resolver={priority:1,async resolve(){return f.raw();}},other={priority:0,async resolve(){fallback++;return f.raw();}};
+ const undo=install(resolver,{async getContext(){return{mode:'local',platform:'win32',workspaceUri:'file:///C:/%C4%B0'};}},f.rpc,helpers);
+ try{const provider=new DefaultResourceProvider({getContributions:()=>[resolver,other]});provider.init();const blocked=await provider.get(new URI('file:///C:/i%CC%87/main.cpp'));
+  await assert.rejects(blocked.readContents(),/binding is unavailable/);assert.equal(fallback,0);assert.equal(f.saveCount,0);blocked.dispose();
+ }finally{undo();}
 });

@@ -20,7 +20,10 @@ function install(prototype, context, rpc, helpers) {
     const hash = async bytes => Array.from(new Uint8Array(await helpers.crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
     let lease, dispatched = false;
     try {
-      const row = await rpc.read(relative); lease = row?.lease;
+      let row;
+      try { row = await rpc.read(relative); }
+      catch (error) { if (helpers.isNotFound?.(error)) throw helpers.fileError('missing', error); if (helpers.isDenied?.(error)) throw helpers.fileError('denied', error); throw error; }
+      lease = row?.lease;
       if (!row || !validLease(lease) || !validDigest(row.sha256)) throw Error('The original project file identity is invalid.');
       const originalBytes = canonicalBytes(row.content);
       if (await hash(originalBytes) !== row.sha256) throw Error('The original project file content did not match its receipt.');
@@ -30,7 +33,7 @@ function install(prototype, context, rpc, helpers) {
       dispatched = true;
       let result;
       try { result = await rpc.save(relative, row.sha256, lease, base64(replacement)); }
-      catch (error) { if (helpers.isConflict?.(error)) throw Error('The project file changed before the extension write. No write was made.', { cause: error }); throw error; }
+      catch (error) { if (helpers.isConflict?.(error)) throw Error('The project file changed before the extension write. No write was made.', { cause: error }); if (helpers.isDenied?.(error)) throw helpers.fileError('denied', error); throw error; }
       if (!result || !validLease(result.lease) || result.lease === lease || result.sha256 !== expected) throw Error('The original extension write is unresolved.');
       // The write is already confirmed. A release failure must not turn it
       // into a failed write that an extension might automatically repeat.

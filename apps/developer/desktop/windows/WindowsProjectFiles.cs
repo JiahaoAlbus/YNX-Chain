@@ -136,7 +136,7 @@ internal sealed class WindowsProjectFiles
     string SaveExistingCore(string relative, string expectedSha256, byte[] content, string? recovering, IdentifiedFile? identified = null)
     {
         if (content.Length > MaximumBytes || !Digest(expectedSha256)) throw new ArgumentException("Invalid project save input.");
-        using var file = Open(relative, true);
+        using var file = OpenForSave(relative, identified != null);
         if (identified != null && (IdentityOf(identified.Handle) != identified.Identity || IdentityOf(file.Stream.SafeFileHandle) != identified.Identity))
             throw new WindowsProjectConflictException("The original project file was replaced; editor changes were retained.");
         var original = SnapshotOf(file.Stream);
@@ -163,6 +163,13 @@ internal sealed class WindowsProjectFiles
         file.Stream.Position = 0; file.Stream.Write(content); file.Stream.SetLength(content.Length); file.Stream.Flush(true);
         MarkComplete(backups, id, Hash(content));
         return Hash(content);
+    }
+    [SupportedOSPlatform("windows")]
+    Opened OpenForSave(string relative, bool identified)
+    {
+        try { return Open(relative, true); }
+        catch (Exception error) when (identified && (error is UnauthorizedAccessException || error is Win32Exception win && win.NativeErrorCode == 5))
+        { throw new WindowsProjectDeniedException("Permission to write the original project file was denied before writing.", error); }
     }
     [SupportedOSPlatform("windows")]
     internal IReadOnlyList<PendingSave> InspectPending()
@@ -424,4 +431,8 @@ internal sealed class WindowsFileLeases<T> : IDisposable where T : IDisposable
 internal sealed class WindowsProjectConflictException : IOException
 {
     internal WindowsProjectConflictException(string message) : base(message) { }
+}
+internal sealed class WindowsProjectDeniedException : IOException
+{
+    internal WindowsProjectDeniedException(string message, Exception inner) : base(message, inner) { }
 }

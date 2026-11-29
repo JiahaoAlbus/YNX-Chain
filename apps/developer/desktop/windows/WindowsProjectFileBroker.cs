@@ -100,8 +100,11 @@ internal sealed class WindowsProjectFileBroker
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
                 var missing = error is FileNotFoundException or DirectoryNotFoundException || error is System.ComponentModel.Win32Exception win && win.NativeErrorCode is 2 or 3;
-                response = new { id, ok = false, code = op == "save-identified" && error is WindowsProjectConflictException ? "PROJECT_CONFLICT" : op is "save" or "save-identified" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
-                    op is "read" or "read-identified" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" : "PROJECT_REQUEST_FAILED" };
+                var denied = error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception winDenied && winDenied.NativeErrorCode == 5;
+                response = new { id, ok = false, code = op == "save-identified" && error is WindowsProjectConflictException ? "PROJECT_CONFLICT" :
+                    op == "save-identified" && error is WindowsProjectDeniedException ? "PROJECT_NO_PERMISSIONS" : op is "save" or "save-identified" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
+                    op is "read" or "read-identified" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" :
+                    op is "read" or "read-identified" or "stat" or "list" && denied ? "PROJECT_NO_PERMISSIONS" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
             if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
