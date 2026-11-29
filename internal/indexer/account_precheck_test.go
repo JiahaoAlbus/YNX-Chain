@@ -257,3 +257,68 @@ func TestAccountPrecheckHTTPDetachedAfterView(t *testing.T) {
 		t.Fatalf("status=%d result=%+v", w.Code, result)
 	}
 }
+
+// BenchmarkLegacyAccountPrecheck models the original 2b precheck and its
+// unchanged generic fallback. Each benchmark fixture deliberately contains an
+// anomaly, so the branch executes the exact pre-change path in the same binary.
+func benchmarkLegacyAccountPrecheck(db Database, account *string) ([]chain.Transaction, string, error) {
+	include := func(tx chain.Transaction) bool {
+		return account == nil || tx.From == *account || tx.To == *account || tx.Sponsor == *account
+	}
+	for key, tx := range db.Transactions {
+		if key != tx.Hash || tx.Timestamp != tx.Timestamp.Round(0) {
+			return filteredTransactionsPage(db, 25, "", include)
+		}
+	}
+	return nil, "", fmt.Errorf("benchmark fixture contains no anomalous row")
+}
+
+func BenchmarkAccountPrecheckPaired(b *testing.B) {
+	base := make(map[string]chain.Transaction, 25002)
+	for i := 0; i < 25000; i++ {
+		hash := fmt.Sprintf("tx-%08d", i)
+		from := "Bob"
+		if i%1000 == 0 {
+			from = "Alice"
+		}
+		base[hash] = chain.Transaction{Hash: hash, From: from, Timestamp: time.Unix(int64(i/5), 0)}
+	}
+	clone := func() map[string]chain.Transaction {
+		dst := make(map[string]chain.Transaction, len(base)+1)
+		for k, v := range base {
+			dst[k] = v
+		}
+		return dst
+	}
+	excluded := clone()
+	excluded["bad-excluded"] = chain.Transaction{Hash: "different", From: "Bob", Timestamp: time.Unix(1, 0)}
+	included := clone()
+	included["bad-included"] = chain.Transaction{Hash: "different", From: "Alice", Timestamp: time.Unix(1, 0)}
+	account := "Alice"
+	for _, tc := range []struct {
+		name    string
+		db      Database
+		account *string
+	}{{"excluded-account", Database{Transactions: excluded}, &account}, {"included-account", Database{Transactions: included}, &account}, {"excluded-all-feed", Database{Transactions: excluded}, nil}} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.Run("original", func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					_, _, err := benchmarkLegacyAccountPrecheck(tc.db, tc.account)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run("candidate", func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					_, _, err := boundedTransactionPage(tc.db, 25, "", tc.account)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
