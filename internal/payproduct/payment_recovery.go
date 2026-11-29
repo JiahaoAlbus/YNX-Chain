@@ -102,6 +102,9 @@ func (s *Service) reservePaymentDispatch(ctx context.Context, invoice Invoice, s
 // ReconcilePaymentOutcome is a read of the same original operation. It never
 // resubmits a payment, renews its old quote or changes its transaction/nonce.
 func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSession, invoiceID string) (PaymentOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return PaymentOutcome{}, err
+	}
 	if !hasScope(session.Scopes, "pay:settlement:submit") || session.Account == "" || !s.now().Before(session.ExpiresAt) {
 		return PaymentOutcome{}, errors.New("active payer session required")
 	}
@@ -139,6 +142,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 	}
 	if record.Phase != "confirmed" {
 		evidence, err := s.pay.Settlement(ctx, invoice.CentralID)
+		if currentErr := ctx.Err(); currentErr != nil {
+			return PaymentOutcome{}, currentErr
+		}
 		if err == nil {
 			var merchant Merchant
 			if err = s.store.View(func(data Snapshot) error { merchant = data.Merchants[invoice.MerchantID]; return nil }); err != nil {
@@ -157,6 +163,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 	}
 	var financials PaymentFinancials
 	if err := s.store.View(func(data Snapshot) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		current, currentRecord, found, err := s.paymentDispatch(data, invoiceID)
 		if err != nil || !found || hashJSON(current) != hashJSON(p) || currentRecord.Phase != record.Phase || currentRecord.MerchantID != record.MerchantID || currentRecord.SessionBinding != record.SessionBinding || hashJSON(data.Invoices[invoiceID]) != hashJSON(invoice) {
 			return errors.New("original payment or invoice changed during readback")
@@ -164,6 +173,9 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 		financials, err = paymentFinancials(data, invoice)
 		return err
 	}); err != nil {
+		return PaymentOutcome{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return PaymentOutcome{}, err
 	}
 	return PaymentOutcome{Financials: financials, InvoiceID: invoiceID, Status: status, TransactionHash: p.TransactionHash, Invoice: publicInvoice(invoice)}, nil

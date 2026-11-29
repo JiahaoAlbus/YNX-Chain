@@ -117,6 +117,15 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 	if err = s.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = invoice; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	p.during = cancel
+	if _, err = s.ReconcilePaymentOutcome(cancelled, session, invoice.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled original read returned a result: %v", err)
+	}
+	p.during = nil
+	if p.writes != 1 {
+		t.Fatal("cancelled read resent original payment")
+	}
 	now = now.Add(11 * time.Minute)
 	session.ExpiresAt = now.Add(time.Minute)
 	outcome, err := s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID)
