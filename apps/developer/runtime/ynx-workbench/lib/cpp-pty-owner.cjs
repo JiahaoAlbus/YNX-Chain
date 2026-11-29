@@ -14,11 +14,11 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
-    clients.add(connection); let input = '', authenticated = false, inputSequence = 0;
+    clients.add(connection); let input = '', authenticated = false, inputSequence = 0, legacyInputPending = false;
     const send = value => { if (!connection.destroyed) connection.write(JSON.stringify(value) + '\n'); };
     const timer = setTimeout(() => { if (!authenticated) connection.destroy(); }, 5000); timer.unref();
     connection.setEncoding('utf8'); connection.on('error', () => {});
-    connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (inputPending?.connection === connection) { inputPending = undefined; failControl(Error('Original input receipt was not confirmed.')); } if (controller === connection) controller = undefined; });
+    connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (inputPending?.connection === connection || legacyInputPending) { inputPending = undefined; failControl(Error('Original input receipt was not confirmed.')); } if (controller === connection) controller = undefined; });
     connection.on('data', bytes => {
       input += bytes;
       for (let end; (end = input.indexOf('\n')) >= 0;) {
@@ -46,17 +46,20 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
             (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000)) {
           if (controlFailure) { send({op:'error',message:controlFailure,controlUnknown:true});continue; }
           if (frame.op === 'input' && (inputPending || frame.sequence !== undefined && (!Number.isSafeInteger(frame.sequence) || frame.sequence !== inputSequence + 1))) { connection.destroy(); return; }
-          try { if(frame.op==='input') { if (frame.sequence !== undefined) { inputSequence = frame.sequence; inputPending = { connection, sequence: frame.sequence }; } child.write(frame.data); if (frame.sequence !== undefined) send({ op: 'input-accepted', sequence: frame.sequence }); } else child.resize(frame.cols,frame.rows); }
+          try { if(frame.op==='input') { if (frame.sequence !== undefined) { inputSequence = frame.sequence; inputPending = { connection, sequence: frame.sequence }; } else legacyInputPending = true; child.write(frame.data); if (frame.sequence !== undefined) send({ op: 'input-accepted', sequence: frame.sequence }); } else child.resize(frame.cols,frame.rows); }
           catch(error) { failControl(error); }
         }
         else if (frame?.op === 'input-observed' && inputPending?.connection === connection && frame.sequence === inputPending.sequence) { inputPending = undefined; send({ op: 'input-confirmed', sequence: frame.sequence }); }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
-          try { onAcknowledge?.(); acknowledged = true; send({ op: 'acknowledged' }); connection.end(); }
+          if (inputPending) { send({ op:'error',message:'Original input receipt is not confirmed.',controlUnknown:true }); continue; }
+          try { onAcknowledge?.(); acknowledged = true; legacyInputPending = false; send({ op: 'acknowledged' }); connection.end(); }
           catch (error) { retirementFailure = 'Original terminal retirement outcome is unknown: ' + (error?.message || 'retirement failed'); send({ op:'error',message:retirementFailure,retirementUnknown:true }); }
         }
-        else if (frame?.op === 'detach') connection.end();
+        // An orderly detach follows all earlier frames on this connection.
+        // A broken legacy connection has no equivalent receipt.
+        else if (frame?.op === 'detach') { legacyInputPending = false; connection.end(); }
         else { connection.destroy(); return; }
       }
       if (Buffer.byteLength(input) > 256 * 1024) connection.destroy();
