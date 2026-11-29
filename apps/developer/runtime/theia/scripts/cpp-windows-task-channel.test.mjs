@@ -30,6 +30,25 @@ test('a final output flush failure retains the original task without acknowledgi
 test('the backend and extension ship the same original Windows task channel',async()=>{
  const native=await readFile(new URL('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs',import.meta.url));const backend=await readFile(new URL('../../ynx-workbench/lib/cpp-windows-task-channel.cjs',import.meta.url));assert.deepEqual(backend,native);
 });
+test('synchronous Windows task channel write failure retains a sent unknown result without crashing',async()=>{
+ const socket=new EventEmitter();let destroyed=0;socket.setEncoding=()=>socket;socket.write=()=>{throw Error('original write failed');};socket.destroy=()=>{destroyed++;};
+ const channel=createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},{connect:()=>socket});const pending=channel.call({op:'cancel',request:randomUUID()}).then(()=>assert.fail('write was not confirmed'),error=>error);
+ assert.doesNotThrow(()=>socket.emit('connect'));const error=await pending;assert.equal(error.sent,true);assert.equal(destroyed,1);
+});
+test('a request that cannot be encoded never reaches the Windows task channel',async()=>{
+ const socket=new EventEmitter();let writes=0,destroyed=0;socket.setEncoding=()=>socket;socket.write=()=>{writes++;};socket.destroy=()=>{destroyed++;};
+ const channel=createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},{connect:()=>socket}),frame={op:'list'};frame.self=frame;const pending=channel.call(frame).then(()=>assert.fail('invalid request was accepted'),error=>error);
+ assert.doesNotThrow(()=>socket.emit('connect'));const error=await pending;assert.equal(error.sent,false);assert.equal(writes,0);assert.equal(destroyed,1);
+});
+test('a Windows task connection arriving after its timeout cannot dispatch the original request',async()=>{
+ const socket=new EventEmitter();let writes=0;socket.setEncoding=()=>socket;socket.write=()=>{writes++;};socket.destroy=()=>{};
+ const channel=createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},{connect:()=>socket,timeoutMs:10});const pending=channel.call({op:'cancel',request:randomUUID()}).then(()=>assert.fail('late request was accepted'),error=>error);
+ await new Promise(resolve=>setTimeout(resolve,25));const error=await pending;assert.equal(error.sent,false);socket.emit('connect');assert.equal(writes,0);
+});
+test('a synchronous Windows task connection failure is proven unsent',async()=>{
+ const channel=createWindowsTaskChannel({YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},{connect(){throw Error('connect failed');}});
+ await assert.rejects(channel.call({op:'cancel',request:randomUUID()}),error=>error.sent===false);
+});
 async function fixture(t){
  const dir=await mkdtemp('/private/tmp/ynx-win-channel-'),socketPath=join(dir,'pipe'),name='ynx-cpp-'+'a'.repeat(48),token='b'.repeat(64),state={active:null,unreviewed:{},prepares:0,failures:[],losePrepare:false};
  const server=createServer(socket=>{socket.setEncoding('utf8');let pending='',authenticated=false;socket.on('error',()=>{});socket.on('data',chunk=>{pending+=chunk;for(let at;(at=pending.indexOf('\n'))>=0;){const line=pending.slice(0,at);pending=pending.slice(at+1);if(!authenticated){if(line!==token)return socket.destroy();authenticated=true;continue;}const frame=JSON.parse(line);let response;if(frame.op==='list')response={op:'list',active:state.active,unreviewed:state.unreviewed};else if(frame.op==='prepare'){state.prepares++;state.active=frame.request;if(state.losePrepare)return socket.destroy();response={op:'prepared',request:frame.request};}else if(frame.op==='abandon-prepared'&&state.active===frame.request){state.active=null;response={op:'prepared-abandoned',request:frame.request};}else if(frame.op==='failure'){state.failures.push(frame);response={op:'failure-recorded',request:frame.request};}else response={op:'error'};socket.write(JSON.stringify(response)+'\n');}});});

@@ -10,12 +10,17 @@ function createWindowsTaskChannel(env, options = {}) {
   const socketPath = options.socketPath || '\\\\.\\pipe\\' + name, connect = options.connect || net.createConnection;
   function call(frame) {
     return new Promise((resolve, reject) => {
-      const socket = connect(socketPath); let buffer = '', settled = false, sent = false;
-      const failure = message => Object.assign(Error(message), { sent });
+      let socket; try { socket = connect(socketPath); } catch (error) { reject(Object.assign(Error('The original Windows task channel is unavailable.', { cause: error }), { sent: false })); return; }
+      let buffer = '', settled = false, sent = false;
+      const failure = (message, cause) => Object.assign(Error(message, cause === undefined ? undefined : { cause }), { sent });
       const timer = setTimeout(() => finish(failure('The original Windows task channel did not respond.')), options.timeoutMs || 10000); timer.unref?.();
       function finish(error, value) { if (settled) return; settled = true; clearTimeout(timer); socket.destroy(); error ? reject(error) : resolve(value); }
-      socket.setEncoding('utf8'); socket.once('connect', () => { sent = true; socket.write(token + '\n' + JSON.stringify(frame) + '\n'); });
-      socket.on('error', () => finish(failure('The original Windows task channel is unavailable.')));
+      socket.setEncoding('utf8'); socket.once('connect', () => {
+        if (settled) return;
+        try { const payload = token + '\n' + JSON.stringify(frame) + '\n'; sent = true; socket.write(payload); }
+        catch (error) { finish(failure(sent ? 'The original Windows task result is unknown.' : 'The original Windows task request is invalid.', error)); }
+      });
+      socket.on('error', error => finish(failure('The original Windows task channel is unavailable.', error)));
       socket.on('close', () => finish(failure('The original Windows task channel closed before acknowledgement.')));
       socket.on('data', chunk => {
         buffer += chunk; if (Buffer.byteLength(buffer) > 2 * 1024 * 1024) return finish(failure('The original Windows task response exceeds its limit.'));
