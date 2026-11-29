@@ -105,6 +105,36 @@ test('a confirmed missing project file leaves the channel usable',async()=>{
  try{await assert.rejects(channel.read('missing'),{code:'PROJECT_NOT_FOUND'});assert.equal((await channel.read('existing')).content.toString(),'original');assert.deepEqual(calls,['missing','existing']);}
  finally{channel.close();}
 });
+test('identified file reads, one-use saves and release cross the original channel',async()=>{
+ const first='11111111-1111-4111-8111-111111111111',next='22222222-2222-4222-8222-222222222222',calls=[];
+ const {channel}=fixture((frame,output)=>{
+  calls.push(frame);const value=frame.op==='read-identified'?{content:Buffer.from('old').toString('base64'),sha256:hash('old'),lease:first}:
+   frame.op==='save-identified'?{sha256:hash('new'),lease:next}:{released:true};
+  output.write(JSON.stringify({id:frame.id,ok:true,result:value})+'\n');
+ });
+ try{
+  const original=await channel.readIdentified('main.cpp');assert.equal(original.content.toString(),'old');
+  const saved=await channel.saveIdentified('main.cpp',original.sha256,original.lease,Buffer.from('new'));assert.equal(saved.lease,next);
+  await channel.releaseIdentified(saved.lease);assert.deepEqual(calls.map(row=>row.op),['read-identified','save-identified','release-identified']);
+  assert.equal(calls[1].lease,first);assert.equal(calls[1].expected,hash('old'));assert.equal(Buffer.from(calls[1].content,'base64').toString(),'new');
+ }finally{channel.close();}
+});
+test('a malformed identified save receipt retires the channel without replay',async()=>{
+ const token='11111111-1111-4111-8111-111111111111';let calls=0;
+ const {channel}=fixture((frame,output)=>{calls++;output.write(JSON.stringify({id:frame.id,ok:true,result:{sha256:hash('new'),lease:token}})+'\n');});
+ await assert.rejects(channel.saveIdentified('main.cpp',hash('old'),token,Buffer.from('new')),/unresolved/);
+ await assert.rejects(channel.readIdentified('main.cpp'),/unavailable/);assert.equal(calls,1);
+});
+test('identified file RPC carries the original capability and rejects invalid content before dispatch',async()=>{
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{identifiedFileRpc}=require('../../ynx-workbench/lib/windows-identified-file-rpc.cjs');
+ const token='11111111-1111-4111-8111-111111111111',next='22222222-2222-4222-8222-222222222222',writes=[];
+ const api=new RpcProxyFactory(identifiedFileRpc({async readIdentified(){return{content:Buffer.from('old'),sha256:hash('old'),lease:token};},
+  async saveIdentified(path,expected,lease,content){writes.push({path,expected,lease,content:content.toString()});return{sha256:hash(content),lease:next};},async releaseIdentified(){}}));
+ const original=await api.onRequest('read','main.cpp');assert.equal(original.lease,token);
+ await assert.rejects(api.onRequest('save','main.cpp',original.sha256,token,'YQ'),/Invalid/);assert.equal(writes.length,0);
+ const receipt=await api.onRequest('save','main.cpp',original.sha256,token,Buffer.from('new').toString('base64'));
+ assert.equal(receipt.lease,next);assert.deepEqual(writes,[{path:'main.cpp',expected:hash('old'),lease:token,content:'new'}]);
+});
 for(const [label,invoke,invalid] of [
  ['metadata',c=>c.stat('file'),{}], ['directory',c=>c.list(''),{}],
  ['save recovery inventory',c=>c.pending(),{}],

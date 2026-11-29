@@ -19,13 +19,16 @@ namespace YNXDeveloper;
 internal sealed class WindowsProjectFiles
 {
     const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, ReadAttributes = 0x80;
-    const uint ShareRead = 1, ShareWrite = 2, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+    const uint ShareRead = 1, ShareWrite = 2, ShareDelete = 4, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
     const int MaximumBytes = 16 * 1024 * 1024;
     readonly WindowsLocalProject project;
+    readonly WindowsFileLeases<IdentifiedFile> identifiedFiles = new(1024);
     internal WindowsLocalProject Project => project;
     [SupportedOSPlatform("windows")]
     internal string ProjectId => project.ProjectId;
     internal sealed record Snapshot(byte[] Content, string Sha256);
+    internal sealed record IdentifiedSnapshot(byte[] Content, string Sha256, string Lease);
+    internal sealed record IdentifiedSave(string Sha256, string Lease);
     internal sealed record FileStat(bool Directory, long Size, long Ctime, long Mtime);
     internal sealed record DirectoryEntry(string Name, FileStat Stat);
     internal sealed record PendingSave(string Id, string Path, string OriginalSha256, string ReplacementSha256, string? CurrentSha256, string State);
@@ -42,6 +45,39 @@ internal sealed class WindowsProjectFiles
     {
         using var file = Open(relative, false); return SnapshotOf(file.Stream);
     }
+    [SupportedOSPlatform("windows")]
+    internal IdentifiedSnapshot ReadIdentified(string relative)
+    {
+        using var original = Open(relative, false);
+        var snapshot = SnapshotOf(original.Stream);
+        var handle = CreateFileW(original.Path, ReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
+        try
+        {
+            var identity = IdentityOf(original.Stream.SafeFileHandle);
+            if (IdentityOf(handle) != identity) throw new IOException("Project file changed while acquiring its identity.");
+            var lease = new IdentifiedFile(relative, snapshot.Sha256, handle, identity);
+            var token = identifiedFiles.Add(lease); handle = null!;
+            return new IdentifiedSnapshot(snapshot.Content, snapshot.Sha256, token);
+        }
+        finally { handle?.Dispose(); }
+    }
+    [SupportedOSPlatform("windows")]
+    internal IdentifiedSave SaveIdentified(string relative, string expectedSha256, string token, byte[] content)
+    {
+        using var lease = identifiedFiles.Take(token);
+        if (!string.Equals(relative, lease.Path, StringComparison.OrdinalIgnoreCase) || expectedSha256 != lease.Sha256)
+            throw new IOException("The original project file version changed.");
+        var sha = SaveExistingCore(relative, expectedSha256, content, null, lease);
+        // Transfer ownership only after the confirmed write. A lost receipt
+        // leaves the consumed token unusable and the result unresolved.
+        var next = lease.Transfer(sha); string nextToken;
+        try { nextToken = identifiedFiles.Add(next); }
+        catch { next.Dispose(); throw; }
+        return new IdentifiedSave(sha, nextToken);
+    }
+    internal void ReleaseIdentified(string token) => identifiedFiles.Take(token).Dispose();
+    internal void CloseIdentified() => identifiedFiles.Dispose();
     [SupportedOSPlatform("windows")]
     internal FileStat Stat(string relative)
     {
@@ -97,10 +133,13 @@ internal sealed class WindowsProjectFiles
     internal string SaveExisting(string relative, string expectedSha256, byte[] content)
         => SaveExistingCore(relative, expectedSha256, content, null);
     [SupportedOSPlatform("windows")]
-    string SaveExistingCore(string relative, string expectedSha256, byte[] content, string? recovering)
+    string SaveExistingCore(string relative, string expectedSha256, byte[] content, string? recovering, IdentifiedFile? identified = null)
     {
         if (content.Length > MaximumBytes || !Digest(expectedSha256)) throw new ArgumentException("Invalid project save input.");
-        using var file = Open(relative, true); var original = SnapshotOf(file.Stream);
+        using var file = Open(relative, true);
+        if (identified != null && (IdentityOf(identified.Handle) != identified.Identity || IdentityOf(file.Stream.SafeFileHandle) != identified.Identity))
+            throw new IOException("The original project file was replaced; editor changes were retained.");
+        var original = SnapshotOf(file.Stream);
         if (original.Sha256 != expectedSha256) throw new IOException("Project file changed; the original and editor contents were retained.");
         using var privateProfile = LockAncestors(project.Profile);
         _ = WindowsTaskJournal.OpenExisting(project.Profile, project.Workspace, project.ProjectId);
@@ -292,7 +331,7 @@ internal sealed class WindowsProjectFiles
             while (ancestors.Count != 0) { current = ancestors.Pop(); handles.Add(OpenHandle(current, true, false)); }
             for (var i = 0; i < parts.Length - 1; i++) { current = Path.Combine(current, parts[i]); handles.Add(OpenHandle(current, true, false)); }
             var target = Path.Combine(current, parts[^1]); var handle = OpenHandle(target, false, write);
-            try { return new Opened(handles, new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read, 4096, false)); }
+            try { return new Opened(target, handles, new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read, 4096, false)); }
             catch { handle.Dispose(); throw; }
         }
         catch { foreach (var handle in handles) handle.Dispose(); throw; }
@@ -318,8 +357,8 @@ internal sealed class WindowsProjectFiles
     }
     sealed class Opened : IDisposable
     {
-        readonly List<SafeFileHandle> directories; public FileStream Stream { get; }
-        public Opened(List<SafeFileHandle> directories, FileStream stream) { this.directories = directories; Stream = stream; }
+        readonly List<SafeFileHandle> directories; public FileStream Stream { get; } public string Path { get; }
+        public Opened(string path, List<SafeFileHandle> directories, FileStream stream) { Path = path; this.directories = directories; Stream = stream; }
         public void Dispose() { Stream.Dispose(); foreach (var directory in directories) directory.Dispose(); }
     }
     sealed class DirectoryLease : IDisposable
@@ -335,6 +374,47 @@ internal sealed class WindowsProjectFiles
         public void Dispose() { foreach (var handle in handles) handle.Dispose(); }
     }
     [StructLayout(LayoutKind.Sequential)] struct FileInformation { public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
+    [StructLayout(LayoutKind.Sequential)] readonly struct FileIdentity : IEquatable<FileIdentity>
+    {
+        readonly ulong volume, low, high;
+        public bool Equals(FileIdentity other) => volume == other.volume && low == other.low && high == other.high;
+        public override bool Equals(object? value) => value is FileIdentity other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(volume, low, high);
+        public static bool operator ==(FileIdentity left, FileIdentity right) => left.Equals(right);
+        public static bool operator !=(FileIdentity left, FileIdentity right) => !left.Equals(right);
+        public bool Valid => low != 0 || high != 0;
+    }
+    static FileIdentity IdentityOf(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandleEx(handle, 18, out var identity, (uint)Marshal.SizeOf<FileIdentity>())) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!identity.Valid) throw new IOException("The filesystem cannot confirm the original file identity.");
+        return identity;
+    }
+    sealed class IdentifiedFile : IDisposable
+    {
+        public string Path { get; } public string Sha256 { get; } public SafeFileHandle Handle { get; private set; } public FileIdentity Identity { get; }
+        public IdentifiedFile(string path, string sha256, SafeFileHandle handle, FileIdentity identity) { Path = path; Sha256 = sha256; Handle = handle; Identity = identity; }
+        public IdentifiedFile Transfer(string sha256) { var handle = Handle; Handle = null!; return new IdentifiedFile(Path, sha256, handle, Identity); }
+        public void Dispose() => Handle?.Dispose();
+    }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation information);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass, out FileIdentity information, uint size);
+}
+
+// One-time capabilities are confined to a single inherited broker session.
+// Exhaustion fails before dispatch; no live editor lease is silently evicted.
+internal sealed class WindowsFileLeases<T> : IDisposable where T : IDisposable
+{
+    readonly Dictionary<string, T> entries = new(StringComparer.Ordinal); readonly int limit; bool closed;
+    internal WindowsFileLeases(int limit) { if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit)); this.limit = limit; }
+    internal string Add(T entry)
+    {
+        lock (entries) { if (closed || entries.Count >= limit) throw new IOException("Original file identity capacity is unavailable."); var token = Guid.NewGuid().ToString("D"); entries.Add(token, entry); return token; }
+    }
+    internal T Take(string token)
+    {
+        lock (entries) { if (closed || token == null || !entries.Remove(token, out var entry)) throw new IOException("Original file identity is unavailable."); return entry; }
+    }
+    public void Dispose() { lock (entries) { if (closed) return; closed = true; foreach (var entry in entries.Values) entry.Dispose(); entries.Clear(); } }
 }

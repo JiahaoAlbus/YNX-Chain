@@ -9,6 +9,7 @@ const MAX_FILE = 16 * 1024 * 1024;
 function createProjectFileClient(stream) {
   let closed = false, fragments = [], bufferedBytes = 0, queuedBytes = 0; const pending = new Map(), queue = [];
   const fail = message => Object.assign(Error(message), { code: 'PROJECT_CHANNEL_UNAVAILABLE' });
+  const leaseId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
   function decodeContent(value, message) {
     if (typeof value !== 'string' || value.length % 4 !== 0 || value.length > Math.ceil(MAX_FILE / 3) * 4) throw fail(message);
     const bytes = Buffer.from(value, 'base64');
@@ -100,6 +101,29 @@ function createProjectFileClient(stream) {
         if (createHash('sha256').update(content).digest('hex') !== value.sha256) throw fail('Original project read digest does not match its content.');
         return { content, sha256: value.sha256 };
       } catch (error) { close(); throw error; }
+    },
+    async readIdentified(path) {
+      const row = await request('read-identified', { path });
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).sort().join() !== 'content,lease,sha256' || !leaseId(row.lease) || !/^[a-f0-9]{64}$/.test(row.sha256 || '')) throw fail('Invalid original file identity receipt.');
+        const content = decodeContent(row.content, 'Invalid original file identity receipt.');
+        if (createHash('sha256').update(content).digest('hex') !== row.sha256) throw fail('Original identified file digest does not match.');
+        return { content, sha256: row.sha256, lease: row.lease };
+      });
+    },
+    async saveIdentified(path, expected, lease, content) {
+      if (!Buffer.isBuffer(content) || content.length > MAX_FILE || !/^[a-f0-9]{64}$/.test(expected || '') || !leaseId(lease)) throw fail('Invalid identified project save.');
+      const digest = createHash('sha256').update(content).digest('hex');
+      try {
+        const row = await request('save-identified', { path, expected, lease, content: content.toString('base64') });
+        if (!row || Object.keys(row).sort().join() !== 'lease,sha256' || !leaseId(row.lease) || row.lease === lease || row.sha256 !== digest) throw fail('Original identified save is unresolved.');
+        return row;
+      } catch (error) { close(); throw error; }
+    },
+    async releaseIdentified(lease) {
+      if (!leaseId(lease)) throw fail('Invalid original file identity.');
+      try { const row = await request('release-identified', { lease }); if (!row || Object.keys(row).join() !== 'released' || row.released !== true) throw fail('Original file identity release is unresolved.'); }
+      catch (error) { close(); throw error; }
     },
     async save(path, expected, content) {
       if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(expected || '')) throw fail('Invalid project save.');

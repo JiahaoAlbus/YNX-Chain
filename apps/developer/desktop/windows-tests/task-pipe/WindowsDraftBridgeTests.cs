@@ -5,6 +5,28 @@ using YNXDeveloper;
 
 internal static class WindowsDraftBridgeTests
 {
+    internal static async Task RunIdentifiedFileAsync(string node, string channel)
+    {
+        var first = Guid.NewGuid().ToString("D"); var next = Guid.NewGuid().ToString("D"); var original = Encoding.UTF8.GetBytes("original");
+        string Digest(byte[] value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(value)).ToLowerInvariant();
+        var writes = 0; var releases = 0; var closed = 0;
+        var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => throw new IOException(), (_, _) => throw new IOException(),
+            readIdentified: path => path == "main.cpp" ? new WindowsProjectFiles.IdentifiedSnapshot(original, Digest(original), first) : throw new IOException(),
+            saveIdentified: (path, expected, token, bytes) => { if (path != "main.cpp" || expected != Digest(original) || token != first) throw new IOException(); writes++; return new WindowsProjectFiles.IdentifiedSave(Digest(bytes), next); },
+            releaseIdentified: token => { if (token != next) throw new IOException(); releases++; }, closeIdentified: () => closed++);
+        var options = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("const {Duplex}=require('node:stream'),{createProjectFileClient}=require(process.argv[1]);const c=createProjectFileClient(Duplex.from({readable:process.stdin,writable:process.stdout}));(async()=>{const r=await c.readIdentified('main.cpp');if(r.content.toString()!=='original')throw Error('original changed');const s=await c.saveIdentified('main.cpp',r.sha256,r.lease,Buffer.from('edited'));await c.releaseIdentified(s.lease);c.close()})().catch(e=>{process.stderr.write(String(e.stack||e));c.close();process.exitCode=1});");
+        options.ArgumentList.Add(channel);
+        using var child = Process.Start(options) ?? throw new IOException("Identified file fixture did not start.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try {
+            await broker.RunAsync(child.StandardOutput.BaseStream, child.StandardInput.BaseStream, deadline.Token);
+            await child.WaitForExitAsync(deadline.Token); var error = await child.StandardError.ReadToEndAsync(deadline.Token);
+            if (child.ExitCode != 0 || writes != 1 || releases != 1 || closed != 1) throw new IOException("Original file identity bridge did not preserve its lifecycle: " + error);
+            Console.WriteLine("Native broker and Node carried the original file identity through one save and release.");
+        } finally { if (!child.HasExited) child.Kill(); }
+    }
     internal static async Task RunSaveBackupAsync(string node, string channel)
     {
         var content = Encoding.UTF8.GetBytes("original retained backup"); var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)).ToLowerInvariant(); var reads = 0;

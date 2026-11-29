@@ -22,6 +22,10 @@ internal sealed class WindowsProjectFileBroker
     readonly Action<string, string> reconcile;
     readonly Func<string, string, string> restore;
     readonly Func<string, WindowsProjectFiles.Snapshot>? readBackup;
+    readonly Func<string, WindowsProjectFiles.IdentifiedSnapshot>? readIdentified;
+    readonly Func<string, string, string, byte[], WindowsProjectFiles.IdentifiedSave>? saveIdentified;
+    readonly Action<string>? releaseIdentified;
+    readonly Action? closeIdentified;
     readonly Func<string, WindowsWorkbenchUiJournal.Result>? uiGet;
     readonly Action<string, JsonElement, bool>? uiSet;
     readonly Action? uiFlush;
@@ -35,18 +39,20 @@ internal sealed class WindowsProjectFileBroker
         var ui = new WindowsWorkbenchUiStore(files.Project); uiGet = ui.Get; uiSet = ui.Set; uiFlush = ui.Flush;
         drafts = new WindowsDraftFiles(files);
         readBackup = files.ReadPendingBackup;
+        readIdentified = files.ReadIdentified; saveIdentified = files.SaveIdentified; releaseIdentified = files.ReleaseIdentified; closeIdentified = files.CloseIdentified;
         watchFactory = files.Watch;
     }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore,
-        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null, Func<WindowsProjectChangeJournal>? watchFactory = null, Func<string, WindowsProjectFiles.Snapshot>? readBackup = null)
-    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; this.watchFactory = watchFactory; this.readBackup = readBackup; }
+        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null, Func<WindowsProjectChangeJournal>? watchFactory = null, Func<string, WindowsProjectFiles.Snapshot>? readBackup = null,
+        Func<string, WindowsProjectFiles.IdentifiedSnapshot>? readIdentified = null, Func<string, string, string, byte[], WindowsProjectFiles.IdentifiedSave>? saveIdentified = null, Action<string>? releaseIdentified = null, Action? closeIdentified = null)
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; this.watchFactory = watchFactory; this.readBackup = readBackup; this.readIdentified = readIdentified; this.saveIdentified = saveIdentified; this.releaseIdentified = releaseIdentified; this.closeIdentified = closeIdentified; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
         try { await RunCoreAsync(input, output, cancellationToken).ConfigureAwait(false); }
-        finally { watcher?.Dispose(); watcher = null; }
+        finally { try { watcher?.Dispose(); watcher = null; } finally { closeIdentified?.Invoke(); } }
     }
     async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
@@ -63,6 +69,9 @@ internal sealed class WindowsProjectFileBroker
                 object? result = op switch
                 {
                     "read" when Keys(frame, "id", "op", "path") => Read(frame.GetProperty("path").GetString()!),
+                    "read-identified" when Keys(frame, "id", "op", "path") && readIdentified != null => ReadIdentified(frame.GetProperty("path").GetString()!),
+                    "save-identified" when Keys(frame, "content", "expected", "id", "lease", "op", "path") && saveIdentified != null => SaveIdentified(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("lease").GetString()!, frame.GetProperty("content").GetString()!),
+                    "release-identified" when Keys(frame, "id", "lease", "op") && releaseIdentified != null => ReleaseIdentified(frame.GetProperty("lease").GetString()!),
                     "stat" when Keys(frame, "id", "op", "path") => stat(frame.GetProperty("path").GetString()!),
                     "list" when Keys(frame, "id", "op", "path") => list(frame.GetProperty("path").GetString()!),
                     "watch-start" when Keys(frame, "id", "op") && watchFactory != null => StartWatch(),
@@ -91,8 +100,8 @@ internal sealed class WindowsProjectFileBroker
                 // A caller must inspect it and the retained save record, never
                 // automatically resend the operation.
                 var missing = error is FileNotFoundException or DirectoryNotFoundException || error is System.ComponentModel.Win32Exception win && win.NativeErrorCode is 2 or 3;
-                response = new { id, ok = false, code = op is "save" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
-                    op is "read" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" : "PROJECT_REQUEST_FAILED" };
+                response = new { id, ok = false, code = op is "save" or "save-identified" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
+                    op is "read" or "read-identified" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" : "PROJECT_REQUEST_FAILED" };
             }
             var encoded = JsonSerializer.SerializeToUtf8Bytes(response);
             if (encoded.Length > FrameLimit) throw new IOException("Project broker response exceeds its limit.");
@@ -100,6 +109,9 @@ internal sealed class WindowsProjectFileBroker
         }
     }
     object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
+    object ReadIdentified(string path) { var value = readIdentified!(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256, lease = value.Lease }; }
+    object SaveIdentified(string path, string expected, string lease, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); var value = saveIdentified!(path, expected, lease, bytes); return new { sha256 = value.Sha256, lease = value.Lease }; }
+    object ReleaseIdentified(string lease) { releaseIdentified!(lease); return new { released = true }; }
     object ReadBackup(string record) { var value = readBackup!(record); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
     object StartWatch() { watcher ??= watchFactory!(); return new { watching = true }; }
     object StopWatch() { watcher?.Dispose(); watcher = null; return new { stopped = true }; }

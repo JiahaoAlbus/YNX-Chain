@@ -11,6 +11,15 @@ if (args.Length == 5 && args[0] == "--transcript-fixture-write") {
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
+    using var pool = new WindowsFileLeases<MemoryStream>(1); var first = new MemoryStream(); var token = pool.Add(first);
+    try { _ = pool.Add(new MemoryStream()); throw new Exception("Identity capacity was exceeded."); } catch (IOException) { }
+    Check(ReferenceEquals(pool.Take(token), first), "Original identity was not returned.");
+    try { _ = pool.Take(token); throw new Exception("A consumed identity was reused."); } catch (IOException) { }
+    first.Dispose(); var retained = new MemoryStream(); _ = pool.Add(retained); pool.Dispose();
+    Check(!retained.CanRead, "Closing the original session leaked its retained identity.");
+    Console.WriteLine("Original file identity capabilities are bounded, one-time and released on session close.");
+}
+{
     var visited = 0;
     IEnumerable<int?> History()
     {
@@ -96,6 +105,7 @@ if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string l
 {
     await WindowsDraftBridgeTests.RunLargeReadAsync(largeReadNode, largeReadChannel);
     await WindowsDraftBridgeTests.RunSaveBackupAsync(largeReadNode, largeReadChannel);
+    await WindowsDraftBridgeTests.RunIdentifiedFileAsync(largeReadNode, largeReadChannel);
 }
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel) {
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
@@ -410,6 +420,16 @@ if (OperatingSystem.IsWindows())
         projectFiles.RestorePending(unresolved.Id, unresolved.CurrentSha256);
         Check(File.ReadAllText(fixtureFile) == "after" && projectFiles.InspectPending().Count == 0, "Original interrupted-save backup was not restored.");
         Console.WriteLine("Windows interrupted save recovery retained conflicts and restored the original backup.");
+        var identified = projectFiles.ReadIdentified("fixture.txt"); var displacedFixture = Path.Combine(testWorkspace, "displaced-fixture.txt");
+        File.Move(fixtureFile, displacedFixture); File.WriteAllText(fixtureFile, "after");
+        try { projectFiles.SaveIdentified("fixture.txt", identified.Sha256, identified.Lease, Encoding.UTF8.GetBytes("wrong target")); throw new Exception("Same-content replacement was overwritten."); } catch (IOException) { }
+        Check(File.ReadAllText(fixtureFile) == "after" && File.ReadAllText(displacedFixture) == "after", "Identity conflict changed original or replacement.");
+        File.Delete(fixtureFile); File.Move(displacedFixture, fixtureFile);
+        var same = projectFiles.ReadIdentified("fixture.txt"); var savedIdentity = projectFiles.SaveIdentified("fixture.txt", same.Sha256, same.Lease, Encoding.UTF8.GetBytes("identity save"));
+        Check(File.ReadAllText(fixtureFile) == "identity save", "Same-identity save did not complete.");
+        try { projectFiles.SaveIdentified("fixture.txt", same.Sha256, same.Lease, Encoding.UTF8.GetBytes("replayed")); throw new Exception("Original save identity was replayed."); } catch (IOException) { }
+        projectFiles.ReleaseIdentified(savedIdentity.Lease); File.WriteAllText(fixtureFile, "after");
+        Console.WriteLine("Windows original file identity rejects same-content replacement and consumes each save token.");
         var reopened = WindowsLocalProject.Open(testWorkspace);
         Check(!reopened.Fresh && reopened.ProjectId == localProject.ProjectId && reopened.Profile == localProject.Profile,
             "Reopening did not preserve the original project identity.");
