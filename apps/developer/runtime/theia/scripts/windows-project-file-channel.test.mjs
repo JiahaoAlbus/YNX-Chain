@@ -135,6 +135,15 @@ test('save recovery inventory rejects a missing target mislabeled as completed',
  const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:[row]})+'\n'));
  await assert.rejects(channel.pending(),/Invalid original save recovery state/);await assert.rejects(channel.read('file'),/unavailable/);
 });
+test('original save backup is read once and verified against the selected record',async()=>{
+ const bytes=Buffer.from('retained original');let calls=0;
+ const {channel}=fixture((frame,output)=>{calls++;assert.equal(frame.op,'save-backup');assert.equal(frame.record,'a'.repeat(32));output.write(JSON.stringify({id:frame.id,ok:true,result:{content:bytes.toString('base64'),sha256:hash(bytes)}})+'\n');});
+ try{assert.deepEqual(await channel.saveBackup('a'.repeat(32),hash(bytes)),bytes);assert.equal(calls,1);}finally{channel.close();}
+});
+test('a damaged original save backup closes the project channel',async()=>{
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:{content:Buffer.from('changed').toString('base64'),sha256:hash('original')}})+'\n'));
+ await assert.rejects(channel.saveBackup('a'.repeat(32),hash('original')),/digest does not match/);await assert.rejects(channel.pending(),/unavailable/);
+});
 test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
  const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));
  const calls=Array.from({length:10},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));

@@ -41,7 +41,9 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   let windowsProjectChannel;
   if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {
     const channel = windowsProjectChannel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();
-    bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-save-recovery', () => Object.freeze({ list: () => channel.pending() })));
+    bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-windows-save-recovery', () => Object.freeze({
+      list: () => channel.pending(), backup: async (id, expected) => (await channel.saveBackup(id, expected)).toString('base64'),
+    })));
     const fileErrors = require('@theia/filesystem/lib/common/files');
     const { FileSystemProvider } = fileErrors;
     const { DiskFileSystemProvider } = require('@theia/filesystem/lib/node/disk-file-system-provider');

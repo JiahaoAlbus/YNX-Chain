@@ -76,7 +76,10 @@ if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string d
     await WindowsDraftBridgeTests.RunLargeDraftAsync(draftTestNode, draftTestChannel, draftTestStore);
 }
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string largeReadNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string largeReadChannel)
+{
     await WindowsDraftBridgeTests.RunLargeReadAsync(largeReadNode, largeReadChannel);
+    await WindowsDraftBridgeTests.RunSaveBackupAsync(largeReadNode, largeReadChannel);
+}
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel) {
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
     await WindowsProjectWatchBridgeTests.RunFailureRecoveryAsync(watchTestNode, watchTestChannel);
@@ -368,9 +371,11 @@ if (OperatingSystem.IsWindows())
         var movedFixture = Path.Combine(testWorkspace, "retained-fixture.txt"); File.Move(fixtureFile, movedFixture);
         var missingSave = projectFiles.InspectPending().Single();
         Check(missingSave.State == "missing" && missingSave.CurrentSha256 == null && File.ReadAllText(movedFixture) == "finish", "Missing target hid or changed its original save record.");
+        Check(Encoding.UTF8.GetString(projectFiles.ReadPendingBackup(missingSave.Id).Content) == "after", "Original missing-target backup could not be read.");
         try { projectFiles.ReconcilePending(missingSave.Id, savedHash); throw new Exception("Missing target was reconciled."); } catch (IOException) { }
         try { projectFiles.RestorePending(missingSave.Id, savedHash); throw new Exception("Missing target was recreated."); } catch (IOException) { }
         Check(!File.Exists(fixtureFile) && File.ReadAllText(movedFixture) == "finish" && projectFiles.InspectPending().Single().Id == missingSave.Id, "Missing target recovery changed retained data.");
+        Console.WriteLine("Windows missing-target save backup remained available without recreating the target.");
         File.Move(movedFixture, fixtureFile);
         File.WriteAllText(fixtureFile, "partial"); var unresolved = projectFiles.InspectPending().Single();
         Check(unresolved.State == "unknown", "Interrupted save was incorrectly resolved.");

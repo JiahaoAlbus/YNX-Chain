@@ -14,6 +14,29 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('a recovered save backup is durably recorded before its editor is opened',async()=>{
+ const events=[];let snapshot;
+ const contribution=new DraftRecoveryContribution({async open(uri){events.push('open');return {editor:{document:{dirty:false,applySnapshot(value){snapshot=value.value;events.push('apply');}}}}; }},
+  {async upsertSnapshot(entry,expected){events.push('backup');assert.equal(expected,null);assert.equal(entry.text,'original text');return {status:'saved',generation:1};}}, {}, {});
+ contribution.restoration=Promise.resolve('ready');const uri=await contribution.createRecoveryCopy('original text','main.cpp');
+ assert.match(uri,/^untitled:/);assert.deepEqual(events,['backup','open','apply']);assert.equal(snapshot,'original text');assert.equal(contribution.snapshots.get(uri).entry.text,'original text');
+});
+test('an unknown recovery-copy acknowledgement never opens an unbacked editor',async()=>{
+ let opens=0;const contribution=new DraftRecoveryContribution({async open(){opens++;}}, {async upsertSnapshot(){throw Error('receipt lost');}}, {}, {});
+ contribution.restoration=Promise.resolve('ready');await assert.rejects(contribution.createRecoveryCopy('text','file'),/receipt lost/);assert.equal(opens,0);assert.equal(contribution.errors.size,1);
+});
+test('selected interrupted save backup becomes a durable original draft through the real recovery owner',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-save-backup-recovery-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()});
+ let displayed;const recovery=new DraftRecoveryContribution({async open(){return{editor:{document:{dirty:false,applySnapshot(value){displayed=value.value;}}}};}},rpcModule.exports.createDraftApi(store),{},{});
+ recovery.restoration=Promise.resolve('ready');const {WindowsSaveRecovery}=require('../../ynx-workbench/lib/windows-save-recovery');
+ const row={Id:'a'.repeat(32),Path:'src/main.cpp',OriginalSha256:'b'.repeat(64),State:'missing'},original=Buffer.from('retained backup');let reads=0;
+ const view=new WindowsSaveRecovery({async getContext(){return{mode:'local',platform:'win32',workspace:'C:\\project'};}},
+  {async list(){return[row];},async backup(){reads++;return original.toString('base64');}}, {warn(){},info(){}}, {async show(items){return items[0];}}, recovery);
+ await view.initialize();await view.openCopy();const listing=await store.list();assert.equal(listing.status,'ready');assert.equal(listing.entries.length,1);
+ assert.equal(listing.entries[0].text,'retained backup');assert.match(listing.entries[0].uri,/^untitled:/);assert.equal(displayed,'retained backup');assert.equal(reads,1);assert.equal(original.toString(),'retained backup');
+});
 test('a new workbench never asks a server without snapshot removal to remove a draft by URI',async()=>{
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory');let legacyRemovals=0;
  const legacy=new RpcProxyFactory({async getBaseline(){return {hash:null};},async upsertSnapshot(){return {status:'saved',generation:1};},async remove(){legacyRemovals++;}});

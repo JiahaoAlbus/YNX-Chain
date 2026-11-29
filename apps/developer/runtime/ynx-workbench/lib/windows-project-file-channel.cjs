@@ -128,6 +128,16 @@ function createProjectFileClient(stream) {
         return rows;
       });
     },
+    async saveBackup(record, expected) {
+      if (!/^[a-f0-9]{32}$/.test(record || '') || !/^[a-f0-9]{64}$/.test(expected || '')) throw fail('Invalid original save backup request.');
+      const row = await request('save-backup', { record });
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).sort().join() !== 'content,sha256' || row.sha256 !== expected) throw fail('Original save backup identity changed.');
+        const content = decodeContent(row.content, 'Invalid original save backup.');
+        if (createHash('sha256').update(content).digest('hex') !== expected) throw fail('Original save backup digest does not match.');
+        return content;
+      });
+    },
     async reconcile(record, expected) {
       try { const row = await request('reconcile', { record, expected }); if (!row || Object.keys(row).join() !== 'reconciled' || row.reconciled !== true) throw fail('Original reconciliation is unresolved.'); return row; }
       catch (error) { close(); throw error; }

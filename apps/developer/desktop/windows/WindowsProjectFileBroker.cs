@@ -21,6 +21,7 @@ internal sealed class WindowsProjectFileBroker
     readonly Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending;
     readonly Action<string, string> reconcile;
     readonly Func<string, string, string> restore;
+    readonly Func<string, WindowsProjectFiles.Snapshot>? readBackup;
     readonly Func<string, WindowsWorkbenchUiJournal.Result>? uiGet;
     readonly Action<string, JsonElement, bool>? uiSet;
     readonly Action? uiFlush;
@@ -33,13 +34,14 @@ internal sealed class WindowsProjectFileBroker
         ProjectId = files.ProjectId;
         var ui = new WindowsWorkbenchUiStore(files.Project); uiGet = ui.Get; uiSet = ui.Set; uiFlush = ui.Flush;
         drafts = new WindowsDraftFiles(files);
+        readBackup = files.ReadPendingBackup;
         watchFactory = files.Watch;
     }
     internal WindowsProjectFileBroker(Func<string, WindowsProjectFiles.Snapshot> read, Func<string, WindowsProjectFiles.FileStat> stat,
         Func<string, System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.DirectoryEntry>> list, Func<string, string, byte[], string> save,
         Func<System.Collections.Generic.IReadOnlyList<WindowsProjectFiles.PendingSave>> pending, Action<string, string> reconcile, Func<string, string, string> restore,
-        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null, Func<WindowsProjectChangeJournal>? watchFactory = null)
-    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; this.watchFactory = watchFactory; }
+        Func<string, WindowsWorkbenchUiJournal.Result>? uiGet = null, Action<string, JsonElement, bool>? uiSet = null, Action? uiFlush = null, IWindowsDraftFiles? drafts = null, Func<WindowsProjectChangeJournal>? watchFactory = null, Func<string, WindowsProjectFiles.Snapshot>? readBackup = null)
+    { this.read = read; this.stat = stat; this.list = list; this.save = save; this.pending = pending; this.reconcile = reconcile; this.restore = restore; this.uiGet = uiGet; this.uiSet = uiSet; this.uiFlush = uiFlush; this.drafts = drafts; this.watchFactory = watchFactory; this.readBackup = readBackup; }
 
     internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
@@ -68,6 +70,7 @@ internal sealed class WindowsProjectFileBroker
                     "watch-stop" when Keys(frame, "id", "op") && watchFactory != null => StopWatch(),
                     "save" when Keys(frame, "content", "expected", "id", "op", "path") => Save(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("content").GetString()!),
                     "pending" when Keys(frame, "id", "op") => pending(),
+                    "save-backup" when Keys(frame, "id", "op", "record") && readBackup != null => ReadBackup(frame.GetProperty("record").GetString()!),
                     "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
                     "restore" when Keys(frame, "expected", "id", "op", "record") => restore(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
                     "ui-get" when Keys(frame, "id", "key", "op") && uiGet != null => uiGet(frame.GetProperty("key").GetString()!),
@@ -97,6 +100,7 @@ internal sealed class WindowsProjectFileBroker
         }
     }
     object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
+    object ReadBackup(string record) { var value = readBackup!(record); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
     object StartWatch() { watcher ??= watchFactory!(); return new { watching = true }; }
     object StopWatch() { watcher?.Dispose(); watcher = null; return new { stopped = true }; }
     object Save(string path, string expected, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); return new { sha256 = save(path, expected, bytes) }; }

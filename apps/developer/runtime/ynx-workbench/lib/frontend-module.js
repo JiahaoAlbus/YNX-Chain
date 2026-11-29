@@ -388,6 +388,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   const WindowsSaveRecovery = Symbol('YNXWindowsSaveRecovery');
   bind(WindowsSaveRecovery).toDynamicValue(context => new (require('./windows-save-recovery').WindowsSaveRecovery)(
     context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-save-recovery'), context.container.get(MessageService),
+    context.container.get(require('@theia/core/lib/common/quick-pick-service').QuickPickService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toService(WindowsSaveRecovery);
   bind(CommandContribution).toService(WindowsSaveRecovery);

@@ -14,6 +14,34 @@ class DraftRecoveryContribution {
     this.knownGeneration=generation;
   }
   remember(entry,receipt) { this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt?.generation}); }
+  // Preserve a new recovery copy before opening it. A failed receipt is not
+  // retried: the copy may already be present in the original draft store.
+  createRecoveryCopy(text, name) {
+    if (typeof text !== 'string' || typeof name !== 'string') return Promise.reject(Error('Invalid recovery copy.'));
+    let uri;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const candidate = URI.fromComponents({ scheme: 'untitled', path: `Recovered-${generateUuid()}-${name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'file'}` });
+      if (!this.tracked.has(candidate.toString()) && !this.snapshots.has(candidate.toString())) { uri = candidate; break; }
+    }
+    if (!uri) return Promise.reject(Error('A unique recovery copy could not be allocated.'));
+    const entry = { uri: uri.toString(), text, baseHash: null };
+    const task = this.serial.then(async () => {
+      await this.whenRestored();
+      let receipt;
+      try {
+        receipt = await this.service.upsertSnapshot(entry, null);
+        if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1) throw Error('The original recovery copy acknowledgement is unavailable.');
+      }
+      catch (error) { if (!isRetryableError(error) && !isConflictError(error)) this.errors.set(entry.uri, error); throw error; }
+      this.remember(entry, receipt);
+      const widget = await this.editors.open(uri, { mode: 'reveal', preview: false });
+      if (widget.editor.document.dirty) throw Error('The recovery copy is already open with unsaved changes.');
+      widget.editor.document.applySnapshot({ value: text });
+      return entry.uri;
+    });
+    this.serial = task.then(() => undefined, () => undefined);
+    return task;
+  }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
     for (const widget of this.editors.all) this.track(widget);

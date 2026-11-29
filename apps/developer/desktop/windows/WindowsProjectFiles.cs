@@ -147,6 +147,22 @@ internal sealed class WindowsProjectFiles
     }
     internal static string ClassifyPending(string current, string original, string replacement)
         => current == original ? "original" : current == replacement ? "replacement" : "unknown";
+    // Read only the backup named by the still-pending project-bound record.
+    // Neither this operation nor opening a recovery copy settles the save.
+    [SupportedOSPlatform("windows")]
+    internal Snapshot ReadPendingBackup(string id)
+    {
+        if (id == null || id.Length != 32 || id.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f'))) throw new ArgumentException("Invalid original save record.");
+        using var profile = LockAncestors(project.Profile); _ = WindowsTaskJournal.OpenExisting(project.Profile, project.Workspace, project.ProjectId);
+        var backups = Path.Combine(project.Profile, "ynx-file-save-backups-v1"); ValidateBackups(backups);
+        using var backupsLease = OpenHandle(backups, true, false);
+        var pending = PendingRecords(backups).SingleOrDefault(item => item.Id == id);
+        if (pending.Record == null) throw new IOException("Original save record is unavailable.");
+        using var stream = new FileStream(OpenHandle(Path.Combine(backups, pending.Record.Backup), false, false), FileAccess.Read, 4096, false);
+        var snapshot = SnapshotOf(stream);
+        if (snapshot.Sha256 != pending.Record.OriginalSha256) throw new IOException("Original save backup changed.");
+        return snapshot;
+    }
     // Reconciliation never alters the file. It is permitted only when the
     // current bytes prove either the original or the intended replacement.
     [SupportedOSPlatform("windows")]
