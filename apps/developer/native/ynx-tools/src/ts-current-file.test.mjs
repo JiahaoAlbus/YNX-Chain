@@ -404,6 +404,21 @@ test('too many early task events leave the original compile unresolved', () => l
  let execution;f.api.tasks.executeTask=async task=>{execution={task,terminate(){}};for(let i=0;i<65;i++)f.emit('process',{execution:{task},exitCode:0});return execution;};
  await assert.rejects(f.runner.start(),/events exceeded/);await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(execution.task.execution.args[3]);
 }));
+test('lost TypeScript receipt uses the backend witness before retiring the original task', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),{pathToFileURL}=require('node:url'),{createTsTaskWitness,install}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let original,serverTask,queries=0,releaseQuery;
+ const firstQuery=new Promise(resolve=>releaseQuery=resolve),prototype={async run(config){serverTask={id:71,options:{config}};server.fireTaskCreatedEvent({taskId:71},serverTask);throw lost;},fireTaskCreatedEvent(){},fireTaskExitedEvent(){}};install(prototype,witness);const server=Object.create(prototype);server.taskManager={get:id=>id===71?serverTask:undefined};
+ const theiaRequire=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{RpcProxyFactory}=theiaRequire('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=theiaRequire('@theia/core/lib/common/message-rpc/rpc-message-encoder'),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value)),rpc=new RpcProxyFactory({query:request=>witness.query(request)});
+ f.api.commands={async executeCommand(name,request){assert.equal(name,'ynx.internal.tsTaskWitness');const proof=round(await rpc.onRequest('query',round(request)));if(++queries===1)await firstQuery;return proof;}};
+ f.api.tasks.executeTask=async task=>{original={task};return server.run({...task.definition,_source:task.source,_scope:pathToFileURL(root).toString()});};
+ await assert.rejects(f.runner.start(),error=>error===lost);await waitUntil(()=>queries===1);assert.equal(witness.query(original.task.definition.ynxTsRequest).status,'running');
+ f.emit('end',{execution:{task:original.task}});server.fireTaskExitedEvent({taskId:71},serverTask);f.emit('end',{execution:{task:original.task}});releaseQuery();
+ f.document.save=async()=>false;await waitUntil(async()=>{try{return await f.runner.start()===false;}catch{return false;}});assert.ok(queries>=2);await fs.access(original.task.execution.args[3]);
+}));
+test('a missing backend witness never retires a receiptless TypeScript task', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),{createTsTaskWitness}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),restarted=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let task;
+ f.api.commands={async executeCommand(_name,request){return restarted.query(request);}};f.api.tasks.executeTask=async value=>{task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);f.emit('end',{execution:{task}});
+ await new Promise(resolve=>setTimeout(resolve,100));await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(task.execution.args[3]);
+}));
 for(const kind of ['throw','reject'])test('TypeScript cancellation retains its task after termination '+kind, () => lifecycle(async f => {
  const warnings=[],failure=Error('original termination not confirmed');f.api.window.showWarningMessage=value=>{warnings.push(value);};
  const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message),task=await f.waitTask();let stops=0;

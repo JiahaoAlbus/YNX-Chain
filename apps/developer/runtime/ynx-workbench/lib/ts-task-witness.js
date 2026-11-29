@@ -1,0 +1,44 @@
+'use strict';
+const { randomUUID } = require('node:crypto');
+const { fileURLToPath } = require('node:url');
+const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+
+// This backend-owned witness lives only as long as the original task server.
+// A missing record, rejected dispatch, or backend restart is never evidence of
+// non-execution or termination. Only the server's own Task exit is terminal.
+function createTsTaskWitness(env = process.env) {
+  const entries = new Map();
+  const root = env.YNX_WORKSPACE_MODE === 'local' ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
+  function admit(config) {
+    let scope;try { scope = typeof config?._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
+    const request=config?.ynxTsRequest;
+    if(typeof root!=='string' || scope!==root || config?._source!=='YNX' || !uuid(request) || Object.hasOwn(config,'__ynxTsWitness') || entries.has(request) || entries.size>=8192)
+      throw Error('Original TypeScript task identity is unavailable.');
+    const marker=randomUUID();entries.set(request,{marker,state:'pending'});
+    return {...config,__ynxTsWitness:marker};
+  }
+  function observe(event,task,ended,server) {
+    const config=task?.options?.config,request=config?.ynxTsRequest,entry=entries.get(request);
+    if(!entry || config?.type!=='ynx-typescript' || config._source!=='YNX' || config.__ynxTsWitness!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && entry.task!==task) return;
+    // RPC callers can serialize lookalike event objects. Only the exact task
+    // object already owned by the original task manager may establish a start;
+    // an exit is proof only after that exact object has been observed.
+    if(!entry.task && (ended || server?.taskManager?.get?.(task.id)!==task)) return;
+    entry.task=task;entry.taskId=task.id;
+    if(ended) entry.state='ended'; else if(entry.state!=='ended') entry.state='running';
+  }
+  function query(request) {
+    if(!uuid(request)) throw Error('Invalid TypeScript task identity.');
+    const entry=entries.get(request);
+    if(!entry || entry.state==='pending') return {request,status:'unknown'};
+    return {request,status:entry.state,taskId:entry.taskId};
+  }
+  return {admit,observe,query};
+}
+function install(prototype,witness) {
+  const run=prototype.run,created=prototype.fireTaskCreatedEvent,exited=prototype.fireTaskExitedEvent;
+  prototype.run=async function(config,...args){return run.call(this,config?.type==='ynx-typescript'?witness.admit(config):config,...args);};
+  prototype.fireTaskCreatedEvent=function(event,task){witness.observe(event,task,false,this);return created.call(this,event,task);};
+  prototype.fireTaskExitedEvent=function(event,task){witness.observe(event,task,true,this);return exited.call(this,event,task);};
+}
+module.exports={createTsTaskWitness,install};

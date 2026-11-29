@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 function createTsCurrentFile(api, context, environment = process.env) {
   let pending, unresolved, generation = 0, disposed = false;
@@ -74,6 +75,26 @@ function createTsCurrentFile(api, context, environment = process.env) {
       }).then(value => finish(false, value), error => finish(true, error));
     });
   }
+  function reconcileOriginal(job) {
+    if(job!==unresolved || job.unresolvedPhase!=='compile' || typeof api.commands?.executeCommand!=='function') return;
+    if(job.proofPending){job.proofDirty=true;return;}
+    job.proofPending=true;
+    void (async()=>{
+      do {
+        job.proofDirty=false;
+        let proof;try { proof=await api.commands.executeCommand('ynx.internal.tsTaskWitness',job.token); }
+        catch(error) { if(!Object.hasOwn(job,'proofError'))job.proofError=error;continue; }
+        if(job!==unresolved || job.unresolvedPhase!=='compile') return;
+        if(proof?.request===job.token && proof.status==='ended' && Number.isSafeInteger(proof.taskId) && proof.taskId>=0) {
+          // The original backend proved termination, but its output directory
+          // still has no identity-bound retirement operation. Retain it.
+          job.taskEnded=true;unresolved=undefined;
+          try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript output was retained for review: ${job.output}`)).catch(()=>{}); } catch {}
+          releaseListeners();return;
+        }
+      } while(job.proofDirty && job===unresolved);
+    })().catch(error=>{if(!Object.hasOwn(job,'proofError'))job.proofError=error;}).finally(()=>{job.proofPending=false;if(job.proofDirty && job===unresolved)reconcileOriginal(job);});
+  }
   function taskEvent(job, event, kind) {
     const execution=event?.execution;
     if(typeof job?.token !== 'string' || execution?.task?.definition?.ynxTsRequest !== job.token) return;
@@ -81,6 +102,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if(job.awaitingExecution) {
         if(job.earlyEvents.length<64) job.earlyEvents.push({event,kind}); else job.eventOverflow=true;
       }
+      else if(kind==='end') reconcileOriginal(job);
       return;
     }
     if(job.ownedExecution!==execution) return;
@@ -192,7 +214,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const outputIdentity = await fs.lstat(output, { bigint: true });
       if (!outputIdentity.isDirectory() || outputIdentity.isSymbolicLink()) throw Error('Original TypeScript output changed. Existing data was retained.');
       let resolve; const completion = new Promise(done => { resolve = done; }); let settled = false;
-      job = { output, outputIdentity, epoch, token: path.basename(output), awaitingExecution: true, earlyEvents: [], finish(code) { if (!settled) { settled = true; resolve(code); } } };
+      job = { output, outputIdentity, epoch, token: randomUUID(), awaitingExecution: true, earlyEvents: [], finish(code) { if (!settled) { settled = true; resolve(code); } } };
       pending = job;
       validate();
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
@@ -213,7 +235,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.
         job.awaitingExecution = false; job.earlyEvents = [];
-        if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; }
+        if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; reconcileOriginal(job); }
         throw error;
       }
       if (generation !== epoch || disposed) terminate(job);
