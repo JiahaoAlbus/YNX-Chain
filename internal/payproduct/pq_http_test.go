@@ -246,6 +246,7 @@ func TestNativePayHTTPRejectsMismatchedOrMalformedActionResponses(t *testing.T) 
 		"missing original":    []byte(`{"status":"unknown","nativeTransactionHash":"` + f.view.NativeTransactionHash + `"}`),
 		"unknown field":       append(append([]byte{}, valid[:len(valid)-1]...), []byte(`,"paymentApproved":true}`)...),
 		"duplicate field":     append(append([]byte{}, valid[:len(valid)-1]...), []byte(`,"nativeTransactionHash":"`+f.view.NativeTransactionHash+`"}`)...),
+		"case alias field":    append(append([]byte{}, valid[:len(valid)-1]...), []byte(`,"NativeTransactionHash":"`+f.view.NativeTransactionHash+`"}`)...),
 		"trailing object":     append(bytes.Clone(valid), []byte(` {}`)...),
 		"non-string integer":  bytes.Replace(valid, []byte(`"nonce":"9007199254740993"`), []byte(`"nonce":9007199254740993`), 1),
 		"invalid JSON":        []byte(`{"nativeTransactionHash":`),
@@ -275,6 +276,23 @@ func TestNativePayHTTPRejectsMismatchedOrMalformedActionResponses(t *testing.T) 
 				t.Fatal("original lookup accepted mismatched/malformed observation")
 			}
 		})
+	}
+}
+
+func TestNativePayHTTPDecodeRejectsNestedStructAliasesButKeepsMapKeys(t *testing.T) {
+	type nested struct {
+		InvoiceID string `json:"invoiceId"`
+	}
+	type dto struct {
+		Nested nested            `json:"nested"`
+		Labels map[string]string `json:"labels"`
+	}
+	var out dto
+	if err := nativePayHTTPDecode([]byte(`{"nested":{"invoiceId":"a","InvoiceId":"a"},"labels":{}}`), &out); err == nil {
+		t.Fatal("nested DTO aliases accepted")
+	}
+	if err := nativePayHTTPDecode([]byte(`{"nested":{"InvoiceId":"a"},"labels":{"a":"one","A":"two"}}`), &out); err != nil || out.Nested.InvoiceID != "a" || len(out.Labels) != 2 {
+		t.Fatalf("single legacy alias or distinct map keys rejected: %v", err)
 	}
 }
 

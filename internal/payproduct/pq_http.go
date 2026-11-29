@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -330,6 +331,15 @@ func nativePayHTTPDecode(raw []byte, out any) error {
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("native Pay response contains trailing JSON")
+	}
+	var shape any
+	shapeDecoder := json.NewDecoder(bytes.NewReader(raw))
+	shapeDecoder.UseNumber()
+	if err := shapeDecoder.Decode(&shape); err != nil {
+		return err
+	}
+	if err := rejectStructFieldAliases(shape, reflect.TypeOf(out), 0); err != nil {
+		return err
 	}
 	d = json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
