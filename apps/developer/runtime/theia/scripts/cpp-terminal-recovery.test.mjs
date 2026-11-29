@@ -25,6 +25,33 @@ test('closing an unavailable recovery view cancels its pending reconnect', async
  const view=createRecoveredTerminal(vscode,{terminalLocation(){lookups++;throw Error('original unavailable');}},{});
  assert.equal(lookups,1);view.pty.close();await new Promise(resolve=>setTimeout(resolve,350));assert.equal(lookups,1);
 });
+test('a completed original terminal reconnects before explicit acknowledgement', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ended-reconnect-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,acks=0,text='';
+ const server=createServer(client=>{const number=++connections;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){client.write(JSON.stringify({op:'attached'})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n',()=>{if(number===1)client.destroy();});}else if(frame.op==='ack'){acks++;client.write(JSON.stringify({op:'acknowledged'})+'\n');}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>view.ended);await new Promise(resolve=>setTimeout(resolve,700));assert.equal(connections,2);assert.equal(view.acknowledge(),true);await waitFor(()=>acks===1);assert.match(text,/task ended/);
+});
+test('a changed exit on reconnect cannot acknowledge the original terminal', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-exit-conflict-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,acks=0,text='';
+ const server=createServer(client=>{const number=++connections;client.setEncoding('utf8');client.on('data',data=>{for(const line of data.trim().split('\n')){const frame=JSON.parse(line);if(frame.op==='attach')client.write(JSON.stringify({op:'attached'})+'\n'+JSON.stringify({op:'exit',code:number===1?0:1,signal:null})+'\n',()=>{if(number===1)client.destroy();});else if(frame.op==='ack')acks++;}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>text.includes('exit changed'));assert.equal(view.acknowledge(),false);assert.equal(acks,0);
+});
+test('a lost explicit acknowledgement is not replayed after disconnect', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ack-lost-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,acks=0;
+ const server=createServer(client=>{connections++;client.setEncoding('utf8');client.on('data',data=>{for(const line of data.trim().split('\n')){const frame=JSON.parse(line);if(frame.op==='attach')client.write(JSON.stringify({op:'attached'})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n');else if(frame.op==='ack'){acks++;client.destroy();}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>view.ended);assert.equal(view.acknowledge(),true);await waitFor(()=>acks===1);await new Promise(resolve=>setTimeout(resolve,600));assert.equal(connections,1);assert.equal(view.acknowledge(),false);
+});
 test('a partial Unicode input is not replayed across recovery connections', { timeout: 5000 }, async t => {
  const base=await mkdtemp('/private/tmp/ynxpty-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0,first;const inputs=[];
  const server=createServer(client=>{const number=++connections;if(number===1)first=client;client.setEncoding('utf8');let buffer='';client.on('data',data=>{buffer+=data;let at;while((at=buffer.indexOf('\n'))>=0){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){const marker=Buffer.from('CONNECTION'+number);client.write(JSON.stringify({op:'attached'})+'\n'+JSON.stringify({op:'output',offset:frame.cursor,data:marker.toString('base64')})+'\n');}else if(frame.op==='input')inputs.push(frame.data);}});});
