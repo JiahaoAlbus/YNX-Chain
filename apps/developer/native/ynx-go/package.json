@@ -16,6 +16,7 @@
   "activationEvents": [
     "onCommand:ynx.go.run",
     "onCommand:ynx.go.configure",
+    "onCommand:ynx.go.build",
     "onCommand:ynx.go.cancel",
     "onTaskType:ynx-go",
     "onCommand:ynx.go.test"
@@ -25,6 +26,10 @@
       {
         "command": "ynx.go.configure",
         "title": "%command.configure%"
+      },
+      {
+        "command": "ynx.go.build",
+        "title": "%command.build%"
       },
       {
         "command": "ynx.go.run",

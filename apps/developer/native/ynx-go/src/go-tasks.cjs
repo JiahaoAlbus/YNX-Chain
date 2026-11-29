@@ -320,6 +320,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(operation.cancelled)return {cancelled:true};
    await operation.verify();
    if(buildExit===undefined)return {unknown:true};
+   if(kind==='build')return {exitCode:buildExit};
    if(buildExit!==0)throw Error(t('Go build failed. Read the task terminal diagnostics, fix the sources or provide local dependencies, and run again.'));
    const stat=await fs.lstat(prepared.output,{bigint:true});
    const sameOutput=value=>value.isFile() && ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].every(key=>value[key]===stat[key]);
@@ -336,7 +337,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{recoveryCancellation?.cancelController.abort();if(active || configurationAbort)lifetime.cancel();}));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}

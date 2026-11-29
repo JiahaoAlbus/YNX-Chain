@@ -111,7 +111,8 @@ test('Go Project Test uses the actual offline compiler and reports a real test f
   await writeFile(testFile,source(0));output='';assert.equal((await f.workflow.test()).exitCode,1);assert.match(output,/wrong value/);
   await writeFile(testFile,source(42));await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod'),'module example.test/ynxfixture\n\ngo 1.25\n');f.saved=undefined;output='';
   assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);assert.deepEqual(Array.from(f.submitted.at(-1).execution.args),['test','-mod=readonly','-count=1','-v','.']);
-  output='';assert.equal((await f.workflow.run()).exitCode,0);assert.match(output,/original Go program/);assert.deepEqual(f.executions,['test','test','test','build','run']);
+  output='';assert.equal((await f.workflow.build()).exitCode,0);assert.doesNotMatch(output,/original Go program/);
+  output='';assert.equal((await f.workflow.run()).exitCode,0);assert.match(output,/original Go program/);assert.deepEqual(f.executions,['test','test','test','build','build','run']);
  }finally{await f.close();}
 });
 
@@ -124,6 +125,13 @@ test('Go Project Test first configuration continues once with its notice open an
   assert.equal(task.group,'test');assert.equal(task.presentationOptions.panel,1);assert.equal(task.presentationOptions.reveal,1);assert.deepEqual(Array.from(task.matchers),['$ynx-go-compile']);
   assert.equal((await f.workflow.run()).exitCode,0);assert.deepEqual(f.executions,['test','build','run']);assert.equal(f.counts().picks,1);
   f.workflow.dispose();f.open();await f.workflow.test();assert.equal(f.counts().picks,1);assert.equal(f.executions.at(-1),'test');assert.equal(f.workflow.status().running,false);
+ }finally{await f.close();}
+});
+test('Go Project Build saves sources and reports the original build without launching the program',async()=>{
+ const f=await requestFixture();try{
+  let saves=0;f.document.save=async()=>{saves++;return true;};f.api.workspace.textDocuments=[f.document];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+  f.hooks.buildExit=1;assert.equal((await f.workflow.build()).exitCode,1);assert.deepEqual(f.executions,['build','build']);
  }finally{await f.close();}
 });
 
@@ -231,6 +239,13 @@ test('Go Project Test metadata and real extension command reach the test lifecyc
  const commands=new Map(),warnings=[];let tests=0;const module={exports:{}},api={commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};}},window:{showWarningMessage:async message=>warnings.push(message),showErrorMessage:async message=>{throw Error(message);}}};
  vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({test:async()=>{tests++;return{exitCode:1};}})}:require(name)});
  module.exports.activate({subscriptions:[]});assert.equal((await commands.get('ynx.go.test')()).exitCode,1);assert.equal(tests,1);assert.deepEqual(warnings,['Go tests failed with code 1. See its task terminal output.']);
+});
+test('Go Project Build command reaches the build lifecycle and reports its failure',async()=>{
+ const metadata=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+ assert.ok(metadata.activationEvents.includes('onCommand:ynx.go.build'));assert.ok(metadata.contributes.commands.some(x=>x.command==='ynx.go.build'));
+ const commands=new Map(),warnings=[];let builds=0;const module={exports:{}},api={commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};}},window:{showWarningMessage:async message=>warnings.push(message)}};
+ vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({build:async()=>{builds++;return{exitCode:1};}})}:createRequire(import.meta.url)(name)});
+ module.exports.activate({subscriptions:[]});assert.equal((await commands.get('ynx.go.build')()).exitCode,1);assert.equal(builds,1);assert.deepEqual(warnings,['Go build failed with code 1. See its task terminal output.']);
 });
 
 test('Go Test F1 verbose success and skip logs are not Problems while compiler errors and failed exit remain',{timeout:2000},async()=>{
