@@ -156,3 +156,25 @@ test('an empty workspace is reported and can return to the bound project',async 
 test('multiple workspace roots are reported even if all roots match the bound folder',async t=>{
  const f=fixture(t);await f.contribution.onStart();f.change([bound,bound]);await settle();assert.equal(f.warnings.length,1);
 });
+test('a transient project mismatch prompt failure is retried without another workspace event',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let calls=0;f.messages.warn=async()=>{if(++calls===1)throw Error('notification unavailable');return 'Return to Open Project';};
+ f.change([wrong]);await settle();assert.equal(calls,2);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('a permanently unavailable project warning does not spin',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let calls=0;f.messages.warn=async()=>{calls++;throw Error('notification unavailable');};f.change([wrong]);await settle();await settle();assert.equal(calls,2);assert.equal(f.opened.length,0);
+});
+test('a failed return-to-project action is reported and the mismatch can be retried',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let attempts=0;const errors=[];f.messages.error=message=>errors.push(message);f.workspace.open=async(uri,options)=>{if(++attempts===1)throw Error('open outcome unknown');f.opened.push({uri,options});};
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(attempts,1);assert.equal(errors.length,1);assert.match(errors[0],/confirm/i);assert.equal(f.opened.length,0);
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(attempts,2);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+});
+test('an obsolete failed return action does not clear a newer mismatch prompt',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let rejectOpen,chooseNew,calls=0;const errors=[];f.messages.error=message=>errors.push(message);f.workspace.open=()=>new Promise((_,reject)=>{rejectOpen=reject;});
+ f.messages.warn=async()=>++calls===1?'Return to Open Project':new Promise(resolve=>{chooseNew=resolve;});f.change([wrong]);await settle();const other=URI.fromComponents({scheme:'file',path:'/private/tmp/new-project'});f.change([other]);await settle();assert.equal(calls,2);
+ rejectOpen(Error('old outcome unknown'));await settle();f.change([other]);await settle();assert.equal(calls,2);assert.deepEqual(errors,[]);chooseNew(undefined);await settle();
+});
+test('a failed obsolete prompt cannot clear the current project mismatch prompt',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let rejectOld,resolveNew,calls=0;f.messages.warn=async()=>++calls===1?new Promise((_,reject)=>{rejectOld=reject;}):new Promise(resolve=>{resolveNew=resolve;});
+ f.change([wrong]);await settle();const other=URI.fromComponents({scheme:'file',path:'/private/tmp/third-project'});f.change([other]);await settle();assert.equal(calls,2);
+ rejectOld(Error('old notification failed'));await settle();f.change([other]);await settle();assert.equal(calls,2);resolveNew('Return to Open Project');await settle();assert.equal(f.opened.length,1);
+});

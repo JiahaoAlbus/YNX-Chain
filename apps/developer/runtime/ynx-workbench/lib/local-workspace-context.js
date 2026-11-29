@@ -30,7 +30,7 @@ class LocalWorkspaceContext {
       this.boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
     }
     let checkSequence = 0;
-    const check = async () => {
+    const check = async (allowRetry = true) => {
       const sequence = ++checkSequence;
       const roots = await this.workspace.roots;
       if (this.stopped || sequence !== checkSequence) return;
@@ -42,11 +42,30 @@ class LocalWorkspaceContext {
       const owner = { sequence }; this.warningOwner = owner;
       const native = !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
       const openLabel = this.translate('openFolder', 'Open Folder…'), returnLabel = this.translate('returnToProject', 'Return to Open Project');
-      const choice = await this.messages.warn(this.translate('workspaceMismatch', 'The displayed workspace does not match this window’s connected project. Use Open Folder to open another project, or return to the open project.'),
-        ...(native ? [openLabel] : []), returnLabel);
+      let choice;
+      try {
+        choice = await this.messages.warn(this.translate('workspaceMismatch', 'The displayed workspace does not match this window’s connected project. Use Open Folder to open another project, or return to the open project.'),
+          ...(native ? [openLabel] : []), returnLabel);
+      } catch (error) {
+        // A failed notification was not presented. Permit the same mismatch
+        // to be reported again without disturbing a newer project's prompt.
+        if(this.warningOwner===owner) {
+          this.warningOwner=undefined; this.lastWarning=undefined;
+          if(allowRetry && !this.stopped) void check(false).catch(()=>{});
+        }
+        throw error;
+      }
       if (this.stopped || this.warningOwner !== owner || owner.sequence !== checkSequence) return;
-      if (choice === openLabel) await this.commands.executeCommand('ynx.workbench.openFolder');
-      else if (choice === returnLabel) await this.commands.executeCommand('ynx.workbench.returnToProject');
+      try {
+        if (choice === openLabel) await this.commands.executeCommand('ynx.workbench.openFolder');
+        else if (choice === returnLabel) await this.commands.executeCommand('ynx.workbench.returnToProject');
+      } catch (error) {
+        if(!this.stopped && this.warningOwner===owner && owner.sequence===checkSequence) {
+          this.warningOwner=undefined;this.lastWarning=undefined;
+          try { Promise.resolve(this.messages.error?.(this.translate('workspaceRecoveryUnconfirmed', 'Could not confirm the project change. Check the open project before retrying.'))).catch(()=>{}); } catch {}
+        }
+        throw error;
+      }
     };
     await this.workspace.ready;
     if (this.stopped) return;
