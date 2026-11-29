@@ -321,6 +321,21 @@ test('Go list cancellation rejects missing ownership and leaves ordinary task ca
  await assert.rejects(service.kill(3),/unavailable/);assert.equal(original,1);assert.equal(command,1);
  service.getRunningTasks=async()=>[];await assert.rejects(service.kill(3),/identity.*unavailable/i);assert.equal(original,1);assert.equal(command,1);
 });
+test('unawaited task-list cancellation reports its original failure without changing the rejection',async()=>{
+ const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation'),failure=Error('original controller transport failed'),messages=[];
+ const prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
+ service.getRunningTasks=async()=>[{taskId:4,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555',__ynxGoMenuExecution:'22222222-2222-4333-8444-555555555555'}}];
+ service.commands={async executeCommand(){throw failure;}};service.messageService={error(message){messages.push(message);return Promise.reject(Error('notification unavailable'));}};
+ const result=service.kill(4);await assert.rejects(result,error=>error===failure);service.kill(4);await new Promise(resolve=>setImmediate(resolve));assert.equal(messages.length,2);assert.match(messages[0],/original controller transport failed/);
+});
+test('plugin cancellation reports the original rejection even if notification fails',async()=>{
+ const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation'),failure=Error('plugin controller transport failed'),messages=[];
+ const prototype={async kill(){}};installOn(prototype);const service=Object.create(prototype);
+ const runId='11111111-2222-4333-8444-555555555555',instance='22222222-2222-4333-8444-555555555555';
+ service.getRunningTasks=async()=>[{taskId:4,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId,__ynxGoMenuExecution:instance}}];
+ service.commands={async executeCommand(){throw failure;}};service.messageService={error(message){messages.push(message);throw Error('notification unavailable');}};
+ const result=service.cancelOriginalGoMenu(4,runId,instance);await assert.rejects(result,error=>error===failure);service.cancelOriginalGoMenu(4,runId,instance);await new Promise(resolve=>setImmediate(resolve));assert.equal(messages.length,2);assert.match(messages[0],/plugin controller transport failed/);
+});
 test('a delayed cancellation never terminates a later execution of the same listed task',async()=>{
  const f=await requestFixture();try{
   await f.workflow.configure();const [task]=await f.provider.provideTasks(),releases=[];let stops=0,entered,allow;
