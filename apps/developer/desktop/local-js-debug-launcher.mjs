@@ -1,4 +1,5 @@
 import { connect } from 'node:net';
+import { constants } from 'node:os';
 // Public runtimeExecutable bridge only. The original official adapter still
 // owns DAP/CDP, launch configuration, source maps, breakpoints and stepping.
 // The guardian remains the live process-group leader after the true target
@@ -71,7 +72,14 @@ function processFrames() {
           stream.once('drain',drained);stream.once('close',closed);stream.once('error',closed);
         }
       }
-      else if (message.kind === 'exit') { finished = true;dispose();process.exitCode = Number.isInteger(message.code) ? message.code : 1;socket.end(); }
+      else if (message.kind === 'exit') {
+        finished = true;dispose();
+        const signal=typeof message.signal==='string'&&Object.hasOwn(constants.signals,message.signal)?constants.signals[message.signal]:undefined;
+        // The bridge itself was not killed by the target's signal. Preserve
+        // its conventional shell status rather than inventing an ordinary 1.
+        process.exitCode=message.signal!=null?(Number.isInteger(signal)&&signal>0&&signal<128?128+signal:1):Number.isInteger(message.code)&&message.code>=0&&message.code<=255?message.code:1;
+        socket.end();
+      }
       else if (message.kind === 'error') { process.stderr.write('Local JavaScript launch: '+message.message+'\n');stop(); }
     } catch (error) { process.stderr.write('Invalid JavaScript supervisor response: '+error.message+'\n');stop(); }
   }
