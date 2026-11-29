@@ -6,7 +6,7 @@ const { StringDecoder } = require('node:string_decoder');
 // the original ConPTY; reconnects inspect that same request and never resend
 // start or previously submitted input.
 async function bridge({ channel, request, command, args, cwd, env, input, output, intervalMs = 200, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false;
+  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, unknownWarned = false;
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
@@ -15,7 +15,13 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     // Bound pending input; a rejected or lost control is not replayed.
     if (inFlight >= 32) { note('Original task input was not sent.'); return; }
     inFlight++;
-    void rpc(frame).then(reply => { if (reply.op !== 'control-accepted' || reply.request !== request) throw Error(); }).catch(() => { note('Original task input or control outcome is unknown.'); }).finally(() => { inFlight--; });
+    const result = queue.then(async () => {
+      if (controlUncertain) return;
+      try { const reply = await channel.call(frame); if (reply.op !== 'control-accepted' || reply.request !== request) throw Error(); }
+      catch { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); note('Original task input or control outcome is unknown.'); }
+    });
+    queue = result.catch(() => {});
+    void result.finally(() => { inFlight--; });
   }
   const onInput = data => {
     if (!active || complete) { decoder = new StringDecoder('utf8'); if (!warned) { warned = true; note('Original task connection is unavailable; input was not sent.'); } return; }
@@ -36,8 +42,9 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       try { state = await rpc({ op: 'inspect', request, cursor }); failures = 0; }
       catch { active = false; decoder = new StringDecoder('utf8'); if (++failures >= 30) { note('Original task status is unavailable; its record was retained.'); return 1; } await sleep(intervalMs); continue; }
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') { note('Original task status is invalid; its record was retained.'); return 1; }
-      if (state.unknown || state.outputUnavailable) { note('Original task outcome or output is unavailable; its record was retained.'); return 1; }
-      active = true; warned = false;
+      if (state.outputUnavailable) { note('Original task output is unavailable; its record was retained.'); return 1; }
+      if (state.unknown) { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); if (!unknownWarned) { unknownWarned = true; note('Original task outcome is unknown; observing the original task.'); } }
+      active = !controlUncertain && !state.ended; warned = false;
       if (cursor < state.first) { note('Earlier original task output is unavailable.'); cursor = state.first; }
       for (const chunk of state.output) {
         if (!chunk || chunk.offset !== cursor || typeof chunk.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.data)) { note('Original task output is invalid; its record was retained.'); return 1; }
