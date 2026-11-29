@@ -55,7 +55,7 @@ jobs:
       - name: Test original invoice JSON and reconciliation integrity
         run: go test ./internal/payproduct -run '^Test(StrictJSONRejectsAmbiguityWithoutChangingMapSemantics|StrictJSONRejectsAmbiguousEmbeddedOriginal|MerchantInvoiceHTTPRejectsConflictingAmountBeforeProvider|AmbiguousHistoricalStoreIsRetained|AuthenticatedAmbiguousHistoricalPayloadIsRetained|MerchantReconciliationDoesNotTreatUnpaidInvoiceAsNet|MerchantAnalyticsRejectsMissingOrChangedPaymentEvidence|MerchantAnalyticsOverflowRequiresReview|PaymentSessionRejectsChangedOriginalSettlement|MerchantAuthorityDoesNotMountLegacyPayerOutcome)$' -count=1
       - name: Test signed zero-tip invoice HTTP compatibility
-        run: go test ./internal/payproduct -run '^Test(InvoiceHTTPExplicitZeroTipDoesNotChangeStoredInvoice|InvoiceHTTPZeroTipProjectionKeepsOldVersionsAndNonzero|MerchantInvoiceHTTPExposesSignedZeroTip|MerchantMutationLookupInvoiceDoesNotCallPayAgain|PaymentOutcomeHTTPRequiresFreshOriginalPayerProof)$' -count=1
+        run: go test ./internal/payproduct -run '^Test(InvoiceHTTPExplicitZeroTipDoesNotChangeStoredInvoice|InvoiceHTTPZeroTipProjectionKeepsOldVersionsAndNonzero|InvoiceHTTPUTCSettlementDoesNotMutateOriginal|MerchantInvoiceHTTPExposesSignedZeroTip|MerchantMutationLookupInvoiceDoesNotCallPayAgain|PaymentOutcomeHTTPRequiresFreshOriginalPayerProof)$' -count=1
       - name: Test normal Pay Source status and original recovery
         run: node --test apps/pay/native/r6/main-result.test.mjs
       - name: Install exact original merchant dependencies

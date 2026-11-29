@@ -6,13 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 )
 
 func TestMerchantInvoiceHTTPExposesSignedZeroTip(t *testing.T) {
 	s, merchant, _, server := merchantBusinessQA(t)
+	zone := time.FixedZone("isolated-plus-eight", 8*60*60)
+	s.now = func() time.Time { return time.Now().In(zone) }
 	provider := s.pay.(*fakePay)
 	provider.invoice = chain.Invoice{Merchant: merchant.CentralMerchantID, PayoutAddress: merchant.PayoutAddress, Amount: 100}
 	carrier := merchantQASession(t, server, merchant, "")
@@ -30,6 +34,16 @@ func TestMerchantInvoiceHTTPExposesSignedZeroTip(t *testing.T) {
 	if !ed25519.Verify(key, invoiceSigningMaterial(invoice), sig) {
 		t.Fatal("merchant response signature changed")
 	}
+	var times struct {
+		CreatedAt string `json:"createdAt"`
+		ExpiresAt string `json:"expiresAt"`
+		Fee       struct {
+			AsOf string `json:"asOf"`
+		} `json:"feeBreakdown"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &times) != nil || !strings.HasSuffix(times.CreatedAt, "Z") || !strings.HasSuffix(times.ExpiresAt, "Z") || !strings.HasSuffix(times.Fee.AsOf, "Z") {
+		t.Fatalf("merchant signed timestamps not UTC: %s", w.Body)
+	}
 	if err := s.store.View(func(data Snapshot) error {
 		stored, err := json.Marshal(data.Invoices[invoice.ID])
 		if err != nil || bytes.Contains(stored, []byte(`"tipAmount"`)) {
@@ -38,6 +52,28 @@ func TestMerchantInvoiceHTTPExposesSignedZeroTip(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInvoiceHTTPUTCSettlementDoesNotMutateOriginal(t *testing.T) {
+	zone := time.FixedZone("isolated-plus-eight", 8*60*60)
+	at := time.Date(2026, 11, 29, 10, 0, 0, 0, zone)
+	settlement := &SettlementEvidence{CommittedAt: at, SourceAsOf: at}
+	invoice := Invoice{Version: 3, CreatedAt: at, ExpiresAt: at.Add(time.Hour), FeeBreakdown: FeeBreakdown{AsOf: at}, Settlement: settlement}
+	w := httptest.NewRecorder()
+	respond(w, 200, invoice, nil)
+	var wire struct {
+		CreatedAt  string `json:"createdAt"`
+		Settlement struct {
+			CommittedAt string `json:"committedAt"`
+			SourceAsOf  string `json:"sourceAsOf"`
+		} `json:"settlement"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &wire) != nil || !strings.HasSuffix(wire.CreatedAt, "Z") || !strings.HasSuffix(wire.Settlement.CommittedAt, "Z") || !strings.HasSuffix(wire.Settlement.SourceAsOf, "Z") {
+		t.Fatalf("settlement timestamps not UTC: %s", w.Body)
+	}
+	if invoice.Settlement != settlement || invoice.Settlement.CommittedAt.Location() != zone || invoice.CreatedAt.Location() != zone {
+		t.Fatal("response projection modified original")
 	}
 }
 

@@ -191,7 +191,12 @@ func TestRegisterInvoiceHTTPKeepsOriginalSlot(t *testing.T) {
 		t.Fatalf("HTTP alias conflict %d %s", w.Code, w.Body)
 	}
 	if err := service.store.View(func(data Snapshot) error {
-		if !reflect.DeepEqual(data.Invoices[original.ID], original) {
+		stored := data.Invoices[original.ID]
+		// HTTP represents signed times in UTC; the retained Store may keep the
+		// original zone. Compare the same instants and all other fields.
+		stored.CreatedAt, stored.ExpiresAt = stored.CreatedAt.UTC(), stored.ExpiresAt.UTC()
+		stored.FeeBreakdown.AsOf = stored.FeeBreakdown.AsOf.UTC()
+		if !reflect.DeepEqual(stored, original) {
 			t.Fatal("HTTP route overwrote original invoice")
 		}
 		return nil

@@ -615,6 +615,17 @@ func decodeBytes(w http.ResponseWriter, raw []byte, out any) bool {
 	return true
 }
 func invoiceHTTPProjection(invoice Invoice) any {
+	// Signing material is always UTC. Emit those same instants in UTC so
+	// consumers verify the signed representation independently of host zone.
+	invoice.CreatedAt = invoice.CreatedAt.UTC()
+	invoice.ExpiresAt = invoice.ExpiresAt.UTC()
+	invoice.FeeBreakdown.AsOf = invoice.FeeBreakdown.AsOf.UTC()
+	if invoice.Settlement != nil {
+		settlement := *invoice.Settlement
+		settlement.CommittedAt = settlement.CommittedAt.UTC()
+		settlement.SourceAsOf = settlement.SourceAsOf.UTC()
+		invoice.Settlement = &settlement
+	}
 	if invoice.Version >= 3 && invoice.TipAmount == 0 {
 		return struct {
 			Invoice
