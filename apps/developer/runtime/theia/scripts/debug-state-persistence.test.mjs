@@ -189,3 +189,17 @@ test('native close persists the user configuration chosen during a pending resto
  const loading=manager.load();await new Promise(resolve=>setImmediate(resolve));manager.current={configuration:{name:'chosen'}};const closing=persistDebugState([manager]);assert.equal(saved.length,0);
  release({current:{configuration:{name:'stale'}}});await Promise.all([loading,closing]);assert.deepEqual(saved,[{key:'debug.configurations',value:{current:{configuration:{name:'chosen'}}}}]);
 });
+test('user debug selection during a delayed restore survives real RPC and project-storage reopen',async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-choice-')));
+ try{
+  const workspace=join(root,'project'),profile=join(root,'profile'),projectId=randomUUID();await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},store=new LocalWorkbenchStorageStore(env);await store.setData('debug.configurations',{current:{configuration:{name:'previous'}}});
+  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder'),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));let release,entered;const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+  const rpc=new RpcProxyFactory({async getData(key){entered();await gate;return store.getData(key);},setData:(key,value,remove)=>store.setData(key,value,remove),flush:()=>store.flush()}),call=method=>(...args)=>Promise.resolve(rpc.onRequest(method,...round(args))).then(round);
+  const storage=new LocalWorkbenchStorage({}, {getData:call('getData'),setData:call('setData'),flush:call('flush')},{error:assert.fail},target([])),{Configuration,options}=configurationRestoreFixture();
+  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-configuration-manager'),'utf8'),saveStart=source.indexOf('    save() {',source.indexOf('    async load() {')),saveEnd=source.indexOf('\n};\nexports.DebugConfigurationManager',saveStart);Configuration.prototype.save=vm.runInNewContext('({'+source.slice(saveStart,saveEnd)+'})').save;
+  require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore(Configuration.prototype,options);trackLoad(Configuration.prototype);trackConfigurationSave(Configuration.prototype);
+  const manager=new Configuration();manager.storage=storage;const loading=manager.load();await started;manager.current={configuration:{name:'chosen'}};const closing=persistDebugState([manager]);release();await Promise.all([loading,closing]);await storage.flush();
+  assert.deepEqual((await new LocalWorkbenchStorageStore(env).getData('debug.configurations')).value,{current:{configuration:{name:'chosen'}}});
+ }finally{await rm(root,{recursive:true,force:true});}
+});
