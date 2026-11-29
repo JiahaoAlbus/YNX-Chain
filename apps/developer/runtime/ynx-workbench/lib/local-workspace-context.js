@@ -45,7 +45,8 @@ class LocalWorkspaceContext {
       }
     }
     if (this.stopped) return;
-    if (context?.mode !== 'local') return;
+    if (context?.mode === 'hosted' || context?.mode === 'core') return;
+    if (context?.mode !== 'local') { this.reportVerificationFailure(); return; }
     if (typeof context.workspace !== 'string') { this.reportVerificationFailure(); return; }
     // The backend, which knows its actual OS, converts the bound filesystem
     // path. A Windows drive or UNC path is not a POSIX absolute path and must

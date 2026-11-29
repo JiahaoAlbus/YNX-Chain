@@ -260,6 +260,13 @@ test('invalid local project context offers retry and binds only the later valid 
   f.contribution.onStop();
  }
 });
+test('missing or unrecognized project context offers retry instead of silently losing the project',async t=>{
+ for(const invalid of [undefined,null,{}, {mode:'locla'}]){
+  let calls=0,errors=0;const f=fixture(t,{getContext:async()=>++calls===1?invalid:{mode:'local',workspace:boundPath}});
+  f.messages.error=(message,action)=>{errors++;assert.match(message,/verify.*project/i);assert.equal(action,'Retry');return Promise.resolve(action);};
+  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,2);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());f.contribution.onStop();
+ }
+});
 test('project context retry choice after stop cannot reopen the binding',async t=>{
  let calls=0,choose;const f=fixture(t,{getContext:async()=>{calls++;throw Error('unavailable');}});
  f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();f.contribution.onStop();choose('Retry');await settle();assert.equal(calls,2);assert.equal(f.listeners,0);
