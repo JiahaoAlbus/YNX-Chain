@@ -219,12 +219,14 @@ function createTsCurrentFile(api, context, environment = process.env) {
       validate();
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output], { cwd: location.realWorkspace }), ['$tsc']);
+      const expectedType=task.definition.type,expectedSource=task.source,expectedScheme=folder.uri.scheme,expectedFolder=folder.uri.fsPath,expectedProcess=task.execution?.process ?? task.execution?.command,expectedArgs=[...task.execution.args],expectedCwd=task.execution.options?.cwd;
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
       try {
         const execution = await api.tasks.executeTask(task);
         if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
         const returned=execution.task;
-        if(returned?.definition?.type!==task.definition.type || returned.definition.ynxTsRequest!==job.token || returned.source!==task.source || returned.scope?.uri?.scheme!==folder.uri.scheme || returned.scope?.uri?.fsPath!==folder.uri.fsPath)
+        const actual=returned?.execution;
+        if(returned?.definition?.type!==expectedType || returned.definition.ynxTsRequest!==job.token || returned.source!==expectedSource || returned.scope?.uri?.scheme!==expectedScheme || returned.scope?.uri?.fsPath!==expectedFolder || !actual || (actual.process ?? actual.command)!==expectedProcess || !Array.isArray(actual.args) || actual.args.length!==expectedArgs.length || actual.args.some((value,index)=>value!==expectedArgs[index]) || actual.options?.cwd!==expectedCwd)
           throw Error('Original TypeScript task receipt does not match the requested task.');
         job.execution = execution; job.ownedExecution = execution; job.awaitingExecution = false;
         if(job.eventOverflow) throw Error('Original TypeScript task events exceeded their safe limit.');

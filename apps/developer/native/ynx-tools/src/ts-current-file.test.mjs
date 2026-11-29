@@ -395,11 +395,25 @@ for(const field of ['type','source','scope'])test('a compile receipt with a diff
  let stops=0;f.api.tasks.executeTask=async task=>{const returned={...task,definition:{...task.definition}};if(field==='type')returned.definition.type='foreign';if(field==='source')returned.source='foreign';if(field==='scope')returned.scope={uri:{scheme:'file',fsPath:'/foreign'}};return {task:returned,terminate(){stops++;}};};
  await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
 }));
+for(const field of ['command','args','cwd'])test('a compile receipt with different '+field+' is not owned or terminated', () => lifecycle(async f => {
+ let stops=0;f.api.tasks.executeTask=async task=>{const execution={...task.execution};if(field==='command')execution.command='/foreign/runtime';if(field==='args')execution.args=[...execution.args,'foreign'];if(field==='cwd')execution.options={cwd:'/foreign'};const handle={task:{...task,execution},terminate(){stops++;}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
+ await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
+}));
+for(const field of ['type','source','scope'])test('a mutated original task '+field+' cannot validate its own altered receipt', () => lifecycle(async f => {
+ let stops=0;f.api.tasks.executeTask=async task=>{if(field==='type')task.definition.type='foreign';if(field==='source')task.source='foreign';if(field==='scope')task.scope={uri:{scheme:'file',fsPath:'/foreign'}};const handle={task,terminate(){stops++;}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
+ await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
+}));
 test('actual Theia task conversion preserves the TypeScript receipt identity fields',()=>{
  const theiaRequire=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));theiaRequire('reflect-metadata');const {Task,ProcessExecution}=theiaRequire('@theia/plugin-ext/lib/plugin/types-impl'),converter=theiaRequire('@theia/plugin-ext/lib/plugin/type-converters'),{URI}=theiaRequire('vscode-uri');
  const folder={uri:URI.file('/private/tmp/ynx-ts-contract'),name:'test',index:0},task=new Task({type:'ynx-typescript',ynxTsRequest:'token'},folder,'Compile TypeScript File','YNX',new ProcessExecution(process.execPath,['compiler','root','file','output'],{cwd:folder.uri.fsPath}),[]),result=converter.toTask(converter.fromTask(task));
- assert.equal(result.definition.type,task.definition.type);assert.equal(result.definition.ynxTsRequest,task.definition.ynxTsRequest);assert.equal(result.source,task.source);assert.equal(result.scope.uri.scheme,folder.uri.scheme);assert.equal(result.scope.uri.fsPath,folder.uri.fsPath);
+ assert.equal(result.definition.type,task.definition.type);assert.equal(result.definition.ynxTsRequest,task.definition.ynxTsRequest);assert.equal(result.source,task.source);assert.equal(result.scope.uri.scheme,folder.uri.scheme);assert.equal(result.scope.uri.fsPath,folder.uri.fsPath);assert.equal(result.execution.process??result.execution.command,task.execution.process);assert.deepEqual(result.execution.args,task.execution.args);assert.equal(result.execution.options.cwd,task.execution.options.cwd);
 });
+test('the TypeScript runner accepts an actual Theia-converted process receipt',()=>lifecycle(async f=>{
+ const theiaRequire=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));theiaRequire('reflect-metadata');const {Task,ProcessExecution}=theiaRequire('@theia/plugin-ext/lib/plugin/types-impl'),converter=theiaRequire('@theia/plugin-ext/lib/plugin/type-converters'),{URI}=theiaRequire('vscode-uri'),folder=f.api.workspace.getWorkspaceFolder(f.document.uri);
+ folder.uri=URI.file(folder.uri.fsPath);f.document.uri=URI.file(f.document.uri.fsPath);f.api.Task=Task;f.api.ProcessExecution=ProcessExecution;
+ f.api.tasks.executeTask=async task=>{const execution={task:converter.toTask(converter.fromTask(task)),terminate(){}};setImmediate(()=>f.emit('process',{execution,exitCode:1}));return execution;};
+ await assert.rejects(f.runner.start(),/compilation failed/);
+}));
 test('too many early task events leave the original compile unresolved', () => lifecycle(async f => {
  let execution;f.api.tasks.executeTask=async task=>{execution={task,terminate(){}};for(let i=0;i<65;i++)f.emit('process',{execution:{task},exitCode:0});return execution;};
  await assert.rejects(f.runner.start(),/events exceeded/);await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(execution.task.execution.args[3]);
