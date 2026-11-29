@@ -87,6 +87,9 @@ func TestPQWalletAccountViewBoundedDifferential(t *testing.T) {
 		"unknown_before_array":       []byte(`{"unexpected":1,"policy":{"records":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
 		"array_before_unknown":       []byte(`{"policy":{"records":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]},"unexpected":1}`),
 		"escaped_policy_field":       []byte(`{"pol\u0069cy":{"records":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
+		"escaped_records_field":      []byte(`{"policy":{"re\u0063ords":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
+		"escaped_revocations_field":  []byte(`{"policy":{"re\u0076ocations":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
+		"multibyte_before_error":     []byte(`{"source":"中🙂","policy":{"records":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
 		"unrelated_string_array":     []byte(`{"source":"[{\"owner\":1}]","policy":{"records":[{"owner":1},` + strings.Repeat(`{},`, 1023) + `{}]}}`),
 		"truncated_large":            []byte(`{"policy":{"records":[` + strings.Repeat(`{},`, 1024)),
 	}

@@ -720,6 +720,7 @@ jobs:
               'large_reused_record', 'large_empty_then_record', 'large_null_then_record',
               'outer_error_before_array', 'policy_error_before_array', 'array_error_before_outer',
               'unknown_before_array', 'array_before_unknown', 'escaped_policy_field',
+              'escaped_records_field', 'escaped_revocations_field', 'multibyte_before_error',
               'unrelated_string_array', 'truncated_large', 'byte_mutations',
               'bounded_path_error_types', 'record_boundaries', 'error_preserves_receiver',
           ))
