@@ -369,6 +369,27 @@ test('ready-session end without a known start stays retired, but a new RPC sessi
  old.mainRpc.dispose();const fresh=fixture({},restoration);t.after(fresh.close);const next=await restoration.wait();fresh.client.onTaskCreated({taskId:107,terminalId:12,config:config('new session')});await restoration.wait(next);
  assert.deepEqual(fresh.trace,['start:new session']);assert.deepEqual([...fresh.ext.executions.keys()],[107]);
 });
+test('duplicate start and process events do not rerun a custom task or revive its exited process',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait();let customCalls=0;
+ f.ext.customExecutionFunctions.set('one-custom',async()=>{customCalls++;return{};});const task=config('one custom',{executionType:'customExecution',executionId:'one-custom'});
+ f.client.onTaskCreated({taskId:108,terminalId:13,config:task});f.client.onTaskCreated({taskId:108,terminalId:13,config:task});
+ f.client.onDidStartTaskProcess({taskId:108,config:task,processId:801});f.client.onDidStartTaskProcess({taskId:108,config:task,processId:801});
+ f.client.onDidEndTaskProcess({taskId:108,code:0});f.client.onDidEndTaskProcess({taskId:108,code:0});f.client.onDidStartTaskProcess({taskId:108,config:task,processId:801});f.client.onTaskExit({taskId:108});
+ await f.restoration.wait(generation);assert.equal(customCalls,1);assert.deepEqual(f.trace,['pty attached','start:one custom','process:801','exit:0','end:one custom']);assert.equal(f.ext.taskExecutions.length,0);
+});
+for(const kind of ['task','process'])test(`conflicting ${kind} identity fails the original session instead of silently deduplicating`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('original');
+ f.client.onTaskCreated({taskId:109,terminalId:14,config:task});
+ if(kind==='task')f.client.onTaskCreated({taskId:109,terminalId:14,config:config('different')});
+ else {f.client.onDidStartTaskProcess({taskId:109,config:task,processId:801});f.client.onDidStartTaskProcess({taskId:109,config:task,processId:802});}
+ await assert.rejects(f.restoration.wait(generation),/Conflicting events/);assert.deepEqual([...f.ext.executions.keys()],[109]);assert.equal(f.trace.filter(row=>row==='start:original').length,1);
+});
+test('duplicate custom start during initial restoration invokes the original callback once',async t=>{
+ const query=deferred(),f=fixture({query:()=>query.promise});t.after(f.close);let calls=0;
+ f.ext.customExecutionFunctions.set('initial-custom',async()=>{calls++;return{};});const task=config('initial custom',{executionType:'customExecution',executionId:'initial-custom'}),barrier=f.restoration.wait();
+ f.client.onTaskCreated({taskId:110,terminalId:15,config:task});f.client.onTaskCreated({taskId:110,terminalId:15,config:task});query.resolve([]);await barrier;
+ assert.equal(calls,1);assert.deepEqual(f.trace,['pty attached','start:initial custom']);assert.deepEqual([...f.ext.executions.keys()],[110]);
+});
 
 test('normal owned frontend installs and registers restoration and original prebuild includes this regression', () => {
   const frontend = readFileSync(new URL('../../ynx-workbench/lib/frontend-module.js', import.meta.url), 'utf8');

@@ -31,7 +31,7 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), ended: new Set(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
@@ -49,8 +49,16 @@ function createTaskRestoration() {
         // cannot recreate an execution which the backend already retired.
         if (execution && record.ended.has(id)) return;
         if (!execution && !record.known.has(id)) return;
+        if (key === '$onDidStartTaskProcess' && record.processEnded.has(id)) return;
+        const seen = key === '$onDidStartTask' ? record.started : key === '$onDidStartTaskProcess' ? record.processStarted : key === '$onDidEndTaskProcess' ? record.processEnded : undefined;
+        const signature = seen && JSON.stringify(values);
+        if (seen?.has(id)) {
+          if (seen.get(id)!==signature) throw Error('Conflicting events for the original task. Reload the window before retrying.');
+          return;
+        }
         await Promise.race([session.rpc.rpc.sendRequest(key,[session.id,...values]),record.retired]);current();
         if (execution) record.known.add(id);
+        if (seen) seen.set(id,signature);
         if (key === '$onDidEndTask') record.known.delete(id);
       };
       // The framework classifies watcher calls as notifications by name. Use
