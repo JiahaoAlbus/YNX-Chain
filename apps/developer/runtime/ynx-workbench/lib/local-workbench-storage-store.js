@@ -23,7 +23,8 @@ class LocalWorkbenchStorageStore {
   }
   async load(path) {
     if((await fs.readdir(this.profile)).some(name=>name.startsWith('.ynx-ui-pending-')))throw fail('An interrupted local layout write needs review.');
-    let bytes;try{await this.regular(path);bytes=await fs.readFile(path,'utf8');}catch(e){if(e.code==='ENOENT')return {entries:Object.create(null),previous:null};throw e;}
+    try{await this.regular(path);}catch(e){if(e.code==='ENOENT')return {entries:Object.create(null),previous:null};throw e;}
+    let bytes;try{bytes=await fs.readFile(path,'utf8');}catch(e){if(e.code==='ENOENT')throw fail('Local layout changed during reading.');throw e;}
     let envelope;try{envelope=JSON.parse(bytes);}catch{throw fail('Saved local layout is damaged.');}
     const data=envelope?.data;
     if(data?.schemaVersion!==1||data.projectId!==this.projectId||data.workspace!==this.workspace||!data.entries||typeof data.entries!=='object'||Array.isArray(data.entries)||sha(JSON.stringify(data))!==envelope.sha256||Object.keys(data.entries).length>MAX_KEYS)throw fail('Saved local layout is damaged or belongs to another project.');
