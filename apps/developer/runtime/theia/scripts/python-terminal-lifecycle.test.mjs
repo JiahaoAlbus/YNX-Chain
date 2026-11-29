@@ -78,6 +78,13 @@ test('real native watcher and widget close retain actual Process exit0 and exit1
   widget.close();assert.equal(widget.isDisposed,true);assert.deepEqual(close,{code,reason:2});assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
  }
 });
+test('signalled Python terminal keeps its exit code unknown through the native watcher and close',async()=>{
+ const f=fixture(),cap=await f.registry.executeCommand(COMMANDS.prepare,'one'),widget=f.create(cap);let close;
+ widget.onTerminalDidClose(value=>close=value.exitStatus);
+ await f.registry.executeCommand(COMMANDS.bind,cap,widget.id);await f.registry.executeCommand(COMMANDS.activate,cap);await f.registry.executeCommand(COMMANDS.finish,cap,undefined);
+ assert.deepEqual(widget.exitStatus,{code:undefined,reason:2});widget.close();
+ assert.deepEqual(close,{code:undefined,reason:2});assert.equal(widget.killCalls||0,0);f.lifecycle.onStop();
+});
 test('two creation capabilities cannot bind old, ordinary, cross-session or repeated widgets',async()=>{
  const f=fixture(),old=f.create(undefined),a=await f.lifecycle.prepare('one'),b=await f.lifecycle.prepare('two'),ordinary=f.create(undefined),wrong=f.create(a,false),one=f.create(a),two=f.create(b);
  await assert.rejects(f.lifecycle.bind(a,old.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,ordinary.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,wrong.id),/exact creation/);await assert.rejects(f.lifecycle.bind(a,two.id),/exact creation/);
@@ -418,4 +425,12 @@ test('Python terminal adapter and host controls drive a real macOS PTY',{skip:pr
  try{const run=await f.open();run.request();await flushPythonCallbacks();pty.setDimensions({columns:0,rows:24});pty.setDimensions({columns:1400,rows:1200});pty.setDimensions({columns:101,rows:37});pty.handleInput('hello\n');const result=await exited;
   assert.equal(result.exitCode,7);assert.match(output,/PTY_RESULT 101 37 hello/);assert.deepEqual(sizes,[[80,24],[1000,1000],[101,37]]);assert.equal(forwardDebugTerminalControl({op:'resize',columns:80,rows:24},child,true),true);run.cancel();
  }finally{f.dispose();}
+});
+test('Python terminal does not report exit zero when an older host reports a termination signal',async()=>{
+ const cap='12345678-abcd-4abc-8abc-abcdef123456',f=await asyncPythonAdapterFixture({openImmediately:true,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0,signal:15})+'\n');await flushPythonCallbacks();const finish=f.calls.find(item=>item.id===COMMANDS.finish);assert.ok(finish);assert.deepEqual(finish.args,[cap,undefined]);run.cancel();}finally{f.dispose();}
+});
+test('Python terminal preserves a normal zero exit when the PTY reports no signal',async()=>{
+ const cap='12345678-abcd-4abc-8abc-abcdef654321',f=await asyncPythonAdapterFixture({openImmediately:true,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0,signal:0})+'\n');await flushPythonCallbacks();const finish=f.calls.find(item=>item.id===COMMANDS.finish);assert.ok(finish);assert.deepEqual(finish.args,[cap,0]);run.cancel();}finally{f.dispose();}
 });

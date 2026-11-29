@@ -10,6 +10,12 @@ import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assert
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), MAX_FRAME = 8 * 1024 * 1024;
+// node-pty can report exitCode 0 together with a termination signal. The
+// signal is authoritative; an ordinary process exit code was not observed.
+export function pythonTerminalExitEvent(exit) {
+  const signalled = exit.signal !== undefined && exit.signal !== null && exit.signal !== 0;
+  return { kind: 'terminalExit', exitCode: signalled ? undefined : exit.exitCode, signal: exit.signal };
+}
 // A terminal exit can race already queued UI input/resize messages. Validate
 // their framing, but do not touch a PTY whose original exit is confirmed.
 export function forwardDebugTerminalControl(message, terminal, ended) {
@@ -285,7 +291,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
             for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
             terminal = pty.spawn('/usr/bin/sandbox-exec', ['-p', policy, command, ...args.slice(1)], { name: 'xterm-256color', cols: 80, rows: 24, cwd, env: terminalEnv });
             terminal.onData(data => send({ kind: 'terminalData', data }));
-            terminal.onExit(exit => { terminalEnded = true; send({ kind: 'terminalExit', ...exit }); });
+            terminal.onExit(exit => { terminalEnded = true; send(pythonTerminalExitEvent(exit)); });
             child.stdin.write(encodeDap({ type: 'response', seq: 0, request_seq: reverse.seq, command: 'runInTerminal', success: true, body: { processId: terminal.pid } }));
             send({ kind: 'terminalReady', pid: terminal.pid });
           } else if (forwardDebugTerminalControl(message, terminal, terminalEnded)) { /* Already delivered or the original PTY has exited. */ }

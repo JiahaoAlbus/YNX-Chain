@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {forwardDebugTerminalControl} from './local-debug-session.mjs';
+import {forwardDebugTerminalControl,pythonTerminalExitEvent} from './local-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 test('Python terminal controls validate dimensions and preserve live PTY errors',()=>{
  const failure=Error('original PTY resize failure'),terminal={write(){},resize(){throw failure;}};
@@ -15,4 +15,12 @@ test('late input and resize do not replace the real PTY exit outcome',{skip:proc
  const pty=require('node-pty'),terminal=pty.spawn(process.execPath,['-e',"process.stdin.once('data',d=>{process.stdout.write('CHILD_INPUT:'+d,()=>process.exit(7));});"],{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}});let closed=false,output='';t.after(()=>{if(!closed)terminal.kill();});terminal.onData(data=>{output+=data;});
  const exited=new Promise(resolve=>terminal.onExit(result=>{closed=true;resolve(result);}));assert.equal(forwardDebugTerminalControl({op:'resize',columns:101,rows:37},terminal,false),true);assert.equal(forwardDebugTerminalControl({op:'input',data:'hello\n'},terminal,false),true);
  const result=await exited;assert.equal(result.exitCode,7);assert.match(output,/CHILD_INPUT:hello/);assert.equal(forwardDebugTerminalControl({op:'input',data:'late\n'},terminal,true),true);assert.equal(forwardDebugTerminalControl({op:'resize',columns:80,rows:24},terminal,true),true);
+});
+
+test('a signal on a real macOS PTY is not converted to successful exit zero',{skip:process.platform!=='darwin',timeout:10000},async t=>{
+ const pty=require('node-pty'),terminal=pty.spawn('/bin/cat',[],{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}});let closed=false;t.after(()=>{if(!closed)terminal.kill();});
+ const exited=new Promise(resolve=>terminal.onExit(value=>{closed=true;resolve(value);}));terminal.kill('SIGTERM');const raw=await exited;assert.equal(raw.signal,15);const sent=JSON.parse(JSON.stringify(pythonTerminalExitEvent(raw)));assert.equal(sent.kind,'terminalExit');assert.equal(sent.signal,15);assert.equal(Object.hasOwn(sent,'exitCode'),false);
+});
+test('ordinary Python PTY exit codes remain unchanged in the supervisor receipt',()=>{
+ for(const exitCode of [0,7])assert.deepEqual(pythonTerminalExitEvent({exitCode,signal:0}),{kind:'terminalExit',exitCode,signal:0});
 });

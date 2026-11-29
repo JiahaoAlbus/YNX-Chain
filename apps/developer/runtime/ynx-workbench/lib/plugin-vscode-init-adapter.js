@@ -222,7 +222,10 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
               } else if (message.kind === 'terminalExit') {
                 terminalExited = true; clearTimeout(drainTimer);
                 if (!terminalClosed) {
-                  await api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, message.exitCode);
+                  // Older hosts can send node-pty's exitCode 0 with a signal.
+                  // A signalled process has no observed ordinary exit code.
+                  const signalled = message.signal !== undefined && message.signal !== null && message.signal !== 0;
+                  await api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, signalled ? undefined : message.exitCode);
                   if (disposed) return;
                   terminalResultPublished = true;
                 }
