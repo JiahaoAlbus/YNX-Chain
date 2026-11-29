@@ -263,6 +263,7 @@ jobs:
           PY
 
       - name: Verify synthetic Wallet gateway fixture source
+        id: wallet_gateway_events
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -319,6 +320,7 @@ jobs:
           PY
 
       - name: Seal synthetic Wallet gateway DATA
+        id: wallet_gateway_data
         run: |
           set -euo pipefail
           python3 -B - <<'PY'
@@ -345,6 +347,23 @@ jobs:
             ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/receipt.json
             ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/go-events.jsonl
           if-no-files-found: error
+          retention-days: 7
+
+      # Separate best-effort diagnostics: when go test returns, its event
+      # stream is printed to the job log; early failure may leave no files.
+      # The files may include build diagnostics and do not qualify a fixture.
+      # An uncertain failure of the success upload is not retried here.
+      - name: Retain failed synthetic Wallet gateway evidence
+        if: ${{ failure() && !cancelled() && (steps.wallet_gateway_events.outcome == 'failure' || steps.wallet_gateway_data.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-wallet-gateway-failed-data-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic.jsonl
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/go-events.jsonl
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/fixture.json
+            ${{ runner.temp }}/ynx-wallet-gateway-synthetic-data/receipt.json
+          if-no-files-found: warn
           retention-days: 7
 
   contract-tooling-scope:
