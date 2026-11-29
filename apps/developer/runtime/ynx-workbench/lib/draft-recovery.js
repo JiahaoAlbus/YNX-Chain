@@ -305,6 +305,19 @@ class DraftRecoveryContribution {
     // original, so preserve both and do not replay migration automatically.
     const untitled = result.entries.filter(entry => new URI(entry.uri).scheme === 'untitled');
     const ambiguous = new Set(result.entries.filter(entry => new URI(entry.uri).scheme === 'file' && untitled.some(copy => copy.text === entry.text)).map(entry => entry.uri));
+    // Identical text alone does not imply a lost copy acknowledgement. If the
+    // original disk baseline is still confirmed, both drafts can be restored
+    // independently without migrating or deleting either one.
+    const confirmed = new Map();
+    for (const entry of result.entries) {
+      if (!ambiguous.has(entry.uri) || !entry.baseHash) continue;
+      const uri=new URI(entry.uri);let widget;
+      try { widget=await this.editors.open(uri,{mode:'reveal',preview:false}); }
+      catch (error) { if (!(error instanceof FileOperationError && error.fileOperationResult===1)) throw error; }
+      const document=widget?.editor?.document;if(!document || document.dirty)continue;
+      const version=document.version,baseline=await this.service.getBaseline(entry.uri,document.getText());
+      if(!document.dirty && document.version===version && baseline?.hash===entry.baseHash) { ambiguous.delete(entry.uri);confirmed.set(entry.uri,{widget,document,version}); }
+    }
     const status = ambiguous.size ? 'read-only' : result.status;
     if (ambiguous.size) {
       try { Promise.resolve(this.messages.warn('Matching drafts need review. Original backups were kept and automatic recovery writes are paused.')).catch(() => {}); } catch {}
@@ -319,7 +332,7 @@ class DraftRecoveryContribution {
       let widget, baseline;
       // A failed open or baseline lookup does not prove that the file changed.
       // Leave the original snapshot untouched and surface the actual failure.
-      try { widget = await this.editors.open(uri, { mode: 'reveal', preview: false }); }
+      try { widget = confirmed.get(entry.uri)?.widget || await this.editors.open(uri, { mode: 'reveal', preview: false }); }
       catch (error) {
         // Only the framework's explicit not-found result confirms deletion.
         // Connection, access and unknown errors retain the original record.
@@ -331,6 +344,8 @@ class DraftRecoveryContribution {
         baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
         if (widget.editor.document.dirty || widget.editor.document.version !== version) widget = undefined;
       }
+      const preflight=confirmed.get(entry.uri);
+      if(preflight && (!widget || widget.editor.document!==preflight.document || widget.editor.document.version!==preflight.version || baseline?.hash!==entry.baseHash)) throw Error('The original draft changed during recovery. Existing backups were kept.');
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
       } else {

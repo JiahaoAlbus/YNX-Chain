@@ -637,3 +637,15 @@ test('a lost copy checkpoint acknowledgement retains both the original and actua
  const secondEditors={all:[],async open(resource){return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,version:1,getText:()=>'',applySnapshot(){}}}};}};
  const resumed=new DraftRecoveryContribution(secondEditors,secondService,{warn:message=>warnings.push(message),info(){}},{});resumed.restoration=resumed.restore();assert.equal(await resumed.restoration,'read-only');await assert.rejects(resumed.whenRestored(),/unavailable/);assert.equal(replayWrites,0);assert.ok(warnings.length);assert.deepEqual(new Set((await secondStore.list()).entries.map(entry=>entry.uri)),new Set([uri,opened[1]]));
 });
+test('identical unrelated drafts do not block recovery when the file baseline is unchanged',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-independent-drafts-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'same unsaved'});await store.upsert({uri:'untitled:Independent',baseHash:null,text:'same unsaved'});
+ const applied=[],warnings=[],editors={all:[],async open(resource){return {editor:{document:{dirty:false,version:1,getText:()=>resource.scheme==='file'?'original on disk':'',applySnapshot(value){applied.push([resource.toString(),value.value]);}}}};}};
+ const before=await store.list(),result=await new DraftRecoveryContribution(editors,store,{warn:message=>warnings.push(message),info(){}},{}).restore();assert.equal(result,'ready');assert.equal(warnings.length,0);assert.deepEqual(applied,[[uri,'same unsaved'],['untitled:Independent','same unsaved']]);assert.deepEqual((await store.list()).entries,before.entries);
+});
+test('a baseline change after matching-draft preflight never migrates or overwrites drafts',async()=>{
+ const source='file:///project/main.js',entries=[{uri:source,baseHash:'a'.repeat(64),text:'same draft'},{uri:'untitled:Independent',baseHash:null,text:'same draft'}];let reads=0,writes=0,applied=0;
+ const service={async list(){return {status:'ready',generation:2,entries};},async getBaseline(){return {hash:++reads===1?'a'.repeat(64):'b'.repeat(64)};},async relocate(){writes++;},async upsert(){writes++;},async remove(){writes++;}};
+ const editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'disk',applySnapshot(){applied++;}}}};}};
+ await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed during recovery/);assert.equal(reads,2);assert.equal(writes,0);assert.equal(applied,0);
+});
