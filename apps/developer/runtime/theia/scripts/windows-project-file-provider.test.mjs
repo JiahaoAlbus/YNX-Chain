@@ -176,6 +176,30 @@ test('a confirmed unavailable project monitor does not prevent opening a file',a
  try{assert.equal((await provider.readFile(new URI('file:///C:/project/main.cpp'))).toString(),'original');assert.equal(errors,1);}
  finally{watch.dispose();provider.dispose();}
 });
+test('a confirmed failed monitor start recovers once and reports later file changes',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,stops=0,errors=0;const events=[];
+ const channel={async watchStart(){if(++starts===1)throw Object.assign(Error('temporarily unavailable'),{code:'PROJECT_REQUEST_FAILED'});},async watchStop(){stops++;},async watchPoll(){return{overflow:false,changes:[{path:'main.cpp',type:0}]};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:10});provider.onFileWatchError(()=>errors++);provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>starts===2&&events.length);assert.equal(stops,0);assert.ok(errors>=1);assert.equal(events[0].resource.toString(),new URI('file:///C:/project/main.cpp').toString());}finally{watch.dispose();provider.dispose();}
+});
+test('a lost monitor start receipt does not start another monitor',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,errors=0;
+ const channel={async watchStart(){starts++;throw Object.assign(Error('receipt lost'),{code:'PROJECT_CHANNEL_UNAVAILABLE',sent:true});}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{retryMs:10});provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>errors);await new Promise(resolve=>setTimeout(resolve,60));assert.equal(starts,1);}finally{watch.dispose();provider.dispose();}
+});
+test('repeated confirmed monitor start failures do not retry indefinitely',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,errors=0;
+ const channel={async watchStart(){starts++;throw Object.assign(Error('unavailable'),{code:'PROJECT_REQUEST_FAILED'});}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{retryMs:10});provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>errors===2);await new Promise(resolve=>setTimeout(resolve,50));assert.equal(starts,2);}finally{watch.dispose();provider.dispose();}
+});
+test('closing the last watch cancels recovery after a confirmed start failure',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,errors=0;
+ const channel={async watchStart(){starts++;throw Object.assign(Error('unavailable'),{code:'PROJECT_REQUEST_FAILED'});}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{retryMs:60});provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>errors);watch.dispose();await new Promise(resolve=>setTimeout(resolve,90));assert.equal(starts,1);}finally{watch.dispose();provider.dispose();}
+});
 test('a monitor overflow invalidates old project baselines even without an event path',async()=>{
  const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let releasePoll,errors=0,saves=0;
  const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},async read(){return{content:Buffer.from('old'),sha256:digestOf('old')};},async save(){saves++;}};

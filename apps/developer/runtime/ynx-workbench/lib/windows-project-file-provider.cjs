@@ -45,7 +45,17 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         hasMonitored = true;
       }
       schedulePoll();
-    }).catch(() => { monitor = 'failed'; clearTimeout(timer); reportWatchError(); });
+    }).catch(error => {
+      // Only a definite host rejection proves that watch-start did not leave
+      // an original monitor running. A lost receipt is never replayed.
+      const retry = monitor === 'starting' && error?.code === 'PROJECT_REQUEST_FAILED' && !retried;
+      monitor = 'failed'; clearTimeout(timer); reportWatchError();
+      if (retry && !disposed && watches.size) {
+        retried = true; monitor = 'retrying';
+        retryTimer = setTimeout(() => { if (!disposed && watches.size && monitor === 'retrying') { monitor = 'stopped'; void reconcileMonitor(); } }, watchOptions.retryMs ?? 1000);
+        retryTimer.unref?.();
+      }
+    });
     return monitorQueue;
   }
   async function poll() {
