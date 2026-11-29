@@ -49,6 +49,7 @@ class ChainQueryDetachCIControls(unittest.TestCase):
         missing_package = copy.deepcopy(original)
         del missing_package[child]['Package']
         mutations.append(missing_package)
+        mutations.append(original[:-1] + [{'Action': 'output', 'ImportPath': 'foreign/module', 'Output': 'unexpected'}] + original[-1:])
         for rows in mutations:
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 check.validate(stream(rows))

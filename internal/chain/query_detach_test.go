@@ -274,3 +274,33 @@ func TestMutationResultsDoNotAliasLedger(t *testing.T) {
 		})
 	}
 }
+
+func TestDetachedQueryConcurrentMutation(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	tx, err := d.Faucet("ynx_race_alice", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ProduceBlock()
+	returned, ok := d.Transaction(tx.Hash)
+	if !ok || len(returned.LotFlows) == 0 || len(returned.Logs) == 0 || len(returned.Logs[0].Topics) == 0 {
+		t.Fatal("missing original transaction slices")
+	}
+	wantAmount, wantTopic := returned.LotFlows[0].Amount, returned.Logs[0].Topics[0]
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			returned.LotFlows[0].Amount++
+			returned.Logs[0].Topics[0] = "caller-only"
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		original, status, found := d.TransactionWithDurability(tx.Hash)
+		if !found || status.Status != "memory_only" || original.LotFlows[0].Amount != wantAmount || original.Logs[0].Topics[0] != wantTopic {
+			<-done
+			t.Fatal("caller mutation reached live ledger")
+		}
+	}
+	<-done
+}

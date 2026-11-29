@@ -48,10 +48,10 @@ func (d *Devnet) SubmitPQAction(wire []byte) (Transaction, bool, error) {
 		}
 		if _, uncertain := d.uncertainTransactions[hash]; uncertain || d.dataDir != "" && !d.transactionCheckpointCovers(existing) {
 			if err := d.confirmTransactionPersistenceLocked(); err != nil {
-				return existing, false, err
+				return cloneReadTransaction(existing), false, err
 			}
 		}
-		return existing, true, nil
+		return cloneReadTransaction(existing), true, nil
 	}
 	if d.accountPolicy == nil || a.NativeChainID != uint64(d.cfg.ChainID) || !bytes.Equal(a.ChainID, d.accountPolicy.NetworkID) {
 		return Transaction{}, false, ynxauth.ErrPolicy
@@ -69,7 +69,7 @@ func (d *Devnet) SubmitPQAction(wire []byte) (Transaction, bool, error) {
 	}
 	if pqContractKind(a.Kind) {
 		tx, err := d.submitPQContractActionLocked(a, payload, hash, wire)
-		return tx, false, err
+		return cloneReadTransaction(tx), false, err
 	}
 	memo, err := encodePQActionMemo(a, wire, d.resourcePolicy.withCurrentHash())
 	if err != nil {
@@ -90,7 +90,7 @@ func (d *Devnet) SubmitPQAction(wire []byte) (Transaction, bool, error) {
 		return Transaction{}, false, errors.New("native stake and resource action fee must be zero")
 	}
 	tx, err := d.submitPQResourceActionLocked(a, payload, hash, memo)
-	return tx, false, err
+	return cloneReadTransaction(tx), false, err
 }
 
 // Exact typed conversion is performed only after the binary payload has been

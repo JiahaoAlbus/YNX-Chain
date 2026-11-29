@@ -14,6 +14,9 @@ CHILDREN = {
     'TestNonDurableQueryResultsDoNotAliasLedger': ('memory_only', 'uncertain'),
     'TestQueryClonePreservesNilAndTime': (),
     'TestMutationResultsDoNotAliasLedger': ('faucet', 'faucet_replay', 'faucet_batch', 'transfer', 'signed', 'signed_replay'),
+    'TestDetachedQueryConcurrentMutation': (),
+    'TestPQOriginalResultsDoNotAliasLedger': ('migration', 'transfer', 'action_stake', 'revocation'),
+    'TestPQRevocationUncertainResultsDoNotAliasLedger': (),
 }
 
 
@@ -31,6 +34,10 @@ def validate(raw):
                   if row.get('Package') == PACKAGE and not row.get('Test') and row.get('Action') in ('start', 'pass')]
     if len(boundaries) != 2 or [action for _, action in boundaries] != ['start', 'pass'] or boundaries[-1][0] != len(rows) - 1:
         raise ValueError('Go package lifecycle differs')
+    if any(row.get('Action') != 'build-output' or not isinstance(row.get('ImportPath'), str) or
+           not isinstance(row.get('Output'), str) or row.get('Test') or 'Package' in row
+           for row in rows[:boundaries[0][0]]) or any(row.get('Package') != PACKAGE for row in rows[boundaries[0][0]:]):
+        raise ValueError('Go build prefix or package stream differs')
     names = set(CHILDREN)
     names.update(parent + '/' + child for parent, children in CHILDREN.items() for child in children)
     if {row['Test'] for row in rows if row.get('Test')} != names:

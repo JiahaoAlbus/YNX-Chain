@@ -236,10 +236,10 @@ func (d *Devnet) SubmitAccountMigration(wire []byte) (Transaction, bool, error) 
 		}
 		if _, uncertain := d.uncertainTransactions[txHash]; uncertain || (d.dataDir != "" && !d.transactionCheckpointCovers(existing)) {
 			if err = d.confirmTransactionPersistenceLocked(); err != nil {
-				return existing, false, err
+				return cloneReadTransaction(existing), false, err
 			}
 		}
-		return existing, true, nil
+		return cloneReadTransaction(existing), true, nil
 	}
 	if d.accountPolicy == nil {
 		return Transaction{}, false, ynxauth.ErrPolicy
@@ -277,7 +277,7 @@ func (d *Devnet) SubmitAccountMigration(wire []byte) (Transaction, bool, error) 
 	tx := Transaction{Hash: txHash, Type: "account_migration", From: m.Intent.Owner, To: m.Intent.Owner, Fee: 1, Nonce: m.Intent.LedgerNonce, Timestamp: time.Now().UTC(), LotFlows: flows, Memo: pqMigrationMemo + hex.EncodeToString(wire)}
 	d.pending = append(d.pending, tx)
 	tx, err = d.persistMutationLocked(tx, func() { d.rollbackTransferLocked(undo); d.accountPolicy = oldPolicy; d.pqCertificateCache.Invalidate() })
-	return tx, false, err
+	return cloneReadTransaction(tx), false, err
 }
 
 // Historical PQ envelopes retain their complete signed bytes. This is separate
