@@ -74,12 +74,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
       }).then(value => finish(false, value), error => finish(true, error));
     });
   }
+  const matchesExecution = (job, execution) => typeof job?.token === 'string' && execution?.task?.definition?.ynxTsRequest === job.token && (!job.ownedExecution || job.ownedExecution === execution);
   const ended = api.tasks.onDidEndTaskProcess(event => {
     const job = pending;
-    if (typeof job?.token === 'string' && event.execution.task.definition.ynxTsRequest === job.token) job.finish(event.exitCode);
+    if (matchesExecution(job, event.execution)) job.finish(event.exitCode);
   });
   const taskEnded = api.tasks.onDidEndTask(event => {
-    const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event.execution.task.definition.ynxTsRequest === value.token);
+    const job = [pending, unresolved].find(value => matchesExecution(value, event.execution));
     if (job) {
       job.taskEnded = true; job.finish(undefined);
       if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
@@ -188,7 +189,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output], { cwd: location.realWorkspace }), ['$tsc']);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
-      try { job.execution = await api.tasks.executeTask(task); }
+      try { job.execution = await api.tasks.executeTask(task); job.ownedExecution = job.execution; }
       catch (error) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.

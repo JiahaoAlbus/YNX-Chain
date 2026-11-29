@@ -363,6 +363,11 @@ test('a falsy rejected TypeScript save remains a failure and never starts compil
  }
  f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(f.calls.length,0);
 }));
+for(const kind of ['process','end'])test('a foreign TypeScript '+kind+' event cannot finish the owned compile', () => lifecycle(async f => {
+ let finished=false;const running=f.runner.start(),result=running.then(()=>{finished=true;return 'unexpected';},error=>{finished=true;return error.message;}),owned=await f.waitTask(),foreign={task:owned.task,terminate(){}};
+ f.emit(kind,kind==='process'?{execution:foreign,exitCode:1}:{execution:foreign});await Promise.race([result,new Promise(resolve=>setTimeout(resolve,100))]);assert.equal(finished,false);assert.equal(await f.runner.start(),false);
+ f.emit('process',{execution:owned,exitCode:1});assert.match(await result,/compilation failed/);
+}));
 for(const kind of ['throw','reject'])test('TypeScript cancellation retains its task after termination '+kind, () => lifecycle(async f => {
  const warnings=[],failure=Error('original termination not confirmed');f.api.window.showWarningMessage=value=>{warnings.push(value);};
  const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message),task=await f.waitTask();let stops=0;
