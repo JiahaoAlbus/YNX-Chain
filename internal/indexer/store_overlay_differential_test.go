@@ -3,6 +3,7 @@ package indexer
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -59,7 +60,7 @@ func TestBatchOverlayMatchesHistoricalMapCopy(t *testing.T) {
 					for k, v := range overlay {
 						overlayBefore[k] = v
 					}
-					want := validateBlockTransactions(block, merged)
+					want := legacyValidateBlockTransactions(block, merged)
 					got := validateBlockTransactions(block, overlay, base)
 					if (want == nil) != (got == nil) || want != nil && got.Error() != want.Error() {
 						t.Fatalf("legacy=%v overlay=%v", want, got)
@@ -71,4 +72,29 @@ func TestBatchOverlayMatchesHistoricalMapCopy(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Body copied from the fixed 3f007529 preimage; only the function name is
+// changed. It is kept as a differential oracle, not a production path.
+func legacyValidateBlockTransactions(block chain.Block, indexed map[string]chain.Transaction) error {
+	seen := make(map[string]struct{}, len(block.Transactions))
+	for position, tx := range block.Transactions {
+		if strings.TrimSpace(tx.Hash) == "" {
+			return fmt.Errorf("source block %d contains transaction %d without a hash", block.Height, position)
+		}
+		if tx.BlockNum != block.Height {
+			return fmt.Errorf("source transaction %s claims block %d but was returned in block %d", tx.Hash, tx.BlockNum, block.Height)
+		}
+		if tx.BlockHash != "" && tx.BlockHash != block.Hash {
+			return fmt.Errorf("source transaction %s block hash does not match block %d", tx.Hash, block.Height)
+		}
+		if _, ok := seen[tx.Hash]; ok {
+			return fmt.Errorf("source block %d contains duplicate transaction hash %s", block.Height, tx.Hash)
+		}
+		seen[tx.Hash] = struct{}{}
+		if previous, ok := indexed[tx.Hash]; ok && (previous.BlockNum != block.Height || previous.BlockHash != tx.BlockHash) {
+			return fmt.Errorf("source transaction hash %s conflicts with indexed block %d; indexer rebuild required", tx.Hash, previous.BlockNum)
+		}
+	}
+	return nil
 }
