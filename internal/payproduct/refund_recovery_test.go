@@ -448,6 +448,32 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 	if err != nil || replay.Status != "refunded" || p.createCalls != 1 {
 		t.Fatal("cold refund replay changed original outcome", err)
 	}
+	if err = s.store.View(func(data Snapshot) error {
+		bill := data.Invoices[invoice.ID]
+		out, e := paymentFinancials(data, bill)
+		if e != nil || out.NetPrincipal != 70 {
+			t.Fatalf("original refund not counted: %+v %v", out, e)
+		}
+		copies := make(map[string]RefundRequest, len(data.Refunds))
+		for id, value := range data.Refunds {
+			copies[id] = value
+		}
+		data.Refunds = copies
+		for _, change := range []func(*AuthoritativeRefundEvidence){func(v *AuthoritativeRefundEvidence) { v.InvoiceID = "other" }, func(v *AuthoritativeRefundEvidence) { v.IntentID = "other" }, func(v *AuthoritativeRefundEvidence) { v.Amount++ }, func(v *AuthoritativeRefundEvidence) { v.TransactionHash = "other" }} {
+			r := data.Refunds[request.ID]
+			evidence := *r.Evidence
+			change(&evidence)
+			r.Evidence = &evidence
+			data.Refunds[request.ID] = r
+			if _, e = paymentFinancials(data, bill); e == nil {
+				t.Fatal("mismatched original refund counted")
+			}
+			data.Refunds[request.ID] = replay
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	a, err := s.Analytics(m.ID)
 	if err != nil || a.GrossYNXT != 100 || a.RefundedYNXT != 30 || a.NetYNXT != 70 {
 		t.Fatal("100/30/70 readback failed", err, a)

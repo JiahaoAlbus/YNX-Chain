@@ -20,6 +20,8 @@ func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error
 	}
 	out.PaidPrincipal = invoice.Settlement.Amount
 	unconfirmed := false
+	receipts := make(map[string]bool)
+	transactions := make(map[string]bool)
 	for _, refund := range data.Refunds {
 		if refund.InvoiceID != invoice.ID {
 			continue
@@ -31,6 +33,12 @@ func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error
 		if refund.Status != "refunded" {
 			continue
 		}
+		evidence := refund.Evidence
+		merchant, ok := data.Merchants[invoice.MerchantID]
+		if !ok || refund.MerchantID != invoice.MerchantID || refund.Payer != invoice.Settlement.Payer || evidence.ID != refund.CentralRefundID || evidence.ID == "" || evidence.RequestID != refund.ID || evidence.InvoiceID != invoice.CentralID || evidence.IntentID != invoice.IntentID || evidence.ChainID != invoice.Network || evidence.MerchantID != merchant.CentralMerchantID || evidence.MerchantAccount != refund.ApprovedBy || evidence.Payer != refund.Payer || evidence.Amount != refund.Amount || evidence.Asset != invoice.Asset || evidence.TransactionHash != refund.RefundTransactionHash || evidence.Status != "refunded" || evidence.Finality != "committed" || evidence.Confidence != "authoritative" || evidence.Source != "authoritative-central-pay-api" || evidence.BlockNumber == 0 || evidence.ReceiptID == "" || evidence.TransactionHash == "" || receipts[evidence.ReceiptID] || transactions[evidence.TransactionHash] {
+			return PaymentFinancials{}, errors.New("original refund evidence requires reconciliation")
+		}
+		receipts[evidence.ReceiptID], transactions[evidence.TransactionHash] = true, true
 		if refund.Amount <= 0 || refund.Amount > out.PaidPrincipal-out.RefundedPrincipal {
 			return PaymentFinancials{}, errors.New("original refund totals require reconciliation")
 		}
