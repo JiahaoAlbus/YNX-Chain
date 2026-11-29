@@ -43,6 +43,25 @@ test('reconnectable supervisor accepts coalesced output frames and acknowledges 
  bridge.emit('data',JSON.stringify({op:'output',data:'A'.repeat(256*1024)})+'\n'+JSON.stringify(output)+'\n');
  assert.equal(bridge.destroyed,true);assert.equal(f.getOutputBytes(),20*16384);f.close();
 });
+test('supervisor waits for original attachment and serializes input receipt confirmation',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  runtime.stdin.write('early');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='input'),false);
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));let inputs=bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input');assert.deepEqual(inputs.map(frame=>frame.data),['early']);assert.equal(inputs[0].sequence,1);
+  runtime.stdin.write('later');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').length,1);
+  bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n');assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='input-observed'));bridge.emit('data',JSON.stringify({op:'input-confirmed',sequence:1})+'\n');await new Promise(resolve=>setImmediate(resolve));inputs=bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input');assert.deepEqual(inputs.map(frame=>frame.data),['early','later']);assert.equal(inputs[1].sequence,2);
+ }finally{f.close();}
+});
+test('supervisor cannot retire a task while its original input receipt remains unconfirmed',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('command');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='ack'),false);
+  bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n'+JSON.stringify({op:'input-confirmed',sequence:1})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='ack').length,1);
+ }finally{f.close();}
+});
+test('a mismatched supervisor input receipt retains the original task without replay',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('first');runtime.stdin.write('second');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:2})+'\n');assert.equal(bridge.destroyed,true);assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='ack'),false);
+ }finally{f.close();}
+});
 test('reconnectable supervisor never acknowledges missing or reordered output',async()=>{
  const cases=[
   [{op:'attached',first:0,next:3,exited:true},{op:'exit',code:0}],
