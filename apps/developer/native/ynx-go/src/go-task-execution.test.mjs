@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
+import {execFileSync} from 'node:child_process';
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
@@ -65,7 +66,7 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
 async function requestFixture() {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
- const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
+ const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
@@ -168,6 +169,25 @@ test('Go does not start its program while another execution shares its run ID',a
    setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;
   };
   await assert.rejects(f.workflow.run(),/Go task did not return a live execution/);assert.deepEqual(f.executions,['build']);assert.deepEqual(f.api.tasks.taskExecutions,[foreign]);
+ }finally{await f.close();}
+});
+test('Go rejects a non-file build output before opening it',async()=>{
+ const f=await requestFixture();try {
+  f.hooks.execute=async(task,execution,listeners)=>{const output=task.execution.args[task.execution.args.indexOf('-o')+1];await mkdir(output);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  f.hooks.beforeOpen=file=>{if(/\/program-[a-f0-9-]+$/.test(file))throw Error('unexpected output open');};
+  await assert.rejects(f.workflow.run(),/library, not a runnable main package/);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('Go rejects a real FIFO inserted after the output check without hanging', {skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async()=>{
+ const f=await requestFixture();try {
+  f.hooks.execute=async(task,execution,listeners)=>{const output=task.execution.args[task.execution.args.indexOf('-o')+1];execFileSync('/usr/bin/mkfifo',[output]);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/library, not a runnable main package/);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('Go rejects a FIFO swapped in after lstat without blocking on open', {skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async()=>{
+ const f=await requestFixture();try {
+  let original,replacement;f.hooks.beforeOpen=async file=>{if(replacement || !/\/program-[a-f0-9-]+$/.test(file))return;replacement=file;original=file+'-original';await rename(file,original);execFileSync('/usr/bin/mkfifo',[file]);};
+  await assert.rejects(f.workflow.run(),/Go output changed/);assert.deepEqual(f.executions,['build']);assert.deepEqual(await readFile(original),Buffer.from('cffaedfe','hex'));
  }finally{await f.close();}
 });
 
