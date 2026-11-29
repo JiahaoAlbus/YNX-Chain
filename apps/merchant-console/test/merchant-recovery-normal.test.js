@@ -28,6 +28,14 @@ test('merchant recovery over local HTTP checks the same original after authoriza
  }finally{globalThis.fetch=before;await new Promise(resolve=>server.close(resolve))}
 });
 
+test('local HTTP refund mismatch becomes recovery guidance without a second request',async()=>{
+ let requests=0;const server=createServer((req,res)=>{requests++;res.writeHead(409,{'content-type':'application/json'});res.end(JSON.stringify({code:'MERCHANT_REFUND_ORIGINAL_CHANGED',error:'MERCHANT_REFUND_ORIGINAL_CHANGED'}))});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const before=globalThis.fetch,origin=`http://127.0.0.1:${server.address().port}`;
+ globalThis.fetch=(url,options)=>before(origin+new URL(url).pathname,options);
+ try{const api=new PayAPI('controlled-session',undefined,async(_,options)=>options);await assert.rejects(api.refreshRefund('original'),error=>error.status===409&&/Keep the original record/.test(merchantFailureMessage(error)));assert.equal(requests,1)}
+ finally{globalThis.fetch=before;await new Promise(resolve=>server.close(resolve))}
+});
+
 test('merchant can check the same unknown refund without submitting another refund',async()=>{
  assert.equal(merchantRefundRecoveryLabel('refund','unknown'),'Check original status');
  assert.equal(merchantRefundRecoveryLabel('refund','submitted'),'Check chain evidence');
