@@ -100,10 +100,11 @@ type Store struct {
 	mu              sync.RWMutex
 	loaded          bool
 	ready           atomic.Bool
-	// cleanupErr preserves an ambiguous post-publication cleanup failure in this
-	// instance. It does not attest what a later process will recover.
+	// cleanupErr preserves an ambiguous post-publication filesystem failure in
+	// this instance. It does not attest what a later process will recover.
 	cleanupErr            error
 	snapshotDirectorySync func(string) error
+	directorySync         func(string) error
 	db                    Database
 	journalRecords        uint64
 }
@@ -652,7 +653,7 @@ func (s *Store) appendJournalLocked(record storeJournalRecord) error {
 		return closeErr
 	}
 	if created {
-		if err := syncDirectory(filepath.Dir(s.journalPath)); err != nil {
+		if err := s.syncChangedDirectoryLocked(filepath.Dir(s.journalPath)); err != nil {
 			return err
 		}
 	}
@@ -784,7 +785,7 @@ func (s *Store) resetWALLocked() error {
 			if !os.IsNotExist(err) {
 				return err
 			}
-		} else if err := syncDirectory(filepath.Dir(s.walPath)); err != nil {
+		} else if err := s.syncChangedDirectoryLocked(filepath.Dir(s.walPath)); err != nil {
 			return err
 		}
 	}
@@ -1274,6 +1275,23 @@ func syncDirectory(path string) error {
 	return directory.Sync()
 }
 
+// syncChangedDirectoryLocked is only for a successfully created or removed
+// directory entry; failure makes its persistence indeterminate. All callers
+// hold s.mu. The original error is retained without retrying the mutation.
+func (s *Store) syncChangedDirectoryLocked(path string) error {
+	var err error
+	if s.directorySync != nil {
+		err = s.directorySync(path)
+	} else {
+		err = syncDirectory(path)
+	}
+	if err != nil {
+		s.cleanupErr = err
+		s.ready.Store(false)
+	}
+	return err
+}
+
 func cloneDatabase(db Database) Database {
 	next := db
 	next.Blocks = make(map[string]chain.Block, len(db.Blocks))
@@ -1466,7 +1484,7 @@ func (s *Store) appendWALLocked(record walRecord) error {
 		return err
 	}
 	if created {
-		return syncDirectory(directory)
+		return s.syncChangedDirectoryLocked(directory)
 	}
 	return nil
 }
