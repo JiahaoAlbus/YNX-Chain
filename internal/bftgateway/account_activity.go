@@ -214,6 +214,18 @@ func (g *Gateway) projectActivityRows(ctx context.Context, rows []cometTx) (Tran
 }
 
 func (g *Gateway) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
+	// Limit in-process work for this route. Keep the slot until the entire
+	// synchronous handler returns, even if its client has already cancelled.
+	// A remote Comet server may continue after its HTTP connection closes; this
+	// gate does not claim to limit or observe that remote process.
+	w.Header().Set("Cache-Control", "no-store")
+	select {
+	case g.activitySlot <- struct{}{}:
+		defer func() { <-g.activitySlot }()
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unknown", "blocked": "busy"})
+		return
+	}
 	boundHTTP := *g.client.httpClient
 	boundHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	boundClient := *g.client

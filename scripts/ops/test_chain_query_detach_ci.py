@@ -40,6 +40,7 @@ class ChainQueryDetachCIControls(unittest.TestCase):
         expected = {
             'TestGatewayAccountActivityOriginalHistoryContinuation': ('source', 'head', 'other-account', 'member-without-outer', 'upper-below-migration', 'duplicate-page'),
             'TestGatewayAccountActivityRequiresSnapshot': (),
+            'TestGatewayAccountActivityAdmissionBounded': (),
             'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
             'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
             'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),

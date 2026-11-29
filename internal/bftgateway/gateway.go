@@ -77,6 +77,7 @@ type Config struct {
 
 type Gateway struct {
 	client                  *client
+	activitySlot            chan struct{}
 	build                   buildinfo.Info
 	publicCutoverAuthorized bool
 	migrationHeight         uint64
@@ -309,6 +310,7 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	g := &Gateway{
 		client:                  &client{baseURL: baseURL, httpClient: cfg.HTTPClient},
+		activitySlot:            make(chan struct{}, 1),
 		build:                   buildinfo.Normalize(cfg.Build),
 		publicCutoverAuthorized: cfg.PublicCutoverAuthorized,
 		migrationHeight:         cfg.MigrationHeight,
