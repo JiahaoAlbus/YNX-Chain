@@ -63,9 +63,9 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
  assert.equal((await retry).effective,'after-reopen');assert.equal(posted.length,2);
 });
 
-async function requestFixture() {
+async function requestFixture(selectedToolchain) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
- const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
+ const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
@@ -89,6 +89,28 @@ async function requestFixture() {
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
  return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
+
+test('Go Project Test uses the actual offline compiler and reports a real test failure',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain={root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain);let output='';
+ try {
+  await writeFile(f.document.uri.fsPath,'package main\nfunc Value() int { return 42 }\n');
+  const testFile=join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go');
+  const source=want=>`package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != ${want} { t.Fatal("wrong value") } }\n`;
+  await writeFile(testFile,source(42));
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});
+   child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);
+   execution.terminate=()=>new Promise((resolve,reject)=>{if(child.exitCode!==null)return resolve();child.once('close',resolve);if(!child.kill('SIGTERM'))reject(Error('fixture termination unavailable'));});
+   child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});
+   child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});
+   return execution;
+  };
+  assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);
+  await writeFile(testFile,source(0));output='';assert.equal((await f.workflow.test()).exitCode,1);assert.match(output,/wrong value/);
+  await writeFile(testFile,source(42));await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod'),'module example.test/ynxfixture\n\ngo 1.25\n');f.saved=undefined;output='';
+  assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);assert.deepEqual(Array.from(f.submitted.at(-1).execution.args),['test','-mod=readonly','-count=1','-v','.']);assert.deepEqual(f.executions,['test','test','test']);
+ }finally{await f.close();}
+});
 
 test('Go Project Test first configuration continues once with its notice open and uses the offline task terminal',{timeout:2000},async()=>{
  const f=await requestFixture();try {
