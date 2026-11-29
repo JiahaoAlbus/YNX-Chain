@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     bool ready, closing, closed;
     Mutex? profileLock;
     WindowsLocalWorkbenchSession? localSession;
+    WindowsLocalStartupUncertainException? localStartupFailure;
     bool localPresented, localPreparing, localRecoveryLeaving, localRetirementStarted;
     string profilePath = "", geometryPath = "";
     public MainWindow() : this(null) { }
@@ -70,6 +71,7 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.IsWebMessageEnabled = false;
             Browser.CoreWebView2.NavigationStarting += (_, args) =>
             {
+                if (localRetirementStarted || localStartupFailure != null) { args.Cancel = true; return; }
                 if (HostPolicy.WalletPairNavigation(Browser.CoreWebView2.Source, args.Uri, args.IsUserInitiated)) {
                     args.Cancel = true;
                     try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
@@ -83,6 +85,7 @@ public partial class MainWindow : Window
             };
             Browser.CoreWebView2.NewWindowRequested += (_, args) => {
                 args.Handled = true;
+                if (localRetirementStarted || localStartupFailure != null) return;
                 if (HostPolicy.WalletPairNavigation(Browser.CoreWebView2.Source, args.Uri, args.IsUserInitiated)) {
                     try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
                     catch { Status.Text = "YNX Wallet could not open. Use the pairing QR on the Wallet sign-in page."; }
@@ -339,6 +342,7 @@ public partial class MainWindow : Window
     async void OpenProject(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("import-project"));
     async void OpenLocalFolder(object s, RoutedEventArgs e)
     {
+        if (localStartupFailure != null) { Status.Text = "Original project startup cleanup is unconfirmed; its resources are retained."; return; }
         if (localSession != null && !ready) { Status.Text = "Resolve or leave the current draft recovery first."; return; }
         if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
         try
@@ -357,6 +361,11 @@ public partial class MainWindow : Window
         }
         catch (Exception error) {
             localPreparing = false;
+            if (error is WindowsLocalStartupUncertainException uncertain)
+            {
+                localStartupFailure = uncertain; localRetirementStarted = true; ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible;
+                Status.Text = "Original project startup cleanup is unconfirmed; its resources are retained: " + uncertain.Message; return;
+            }
             if (localSession != null && !localPresented) { if (!await RetireUnpresentedLocalSession()) return; Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects"); }
             else if (localSession != null && ready) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; }
             else if (localSession != null) { Status.Text = "Original project closure is unconfirmed; its data and session are retained."; }
@@ -383,12 +392,14 @@ public partial class MainWindow : Window
     async void Save(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("save"));
     async void Edit(object s, RoutedEventArgs e) { if (s is System.Windows.Controls.MenuItem item && item.Tag is string command) await RunMenu(() => EditCommand(command)); }
     async void Reload(object s, RoutedEventArgs e) {
+        if (localRetirementStarted || localStartupFailure != null) return;
         if (localSession != null) { await RunMenu(async () => { await ConfirmLocalClose(); Browser.Reload(); }); return; }
         if (ready) await RunMenu(async () => { RequireHandled(await FileCommand("save")); Browser.Reload(); });
         else if (!closing && Browser.CoreWebView2 != null) Browser.Reload();
     }
     async Task NavigateWorkspace(string? destination, int history = 0)
     {
+        if (localStartupFailure != null) { Status.Text = "Original project startup cleanup is unconfirmed; its resources are retained."; return; }
         if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
         try {
             if (localSession != null) {
@@ -413,6 +424,7 @@ public partial class MainWindow : Window
     async void Stop(object? sender, CancelEventArgs e)
     {
         if (closed) return;
+        if (localStartupFailure != null) { e.Cancel = true; Status.Text = "Original project startup cleanup is unconfirmed; its resources are retained."; return; }
         e.Cancel = true; if (closing) return; closing = true;
         try
         {

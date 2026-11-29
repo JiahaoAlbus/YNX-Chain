@@ -61,3 +61,10 @@ test('a failed unpresented Windows session remains owned until retirement succee
  const navigation=window.slice(window.indexOf('async void NavigationCompleted'),window.indexOf('void PresentLocalWorkbench'));const open=window.slice(window.indexOf('async void OpenLocalFolder'),window.indexOf('async Task LocalCommand'));
  assert.match(navigation,/if \(!await RetireUnpresentedLocalSession\(\)\) return/);assert.match(open,/if \(!await RetireUnpresentedLocalSession\(\)\) return/);
 });
+test('an uncertain initial Windows startup keeps resources and blocks replacement',async()=>{
+ const window=await read('MainWindow.xaml.cs'),session=await read('WindowsLocalWorkbenchSession.cs');
+ assert.match(session,/WindowsLocalStartupCleanup.AfterFailureAsync\(error, process, gateway, pipes\)/);
+ assert.match(window,/localStartupFailure = uncertain; localRetirementStarted = true; ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible/);
+ assert.match(window,/if \(localRetirementStarted \|\| localStartupFailure != null\) \{ args.Cancel = true; return; \}/);
+ for(const [start,end] of [['async void OpenLocalFolder','async Task LocalCommand'],['async Task NavigateWorkspace','async void WalletProjects'],['async void Stop','async Task FinishAcceptance']])assert.match(window.slice(window.indexOf(start),window.indexOf(end)),/if \(localStartupFailure != null\)/,start);
+});

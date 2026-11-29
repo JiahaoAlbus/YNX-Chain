@@ -1,0 +1,24 @@
+using YNXDeveloper;
+
+internal static class WindowsLocalStartupCleanupTests
+{
+    sealed class Resource : IAsyncDisposable
+    {
+        internal int Calls; internal Exception? Failure;
+        public ValueTask DisposeAsync() { Calls++; return Failure == null ? ValueTask.CompletedTask : ValueTask.FromException(Failure); }
+    }
+    internal static async Task RunAsync()
+    {
+        var startup = new IOException("original startup failure"); var processError = new IOException("process cleanup unknown"); var pipeError = new IOException("pipe cleanup unknown");
+        var process = new Resource { Failure = processError }; var gateway = new Resource(); var pipes = new Resource { Failure = pipeError };
+        try { await WindowsLocalStartupCleanup.AfterFailureAsync(startup, process, gateway, pipes); throw new Exception("Uncertain cleanup accepted."); }
+        catch (WindowsLocalStartupUncertainException error)
+        {
+            if (error.InnerExceptions.Count != 3 || !ReferenceEquals(error.InnerExceptions[0], startup) || !ReferenceEquals(error.InnerExceptions[1], processError) || !ReferenceEquals(error.InnerExceptions[2], pipeError) ||
+                !ReferenceEquals(error.OriginalResources[0], process) || !ReferenceEquals(error.OriginalResources[1], gateway) || !ReferenceEquals(error.OriginalResources[2], pipes)) throw;
+        }
+        if (process.Calls != 1 || gateway.Calls != 1 || pipes.Calls != 1) throw new Exception("Original cleanup was repeated or skipped.");
+        var clean = new Resource(); await WindowsLocalStartupCleanup.AfterFailureAsync(startup, clean); if (clean.Calls != 1) throw new Exception("Confirmed cleanup was not performed.");
+        Console.WriteLine("Startup cleanup retained original resources and all failure causes without replay.");
+    }
+}

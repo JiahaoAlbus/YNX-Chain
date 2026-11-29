@@ -6,6 +6,7 @@ using System.Diagnostics;
 using YNXDeveloper;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+await WindowsLocalStartupCleanupTests.RunAsync();
 RuntimeArchiveTests.Run();
 WindowsAppContainerNativeTests.Run();
 {

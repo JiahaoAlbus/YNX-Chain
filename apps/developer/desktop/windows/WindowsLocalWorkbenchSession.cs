@@ -54,10 +54,10 @@ internal sealed class WindowsLocalWorkbenchSession : IAsyncDisposable
             await WaitReadyAsync(gateway, process, cancellationToken).ConfigureAwait(false);
             var session = new WindowsLocalWorkbenchSession(pipes, process, gateway); pipes = null; process = null; gateway = null; return session;
         }
-        finally
+        catch (Exception error)
         {
-            try { if (process != null) await process.DisposeAsync(); }
-            finally { try { if (gateway != null) await gateway.DisposeAsync(); } finally { if (pipes != null) await pipes.DisposeAsync(); } }
+            await WindowsLocalStartupCleanup.AfterFailureAsync(error, process, gateway, pipes).ConfigureAwait(false);
+            throw;
         }
     }
     static async Task WaitReadyAsync(WindowsLocalGateway gateway, WindowsJobProcess process, CancellationToken cancellationToken)
