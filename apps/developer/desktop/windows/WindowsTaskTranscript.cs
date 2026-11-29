@@ -16,7 +16,7 @@ internal sealed class WindowsTaskTranscript : IDisposable
     internal sealed record Capture(byte[] Bytes, bool Complete, bool Truncated, string? Digest = null, bool Sealed = false);
     sealed record Frame(int Version, string Project, string Workspace, string Request, string Kind, long Offset, string? Data, long? Total, bool? Truncated, string Previous, string? Digest = null);
     readonly Stream stream; readonly string project, workspace, request;
-    string previous = Zero; long total; int stored; bool complete;
+    string previous = Zero; long total; int stored; bool complete, saturated;
 
     internal WindowsTaskTranscript(Stream stream, string project, string workspace, string request)
     {
@@ -25,19 +25,24 @@ internal sealed class WindowsTaskTranscript : IDisposable
         Write(new Frame(1, project, workspace, request, "binding", 0, null, null, null, previous));
     }
     static string Hash(string line) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
-    void Write(Frame frame)
+    bool Write(Frame frame, bool reserveCompletion = false)
     {
         var body = JsonSerializer.Serialize(frame with { Digest = null }); var line = JsonSerializer.Serialize(frame with { Digest = Hash(body) }); var bytes = Encoding.UTF8.GetBytes(line + "\n");
-        if (bytes.Length > FrameLimit || stream.Length + bytes.Length > FileLimit) throw new IOException("Original task transcript exceeds its limit.");
+        if (bytes.Length > FrameLimit) throw new IOException("Original task transcript exceeds its limit.");
+        if (stream.Length + bytes.Length > FileLimit - (reserveCompletion ? FrameLimit : 0)) {
+            if (reserveCompletion) return false;
+            throw new IOException("Original task transcript exceeds its limit.");
+        }
         stream.Write(bytes); if (stream is FileStream file) file.Flush(true); else stream.Flush(); previous = Hash(line);
+        return true;
     }
     internal void Append(byte[] bytes)
     {
         if (complete || bytes.Length > 16384) throw new IOException("Original task output frame is invalid.");
         var take = Math.Min(bytes.Length, RetainedLimit - stored);
-        if (take > 0) {
-            Write(new Frame(1, project, workspace, request, "output", stored, Convert.ToBase64String(bytes, 0, take), null, null, previous));
-            stored += take;
+        if (take > 0 && !saturated) {
+            if (Write(new Frame(1, project, workspace, request, "output", stored, Convert.ToBase64String(bytes, 0, take), null, null, previous), reserveCompletion: true)) stored += take;
+            else saturated = true;
         }
         total = checked(total + bytes.Length);
     }

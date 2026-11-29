@@ -33,6 +33,13 @@ internal static class WindowsTaskTranscriptTests
                 var block = new byte[16384]; for (var i = 0; i < WindowsTaskTranscript.RetainedLimit / block.Length; i++) transcript.Append(block); transcript.Append(new byte[] { 1 }); transcript.Complete();
             }
             using (var stream = File.OpenRead(bounded)) { var result = WindowsTaskTranscript.Read(stream, project, workspace, request); if (!result.Complete || !result.Truncated || result.Bytes.Length != WindowsTaskTranscript.RetainedLimit) throw new IOException("Bounded transcript was misreported."); }
+            using (var tinyFrames = new MemoryStream()) {
+                using var transcript = new WindowsTaskTranscript(tinyFrames, project, workspace, request);
+                for (var i = 0; i < 15000; i++) transcript.Append(new byte[] { 65 });
+                transcript.Complete();
+                var result = WindowsTaskTranscript.Read(tinyFrames, project, workspace, request);
+                if (!result.Complete || !result.Truncated || result.Bytes.Length == 0 || result.Bytes.Length >= 15000 || result.Bytes.Any(value => value != 65)) throw new IOException("Many short output frames lost their bounded original prefix or completion.");
+            }
             var crossProcess = Path.Combine(root.FullName, "cross-process"); var executable = Environment.ProcessPath ?? throw new IOException("Fixture executable unavailable.");
             var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Environment.GetCommandLineArgs()[0]);
