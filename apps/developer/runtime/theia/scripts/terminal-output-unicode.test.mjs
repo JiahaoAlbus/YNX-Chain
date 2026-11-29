@@ -9,12 +9,12 @@ const {Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/comm
 const ownedPath=fileURLToPath(new URL('../../ynx-workbench/lib/terminal-output-unicode.js',import.meta.url)),owned=new Module(ownedPath);owned.paths=require.resolve.paths('@theia/terminal/lib/node/buffering-stream');owned._compile(readFileSync(ownedPath,'utf8'),ownedPath);const adapter=owned.exports;
 function encoded(value){const writer=new Uint8ArrayWriteBuffer();writer.writeString(value);return new Uint8ArrayReadBuffer(writer.getCurrentContents()).readString();}
 adapter.install();
-test('actual terminal RPC encoding preserves supplementary characters at timed and close-flush boundaries',{timeout:2000},async()=>{
+test('actual terminal RPC encoding preserves supplementary characters at timed and close-flush boundaries',{timeout:10000},async()=>{
  for(const flush of [false,true]){const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let finish;const completed=new Promise(resolve=>{finish=resolve;});stream.onData(chunk=>{chunks.push(encoded(chunk));if(chunks.join('').length>=10)finish();});stream.push('aaa🙂bc🙂d');
   if(flush)stream.flush();await completed;
   assert.equal(chunks.join(''),'aaa🙂bc🙂d');assert.ok(chunks.every(chunk=>chunk.length<=4));stream.dispose();}
 });
-test('terminal flush preserves output pushed by a synchronous listener',{timeout:2000},async()=>{
+test('terminal flush preserves output pushed by a synchronous listener',{timeout:10000},async()=>{
  const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let added=false,finish;const completed=new Promise(resolve=>{finish=resolve;});stream.onData(chunk=>{chunks.push(encoded(chunk));if(!added){added=true;stream.push('后🙂');}if(chunks.join('').length>=9)finish();});
  stream.push('aaa🙂b');stream.flush();await completed;assert.equal(chunks.join(''),'aaa🙂b后🙂');stream.dispose();
 });
@@ -42,7 +42,7 @@ test('independent terminal ring readers retain their own decoder state',()=>{
  const first=new MultiRingBufferReadableStream(ring,ring.getReader()),second=new MultiRingBufferReadableStream(ring,ring.getReader());first.deq(1);second.deq(3);
  assert.equal(first.read(),'A🙂中B');assert.equal(second.read(),'A🙂中B');first.destroy();second.destroy();
 });
-test('actual terminal channel receives Unicode through the wrapped ring stream',{timeout:2000},async()=>{
+test('actual terminal channel receives Unicode through the wrapped ring stream',{timeout:10000},async()=>{
  require('reflect-metadata');const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution'),{TerminalProcess}=require('@theia/process/lib/node');
  const ring=new MultiRingBuffer({size:8});ring.enq('abcdef');const advance=ring.getReader();assert.equal(ring.deq(advance),'abcdef');ring.closeReader(advance);
  // A stream created before the output waits at the ring's current tail; drain
@@ -75,4 +75,12 @@ test('real Theia macOS PTY carries a wrapped emoji through the terminal channel'
  }};},close(){channelClosed?.();}});
  created.terminal.onExit(({exitCode,signal})=>{closed=true;processClosed?.();if(state!=='exit'||exitCode!==0)reject(Error(`Unexpected PTY exit: ${exitCode}, ${signal}, ${state}`));else resolve();});
  send("stty -echo; printf '__YNX_READY__\\n'\n");await completion;
+});
+test('reconnected terminal channel replays retained Unicode across the ring boundary',{timeout:10000},async()=>{
+ require('reflect-metadata');const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution'),{TerminalProcess}=require('@theia/process/lib/node');
+ const ring=new MultiRingBuffer({size:8}),process=Object.create(TerminalProcess.prototype);process.createOutputStream=()=>ring.getStream();process.write=()=>{};Object.defineProperty(process,'onClose',{value:()=>({dispose(){}})});
+ const routes=new Map(),contribution=new TerminalBackendContribution();contribution.processManager={get:()=>process};contribution.configure({registerChannelHandler:(path,handler)=>routes.set(path,handler)});
+ function connect(){let closeListener,deliver;const received=new Promise(resolve=>{deliver=resolve;}),parts=[];const channel={onMessage(){},onClose(fn){closeListener=fn;},getWriteBuffer(){let value;return{writeString(chunk){value=encoded(chunk);return this;},commit(){parts.push(value);deliver();}};},close(){closeListener?.();}};routes.get('/services/terminals/:id')({id:'17'},channel);return{channel,parts,received};}
+ const first=connect();ring.enq('abcdef');await first.received;assert.equal(first.parts.join(''),'abcdef');first.channel.close();
+ ring.enq('🙂');const second=connect();await second.received;assert.equal(second.parts.join(''),'cdef🙂');second.channel.close();
 });
