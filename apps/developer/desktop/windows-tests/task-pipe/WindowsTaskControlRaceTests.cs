@@ -66,6 +66,20 @@ internal static class WindowsTaskControlRaceTests
         var coldDrain = coldDrainOwner.Inspect(drainRequest, 0); if (!coldDrain.Ended || coldDrain.Unknown || coldDrain.OutputUnavailable || coldDrain.ExitCode != 7 || Encoding.UTF8.GetString(coldDrain.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "FIRSTTAIL") throw new IOException("Cold recovery lost the original verified transcript.");
         drainOwner.Acknowledge(drainRequest); Console.WriteLine("Original output drained after its exit frame before acknowledgement.");
 
+        var smallJournal = new FixtureJournal(); var smallRequest = Guid.NewGuid().ToString("D");
+        var smallOwner = new WindowsTaskSupervisor(smallJournal, Environment.CurrentDirectory, () => {
+            var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{process.stdout.write(JSON.stringify({op:'started',pid:process.pid})+'\\n');for(let i=0;i<2048;i++)process.stdout.write(JSON.stringify({op:'output',data:'eA=='})+'\\n');process.stdout.write(JSON.stringify({op:'exit',code:0})+'\\n');process.stdin.resume()});"); return start;
+        });
+        smallOwner.Prepare(smallRequest); var smallFrame = JsonSerializer.Serialize(new { op = "start", request = smallRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await smallOwner.StartAsync(smallRequest, smallFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (!smallOwner.Inspect(smallRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Small-frame original task did not complete."); await Task.Delay(10); }
+        var small = smallOwner.Inspect(smallRequest, 0);
+        if (small.Output.Count != 1 || small.Output[0].Offset != 0 || small.Output[0].Bytes.Length != 2048 || small.Output[0].Bytes.Any(value => value != (byte)'x')) throw new IOException("Small original output frames were not delivered as one bounded contiguous response.");
+        var suffix = smallOwner.Inspect(smallRequest, 1023);
+        if (suffix.Output.Count != 1 || suffix.Output[0].Offset != 1023 || suffix.Output[0].Bytes.Length != 1025) throw new IOException("Original output cursor changed while coalescing frames.");
+        smallOwner.Acknowledge(smallRequest); Console.WriteLine("Many small original output frames fit one bounded response.");
+
         var partialJournal = new FixtureJournal(); var partialRequest = Guid.NewGuid().ToString("D"); partialJournal.Prepare(partialRequest); partialJournal.Claim(partialRequest, 123);
         using (var partial = partialJournal.BeginTranscript(partialRequest)) partial.Append(Encoding.UTF8.GetBytes("partial"));
         partialJournal.RecordTarget(partialRequest, 456); partialJournal.Finish(partialRequest, 3);

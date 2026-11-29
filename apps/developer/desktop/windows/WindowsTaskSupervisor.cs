@@ -196,12 +196,16 @@ internal sealed class WindowsTaskSupervisor
             if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request));
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Next) throw new IOException("Original task identity or output cursor changed.");
-            var output = new List<Chunk>();
+            // A replay buffer can contain many tiny worker frames. Sending
+            // each as JSON separately can exceed the channel limit even when
+            // the retained bytes are within ReplayLimit.
+            using var collected = new MemoryStream();
             foreach (var chunk in state.Output)
             {
                 var skipped = Math.Max(0, cursor - chunk.Offset); if (skipped >= chunk.Bytes.Length) continue; var skip = (int)skipped;
-                var copy = new byte[chunk.Bytes.Length - skip]; Buffer.BlockCopy(chunk.Bytes, skip, copy, 0, copy.Length); output.Add(new Chunk(chunk.Offset + skip, copy));
+                collected.Write(chunk.Bytes, skip, chunk.Bytes.Length - skip);
             }
+            var output = collected.Length == 0 ? Array.Empty<Chunk>() : new[] { new Chunk(Math.Max(cursor, state.First), collected.ToArray()) };
             return new Snapshot(request, state.First, state.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
         }
     }
