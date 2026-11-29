@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +86,29 @@ func TestSaveCleanupFailurePreservesFirstCause(t *testing.T) {
 			}
 			if _, _, _, err := store.RollbackTo(1); err != first {
 				t.Fatalf("rollback first cause = %v", err)
+			}
+			// Each concurrent operation must see the same first error without
+			// executing callbacks or starting another write.
+			const readers = 24
+			failures := make(chan string, readers)
+			var done sync.WaitGroup
+			for i := 0; i < readers; i++ {
+				done.Add(1)
+				go func(n int) {
+					defer done.Done()
+					if n%2 == 0 {
+						if err := store.View(func(Database) error { return errors.New("callback executed") }); err != first {
+							failures <- "View lost first error"
+						}
+					} else if err := store.Save(db("concurrent-retry")); err != first {
+						failures <- "Save lost first error"
+					}
+				}(i)
+			}
+			done.Wait()
+			close(failures)
+			for failure := range failures {
+				t.Error(failure)
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != string(raw) {
