@@ -35,6 +35,24 @@ test('Windows can retry the same unavailable draft restoration without presentin
 test('Windows draft retry refuses a changed local project before touching recovery',async()=>{
  const target={chrome:{webview:{}}};let binding={mode:'local',platform:'win32',workspace:'C:\\original'},retries=0;const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,{async whenRestored(){},async retryRestoration(){retries++;return'ready';}});await contribution.onStart();binding={...binding,workspace:'C:\\other'};assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),false);assert.equal(retries,0);contribution.onStop();
 });
+test('a project switch during draft inventory cannot present the original editor',async()=>{
+ const target={chrome:{webview:{}}};let binding={mode:'local',platform:'win32',workspace:'C:\\original'},release,entered;
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),drafts={async list(){entered();return pending;}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},drafts,{reachedState:async()=>{}},target,{async whenRestored(){}});
+ await contribution.onStart();const check=target.__ynxWindowsWorkbenchReady();await started;binding={...binding,workspace:'C:\\other'};release({status:'ready',entries:[]});assert.equal(await check,false);contribution.onStop();
+});
+test('mutating the original context object cannot change the project being verified',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\original'};let release,entered;
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),drafts={async list(){entered();return pending;}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},drafts,{reachedState:async()=>{}},target,{async whenRestored(){}});
+ await contribution.onStart();const check=target.__ynxWindowsWorkbenchReady();await started;binding.workspace='C:\\other';release({status:'ready',entries:[]});assert.equal(await check,false);contribution.onStop();
+});
+test('stopping during the final project verification cannot present the editor',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\original'};let calls=0,release,entered;
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),context={async getContext(){if(++calls===3){entered();return pending;}return binding;}};
+ const contribution=new WindowsLocalReadiness(context,{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,{async whenRestored(){}});
+ await contribution.onStart();const check=target.__ynxWindowsWorkbenchReady();await started;contribution.onStop();release(binding);assert.equal(await check,false);
+});
 test('a draft retry that finishes after the Windows workbench stops cannot present the editor',async()=>{
  const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let release;const pending=new Promise(ok=>release=ok),recovery={async whenRestored(){},retryRestoration:()=>pending};const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,recovery);await contribution.onStart();const retry=target.__ynxWindowsWorkbenchRetryDraft();await new Promise(ok=>setImmediate(ok));contribution.onStop();release('ready');assert.equal(await retry,false);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
 });

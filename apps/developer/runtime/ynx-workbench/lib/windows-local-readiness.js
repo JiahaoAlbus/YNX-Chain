@@ -5,21 +5,25 @@ class WindowsLocalReadiness {
   async onStart() {
     if (!this.target.chrome?.webview) return;
     const binding = await this.context.getContext();
-    if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32') return;
+    if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || typeof binding.workspace !== 'string' || !binding.workspace) return;
+    const workspace = binding.workspace;
     this.check = async () => {
       await this.state.reachedState('ready');
       await this.recovery?.whenRestored();
       if (this.stopped) return false;
       const current = await this.context.getContext();
-      if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== binding.workspace) return false;
+      if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
       const drafts = await this.drafts.list();
+      if (this.stopped) return false;
+      const confirmed = await this.context.getContext();
+      if (this.stopped || confirmed?.mode !== 'local' || confirmed.platform !== 'win32' || confirmed.workspace !== workspace) return false;
       if (drafts?.status !== 'ready' || !Array.isArray(drafts.entries)) throw Error('Original draft recovery is unavailable.');
       return !this.stopped;
     };
     this.retry = async () => {
       if (this.stopped || typeof this.recovery?.retryRestoration !== 'function') return false;
       const current = await this.context.getContext();
-      if (this.stopped || current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== binding.workspace) return false;
+      if (this.stopped || current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
       if (await this.recovery.retryRestoration() !== 'ready') return false;
       return this.check();
     };
