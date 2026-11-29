@@ -161,6 +161,27 @@ test('compiled termination rejects a mismatched task and leaves ordinary tasks o
   const execution = host.getTaskExecution({ id: 8, task: { type: 'process', executionType: 'process', command: '/usr/bin/true', args: [], label: 'normal', source: 'fixture', scope: 2 } });
   assert.equal(execution.terminate(), undefined); assert.deepEqual(calls, [[8]]);
 });
+test('compiled plugin termination sends the exact Go task-list identity and waits for its receipt',async t=>{
+ const {Host,Main}=await compiled(t),request=randomUUID(),calls=[];let release;
+ const main={taskService:{cancelOriginalGoMenu(id,runId){calls.push([id,runId]);return new Promise(resolve=>{release=resolve;});}}};
+ const host=new Host({getProxy:()=>({$terminateTask:(...args)=>Main.prototype.$terminateTask.call(main,...args)})},{});
+ const execution=host.getTaskExecution({id:19,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,executionType:'customExecution'}});
+ const receipt=execution.terminate();assert.equal(typeof receipt?.then,'function');assert.deepEqual(calls,[[19,request]]);let settled=false;receipt.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);release(true);assert.equal(await receipt,true);
+ await assert.rejects(Main.prototype.$terminateTask.call(main,19,{kind:'ynx-go-menu',runId:'invalid'}),/identity/i);assert.equal(calls.length,1);
+});
+test('compiled plugin Go list termination reaches the original controller and child',async t=>{
+ const {Host,Main}=await compiled(t),request=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ const ended=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
+ try{
+  await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
+  const {installOn}=require('../../ynx-workbench/lib/go-menu-cancellation'),prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);let calls=0;
+  service.getRunningTasks=async()=>[{taskId:20,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:request}}];
+  service.commands={async executeCommand(id,runId){assert.equal(id,'ynx.go.cancelMenu');assert.equal(runId,request);calls++;assert.equal(child.kill('SIGTERM'),true);return true;}};
+  const main={taskService:service},host=new Host({getProxy:()=>({$terminateTask:(...args)=>Main.prototype.$terminateTask.call(main,...args)})},{});
+  const execution=host.getTaskExecution({id:20,task:{type:'ynx-go-menu',source:'YNX Go Build',scope:2,label:'Build Go package',runId:request,executionType:'customExecution'}});
+  assert.equal(await execution.terminate(),true);assert.equal((await ended).signal,'SIGTERM');assert.equal(calls,1);
+ }finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await ended;}}
+});
 for (const kind of ['cpp', 'go']) test('compiled '+kind+' termination reaches the real task server and original child', async t => {
   const { Host, Main } = await compiled(t), { TaskServerImpl } = require('@theia/task/lib/node/task-server'), { TaskManager } = require('@theia/task/lib/node/task-manager'), { ProcessTask } = require('@theia/task/lib/node/process/process-task');
   const request = randomUUID(), logger = { debug() {}, info() {}, warn() {}, error() {} }, manager = new TaskManager(logger), server = new TaskServerImpl(), root = '/private/tmp/ynx-original-project';

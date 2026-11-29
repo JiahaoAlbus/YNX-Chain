@@ -3,6 +3,16 @@ function installOn(prototype) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
   const original = prototype.kill;
+  prototype.cancelOriginalGoMenu = async function (id, runId) {
+    const tasks = await this.getRunningTasks(), matches = tasks.filter(task => task.taskId === id);
+    const config = matches[0]?.config;
+    if (matches.length !== 1 || config?.type !== 'ynx-go-menu' || config._source !== 'YNX Go Build' || config.runId !== runId ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(runId || ''))
+      throw Error('The original Go task controller identity is unavailable.');
+    const accepted = await this.commands.executeCommand('ynx.go.cancelMenu', runId);
+    if (accepted !== true) throw Error('The original Go task controller is unavailable. The task remains unconfirmed.');
+    return true;
+  };
   prototype.kill = async function (id) {
     const tasks = await this.getRunningTasks();
     const matches = tasks.filter(task => task.taskId === id);

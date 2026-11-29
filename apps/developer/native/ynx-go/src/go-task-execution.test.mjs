@@ -277,6 +277,7 @@ test('Go list cancellation rejects missing ownership and leaves ordinary task ca
  const prototype={async kill(){original++;}};installOn(prototype);const service=Object.create(prototype);service.commands={async executeCommand(){command++;return false;}};
  service.getRunningTasks=async()=>[{taskId:2,config:{type:'process'}}];await service.kill(2);assert.equal(original,1);assert.equal(command,0);
  service.getRunningTasks=async()=>[{taskId:3,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555'}}];
+ await assert.rejects(service.cancelOriginalGoMenu(3,'11111111-2222-4333-8444-000000000000'),/identity/i);assert.equal(command,0);
  await assert.rejects(service.kill(3),/unavailable/);assert.equal(original,1);assert.equal(command,1);
  service.getRunningTasks=async()=>[];await assert.rejects(service.kill(3),/identity.*unavailable/i);assert.equal(original,1);assert.equal(command,1);
 });
