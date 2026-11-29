@@ -152,4 +152,4 @@ function install(resolver, context, rpc, helpers) {
   resolver.resolve = wrapped;
   return () => { if (resolver.resolve === wrapped) resolver.resolve = original; };
 }
-module.exports = { projectRelative, protectResource, blockResource, createConflictNotifier, install };
+module.exports = { projectRelative, canonicalBytes, base64, validDigest, validLease, protectResource, blockResource, createConflictNotifier, install };

@@ -209,7 +209,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     context.container, '/services/ynx-local-workbench-context',
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => {
-    let uninstall, conflictNotifier;
+    let uninstall, uninstallExtension, conflictNotifier;
     return {
       initialize() {
         const { FileResourceResolver } = require('@theia/filesystem/lib/browser/file-resource');
@@ -218,16 +218,24 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
         const { ApplicationError } = require('@theia/core/lib/common/application-error');
         const { ResourceError } = require('@theia/core/lib/common/resource');
         const { IDENTIFIED_NOT_FOUND, IDENTIFIED_CONFLICT } = require('./windows-identified-protocol');
+        const { FileSystemMainImpl } = require('@theia/plugin-ext/lib/main/browser/file-system-main-impl');
+        const { URI: VSCodeURI } = require('@theia/core/shared/vscode-uri');
+        const URI = require('@theia/core/lib/common/uri').default;
+        const contextApi = context.container.get(LocalWorkspaceContextApi);
+        const identifiedRpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-identified-file');
+        const isConflict = error => ApplicationError.is(error) && error.code === IDENTIFIED_CONFLICT;
         const identifiedEditor = require('./windows-identified-editor');
         conflictNotifier = identifiedEditor.createConflictNotifier(context.container.get(MessageService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'));
         uninstall = identifiedEditor.install(context.container.get(FileResourceResolver),
-          context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-identified-file'),
+          contextApi, identifiedRpc,
           { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, onConflict: conflictNotifier.notify, crypto: globalThis.crypto,
             isNotFound: error => ApplicationError.is(error) && error.code === IDENTIFIED_NOT_FOUND,
-            isConflict: error => ApplicationError.is(error) && error.code === IDENTIFIED_CONFLICT,
+            isConflict,
             notFound: (uri, error) => ResourceError.NotFound({ message: error.message, data: { uri } }) });
+        uninstallExtension = require('./windows-identified-extension').install(FileSystemMainImpl.prototype, contextApi, identifiedRpc,
+          { toUri: raw => new URI(VSCodeURI.revive(raw)), wrap: value => BinaryBuffer.wrap(value), isConflict, crypto: globalThis.crypto });
       },
-      onStop() { uninstall?.(); conflictNotifier?.dispose(); },
+      onStop() { uninstallExtension?.(); uninstall?.(); conflictNotifier?.dispose(); },
     };
   }).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
