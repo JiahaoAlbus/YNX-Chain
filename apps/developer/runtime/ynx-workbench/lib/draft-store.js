@@ -95,7 +95,13 @@ class DraftRecoveryStore {
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
         valid.push(data);
-      } catch (error) { if (error.code !== 'ENOENT' || names.includes(name)) damaged.push(path); }
+      } catch (error) {
+        // I/O and permission failures do not prove that this archive is bad;
+        // returning an older snapshot would conceal a potentially newer one.
+        // A missing archive retains the existing read-only recovery behavior.
+        if (typeof error?.code === 'string' && /^E[A-Z0-9]+$/.test(error.code) && error.code !== 'ENOENT') throw error;
+        if (error.code !== 'ENOENT' || names.includes(name)) damaged.push(path);
+      }
     }
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');

@@ -43,6 +43,15 @@ test('new store instance recovers latest fsynced draft without touching saved Un
   assert.equal((await stat(join(f.archive, 'a.json'))).mode & 0o777, 0o600);
   assert.equal((await stat(join(f.archive, 'b.json'))).mode & 0o777, 0o600);
 });
+test('transient local archive read failures do not present an older draft as recovered',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'older'});await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'latest'});
+ const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'b.json'),oldOpen=io.open,before=await readFile(target);let failures=0;
+ try{io.open=async(file,...args)=>{if(file===target&&failures++===0)throw Object.assign(Error('temporary archive I/O failure'),{code:'EIO'});return oldOpen(file,...args);};
+  const result=await f.store.list();assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);
+  const restored=await f.store.list();assert.equal(restored.status,'ready');assert.equal(restored.entries[0].text,'latest');
+ }finally{io.open=oldOpen;}
+ assert.deepEqual(await readFile(target),before);assert.equal(await readFile(f.path,'utf8'),f.original);
+});
 test('draft relocation commits original removal and recovered copy together without replacing conflicts',async()=>{
  const f=await fixture(),lease=async(_directory,task)=>task(),store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:lease}),expected={uri:f.uri,baseHash:f.baseHash,text:'original draft'},copy={uri:'untitled:Recovered-original',baseHash:null,text:expected.text};await store.upsert(expected);
  await assert.rejects(new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).relocate(f.uri,expected,copy,1),{code:'RECOVERY_UNAVAILABLE'});assert.deepEqual((await f.store.list()).entries,[expected]);
