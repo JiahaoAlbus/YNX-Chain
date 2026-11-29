@@ -4,6 +4,18 @@ import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {createGoMenuTerminal}=createRequire(import.meta.url)('./go-menu-terminal.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
+test('Go extension staging includes its task controller and rejects a changing source',async()=>{
+ const {stageGoExtension}=await import('../../../runtime/theia/scripts/stage-go-extension.mjs'),{cp}=await import('node:fs/promises');
+ const base=await mkdtemp(join(tmpdir(),'ynx-go-stage-'));try{
+  const source=(await import('node:url')).fileURLToPath(new URL('../',import.meta.url)),target=join(base,'staged');
+  await stageGoExtension(source,target);assert.deepEqual(await readFile(join(target,'src/go-menu-terminal.cjs')),await readFile(new URL('./go-menu-terminal.cjs',import.meta.url)));
+  const changing=join(base,'changing'),changedTarget=join(base,'changed-target');await mkdir(changing);await writeFile(join(changing,'source'),'original');
+  await assert.rejects(stageGoExtension(changing,changedTarget,async(...args)=>{await cp(...args);await writeFile(join(changing,'source'),'new');}),/changed during packaging/);
+  assert.equal(await readFile(join(changedTarget,'source'),'utf8'),'original');assert.equal(await readFile(join(changing,'source'),'utf8'),'new');
+  const tampered=join(base,'tampered');await assert.rejects(stageGoExtension(changing,tampered,async(...args)=>{await cp(...args);await writeFile(join(tampered,'source'),'different');}),/changed during packaging/);
+  assert.equal(await readFile(join(tampered,'source'),'utf8'),'different');
+ }finally{await rm(base,{recursive:true,force:true});}
+});
 function fixture(execute){const listeners=new Set(),starts=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidStartTask:fn=>(starts.add(fn),{dispose:()=>starts.delete(fn)}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,start:()=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of starts)f({execution:original});},end:code=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of listeners)f({execution:original,exitCode:code});},listeners};}
 test('Go task-list terminal waits for the original build result after cancellation',async()=>{
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}

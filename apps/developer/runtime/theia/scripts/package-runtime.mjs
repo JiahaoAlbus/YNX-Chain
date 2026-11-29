@@ -10,6 +10,7 @@ import { reviewedMacNodeVersion } from '../../../scripts/bundle-local-node-runti
 import { inspectBinary, compareVersions } from '../../../scripts/verify-macos-compatibility.mjs';
 import { claimBuildOutput, verifyBuildOutputIdentity } from '../../../scripts/build-output-root.mjs';
 import { buildNativeTrash } from './native-trash-build-qa.mjs';
+import { stageGoExtension } from './stage-go-extension.mjs';
 const application = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const developer = resolve(application, '../..');
 const destination = process.argv[2], pluginsInput = process.argv[3];
@@ -139,7 +140,7 @@ const go = join(developer, 'native/ynx-go');
 await assertRegularTree(go);
 const goMetadata = JSON.parse(await readFile(join(go, 'package.json'), 'utf8'));
 if (goMetadata.publisher !== 'ynx' || goMetadata.name !== 'ynx-go') throw Error('Unexpected owned Go extension identity.');
-await cp(go, join(destination, 'plugins/ynx.ynx-go'), { recursive: true, errorOnExist: true, force: false });
+await stageGoExtension(go, join(destination, 'plugins/ynx.ynx-go'));
 let languagePackReceipt;
 if (process.env.YNX_IDE_ZH_LANGUAGE_PACK_INPUT) {
   languagePackReceipt = await packageLanguagePack(process.env.YNX_IDE_ZH_LANGUAGE_PACK_INPUT,
