@@ -32,3 +32,10 @@ test('real target closing its input reports EPIPE without crashing its superviso
 test('native debug admission accepts root workspaces while rejecting sibling paths',async()=>{
  for(const module of [await import('./local-debug-session.mjs'),await import('./local-js-debug-session.mjs')]) {const check=module.isDebugPathInside;assert.equal(check('/','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project-other/main.js'),false);assert.equal(check('/tmp/project','/tmp/project'),true);assert.equal(check(process.cwd(),'relative.js'),false);assert.equal(check('.','file.js'),false);}
 });
+test('JavaScript launcher exit identifies the target, never the retired guardian',async()=>{
+ const {jsTargetExitFrame}=await import('./local-js-debug-session.mjs');
+ assert.deepEqual(jsTargetExitFrame({code:0,signal:null},9),{kind:'exit',code:0,signal:null});
+ assert.deepEqual(jsTargetExitFrame({code:null,signal:'SIGTERM'},9),{kind:'exit',code:null,signal:'SIGTERM'});
+ assert.deepEqual(jsTargetExitFrame(undefined,9),{kind:'exit',code:null,signal:null});
+ assert.deepEqual(jsTargetExitFrame({error:true,code:0},9),{kind:'exit',code:null,signal:null});
+});

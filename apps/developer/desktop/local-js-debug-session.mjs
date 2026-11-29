@@ -30,6 +30,11 @@ export function endJsDebugInput(entry) {
 export function observeJsDebugInputFailure(entry, onFailure) {
   entry.child.stdin.on('error', error => {entry.inputEnded=true;if(!entry.inputFailure){entry.inputFailure=error;onFailure(error);}});
 }
+// The guardian is intentionally retired after the target completes; its
+// termination signal is not evidence about the user's program.
+export function jsTargetExitFrame(targetExit) {
+  return targetExit && !targetExit.error ? {kind:'exit',code:targetExit.code??null,signal:targetExit.signal??null} : {kind:'exit',code:null,signal:null};
+}
 export function jsLaunchObservation(targetExit, failure) {
   return {kind:'ended',code:targetExit?.code??null,signal:targetExit?.signal??null,cancelled:!targetExit,...(failure?{error:'JavaScript process cleanup could not be verified'}:targetExit?.error?{error:'JavaScript target could not be started'}:{})};
 }
@@ -162,7 +167,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           const argv=['-p',entry.noDebug?basePolicy:jsDebugSessionPolicy(basePolicy,entry.port),node,join(dirname(node),'local-js-debug-launcher.mjs'),'--ynx-guardian'];
           const output=(stream,data)=>reply({kind:'output',stream,data:Buffer.from(data).toString('base64')});
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
-          const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();reply({kind:'exit',code:entry.targetExit?.code??undefined,signal:entry.targetExit?.signal??signal});retire(entry).catch(warn);};
+          const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();reply(jsTargetExitFrame(entry.targetExit));retire(entry).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
           else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode});return;
