@@ -63,11 +63,11 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
  assert.equal((await retry).effective,'after-reopen');assert.equal(posted.length,2);
 });
 
-async function requestFixture(selectedToolchain) {
+async function requestFixture(selectedToolchain, actualAdmission=false) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
- vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}:require(name)});
+ vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow;
@@ -86,14 +86,16 @@ async function requestFixture(selectedToolchain) {
    setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:task.definition.stage==='build'?hooks.buildExit:task.definition.stage==='test'?(hooks.testExit??0):0});});return execution;
   }} };
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
+ if(actualAdmission)Object.assign(environment,{YNX_IDE_GO_ROOT:toolchain.root,YNX_IDE_GO_ENTRY:toolchain.executable,YNX_IDE_GO_VERSION:toolchain.version,YNX_IDE_GO_SHA:toolchain.binarySha256});
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
  return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
 
 test('Go Project Test uses the actual offline compiler and reports a real test failure',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
- const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain={root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain);let output='';
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
+ const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
  try {
-  await writeFile(f.document.uri.fsPath,'package main\nfunc Value() int { return 42 }\n');
+  await writeFile(f.document.uri.fsPath,'package main\nfunc Value() int { return 42 }\nfunc main() { println("original Go program") }\n');
   const testFile=join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go');
   const source=want=>`package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != ${want} { t.Fatal("wrong value") } }\n`;
   await writeFile(testFile,source(42));
@@ -108,7 +110,8 @@ test('Go Project Test uses the actual offline compiler and reports a real test f
   assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);
   await writeFile(testFile,source(0));output='';assert.equal((await f.workflow.test()).exitCode,1);assert.match(output,/wrong value/);
   await writeFile(testFile,source(42));await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod'),'module example.test/ynxfixture\n\ngo 1.25\n');f.saved=undefined;output='';
-  assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);assert.deepEqual(Array.from(f.submitted.at(-1).execution.args),['test','-mod=readonly','-count=1','-v','.']);assert.deepEqual(f.executions,['test','test','test']);
+  assert.equal((await f.workflow.test()).exitCode,0);assert.match(output,/PASS/);assert.deepEqual(Array.from(f.submitted.at(-1).execution.args),['test','-mod=readonly','-count=1','-v','.']);
+  output='';assert.equal((await f.workflow.run()).exitCode,0);assert.match(output,/original Go program/);assert.deepEqual(f.executions,['test','test','test','build','run']);
  }finally{await f.close();}
 });
 
