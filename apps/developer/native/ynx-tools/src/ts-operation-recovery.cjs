@@ -15,7 +15,11 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
       if (env.YNX_WORKSPACE_MODE !== 'local' || typeof root !== 'string' || typeof profile !== 'string' || !UUID.test(project || '') || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.THEIA_CONFIG_DIR !== profile || env.YNX_LOCAL_PROJECT_ID !== project || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== folder || folder?.uri?.scheme !== 'file' || folder.uri.fsPath !== root) throw Error(t('Open the original trusted local project to inspect its TypeScript task.'));
     };
     current();
-    if (request === undefined) request = await api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.') });
+    if (request === undefined) {
+      const active = journalFactory(env).read();
+      const value = typeof active?.intent?.request === 'string' && UUID.test(active.intent.request) ? active.intent.request : undefined;
+      request = await api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.'), value });
+    }
     if (request === undefined) return;
     current();
     if (typeof request !== 'string' || !UUID.test(request)) throw Error(t('Enter the original operation ID.'));
@@ -25,7 +29,7 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
     else if (result.state === 'unknown') message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', result.outputState || 'unknown');
     else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
     else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
-    try { Promise.resolve(api.window.showInformationMessage(message)).catch(() => {}); } catch {}
+    try { Promise.resolve(api.window.showInformationMessage(t('Operation ID: {0}. {1}', request, message))).catch(() => {}); } catch {}
     return result;
   }
   return { inspect };

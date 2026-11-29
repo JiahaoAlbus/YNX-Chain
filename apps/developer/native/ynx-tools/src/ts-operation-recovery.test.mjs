@@ -18,21 +18,22 @@ test('the command reads the exact original operation without changing its record
   await fs.mkdir(workspace,{mode:0o700});await fs.mkdir(profile,{mode:0o700});await fs.writeFile(path.join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
   const source=path.join(workspace,'main.ts'),output=await fs.mkdtemp(path.join(workspace,'.ynx-ts-run-'));await fs.writeFile(source,'let value=42;');await fs.writeFile(path.join(output,'evidence'),'retained');
   const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createTsOperationJournal(env),request=randomUUID();journal.prepare(request,output,source);
-  const folder={uri:{scheme:'file',fsPath:workspace}},messages=[];let input=request;
-  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInputBox:async()=>input,showInformationMessage(message){messages.push(message);return new Promise(()=>{});}}};
+  const folder={uri:{scheme:'file',fsPath:workspace}},messages=[];let input=request,shown;
+  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInputBox:async options=>{shown=options;return input;},showInformationMessage(message){messages.push(message);return new Promise(()=>{});}}};
   const recovery=createTsOperationRecovery(api,env,{platform:'darwin'}),active=path.join(profile,'ynx-ts-operations-v1','active'),before=await fs.readFile(path.join(active,'intent.json'));
-  assert.equal((await recovery.inspect()).state,'unknown');assert.match(messages.at(-1),/unresolved/);
+  assert.equal((await recovery.inspect()).state,'unknown');assert.equal(shown.value,request);assert.match(messages.at(-1),/unresolved/);assert.match(messages.at(-1),new RegExp(request));
   input=randomUUID();assert.equal((await recovery.inspect()).state,'no_record');assert.match(messages.at(-1),/does not establish/);
   const claimed=journal.claim(request),child=spawn(process.execPath,['-e','process.exitCode=0'],{stdio:'ignore'}),[code,signal]=await once(child,'exit');journal.recordObservedExit(request,claimed.capability,code,signal);
   assert.equal((await recovery.inspect(request)).state,'exited');assert.match(messages.at(-1),/exited \(0\)/);assert.deepEqual(await fs.readFile(path.join(active,'intent.json')),before);assert.equal(await fs.readFile(path.join(output,'evidence'),'utf8'),'retained');
   journal.archiveExited(request);assert.equal((await recovery.inspect(request)).state,'exited');assert.deepEqual(await fs.readFile(path.join(profile,'ynx-ts-operations-v1','completed',request,'original','intent.json')),before);assert.equal(await fs.readFile(path.join(output,'evidence'),'utf8'),'retained');
+  input=request;assert.equal((await recovery.inspect()).state,'exited');assert.equal(shown.value,undefined);assert.match(messages.at(-1),new RegExp(request));
  } finally {await fs.rm(base,{recursive:true,force:true});}
 });
 
 test('project changes and unsupported Windows never query a task record',async()=>{
  const root='/project',projectId=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let reads=0,answer;
  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInputBox:()=>new Promise(resolve=>answer=resolve),showInformationMessage(){}}};
- const options={platform:'darwin',journalFactory:()=>({readRequest(){reads++;return{state:'no_record'};}})},recovery=createTsOperationRecovery(api,env,options),pending=recovery.inspect();
+ const options={platform:'darwin',journalFactory:()=>({read(){return{state:'no_record'};},readRequest(){reads++;return{state:'no_record'};}})},recovery=createTsOperationRecovery(api,env,options),pending=recovery.inspect();
  api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];answer(randomUUID());await assert.rejects(pending,/original trusted local project/);assert.equal(reads,0);
  api.workspace.workspaceFolders=[folder];await assert.rejects(recovery.inspect('not-a-uuid'),/operation ID/);assert.equal(reads,0);
  const pendingProfile=recovery.inspect();env.YNX_LOCAL_PROFILE='/other-profile';answer(randomUUID());await assert.rejects(pendingProfile,/original trusted local project/);assert.equal(reads,0);env.YNX_LOCAL_PROFILE='/profile';
