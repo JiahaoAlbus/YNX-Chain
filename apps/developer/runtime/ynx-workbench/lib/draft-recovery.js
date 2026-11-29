@@ -1,7 +1,7 @@
 const URI = require('@theia/core/lib/common/uri').default;
 const { generateUuid } = require('@theia/core/lib/common/uuid');
 const { FileOperationError } = require('@theia/filesystem/lib/common/files');
-const { isRetryableError } = require('./draft-recovery-rpc');
+const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
@@ -134,7 +134,8 @@ class DraftRecoveryContribution {
           prewriteFailed = false;
           try { const saved={ uri: copy.uri, text: entry.text, baseHash: null };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(copy.uri) || null)); }
           catch (error) {
-            if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
+            if (isConflictError(error)) prewriteFailed = true;
+            else if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
             throw error;
           }
           this.errors.delete(copy.uri); this.prewriteErrors.delete(copy.uri); this.warned.delete(copy.uri);
@@ -166,7 +167,9 @@ class DraftRecoveryContribution {
         if (predecessors.some(value => value.text !== text)) { prewriteFailed = true; throw Error('Earlier closed drafts differ and need review.'); }
         try { if (!matchesReopened()) throw Error('The reopened draft changed and needs review.'); }
         catch (error) { prewriteFailed = true; throw error; }
-        const saved={ uri, text, baseHash: original.hash };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null));
+        const saved={ uri, text, baseHash: original.hash };
+        try { this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null)); }
+        catch (error) { if(isConflictError(error))prewriteFailed=true;throw error; }
         let unchanged = false;
         try { unchanged = matchesReopened(); } catch {}
         if (unchanged) { this.forgetDetached(uri, predecessors); entry.state = 'done'; }
@@ -222,7 +225,9 @@ class DraftRecoveryContribution {
       if (document.dirty && document.version === version) {
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
         if (predecessors.some(entry => entry.text !== text)) { baselineFailed = true; throw Error('An earlier closed draft differs and needs review.'); }
-        const saved={ uri, text, baseHash: baseline.hash };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null));
+        const saved={ uri, text, baseHash: baseline.hash };
+        try { this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null)); }
+        catch (error) { if(isConflictError(error))baselineFailed=true;throw error; }
         if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
       }
     }, () => baselineFailed);

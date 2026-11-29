@@ -53,6 +53,7 @@ test('two workbenches with the same baseline cannot overwrite each other’s dra
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),lease=async(_directory,task)=>task(),a=new DraftRecoveryStore({workspace,profile,processLease:lease}),b=new DraftRecoveryStore({workspace,profile,processLease:lease}),uri=require('node:url').pathToFileURL(file).toString();
  const make=(store,text)=>{const document={dirty:true,version:1,getText:()=>text,onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};const contribution=new DraftRecoveryContribution({all:[widget]},rpcModule.exports.createDraftApi(store),{warn(){}},{});contribution.track(widget);return contribution;};
  const first=make(a,'first draft'),second=make(b,'second draft');await first.flush();await assert.rejects(second.flush(),/changed|review/i);
+ assert.equal(second.prewriteErrors.has(uri),true);await assert.rejects(second.flush(),/changed|review/i);
  assert.equal((await a.list()).entries[0].text,'first draft');assert.equal(await readFile(file,'utf8'),'disk');
 });
 test('a workbench removes its own unchanged draft after saving',async t=>{

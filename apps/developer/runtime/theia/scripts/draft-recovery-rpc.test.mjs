@@ -9,7 +9,7 @@ const { RpcProxyFactory } = require('@theia/core/lib/common/messaging/proxy-fact
 const { defaultMsgPack } = require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
 const rpcModule = { exports: {} };
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js', import.meta.url), 'utf8'), { module: rpcModule, require });
-const { createDraftApi, isRetryableError } = rpcModule.exports;
+const { createDraftApi, isRetryableError, isConflictError } = rpcModule.exports;
 const recoveryModule = { exports: {} }, recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js', import.meta.url), 'utf8'), { module: recoveryModule, require: recoveryRequire, setTimeout, clearTimeout });
 const { DraftRecoveryContribution } = recoveryModule.exports;
@@ -42,4 +42,12 @@ test('Theia RPC carries a confirmed prewrite lock conflict and permits a later c
  recovery.enqueue('untitled:one',async()=>{throw decoded;});await recovery.serial;
  await assert.rejects(recovery.flush(),error=>error===decoded);
  recovery.enqueue('untitled:one',async()=>actions.push('saved'));await recovery.serial;await recovery.flush();assert.deepEqual(actions,['saved']);
+});
+test('Theia RPC distinguishes a confirmed draft conflict from an unknown write',async()=>{
+ for(const [code,expected] of [['RECOVERY_STALE',true],['PROJECT_WRITE_UNKNOWN',false]]){
+  const failure=Object.assign(Error(code),{code}),factory=new RpcProxyFactory(createDraftApi({async upsertSnapshot(){throw failure;}}));
+  const wire=await factory.onRequest('upsertSnapshot',{}).then(()=>{throw Error('expected rejection');},error=>error);
+  const decoded=factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+  assert.equal(isConflictError(decoded),expected);assert.equal(isRetryableError(decoded),false);
+ }
 });
