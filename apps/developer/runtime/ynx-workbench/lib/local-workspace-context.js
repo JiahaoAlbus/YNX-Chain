@@ -4,12 +4,12 @@ class LocalWorkspaceContext {
   constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; }
   registerCommands(registry) {
     registry.registerCommand({ id: 'ynx.workbench.openFolder', label: this.translate('openFolder', 'Open Folder…'), category: 'YNX' }, {
-      isEnabled: () => !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench,
-      execute: () => this.target.webkit.messageHandlers.ynxLocalWorkbench.postMessage({ action: 'open-folder' }),
+      isEnabled: () => !this.stopped && !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench,
+      execute: () => { if(this.stopped || !this.target.webkit?.messageHandlers?.ynxLocalWorkbench) throw Error('The original project window is unavailable.'); return this.target.webkit.messageHandlers.ynxLocalWorkbench.postMessage({ action: 'open-folder' }); },
     });
     registry.registerCommand({ id: 'ynx.workbench.returnToProject', label: this.translate('returnToProject', 'Return to Open Project'), category: 'YNX' }, {
-      isEnabled: () => !!this.boundRoot,
-      execute: () => this.workspace.open(this.boundRoot, { preserveWindow: true }),
+      isEnabled: () => !this.stopped && !!this.boundRoot,
+      execute: () => { if(this.stopped || !this.boundRoot) throw Error('The original project window is unavailable.'); return this.workspace.open(this.boundRoot, { preserveWindow: true }); },
     });
   }
   async onStart() {

@@ -125,6 +125,11 @@ test('stop while actual workspace readiness is pending cannot register a late li
   await settle(); f.contribution.onStop(); f.change([wrong]); makeReady(); await startup;
   assert.equal(f.listeners, 0); assert.deepEqual(f.warnings, []);
 });
+test('stopped project context cannot reopen a project or invoke the native picker',async t=>{
+ const f=fixture(t);await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),true);assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),true);
+ f.contribution.onStop();assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'));await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'));assert.deepEqual(f.opened,[]);assert.deepEqual(f.posted,[]);
+});
 test('warning resolved after stop cannot reopen a project through the native command registry', async t => {
   const f = fixture(t); await f.contribution.onStart();
   let choose; const choice = new Promise(resolve => { choose = resolve; });
