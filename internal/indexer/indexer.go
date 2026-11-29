@@ -174,7 +174,10 @@ func (s *Store) tryViewStatus(fn func(Database) error) (ready, busy bool, err er
 		return false, true, nil
 	}
 	defer s.mu.RUnlock()
-	if !s.loaded || s.cleanupErr != nil {
+	if s.cleanupErr != nil {
+		return false, false, s.cleanupErr
+	}
+	if !s.loaded {
 		return false, false, nil
 	}
 	return true, false, fn(s.db)

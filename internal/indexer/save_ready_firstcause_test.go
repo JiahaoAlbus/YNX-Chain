@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestSaveCleanupFailurePreservesFirstCause(t *testing.T) {
 			if _, err := store.Load(); err != first {
 				t.Fatalf("Load first cause = %v", err)
 			}
-			if ready, err := store.TryView(func(Database) error { called = true; return nil }); ready || err != nil || called {
+			if ready, err := store.TryView(func(Database) error { called = true; return nil }); ready || err != first || !errors.Is(err, first) || called {
 				t.Fatalf("TryView: ready=%v err=%v called=%v", ready, err, called)
 			}
 			if err := store.Save(db("retry-must-not-write")); err != first {
@@ -118,6 +119,10 @@ func TestSaveCleanupFailurePreservesFirstCause(t *testing.T) {
 			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 			if response.Code != http.StatusServiceUnavailable {
 				t.Fatalf("health status=%d body=%s", response.Code, response.Body.String())
+			}
+			var public publicError
+			if err := json.Unmarshal(response.Body.Bytes(), &public); err != nil || public.Code != "store_unavailable" || strings.Contains(response.Body.String(), dir) {
+				t.Fatalf("health did not safely report store failure: body=%s err=%v", response.Body.String(), err)
 			}
 			if _, err := summarizeDatabase(store); err != first {
 				t.Fatalf("health pre-check race source did not preserve cause: %v", err)
@@ -183,6 +188,9 @@ func TestRollbackCleanupFailurePreservesFirstCause(t *testing.T) {
 			if _, err := store.Load(); err != first {
 				t.Fatalf("Load first cause = %v", err)
 			}
+			if ready, err := store.TryView(func(Database) error { return errors.New("callback executed") }); ready || err != first || !errors.Is(err, first) {
+				t.Fatalf("TryView: ready=%v first cause=%v", ready, err)
+			}
 			if err := store.Save(initial); err != first {
 				t.Fatalf("Save first cause = %v", err)
 			}
@@ -200,6 +208,10 @@ func TestRollbackCleanupFailurePreservesFirstCause(t *testing.T) {
 			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 			if response.Code != http.StatusServiceUnavailable {
 				t.Fatalf("health status=%d body=%s", response.Code, response.Body.String())
+			}
+			var public publicError
+			if err := json.Unmarshal(response.Body.Bytes(), &public); err != nil || public.Code != "store_unavailable" || strings.Contains(response.Body.String(), dir) {
+				t.Fatalf("health did not safely report store failure: body=%s err=%v", response.Body.String(), err)
 			}
 			cold, err := NewStore(path).Load()
 			if err != nil || cold.LastBlockHash != "one" {
