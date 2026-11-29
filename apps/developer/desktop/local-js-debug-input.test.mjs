@@ -30,5 +30,5 @@ test('real target closing its input reports EPIPE without crashing its superviso
  assert.equal(failure.code,'EPIPE');assert.equal(entry.inputEnded,true);assert.throws(()=>writeJsDebugInput(entry,Buffer.from('late')),/already closed/);
 });
 test('native debug admission accepts root workspaces while rejecting sibling paths',async()=>{
- for(const module of [await import('./local-debug-session.mjs'),await import('./local-js-debug-session.mjs')]) {const check=module.isDebugPathInside;assert.equal(check('/','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project-other/main.js'),false);assert.equal(check('/tmp/project','/tmp/project'),true);}
+ for(const module of [await import('./local-debug-session.mjs'),await import('./local-js-debug-session.mjs')]) {const check=module.isDebugPathInside;assert.equal(check('/','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project/main.js'),true);assert.equal(check('/tmp/project','/tmp/project-other/main.js'),false);assert.equal(check('/tmp/project','/tmp/project'),true);assert.equal(check(process.cwd(),'relative.js'),false);assert.equal(check('.','file.js'),false);}
 });

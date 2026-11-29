@@ -14,7 +14,7 @@ export const JS_DEBUG_PINS = Object.freeze({
   'src/bootloader.js': 'd5d4ca4d1e87d5840042a4ad93221bae84596d69c459e9c3d3210d77a4401ff2',
   'src/watchdog.js': 'c50e5a44dd4fde57fa2203c03cd29d550ed5e0d24895f23b936610bdf9759394',
 });
-export const isDebugPathInside = (root,candidate) => { const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
+export const isDebugPathInside = (root,candidate) => { if(typeof root!=='string'||typeof candidate!=='string'||!isAbsolute(root)||!isAbsolute(candidate))return false;const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
 const inside = isDebugPathInside;
 export function writeJsDebugInput(entry, bytes) {
   if(entry.inputEnded)throw Error('JavaScript target input is already closed');

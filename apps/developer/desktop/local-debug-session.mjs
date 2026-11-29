@@ -91,7 +91,7 @@ export async function loadSealedDebugPty() {
   }
   return require(join(root, 'lib/index.js'));
 }
-export const isDebugPathInside = (root, candidate) => { const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
+export const isDebugPathInside = (root, candidate) => { if(typeof root!=='string'||typeof candidate!=='string'||!isAbsolute(root)||!isAbsolute(candidate))return false;const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
 const inside = isDebugPathInside;
 const exact = path => typeof path === 'string' && isAbsolute(path) && resolve(path) === path && !path.includes('\0');
 async function canonical(path, directory = false) {
