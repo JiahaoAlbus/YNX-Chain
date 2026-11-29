@@ -37,7 +37,7 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
 const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
-let buffer = '', finished = false, admitted = false, inputMode, killTimer;
+let buffer = '', finished = false, admitted = false, inputMode, killTimer, waitingDrain = false;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
   if (finished) return;
@@ -55,18 +55,30 @@ const resize = () => {
 function dispose() { clearTimeout(killTimer);process.stdin.off('data', input);process.stdin.off('end', inputEnded);process.stdout.off('resize', resize);process.stdin.pause(); }
 socket.once('connect', () => send({ op: 'start', credential: env.YNX_JS_DEBUG_CREDENTIAL, projectId: env.YNX_LOCAL_PROJECT_ID,
   launchId: env.YNX_JS_DEBUG_LAUNCH, args, cwd: process.cwd(), env: { ...env, NODE_OPTIONS: env.YNX_JS_ORIGINAL_NODE_OPTIONS || '' } }));
-socket.on('data', chunk => {
-  buffer += chunk;if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
-  for (let end;(end = buffer.indexOf('\n')) >= 0;) {
+function processFrames() {
+  for (let end; !waitingDrain && !finished && (end = buffer.indexOf('\n')) >= 0;) {
     const line = buffer.slice(0,end);buffer = buffer.slice(end+1);
     try {
       const message = JSON.parse(line);
       if (message.kind === 'ready') { admitted = true;inputMode=message.inputMode;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
-      else if (message.kind === 'output') (message.stream === 'stderr' ? process.stderr : process.stdout).write(Buffer.from(message.data,'base64'));
+      else if (message.kind === 'output') {
+        const stream=message.stream === 'stderr' ? process.stderr : process.stdout;
+        if (!stream.write(Buffer.from(message.data,'base64'))) {
+          waitingDrain=true;socket.pause();
+          const clear=()=>{stream.off('drain',drained);stream.off('close',closed);stream.off('error',closed);};
+          const closed=()=>{clear();waitingDrain=false;socket.destroy();process.exitCode=1;};
+          const drained=()=>{clear();waitingDrain=false;processFrames();if(!waitingDrain&&!finished&&!socket.destroyed)socket.resume();};
+          stream.once('drain',drained);stream.once('close',closed);stream.once('error',closed);
+        }
+      }
       else if (message.kind === 'exit') { finished = true;dispose();process.exitCode = Number.isInteger(message.code) ? message.code : 1;socket.end(); }
       else if (message.kind === 'error') { process.stderr.write('Local JavaScript launch: '+message.message+'\n');stop(); }
     } catch (error) { process.stderr.write('Invalid JavaScript supervisor response: '+error.message+'\n');stop(); }
   }
+}
+socket.on('data', chunk => {
+  buffer += chunk;if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
+  processFrames();
 });
 socket.on('error', error => { if (!finished) { process.stderr.write('Local JavaScript supervisor: '+error.message+'\n');process.exitCode = 1; }dispose(); });
 socket.on('close', () => { if (!finished) { process.exitCode = 1;if (admitted) process.stderr.write('JavaScript supervisor closed before target exit.\n'); }dispose(); });
