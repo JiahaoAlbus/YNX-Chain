@@ -25,7 +25,7 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         func check(_ value:Bool,_ name:String)throws{guard value else{throw NSError(domain:name,code:1)};checks+=1;print("PASS "+name)}
         func until(_ predicate:()->Bool)async throws{for _ in 0..<200_000{if predicate(){return};await Task.yield()};throw NSError(domain:"bounded Seller asynchronous condition",code:1)}
         let authority=SellerFixtureAuthority();let account=authority.account,store="store_original"
-        var factoryCalls=0,reads=0,allowWrite=true,mutations:[SellerFixtureHTTP]=[],paths:[String]=[]
+        var factoryCalls=0,reads=0,allowWrite=true,mutations:[SellerFixtureHTTP]=[],paths:[String]=[],duplicateAcrossStores=false
         var allowedPermissions=["seller.read","catalog.write","inventory.write","fulfillment.write","returns.resolve","team.read","audit.read","finance.read"]
         var counts:[String:(Int64,Int64)]=["p1":(1,5),"p2":(1,5)]
         func product(_ id:String)->[String:Any]{let value=counts[id]!;return ["ID":id,"StoreID":store,"Title":"Controlled fixture "+id,"Description":"","Category":"","Published":true,"Revision":value.0,"Media":[],"Variants":[["ID":"v"+id,"Name":"Original","SKU":"sku"+id,"PriceYNXT":Int64.max,"Inventory":value.1,"Reserved":0]]]}
@@ -35,7 +35,7 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
             precondition(request.request.value(forHTTPHeaderField:"Authorization")==nil)
             switch path {
             case "/api/seller/stores":try! request.respond(["stores":[["ID":store,"Owner":account,"Name":"Original store","Description":"","Policy":"","TrustURL":"","SettlementAccount":"","Status":"active"]],"access":[store:["role":"owner","permissions":allowedPermissions]]])
-            case "/api/seller/products":try! request.respond(["products":[product("p1"),product("p2")]])
+            case "/api/seller/products":var rows=[product("p1"),product("p2")];if duplicateAcrossStores{var duplicate=product("p1");duplicate["StoreID"]="other_store";rows.append(duplicate)};try! request.respond(["products":rows])
             case "/api/seller/orders":try! request.respond(["orders":[]])
             case "/api/seller/stores/"+store+"/roles":try! request.respond(["roles":[account:"owner"],"revocations":[],"invitations":[]])
             case "/api/seller/audit":try! request.respond(["events":[]])
@@ -53,6 +53,9 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         model.workspaceVisible=true
         try check(factoryCalls==0 && reads==0 && authority.connections==0,"opening Seller workspace does not open Keychain or expand Buyer authority")
         model.connect();try await until{model.signedIn && !model.busy && model.products.count==2}
+        duplicateAcrossStores=true;model.refresh();try await until{!model.busy};try check(model.products.isEmpty && model.sectionUnavailable.contains("products"),"duplicate product across stores refuses ambiguous catalog")
+        let pathsBefore=paths.count;model.perform(.inventory(productID:"p1",variantID:"vp1",expectedRevision:"1",inventory:"9"));for _ in 0..<1000{await Task.yield()};try check(paths.count==pathsBefore,"ambiguous catalog cannot dispatch inventory change")
+        duplicateAcrossStores=false;model.refresh();try await until{!model.busy};try check(model.products.count==2 && !model.sectionUnavailable.contains("products"),"valid seller catalog recovers after ambiguous response")
         try check(factoryCalls==1 && authority.restores==1 && authority.connections==1 && model.storeRole=="owner" && model.canManageMembers,"explicit Seller connect adopts only its separate actual profile and owned access projection")
         try check(model.products[0].Variants[0].PriceYNXT==Int64.max,"actual Seller API preserves Int64 maximum price through wire decoding")
         let sourceProduct=model.products.first(where:{$0.ID=="p1"})!
