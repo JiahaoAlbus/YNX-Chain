@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { EventEmitter } from 'node:events';
 const require=createRequire(import.meta.url),ptyModule=require('node-pty');
 const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs');
@@ -65,6 +66,15 @@ test('a lost explicit acknowledgement is not replayed after disconnect', {timeou
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
  await waitFor(()=>view.ended);assert.equal(view.acknowledge(),true);await waitFor(()=>acks===1);await new Promise(resolve=>setTimeout(resolve,600));assert.equal(connections,1);assert.equal(view.acknowledge(),false);
+});
+test('synchronous recovered control and acknowledgement write failures retain the original task', {timeout:5000}, async t=>{
+ for(const operation of ['input','input-observed','resize','ack']) {
+  const base=await mkdtemp('/private/tmp/ynxpty-write-failure-'),socketPath=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),server=createServer();await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));
+  const socket=new EventEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=value=>{if(JSON.parse(value).op===operation)throw Error('original socket write failed');return true;};socket.destroy=()=>{if(!socket.destroyed){socket.destroyed=true;socket.emit('close');}};socket.end=()=>socket.destroy();let text='';
+  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request,token},{connect:()=>socket});
+  try{socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:operation==='input-observed'})+'\n');if(operation==='ack'){socket.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');assert.equal(view.ended,true);let accepted;assert.doesNotThrow(()=>{accepted=view.acknowledge();});assert.equal(accepted,false);assert.equal(view.acknowledge(),false);}else if(operation==='resize'){assert.doesNotThrow(()=>view.pty.setDimensions({columns:80,rows:24}));assert.match(text,/unknown/i);}else{assert.doesNotThrow(()=>view.pty.handleInput('original'));if(operation==='input-observed')assert.doesNotThrow(()=>socket.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n'));assert.match(text,/unknown/i);}assert.equal(socket.destroyed,true);}
+  finally{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});}
+ }
 });
 test('a partial Unicode input is not replayed across recovery connections', { timeout: 5000 }, async t => {
  const base=await mkdtemp('/private/tmp/ynxpty-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0,first;const inputs=[];
