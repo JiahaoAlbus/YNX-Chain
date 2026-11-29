@@ -19,6 +19,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
   }
   function validatedSnapshot(state, from) {
     if (!state || state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') return;
+    if (state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) return;
     if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) return;
     let next = Math.max(from, state.first); const pieces = [];
     for (const chunk of state.output) {
@@ -60,14 +61,15 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       try { state = await rpc({ op: 'inspect', request, cursor }, reply => {
         pieces = validatedSnapshot(reply, cursor);
         if (reply?.unknown === true) controlUncertain = true;
-        active = !!pieces && !controlUncertain && !reply.ended && !reply.outputUnavailable;
+        active = !!pieces && !controlUncertain && !reply.ended && !reply.outputUnavailable && !reply.draining;
       }); failures = 0; }
       catch { active = false; decoder = new StringDecoder('utf8'); if (++failures >= 30) { note('Original task status is unavailable; its record was retained.'); return 1; } await sleep(intervalMs); continue; }
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') { note('Original task status is invalid; its record was retained.'); return 1; }
+      if (state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) { note('Original task status is invalid; its record was retained.'); return 1; }
       if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) { note('Original task exit is unknown; its record was retained.'); return 1; }
       if (!pieces) { note('Original task output is incomplete or invalid; its record was retained.'); return 1; }
       if (state.unknown) { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); if (!unknownWarned) { unknownWarned = true; note('Original task outcome is unknown; observing the original task.'); } }
-      active = !controlUncertain && !state.ended && !state.outputUnavailable; warned = false;
+      active = !controlUncertain && !state.ended && !state.outputUnavailable && !state.draining; warned = false;
       if (cursor < state.first) { outputGap = true; note('Earlier original task output is unavailable.'); cursor = state.first; }
       for (const bytes of pieces) {
         cursor += bytes.length;
