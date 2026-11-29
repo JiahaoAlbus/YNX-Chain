@@ -35,16 +35,20 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
     if (typeof loadedText !== 'string' || Buffer.byteLength(loadedText) > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
     await this.scope(); return this.call(() => this.channel.draftBaseline(uri, loadedText));
   }
+  async readSnapshot(operation) {
+    try { return await this.call(operation); }
+    catch (error) { if (error?.code === 'PROJECT_DRAFT_BUSY') throw fault('RECOVERY_BUSY', 'Draft backups are changing. Try recovery again.'); throw error; }
+  }
   async load() {
-    const scope = await this.scope(), expected = await this.call(() => this.channel.draftManifest()), names = expected.map(row => row.name), valid = [], damaged = [];
+    const scope = await this.scope(), expected = await this.readSnapshot(() => this.channel.draftManifest()), names = expected.map(row => row.name), valid = [], damaged = [];
     const pending = names.filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
     if (pending.length > 8) throw fault('RECOVERY_DAMAGED', 'Interrupted draft backups were kept for review.');
     for (const name of ['a.json', 'b.json', ...pending]) {
       if (!names.includes(name)) continue;
       // A failed broker read is not evidence that this snapshot is damaged.
       // In particular, showing an older snapshot would hide a newer draft.
-      const bytes = await this.call(() => this.channel.draftRead(name));
-      if (hash(bytes) !== expected.find(row => row.name === name).sha256) throw fault('RECOVERY_CHANGED', 'Draft backups changed while opening. Try recovery again.');
+      const bytes = await this.readSnapshot(() => this.channel.draftRead(name));
+      if (hash(bytes) !== expected.find(row => row.name === name).sha256) throw fault('RECOVERY_BUSY', 'Draft backups changed while opening. Try recovery again.');
       try {
         if (bytes.length > MAX_ARCHIVE) throw Error('Oversized archive');
         const envelope = JSON.parse(bytes.toString('utf8')), data = envelope.data;

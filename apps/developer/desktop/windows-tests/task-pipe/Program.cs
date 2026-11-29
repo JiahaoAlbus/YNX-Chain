@@ -119,6 +119,7 @@ WindowsAppContainerNativeTests.Run();
 }
 if (Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_NODE") is string httpTestNode && Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_SOURCE") is string httpTestSource)
     await WindowsHttpMuxTests.RunAsync(httpTestNode, httpTestSource);
+await WindowsDraftBridgeTests.RunReadContentionAsync();
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string draftTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string draftTestChannel && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_STORE") is string draftTestStore)
 {
     await WindowsDraftBridgeTests.RunAsync(draftTestNode, draftTestChannel, draftTestStore);

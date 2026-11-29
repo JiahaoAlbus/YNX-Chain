@@ -5,6 +5,20 @@ using YNXDeveloper;
 
 internal static class WindowsDraftBridgeTests
 {
+    internal static async Task RunReadContentionAsync()
+    {
+        var fixture = new FixtureDrafts { FailWithSharingViolation = true };
+        var broker = new WindowsProjectFileBroker(_ => throw new IOException(), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(), drafts: fixture);
+        var frames = new[] { JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "draft-manifest" }), JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "draft-read", name = "a.json" }),
+            JsonSerializer.Serialize(new { id = Guid.NewGuid().ToString("D"), op = "draft-commit", target = "a.json", record = Guid.NewGuid().ToString("D"), content = "", expected = Array.Empty<object>() }) };
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n", frames) + "\n")); using var output = new MemoryStream();
+        await broker.RunAsync(input, output, CancellationToken.None);
+        var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line)).ToArray();
+        try { if (replies.Length != 3 || replies[0].RootElement.GetProperty("code").GetString() != "PROJECT_DRAFT_BUSY" || replies[1].RootElement.GetProperty("code").GetString() != "PROJECT_DRAFT_BUSY" || replies[2].RootElement.GetProperty("code").GetString() != "PROJECT_WRITE_UNKNOWN") throw new IOException("Draft read contention was conflated with a dispatched write."); }
+        finally { foreach (var reply in replies) reply.Dispose(); }
+        Console.WriteLine("Draft read contention remains retryable and dispatched writes remain unknown.");
+    }
     internal static async Task RunIdentifiedFileAsync(string node, string channel)
     {
         var first = Guid.NewGuid().ToString("D"); var next = Guid.NewGuid().ToString("D"); var original = Encoding.UTF8.GetBytes("original");
@@ -121,15 +135,16 @@ internal static class WindowsDraftBridgeTests
     }
     sealed class FixtureDrafts : IWindowsDraftFiles
     {
-        readonly Dictionary<string, byte[]> snapshots = new(StringComparer.Ordinal); internal int Commits; internal bool FailAfterCommit;
+        readonly Dictionary<string, byte[]> snapshots = new(StringComparer.Ordinal); internal int Commits; internal bool FailAfterCommit, FailWithSharingViolation;
         const string Workspace = "C:\\project";
         public string[] List() => snapshots.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        public object Manifest() => new { records = List().Select(name => new { name, sha256 = WindowsDraftSnapshot.Hash(snapshots[name]) }).ToArray() };
-        public byte[] Read(string name) => snapshots.TryGetValue(name, out var value) ? value : throw new IOException();
+        public object Manifest() => FailWithSharingViolation ? throw new System.ComponentModel.Win32Exception(32) : new { records = List().Select(name => new { name, sha256 = WindowsDraftSnapshot.Hash(snapshots[name]) }).ToArray() };
+        public byte[] Read(string name) => FailWithSharingViolation ? throw new System.ComponentModel.Win32Exception(32) : snapshots.TryGetValue(name, out var value) ? value : throw new IOException();
         public object Check(string uri, bool target) { if (!uri.StartsWith("untitled:", StringComparison.Ordinal)) throw new IOException(); return new { valid = true }; }
         public object Baseline(string uri, string text) { _ = Check(uri, true); return new { hash = (string?)null, exists = false }; }
         public object Commit(string target, string request, byte[] bytes, JsonElement expected)
         {
+            if (FailWithSharingViolation) throw new System.ComponentModel.Win32Exception(32);
             if (!Guid.TryParseExact(request, "D", out _) || expected.GetArrayLength() != snapshots.Count) throw new IOException();
             foreach (var row in expected.EnumerateArray()) { var name = row.GetProperty("name").GetString()!; if (!snapshots.TryGetValue(name, out var value) || row.GetProperty("sha256").GetString() != WindowsDraftSnapshot.Hash(value)) throw new IOException(); }
             var generation = WindowsDraftSnapshot.Validate(bytes, Workspace, uri => { _ = Check(uri, false); });

@@ -87,6 +87,21 @@ test('an existing snapshot replaced while reading is not shown as the newest dra
  const first=await store.list();assert.equal(first.status,'unavailable');assert.deepEqual(first.entries,[]);
  const next=await store.list();assert.equal(next.status,'ready');assert.equal(next.entries[0].text,'newer');
 });
+test('a prewrite snapshot race allows a later checkpoint without replaying a write',async()=>{
+ const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'first',baseHash:null};
+ const first=await store.upsertSnapshot(entry,null);const read=f.channel.draftRead.bind(f.channel);let raced=true;
+ f.channel.draftRead=async name=>{const bytes=await read(name);if(raced){raced=false;return Buffer.from('changed');}return bytes;};
+ await assert.rejects(store.upsertSnapshot({...entry,text:'second'},{entry,generation:first.generation}),{code:'RECOVERY_BUSY'});
+ assert.equal(f.commits,1);const saved=await store.upsertSnapshot({...entry,text:'second'},{entry,generation:first.generation});
+ assert.equal(saved.generation,2);assert.equal(f.commits,2);assert.equal((await store.list()).entries[0].text,'second');
+});
+test('a busy snapshot manifest is retryable without starting a draft commit',async()=>{
+ const f=fixture(),store=f.store(),manifest=f.channel.draftManifest.bind(f.channel);let busy=true;
+ f.channel.draftManifest=async()=>{if(busy){busy=false;throw Object.assign(Error('sharing violation'),{code:'PROJECT_DRAFT_BUSY'});}return manifest();};
+ const entry={uri:'untitled:one',text:'first',baseHash:null};
+ await assert.rejects(store.upsertSnapshot(entry,null),{code:'RECOVERY_BUSY'});assert.equal(f.commits,0);
+ assert.equal((await store.upsertSnapshot(entry,null)).generation,1);assert.equal(f.commits,1);
+});
 test('a broker failure while checking a draft location remains retryable',async()=>{
  const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'original',baseHash:null};await store.upsert(entry);
  const check=f.channel.draftCheck.bind(f.channel);let unavailable=true;

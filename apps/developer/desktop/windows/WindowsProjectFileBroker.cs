@@ -102,7 +102,8 @@ internal sealed class WindowsProjectFileBroker
                 // automatically resend the operation.
                 var missing = error is FileNotFoundException or DirectoryNotFoundException || error is System.ComponentModel.Win32Exception win && win.NativeErrorCode is 2 or 3;
                 var denied = error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception winDenied && winDenied.NativeErrorCode == 5;
-                response = new { id, ok = false, code = op == "save-identified" && error is WindowsProjectConflictException ? "PROJECT_CONFLICT" :
+                var draftReadRace = op == "draft-manifest" && error is System.ComponentModel.Win32Exception busy && busy.NativeErrorCode is 32 or 33 || op == "draft-read" && (missing || error is System.ComponentModel.Win32Exception shared && shared.NativeErrorCode is 32 or 33);
+                response = new { id, ok = false, code = draftReadRace ? "PROJECT_DRAFT_BUSY" : op == "save-identified" && error is WindowsProjectConflictException ? "PROJECT_CONFLICT" :
                     op == "save-identified" && error is WindowsProjectDeniedException ? "PROJECT_NO_PERMISSIONS" : op is "save" or "save-identified" or "restore" or "reconcile" or "ui-set" or "draft-commit" ? "PROJECT_WRITE_UNKNOWN" :
                     op is "read" or "read-identified" or "stat" or "list" && missing ? "PROJECT_NOT_FOUND" :
                     op is "read" or "read-identified" or "stat" or "list" && denied ? "PROJECT_NO_PERMISSIONS" : "PROJECT_REQUEST_FAILED" };
