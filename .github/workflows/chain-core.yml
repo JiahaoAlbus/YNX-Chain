@@ -83,6 +83,7 @@ jobs:
           scripts/loadtest/consensus-light-plan.test.mjs
           scripts/loadtest/native-resource-sample.test.mjs
           scripts/loadtest/native-resource-probe.test.mjs
+          scripts/loadtest/ready-pacing-arguments.test.mjs
           scripts/loadtest/owned-process-race.test.mjs
           scripts/loadtest/same-control-readback.test.mjs
       - run: npm ci

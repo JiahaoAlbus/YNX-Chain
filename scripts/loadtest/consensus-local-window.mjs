@@ -6,6 +6,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { createNativeResourceProbe } from './native-resource-probe.mjs';
 import { validateNativeResourceSample } from './native-resource-sample.mjs';
+import { readyClientModeArguments } from './ready-pacing-arguments.mjs';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -55,7 +56,7 @@ if (offeredRate > 0 && rounds * (count - 1) / offeredRate >= 10) throw Error('of
 if(senderMode==='ready-pool'&&(count*rounds-1)/offeredRate>=10)throw Error('ready-pool offering span does not fit client deadline');
 if (!values['bin-dir'] || !values['comet-bin']) throw Error('prebuilt --bin-dir and --comet-bin are required');
 // The prepared plan and actual launch consume one exact argument list.
-const clientModeArguments=[...(senderMode==='ready-pool'?['-sender-mode',senderMode]:[]), ...(inclusionMode==='block-scan'?['-inclusion-mode',inclusionMode]:[]), ...(terminalStream?['-terminal-stream']:[]), ...(reuseResultSlots?['-reuse-result-slots']:[]),...(segmentedIntents?['-segmented-intents']:[]), ...(pacingModeOptions.length?['-pacing-mode',pacingMode]:[])];
+const clientModeArguments=readyClientModeArguments({senderMode,inclusionMode,terminalStream,reuseResultSlots,segmentedIntents,pacingMode,pacingModeExplicit:pacingModeOptions.length===1});
 const bin = path.resolve(values['bin-dir']);
 const commands = {
   fixture: path.join(bin, 'ynx-consensus-perf-fixture'),

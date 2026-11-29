@@ -15,7 +15,7 @@ if(freeBytes<1024**3+425*1024**2+32*1024**2)throw Error('preparation disk below 
 const frozen=fs.mkdtempSync(path.join(artifacts,'same-control-comparison-'));
 const runtime=path.join(frozen,'runtime');fs.mkdirSync(runtime,{mode:0o700});
 const helpers=[];
-for(const name of ['consensus-local-window.mjs','native-resource-probe.mjs','native-resource-sample.mjs']){const source=path.join(root,'scripts/loadtest',name),destination=path.join(runtime,name);fs.copyFileSync(source,destination,fs.constants.COPYFILE_EXCL);helpers.push({name,path:destination,sha256:await hash(destination)});if(helpers.at(-1).sha256!==await hash(source))throw Error('runtime source changed during freeze')}
+for(const name of ['consensus-local-window.mjs','native-resource-probe.mjs','native-resource-sample.mjs','ready-pacing-arguments.mjs']){const source=path.join(root,'scripts/loadtest',name),destination=path.join(runtime,name);fs.copyFileSync(source,destination,fs.constants.COPYFILE_EXCL);helpers.push({name,path:destination,sha256:await hash(destination)});if(helpers.at(-1).sha256!==await hash(source))throw Error('runtime source changed during freeze')}
 const common=['--comet-bin',shared.comet.path,'--count','256','--rounds','4','--offered-rate','512','--state-layout','block-journal','--sender-mode','ready-pool','--inclusion-mode','block-scan'];
 const variants=[];
 for(const[name,client]of [['before',old.binaries.client],['cached',cached.binaries.client]]){
