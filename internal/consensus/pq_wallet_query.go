@@ -216,22 +216,49 @@ func (v *PQWalletAccountView) UnmarshalJSON(data []byte) error {
 		return errors.New("invalid bounded PQ Wallet account JSON")
 	}
 	var value PQWalletAccountView
-	out := pqWalletAccountJSON{pqWalletAccountAlias: (*pqWalletAccountAlias)(&value)}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&out); err != nil {
-		return err
+	var policy *boundedPQWalletPolicyJSON
+	if smallPQWalletPolicyJSON(data) {
+		out := pqWalletAccountJSON{pqWalletAccountAlias: (*pqWalletAccountAlias)(&value)}
+		if err := d.Decode(&out); err != nil {
+			return err
+		}
+		if p := out.Policy; p != nil {
+			policy = &boundedPQWalletPolicyJSON{Version: p.Version, NetworkID: p.NetworkID, EnableAt: p.EnableAt}
+			policy.Records.values, policy.Records.count = p.Records, len(p.Records)
+			policy.Revocations.values, policy.Revocations.count = p.Revocations, len(p.Revocations)
+		}
+	} else {
+		out := boundedPQWalletAccountJSON{pqWalletAccountAlias: (*pqWalletAccountAlias)(&value)}
+		if err := d.Decode(&out); err != nil {
+			var field string
+			var failureRaw []byte
+			var failureStart, failureEnd int
+			if out.Policy != nil && len(out.Policy.Records.failureRaw) != 0 {
+				field = "records"
+				failureRaw, failureStart, failureEnd = out.Policy.Records.failureRaw, out.Policy.Records.failureStart, out.Policy.Records.failureEnd
+			} else if out.Policy != nil && len(out.Policy.Revocations.failureRaw) != 0 {
+				field = "revocations"
+				failureRaw, failureStart, failureEnd = out.Policy.Revocations.failureRaw, out.Policy.Revocations.failureStart, out.Policy.Revocations.failureEnd
+			}
+			if original, ok := originalPolicyViewDecodeError(data, field, failureRaw, failureStart, failureEnd); ok {
+				return original
+			}
+			return err
+		}
+		policy = out.Policy
 	}
 	if d.Decode(&struct{}{}) != io.EOF {
 		return errors.New("trailing PQ Wallet account JSON")
 	}
-	if p := out.Policy; p != nil {
-		if !walletHex(p.NetworkID, 32, false) || len(p.Records) > MaxPQWalletPolicyRecords || len(p.Revocations) > 1 {
+	if p := policy; p != nil {
+		if !walletHex(p.NetworkID, 32, false) || p.Records.count > MaxPQWalletPolicyRecords || p.Revocations.count > 1 {
 			return errors.New("invalid PQ Wallet policy JSON shape")
 		}
 		network, _ := hex.DecodeString(p.NetworkID)
 		value.Policy = &ynxauth.State{Version: p.Version, NetworkID: network, EnableAt: p.EnableAt, Records: []ynxauth.Record{}}
-		for _, r := range p.Records {
+		for _, r := range p.Records.values {
 			if !walletHex(r.PKA, 2592, false) || !walletHex(r.PKB, 64, false) {
 				return errors.New("invalid full PQ Wallet public keys")
 			}
@@ -239,7 +266,7 @@ func (v *PQWalletAccountView) UnmarshalJSON(data []byte) error {
 			b, _ := hex.DecodeString(r.PKB)
 			value.Policy.Records = append(value.Policy.Records, ynxauth.Record{AlgorithmVersion: r.AlgorithmVersion, Owner: r.Owner, PKA: a, PKB: b, Revision: r.Revision, RegisteredAt: r.RegisteredAt, ActiveFrom: r.ActiveFrom, LedgerNonce: r.LedgerNonce})
 		}
-		for _, r := range p.Revocations {
+		for _, r := range p.Revocations.values {
 			value.Policy.Revocations = append(value.Policy.Revocations, ynxauth.RevocationRecord{Owner: r.Owner, AuthorizingRevision: r.AuthorizingRevision, ThroughRevision: r.ThroughRevision, RegisteredAt: r.RegisteredAt, RevokedFrom: r.RevokedFrom, LedgerNonce: r.LedgerNonce})
 		}
 	}

@@ -691,6 +691,53 @@ jobs:
           if any(seen[(package, test, action)] != 1 for package, test in expected for action in ('run', 'pass')) or any(packages[package] != 1 for package, _ in expected):
               raise SystemExit('wallet policy bounds expected events missing or duplicated')
           PY
+      - name: Verify bounded Wallet account view decoding
+        run: |
+          set -euo pipefail
+          events="$RUNNER_TEMP/ynx-wallet-account-view-bounds.jsonl"
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s \
+              -run '^(TestPQWalletAccountViewOversizedPolicyAllocation|TestPQWalletAccountViewBoundedDifferential)$' \
+              ./internal/consensus > "$events"; then
+            cat "$events"
+            exit 1
+          fi
+          cat "$events"
+          python3 - "$events" <<'PY'
+          import collections, json, sys
+          package = 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus'
+          expected = {
+              'TestPQWalletAccountViewOversizedPolicyAllocation',
+              'TestPQWalletAccountViewOversizedPolicyAllocation/over_limit',
+              'TestPQWalletAccountViewOversizedPolicyAllocation/malformed_tail',
+              'TestPQWalletAccountViewBoundedDifferential',
+          }
+          prefix = 'TestPQWalletAccountViewBoundedDifferential/'
+          expected.update(prefix + name for name in (
+              'canonical', 'empty', 'trailing', 'null_records', 'records_object',
+              'record_number', 'nested_unknown', 'revocations_object', 'duplicate_policy',
+              'large_tiny', 'large_then_bad_record', 'large_then_unknown_record',
+              'large_then_short_duplicate', 'large_then_empty_duplicate', 'large_records_object',
+              'large_reused_record', 'large_empty_then_record', 'large_null_then_record',
+              'outer_error_before_array', 'policy_error_before_array', 'array_error_before_outer',
+              'unknown_before_array', 'array_before_unknown', 'escaped_policy_field',
+              'unrelated_string_array', 'truncated_large', 'byte_mutations',
+              'bounded_path_error_types', 'record_boundaries', 'error_preserves_receiver',
+          ))
+          seen = collections.Counter()
+          packages = 0
+          with open(sys.argv[1], encoding='utf-8') as source:
+              for line in source:
+                  event = json.loads(line)
+                  action, pkg, test = event.get('Action'), event.get('Package'), event.get('Test')
+                  if action in ('fail', 'skip'):
+                      raise SystemExit('Wallet account view test failed or skipped')
+                  if pkg == package and test in expected and action in ('run', 'pass'):
+                      seen[test, action] += 1
+                  if pkg == package and not test and action == 'pass':
+                      packages += 1
+          if packages != 1 or any(seen[test, action] != 1 for test in expected for action in ('run', 'pass')):
+              raise SystemExit('Wallet account view expected events missing or duplicated')
+          PY
       - run: make streambft-candidate-check
       - run: make consensus-abci-check
       - name: Verify exact original state capture and proof authority controls
