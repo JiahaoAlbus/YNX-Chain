@@ -106,6 +106,21 @@ test('draft baseline rejects an in-place change during descriptor reading',async
  finally{io.open=originalOpen;}
  assert.equal(await readFile(f.path,'utf8'),'changed while reading');
 });
+test('draft baseline does not treat a file that vanished after path admission as deleted',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),oldStat=io.stat,retained=f.path+'-retained';let raced=false;
+ try{io.stat=async(file,...args)=>{if(file===f.path&&!raced){raced=true;await io.rename(f.path,retained);}return oldStat(file,...args);};await assert.rejects(f.store.getBaseline(f.uri,f.original),/changed/);assert.equal(raced,true);}
+ finally{io.stat=oldStat;}
+ assert.equal(await readFile(retained,'utf8'),f.original);
+});
+test('draft baseline refuses a file created after an absent path was admitted',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),oldStat=io.stat,retained=f.path+'-retained';await io.rename(f.path,retained);let raced=false;
+ try{io.stat=async(file,...args)=>{if(file===f.path&&!raced){raced=true;await writeFile(f.path,'new file');}return oldStat(file,...args);};await assert.rejects(f.store.getBaseline(f.uri,'new file'),/changed/);assert.equal(raced,true);}
+ finally{io.stat=oldStat;}
+ assert.equal(await readFile(retained,'utf8'),f.original);assert.equal(await readFile(f.path,'utf8'),'new file');
+});
+test('an actually absent draft baseline remains a supported empty result',async()=>{
+ const f=await fixture(),missing=pathToFileURL(join(f.workspace,'missing.js')).toString();assert.deepEqual(await f.store.getBaseline(missing,''),{hash:null,exists:false});
+});
 test('own settings and untitled documents are scoped backups, other profile contents are rejected', async () => {
   const f = await fixture(), path = join(f.profile, 'settings.json'), text = '{"editor.fontSize":17}'; await writeFile(path, text);
   const uri = pathToFileURL(path).toString(), baseHash = (await f.store.getBaseline(uri, text)).hash;

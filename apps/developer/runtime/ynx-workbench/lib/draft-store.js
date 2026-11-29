@@ -43,7 +43,7 @@ class DraftRecoveryStore {
     }
     return scope;
   }
-  async path(uri, checkTarget = false) {
+  async path(uri, checkTarget = false, observation) {
     if (typeof uri !== 'string' || uri.length > 8192) throw fault('RECOVERY_SCOPE', 'Invalid draft location.');
     const scope = await this.scope(), url = new URL(uri);
     if (url.protocol === 'untitled:' && !url.search && !url.hash) return undefined;
@@ -53,8 +53,8 @@ class DraftRecoveryStore {
     if (!ownProfileFile && (!child || child === '..' || child.startsWith('../') || child.startsWith('..\\') || isAbsolute(child))) throw fault('RECOVERY_SCOPE', 'Draft is outside this project.');
     if (checkTarget) {
       let target;
-      try { target = await fs.realpath(path); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; target = join(await fs.realpath(dirname(path)), path.slice(dirname(path).length + 1)); }
+      try { target = await fs.realpath(path); if(observation)observation.exists=true; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; if(observation)observation.exists=false; target = join(await fs.realpath(dirname(path)), path.slice(dirname(path).length + 1)); }
       const actual = relative(scope.workspace, target);
       if (!['settings.json', 'keybindings.json'].some(name => target === join(scope.profile, name)) && (!actual || actual === '..' || actual.startsWith('../') || actual.startsWith('..\\') || isAbsolute(actual))) throw fault('RECOVERY_SCOPE', 'Draft target is outside this project.');
     }
@@ -97,9 +97,10 @@ class DraftRecoveryStore {
   }
   async getBaseline(uri, loadedText) {
     if (typeof loadedText !== 'string' || Buffer.byteLength(loadedText) > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
-    const path = await this.path(uri, true);
+    const observation={},path = await this.path(uri, true, observation);
     if (!path) return { hash: null, exists: false };
-    let before;try{before=await fs.stat(path);}catch(error){if(error.code==='ENOENT')return {hash:null,exists:false};throw error;}
+    let before;try{before=await fs.stat(path);}catch(error){if(error.code==='ENOENT'){if(observation.exists===false)return {hash:null,exists:false};throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');}throw error;}
+    if(observation.exists!==true)throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
     if(!before.isFile())throw fault('RECOVERY_SCOPE','The original draft baseline is not a regular file.');
     if(!Number.isSafeInteger(before.size) || before.size<0 || before.size>MAX_DRAFT)throw fault('RECOVERY_LIMIT','This file exceeds the automatic draft backup limit.');
     const flags=require('node:fs').constants;let handle;

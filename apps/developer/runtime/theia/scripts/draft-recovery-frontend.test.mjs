@@ -656,3 +656,11 @@ test('a FIFO substituted for the original file blocks recovery without retiring 
  let writes=0;const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async remove(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/regular file/);assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');
 });
+test('a file disappearing during baseline admission does not migrate its original draft',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-recover-vanished-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'saved'),entry={uri,baseHash:base.hash,text:'unsaved draft'};await store.upsert(entry);const archive=join(profile,'ynx-draft-recovery-v1','a.json'),before=await readFile(archive),io=require('node:fs/promises'),oldStat=io.stat;let raced=false,writes=0;
+ const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async remove(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
+ try{io.stat=async(path,...args)=>{if(path===file&&!raced){raced=true;await io.rename(file,file+'-retained');}return oldStat(path,...args);};await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed/);assert.equal(raced,true);}
+ finally{io.stat=oldStat;}
+ assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');
+});
