@@ -42,3 +42,13 @@ internal static class WindowsStartupExitCheck
         throw new AggregateException("Original startup process exit is unconfirmed.", terminationError == null ? Array.Empty<Exception>() : new[] { terminationError });
     }
 }
+
+internal static class WindowsJobExitMonitor
+{
+    internal static uint Observe(Action waitForExit, Func<uint> readExitCode, Action release)
+    {
+        var exited = false;
+        try { waitForExit(); exited = true; return readExitCode(); }
+        finally { if (exited) release(); }
+    }
+}

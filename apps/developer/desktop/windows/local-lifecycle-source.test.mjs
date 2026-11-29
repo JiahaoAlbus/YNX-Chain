@@ -15,6 +15,7 @@ test('Windows lifecycle source assigns our suspended child before resume and clo
  assert.match(source,/TerminateProcess\(child, 1\)/);assert.match(source,/job\?\.Dispose\(\); child\?\.Dispose\(\); lease\?\.Dispose\(\)/);
  assert.match(source,/WindowsStartupExitCheck\.Confirm/);assert.match(source,/WaitForSingleObject\(child, 5000\)/);
  assert.match(source,/new StartupHandles\(job, child, lease\); job = null; child = null; lease = null/);assert.match(source,/WindowsLocalStartupUncertainException/);
+ assert.match(source,/WindowsJobExitMonitor\.Observe/);const stop=source.slice(source.indexOf('async Task StopOwnedAsync'),source.indexOf('internal static string QuoteArgument'));assert.match(stop,/await exit.ConfigureAwait\(false\)/);assert.doesNotMatch(stop,/process\.Dispose|profileLock\.Dispose/);
  assert.match(source,/job.Dispose\(\).*Kernel kills/);assert.match(source,/await exit.ConfigureAwait\(false\)/);
  assert.match(source,/Marshal.FreeHGlobal\(block\)/);assert.doesNotMatch(source,/OpenProcess|Process.GetProcessById|BREAKAWAY|taskkill/i);
 });

@@ -25,6 +25,14 @@ internal static class WindowsLocalStartupCleanupTests
         try { WindowsStartupExitCheck.Confirm(() => { signals++; throw signalError; }, () => { waits++; return false; }); throw new Exception("Unconfirmed exit accepted."); }
         catch (AggregateException error) { if (!error.InnerExceptions.Contains(signalError)) throw; }
         if (signals != 2 || waits != 2) throw new Exception("Original termination was repeated or not observed.");
+        var releaseCount = 0; var waitError = new IOException("wait failed");
+        try { WindowsJobExitMonitor.Observe(() => throw waitError, () => 0, () => releaseCount++); throw new Exception("Failed wait was accepted."); }
+        catch (IOException error) { if (!ReferenceEquals(error, waitError)) throw; }
+        if (releaseCount != 0) throw new Exception("Unconfirmed process released its original handles.");
+        var codeError = new IOException("exit code unavailable");
+        try { WindowsJobExitMonitor.Observe(() => { }, () => throw codeError, () => releaseCount++); throw new Exception("Missing exit code was accepted."); }
+        catch (IOException error) { if (!ReferenceEquals(error, codeError)) throw; }
+        if (releaseCount != 1 || WindowsJobExitMonitor.Observe(() => { }, () => 23, () => releaseCount++) != 23 || releaseCount != 2) throw new Exception("Confirmed process exit did not release its original handles.");
         Console.WriteLine("Startup cleanup retained original resources and all failure causes without replay.");
     }
 }

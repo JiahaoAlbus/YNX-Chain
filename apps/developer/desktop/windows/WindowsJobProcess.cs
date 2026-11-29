@@ -27,17 +27,15 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
     WindowsJobProcess(KernelHandle job, KernelHandle process, FileStream profileLock, uint processId)
     {
         this.job = job; this.process = process; this.profileLock = profileLock; ProcessId = processId;
-        exit = Task.Run(() => {
-            try {
+        exit = Task.Run(() => WindowsJobExitMonitor.Observe(
+            () => {
                 if (WaitForSingleObject(process, Infinite) != WaitObject0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            },
+            () => {
                 if (!GetExitCodeProcess(process, out var code)) throw new Win32Exception(Marshal.GetLastWin32Error());
                 return code;
-            } finally {
-                // Cleanup completes before Exit resolves. The wait keeps the
-                // process handle alive until its last native operation ends.
-                job.Dispose(); process.Dispose(); profileLock.Dispose();
-            }
-        });
+            },
+            () => { try { job.Dispose(); } finally { try { process.Dispose(); } finally { profileLock.Dispose(); } } }));
         // A crashed/finished backend cannot leave detached PTYs or helpers alive.
         // Closing this one owned Job never touches another app's process tree.
     }
@@ -157,8 +155,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
     async Task StopOwnedAsync()
     {
         job.Dispose(); // Kernel kills every descendant, including separate PTYs.
-        try { await exit.ConfigureAwait(false); }
-        finally { process.Dispose(); profileLock.Dispose(); }
+        await exit.ConfigureAwait(false);
     }
     internal static string QuoteArgument(string value)
     {
