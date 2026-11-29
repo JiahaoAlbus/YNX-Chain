@@ -257,6 +257,21 @@ test('Theia terminate task cancels only its original Go list build and waits for
   release();assert.equal(await done,130);
  }finally{await f.close();}
 });
+test('Go task-list termination waits for the real compiler process to exit',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ let child;try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();let started,signalSent=0;const running=new Promise(resolve=>{started=resolve;});
+  f.hooks.execute=async(inner,execution,listeners)=>{
+   child=spawn(inner.execution.command,inner.execution.args,{cwd:inner.execution.options.cwd,env:{...process.env,...inner.execution.options.env,GOMAXPROCS:'2'},stdio:'ignore'});
+   const closed=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>{for(const listener of listeners)listener({execution,exitCode:code??143});resolve({code,signal});});});
+   execution.terminate=()=>{signalSent++;if(!child.kill('SIGTERM'))throw Error('Original compiler did not accept termination.');return closed;};child.once('spawn',started);return execution;
+  };
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let completed=false;done.then(()=>{completed=true;});terminal.open();await running;
+  const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation'),prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
+  service.getRunningTasks=async()=>[{taskId:911,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId}}];service.commands={executeCommand:async(_id,request)=>f.workflow.cancelMenu(request)};
+  await service.kill(911);assert.equal(signalSent,1);assert.equal(completed,false);assert.equal(await done,130);assert.equal(child.signalCode,'SIGTERM');
+ }finally{if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('close',resolve));}await f.close();}
+});
 test('Go list cancellation rejects missing ownership and leaves ordinary task cancellation unchanged',async()=>{
  const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation');let original=0,command=0;
  const prototype={async kill(){original++;}};installOn(prototype);const service=Object.create(prototype);service.commands={async executeCommand(){command++;return false;}};
