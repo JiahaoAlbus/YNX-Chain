@@ -404,7 +404,7 @@ test('v3 refuses changed snapshot or a fabricated v4 content root', async () => 
   assert.equal(view.document.getElementById('olderTransactions').hidden,true);
  }
 });
-for(const code of ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable'])test(`503 ${code} retains transactions and clearly offers same-page retry`,async()=>{
+for(const code of ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable','store_unavailable'])test(`503 ${code} retains transactions and clearly offers same-page retry`,async()=>{
  const view=await page({...v2,transactions:[tx('OLD')],nextCursor:'cursor-old'});
  await view.older({ok:false,status:503,json:async()=>({code,message:'private upstream message'})});
  assert.match(view.document.getElementById('txsBody').textContent,/OLD/);assert.equal(view.document.getElementById('olderTransactions').hidden,false);assert.match(view.document.getElementById('toast').textContent,/retry this page/i);

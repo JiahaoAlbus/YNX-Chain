@@ -581,7 +581,7 @@ const indexHTML = `<!doctype html>
     const exactTime = (value) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString([], {dateStyle:'medium',timeStyle:'medium'}); };
     async function get(path) {
       const response = await fetch(api + path, {headers:{accept:'application/json'}});
-	  if (!response.ok) { let detail = '', code = ''; try { const failure = await response.json(); detail = failure.message || ''; if ((response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) || (response.status === 503 && ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable'].includes(failure.code))) code = failure.code; } catch (_) {} const error = new Error(detail || t('unavailable')); error.code = code; throw error; }
+	  if (!response.ok) { let detail = '', code = ''; try { const failure = await response.json(); detail = failure.message || ''; if ((response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) || (response.status === 503 && ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable','store_unavailable'].includes(failure.code))) code = failure.code; } catch (_) {} const error = new Error(detail || t('unavailable')); error.code = code; throw error; }
       return response.json();
     }
 	function sameHistorySnapshot(first, next) {
@@ -610,7 +610,7 @@ const indexHTML = `<!doctype html>
 	  return sameHistorySnapshot(page, page);
 	}
 	function restartHistoryError(error) { return error?.code === 'invalid_cursor' || error?.code === 'legacy_cursor_expired' || error?.code === 'snapshot_changed' || error?.code === 'ambiguous_page'; }
-	function retryHistoryPageError(error) { return error?.code === 'capacity_exhausted' || error?.code === 'snapshot_capacity_exhausted' || error?.code === 'snapshot_unavailable'; }
+	function retryHistoryPageError(error) { return error?.code === 'capacity_exhausted' || error?.code === 'snapshot_capacity_exhausted' || error?.code === 'snapshot_unavailable' || error?.code === 'store_unavailable'; }
 	function unambiguousHistoryPage(previous, incoming) {
 	  if (previous == null) previous = [];
 	  if (incoming == null) incoming = [];

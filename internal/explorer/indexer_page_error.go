@@ -76,7 +76,7 @@ func readIndexerPageError(resp *http.Response) *indexerPageError {
 	case http.StatusBadRequest:
 		valid = code == "invalid_cursor" || code == "legacy_cursor_expired"
 	case http.StatusServiceUnavailable:
-		valid = code == "capacity_exhausted" || code == "snapshot_warming" || code == "snapshot_capacity_exhausted" || code == "snapshot_canceled" || code == "snapshot_limit_exceeded" || code == "snapshot_unavailable"
+		valid = code == "capacity_exhausted" || code == "snapshot_warming" || code == "snapshot_capacity_exhausted" || code == "snapshot_canceled" || code == "snapshot_limit_exceeded" || code == "snapshot_unavailable" || code == "store_unavailable"
 	case http.StatusTooManyRequests:
 		valid = code == "rate_limited"
 	}
