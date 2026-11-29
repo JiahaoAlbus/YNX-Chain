@@ -506,6 +506,9 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 	if err != nil || replay.Status != "refunded" || p.createCalls != 1 {
 		t.Fatal("cold refund replay changed original outcome", err)
 	}
+	if completed, err := s.SubmitRefundAuthorization(context.Background(), actor, request.ID, auth, "original-thirty-submit"); err != nil || completed.Status != "refunded" || p.createCalls != 1 {
+		t.Fatalf("valid completed refund could not be read: %v", err)
+	}
 	if err = s.store.View(func(data Snapshot) error {
 		bill := data.Invoices[invoice.ID]
 		out, e := paymentFinancials(data, bill)
@@ -565,6 +568,20 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 	}
 	if _, err = s.RefreshRefund(context.Background(), actor, request.ID); err == nil {
 		t.Fatal("cold refund read accepted evidence for another intent")
+	}
+	if _, err = s.SubmitRefundAuthorization(context.Background(), actor, request.ID, auth, "original-thirty-submit"); err == nil {
+		t.Fatal("completed refund submission returned mismatched evidence")
+	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		row := data.Refunds[request.ID]
+		row.Evidence = nil
+		data.Refunds[request.ID] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SubmitRefundAuthorization(context.Background(), actor, request.ID, auth, "original-thirty-submit"); err == nil {
+		t.Fatal("completed refund submission returned missing evidence")
 	}
 	if p.createCalls != 1 {
 		t.Fatal("invalid original caused a refund resend")

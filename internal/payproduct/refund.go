@@ -104,6 +104,12 @@ func (s *Service) SubmitRefundAuthorization(ctx context.Context, actor MerchantP
 			return errors.New("original refund invoice requires recovery")
 		}
 		if request.Status == "refunded" {
+			if request.Evidence == nil || invoice.Settlement == nil {
+				return errors.New("original refund evidence requires recovery")
+			}
+			if _, err := paymentFinancials(data, invoice); err != nil {
+				return err
+			}
 			return nil
 		}
 		if request.Status != "requested" && request.Status != "submitted" {
