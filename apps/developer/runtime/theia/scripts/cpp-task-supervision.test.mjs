@@ -104,6 +104,34 @@ test('Windows cancellation targets the original owner once and waits for its exi
  const request=randomUUID();let listener,kills=0,calls=0,closed=false;const proto={kill(){kills++;},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
  installCancellation(proto,{platform:'win32',channel:{async call(frame){calls++;assert.deepEqual(frame,{op:'cancel',request});return{op:'control-accepted',request};}},timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};const first=task.kill(),second=task.kill();assert.equal(first,second);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);first.then(()=>closed=true);await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);listener();await first;assert.equal(kills,0);
 });
+test('unconfirmed Windows cancellation is not resent and late original exit reconciles it',async()=>{
+ const request=randomUUID(),failure=Error('cancel reply lost');let listener,calls=0;
+ const proto={kill(){throw Error('unexpected original cancellation');},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:{async call(){calls++;throw failure;}},timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+ const first=task.kill();await assert.rejects(first,error=>error===failure);const second=task.kill();assert.equal(second,first);await assert.rejects(second,error=>error===failure);assert.equal(calls,1);
+ listener();await task.kill();assert.equal(calls,1);
+});
+test('unconfirmed cancellation timeout retains the original request until its own close',async()=>{
+ const request=randomUUID();let listener,calls=0;const proto={kill(){},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:{async call(){calls++;return{op:'control-accepted',request};}},timeoutMs:10});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+ const first=task.kill();await assert.rejects(first,/not confirmed/);assert.equal(task.kill(),first);await assert.rejects(task.kill(),/not confirmed/);assert.equal(calls,1);listener();await task.kill();assert.equal(calls,1);
+});
+test('a late unsent cancellation failure cannot restart dispatch after timeout',async()=>{
+ const request=randomUUID();let listener,calls=0,rejectCall;const proto={kill(){},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:{call(){calls++;return new Promise((_,reject)=>{rejectCall=reject;});}},timeoutMs:10});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+ const first=task.kill();await assert.rejects(first,/not confirmed/);rejectCall(Object.assign(Error('late connection failure'),{sent:false}));await new Promise(resolve=>setTimeout(resolve,120));assert.equal(calls,1);assert.equal(task.kill(),first);listener();await task.kill();
+});
+test('an old process exit cannot confirm cancellation after the task request changes',async()=>{
+ const request=randomUUID(),failure=Error('cancel reply lost');let listener,calls=0;const proto={kill(){},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+ installCancellation(proto,{platform:'win32',channel:{async call(){calls++;throw failure;}},timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+ const first=task.kill();await assert.rejects(first,error=>error===failure);task.options.config.__ynxExecutionRequest=randomUUID();listener();await assert.rejects(task.kill(),/identity changed/);task.options.config.__ynxCppSupervision=0;await assert.rejects(task.kill(),/identity changed/);assert.equal(calls,1);
+});
+test('falsy cancellation failures stay rejected and are never resent',async()=>{
+ for(const failure of [null,undefined,false]){const request=randomUUID();let calls=0,listener;const proto={kill(){},get process(){return{onClose(fn){listener=fn;return{dispose(){}};}};}};
+  installCancellation(proto,{platform:'win32',channel:{async call(){calls++;throw failure;}},timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
+  const first=task.kill(),outcome=await first.then(()=>({ok:true}),error=>({error}));assert.equal(outcome.error,failure);assert.equal(task.kill(),first);assert.equal(calls,1);listener();await task.kill();
+ }
+});
 test('Windows shell proxy retains Theia\'s exact quoted command line',async t=>{
  const f=await fixture(t),proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs'),request=randomUUID(),env={...f.env,YNX_CPP_OWNER_PIPE:'ynx-cpp-'+'a'.repeat(48),YNX_CPP_OWNER_CAPABILITY:'b'.repeat(64)},commandLine='/s /c "node -p process.argv 1 2 "  3""';
  const base={command:'/usr/bin/true',args:['/s','/c','node -p'],commandLine,options:{cwd:f.workspace,env:{}}},proto={getResolvedCommand(){return base;},getCommand(_type,value){return value.commandLine;}};install(proto,{env,node:process.execPath,windowsProxy:proxy,platform:'win32'});

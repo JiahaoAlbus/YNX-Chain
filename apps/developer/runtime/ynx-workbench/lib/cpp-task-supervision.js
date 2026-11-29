@@ -65,30 +65,44 @@ function install(prototype, options = {}) {
 function installCancellation(prototype, options = {}) {
   if (cancellationInstalled.has(prototype)) return;
   cancellationInstalled.add(prototype);
-  const original = prototype.kill, platform = options.platform || process.platform, env = options.env || process.env, pending = new WeakMap();
+  const original = prototype.kill, platform = options.platform || process.platform, env = options.env || process.env, pending = new WeakMap(), owners = new WeakMap();
   prototype.kill = function () {
+    if (pending.has(this)) {
+      if (this.options?.config?.__ynxCppSupervision !== 1 || platform === 'win32' && this.options?.config?.__ynxExecutionRequest !== owners.get(this)) return Promise.reject(Error('Original task cancellation identity changed.'));
+      return pending.get(this);
+    }
     // Local macOS already has an identity-checked descendant cleanup helper.
     if (this.options?.config?.__ynxCppSupervision !== 1 || platform === 'darwin' && env.YNX_WORKSPACE_MODE === 'local') return original.call(this);
-    if (pending.has(this)) return pending.get(this);
     const processHandle = this.process;
+    const originalRequest = this.options?.config?.__ynxExecutionRequest;
+    if (platform === 'win32') owners.set(this, originalRequest);
     if (!processHandle || typeof processHandle.onClose !== 'function' || platform !== 'win32' && typeof processHandle.kill !== 'function') return Promise.reject(Error('C/C++ supervised task cancellation is unavailable.'));
     const operation = new Promise((resolve, reject) => {
       let settled = false, subscription, timer;
-      const finish = error => { if (settled) return; settled = true; clearTimeout(timer); subscription?.dispose(); error ? reject(error) : resolve(); };
-      subscription = processHandle.onClose(() => finish());
+      const finish = (error, failed = false) => { if (settled) return; settled = true; clearTimeout(timer); if (!failed) subscription?.dispose(); failed ? reject(error) : resolve(); };
+      subscription = processHandle.onClose(() => {
+        if (platform === 'win32' && (this.options?.config?.__ynxCppSupervision !== 1 || this.options?.config?.__ynxExecutionRequest !== originalRequest)) {
+          if (!settled) finish(Error('Original task cancellation identity changed.'), true);
+          return;
+        }
+        if (!settled) { finish(); return; }
+        // A failed receipt is not permission to resend cancellation. A later
+        // close from this exact process reconciles the retained operation.
+        subscription?.dispose(); pending.set(this, Promise.resolve());
+      });
       if (settled) { subscription?.dispose(); return; }
-      timer = setTimeout(() => finish(Error('C/C++ task exit was not confirmed after cancellation.')), options.timeoutMs || 6000);
+      timer = setTimeout(() => finish(Error('C/C++ task exit was not confirmed after cancellation.'), true), options.timeoutMs || 6000);
       if (platform === 'win32') {
-        const request = this.options?.config?.__ynxExecutionRequest;
-        if (!UUID.test(request || '')) return finish(Error('Original task cancellation identity is unavailable.'));
+        const request = originalRequest;
+        if (!UUID.test(request || '')) return finish(Error('Original task cancellation identity is unavailable.'), true);
         try {
           const channel = options.channel || (env.YNX_WINDOWS_TASK_PIPE === '10' ? require('./cpp-windows-task-relay-channel.cjs').inheritedTaskRelay(env) : createWindowsTaskChannel(env));
-          const send = async () => { for (let attempt = 0;; attempt++) { try { return await channel.call({ op: 'cancel', request }); } catch (error) { if (error.sent !== false || attempt >= 9) throw error; await new Promise(resolve => setTimeout(resolve, 75)); } } };
-          send().then(reply => { if (reply.op !== 'control-accepted' || reply.request !== request) finish(Error('Original task cancellation is unknown.')); }, finish);
-        } catch (error) { finish(error); }
-      } else try { processHandle.kill('SIGTERM'); } catch (error) { finish(error); }
+          const send = async () => { for (let attempt = 0;; attempt++) { if (settled) return; try { return await channel.call({ op: 'cancel', request }); } catch (error) { if (settled) return; if (error?.sent !== false || attempt >= 9) throw error; await new Promise(resolve => setTimeout(resolve, 75)); } } };
+          send().then(reply => { if (!settled && (reply?.op !== 'control-accepted' || reply.request !== request)) finish(Error('Original task cancellation is unknown.'), true); }, error => finish(error, true));
+        } catch (error) { finish(error, true); }
+      } else try { processHandle.kill('SIGTERM'); } catch (error) { finish(error, true); }
     });
-    pending.set(this, operation); operation.then(() => pending.delete(this), () => pending.delete(this)); return operation;
+    pending.set(this, operation); return operation;
   };
 }
 module.exports = { install, installCancellation };
