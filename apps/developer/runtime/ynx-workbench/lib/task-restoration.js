@@ -31,7 +31,7 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), ended: new Set(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
@@ -39,6 +39,19 @@ function createTaskRestoration() {
         record.live = false;
         fail(Error('Task restoration session changed. Reload the window before retrying.'));
         retire(record.error);
+      };
+      const deliver = async (key, values) => {
+        current();
+        const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
+        const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
+        if (key === '$onDidEndTask') record.ended.add(id);
+        // Keep ended identities for the original session so a delayed start
+        // cannot recreate an execution which the backend already retired.
+        if (execution && record.ended.has(id)) return;
+        if (!execution && !record.known.has(id)) return;
+        await Promise.race([session.rpc.rpc.sendRequest(key,[session.id,...values]),record.retired]);current();
+        if (execution) record.known.add(id);
+        if (key === '$onDidEndTask') record.known.delete(id);
       };
       // The framework classifies watcher calls as notifications by name. Use
       // the same session's request transport when draining the initial queue,
@@ -49,11 +62,7 @@ function createTaskRestoration() {
         return (...values) => {
           if (!record.live) return Promise.resolve();
           if (record.hydrated) {
-            const pending=record.liveTail.then(async()=>{
-              current();
-              await Promise.race([session.rpc.rpc.sendRequest(key,[session.id,...values]),record.retired]);
-              current();
-            }).catch(error=>{fail(error);throw record.error;});
+            const pending=record.liveTail.then(()=>deliver(key,values)).catch(error=>{fail(error);throw record.error;});
             record.liveTail=pending;void pending.catch(()=>{});return pending;
           }
           record.events.push({ key, values });
@@ -64,22 +73,11 @@ function createTaskRestoration() {
         const snapshot = await query.apply(host, args); current();
         if (!session || session.rpc.isDisposed) throw Error('Task restoration RPC session is unavailable.');
         if (!Array.isArray(snapshot)) throw Error('Task restoration did not return a running-task snapshot.');
-        const known = new Set(snapshot.map(value => value.id)), ended = new Set();
+        for (const value of snapshot) record.known.add(value.id);
         await proxy.$initLoadedTasks(snapshot); current();
         while (record.events.length) {
           const { key, values } = record.events.shift();
-          const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
-          const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
-          if (key === '$onDidEndTask') ended.add(id);
-          // A delayed process/start notification cannot revive an ID whose
-          // terminal task-end was already observed in this restoration.
-          if (execution && ended.has(id)) continue;
-          // A task that ended before this host saw either its snapshot or start
-          // has no local handle. Its end must not resurrect it or throw in Ext.
-          if (!execution && !known.has(id)) continue;
-          await session.rpc.rpc.sendRequest(key, [session.id, ...values]); current();
-          if (execution) known.add(id);
-          if (key === '$onDidEndTask') known.delete(id);
+          await deliver(key, values);
         }
         record.hydrated = true;
       };

@@ -356,6 +356,19 @@ test('a task arriving during the ready-session barrier is drained before it retu
  f.client.onTaskCreated({taskId:104,terminalId:8,config:config('during barrier')});f.client.onTaskExit({taskId:104});
  gate.resolve();assert.equal(await barrier.promise,generation);assert.deepEqual(f.trace,['start:during barrier','end:during barrier']);assert.equal(f.ext.taskExecutions.length,0);
 });
+test('a late ready-session start cannot resurrect an ended task or block a new task',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),old=config('old completed'),fresh=config('new task');
+ f.client.onTaskCreated({taskId:105,terminalId:9,config:old});f.client.onTaskExit({taskId:105});
+ f.client.onTaskCreated({taskId:105,terminalId:9,config:old});f.client.onDidStartTaskProcess({taskId:105,config:old,processId:700});
+ f.client.onTaskCreated({taskId:106,terminalId:10,config:fresh});await f.restoration.wait(generation);
+ assert.deepEqual(f.trace,['start:old completed','end:old completed','start:new task']);assert.deepEqual([...f.ext.executions.keys()],[106]);
+});
+test('ready-session end without a known start stays retired, but a new RPC session may use the same id',async t=>{
+ const restoration=createTaskRestoration(),old=fixture({},restoration);t.after(old.close);const generation=await restoration.wait(),task=config('old session');
+ old.client.onTaskExit({taskId:107});old.client.onTaskCreated({taskId:107,terminalId:11,config:task});await restoration.wait(generation);assert.deepEqual(old.trace,[]);assert.equal(old.ext.taskExecutions.length,0);
+ old.mainRpc.dispose();const fresh=fixture({},restoration);t.after(fresh.close);const next=await restoration.wait();fresh.client.onTaskCreated({taskId:107,terminalId:12,config:config('new session')});await restoration.wait(next);
+ assert.deepEqual(fresh.trace,['start:new session']);assert.deepEqual([...fresh.ext.executions.keys()],[107]);
+});
 
 test('normal owned frontend installs and registers restoration and original prebuild includes this regression', () => {
   const frontend = readFileSync(new URL('../../ynx-workbench/lib/frontend-module.js', import.meta.url), 'utf8');
