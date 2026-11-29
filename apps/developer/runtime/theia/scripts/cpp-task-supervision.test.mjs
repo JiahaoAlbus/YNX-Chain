@@ -61,6 +61,17 @@ test('reconnectable supervisor retains the original task on invalid output frame
   assert.equal(f.bridge.destroyed,true);assert.equal(f.getOutputBytes(),0);assert.equal(f.bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);f.close();
  }
 });
+test('reconnectable supervisor stops sending input and acknowledgements after bridge EOF',async()=>{
+ const f=await reconnectableSupervisorFixture();
+ f.bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,exited:false})+'\n');
+ f.bridge.emit('end');
+ f.runtime.stdin.write('must not reach the original task');
+ f.bridge.emit('data',JSON.stringify({op:'exit',code:0})+'\n');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.bridge.destroyed,true);
+ assert.deepEqual(f.bridge.writes.map(value=>JSON.parse(value).op),['attach']);
+ f.close();
+});
 async function fixture(t) {
  const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-'))),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
  await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});let retain=false;t.after(()=>retain?undefined:rm(base,{recursive:true,force:true}));

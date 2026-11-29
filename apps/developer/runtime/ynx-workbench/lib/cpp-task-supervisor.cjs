@@ -62,6 +62,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     if (!outerAlive) return;
     bridge = net.createConnection(socket); bridge.setEncoding('utf8'); let pending = '', nextOutput, replayEnd;
     bridge.on('error', () => detach());
+    bridge.on('end', detach); bridge.on('close', detach);
     bridge.on('connect', () => send({ op: 'attach', request, token, cursor: 0 }));
     bridge.on('data', chunk => {
       pending += chunk;
