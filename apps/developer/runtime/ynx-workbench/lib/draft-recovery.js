@@ -284,10 +284,13 @@ class DraftRecoveryContribution {
     if (await this.restoration !== 'ready') throw Error('Original draft recovery is unavailable.');
   }
   watchClose(widget, uri, record) {
+    record.watchedWidgets ||= new WeakSet();
+    if (record.watchedWidgets.has(widget)) return;
+    record.watchedWidgets.add(widget);
     widget.onDispose(() => {
       if (this.tracked.get(uri) !== record) return;
       const other = this.editors.all.find(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);
-      if (other) { record.widget = other; return; }
+      if (other) { record.widget = other; this.watchClose(other, uri, record); return; }
       // Capture while the model still exists: disposal can cancel a pending
       // debounce before its latest dirty contents have reached the journal.
       // A clean model still follows the explicit save/discard removal path.

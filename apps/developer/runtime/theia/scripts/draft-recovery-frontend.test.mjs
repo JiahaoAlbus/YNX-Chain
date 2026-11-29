@@ -473,11 +473,20 @@ test('synchronous baseline service failure retains the original error and never 
 });
 test('disposing one of two views does not checkpoint or discard the live shared model',async()=>{
  let dispose;const actions=[],document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
- const uri=()=>({toString:()=> 'file:///project/a.cpp'}),second={editor:{document},getResourceUri:uri,isDisposed:false};
+ const uri=()=>({toString:()=> 'file:///project/a.cpp'}),second={editor:{document},getResourceUri:uri,isDisposed:false,onDispose(){}};
  const first={editor:{document},getResourceUri:uri,onDispose(fn){dispose=fn;}};
  const contribution=new DraftRecoveryContribution({all:[first,second]},{async getBaseline(){return {hash:null};},async upsert(){actions.push('upsert');}}, {warn(){}},{});
  contribution.track(first);dispose();assert.equal(contribution.tracked.get(uri().toString()).widget,second);assert.deepEqual(actions,[]);
  await contribution.flush();assert.deepEqual(actions,['upsert']);
+});
+for(const registered of [false,true])test(`last surviving view is watched once when separately registered: ${registered}`,async()=>{
+ let closeFirst,closeSecond;const writes=[],document={dirty:true,version:1,text:'first',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const uri=()=>({toString:()=> 'file:///project/multi.cpp'}),first={editor:{document},getResourceUri:uri,isDisposed:false,onDispose(fn){closeFirst=fn;}},second={editor:{document},getResourceUri:uri,isDisposed:false,onDispose(fn){closeSecond=fn;}};
+ let registrations=0;second.onDispose=fn=>{registrations++;closeSecond=fn;};
+ const editors={all:[first,second]},service={async getBaseline(){return{hash:null};},async upsert(entry){writes.push(entry.text);return{generation:1};}};
+ const contribution=new DraftRecoveryContribution(editors,service,{warn(){}},{});contribution.track(first);if(registered)contribution.track(second);first.isDisposed=true;closeFirst();
+ document.text='latest';document.version++;assert.equal(typeof closeSecond,'function');second.isDisposed=true;closeSecond();await contribution.serial;
+ assert.deepEqual(writes,['latest']);assert.equal(contribution.tracked.size,0);assert.equal(registrations,1);
 });
 test('failed original file open or baseline lookup preserves the original draft and rejects readiness',async()=>{
  for(const failAt of ['open','baseline']){
