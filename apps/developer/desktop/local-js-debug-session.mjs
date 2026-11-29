@@ -26,6 +26,9 @@ export function endJsDebugInput(entry) {
   if(entry.consoleMode!=='internalConsole'||entry.inputEnded)throw Error('JavaScript target input cannot be closed');
   entry.inputEnded=true;entry.child.stdin.end();
 }
+export function observeJsDebugInputFailure(entry, onFailure) {
+  entry.child.stdin.on('error', error => {entry.inputEnded=true;if(!entry.inputFailure){entry.inputFailure=error;onFailure(error);}});
+}
 export function jsLaunchObservation(targetExit, failure) {
   return {kind:'ended',code:targetExit?.code??null,signal:targetExit?.signal??null,cancelled:!targetExit,...(failure?{error:'JavaScript process cleanup could not be verified'}:targetExit?.error?{error:'JavaScript target could not be started'}:{})};
 }
@@ -160,7 +163,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
           const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();reply({kind:'exit',code:entry.targetExit?.code??undefined,signal:entry.targetExit?.signal??signal});retire(entry).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
-          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
+          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');

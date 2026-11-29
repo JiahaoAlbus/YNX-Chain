@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {writeJsDebugInput} from './local-js-debug-session.mjs';
+import {spawn} from 'node:child_process';
+import {writeJsDebugInput,observeJsDebugInputFailure} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('split UTF-8 input reaches the real JavaScript PTY without replacement characters',{skip:process.platform!=='darwin',timeout:10000},async t=>{
@@ -18,4 +19,13 @@ test('PTY decoder state belongs to one launch and pipe input retains raw bytes',
  const bytes=Buffer.from('中');writeJsDebugInput(first,bytes.subarray(0,1));writeJsDebugInput(second,Buffer.from('x'));writeJsDebugInput(first,bytes.subarray(1));
  const raw=Buffer.from([0xff,0x00,0x80]);writeJsDebugInput(plain,raw);
  assert.deepEqual(a,['中']);assert.deepEqual(b,['x']);assert.deepEqual(pipe,[raw]);
+});
+test('real target closing its input reports EPIPE without crashing its supervisor',{timeout:5000},async t=>{
+ const child=spawn(process.execPath,['-e',"require('node:fs').closeSync(0);process.stdout.write('READY');setTimeout(()=>{},3000)"],{stdio:['pipe','pipe','pipe']});let closed=false;
+ t.after(()=>{if(!closed)child.kill('SIGKILL');});child.once('close',()=>closed=true);
+ const entry={consoleMode:'internalConsole',child};let failure;
+ const failed=new Promise(resolve=>observeJsDebugInputFailure(entry,error=>{failure=error;resolve();}));
+ await new Promise((resolve,reject)=>{child.once('error',reject);child.stdout.once('data',resolve);});
+ writeJsDebugInput(entry,Buffer.alloc(65536));await failed;
+ assert.equal(failure.code,'EPIPE');assert.equal(entry.inputEnded,true);assert.throws(()=>writeJsDebugInput(entry,Buffer.from('late')),/already closed/);
 });
