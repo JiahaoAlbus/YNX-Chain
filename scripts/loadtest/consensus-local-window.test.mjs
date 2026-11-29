@@ -79,12 +79,12 @@ test('segmented intent plans preserve the exact client arguments and finite budg
   for(const [terminal,slots,mode,ok] of [[true,true,'ready-pool',true],[false,true,'ready-pool',false],[true,false,'ready-pool',false],[true,true,'rounds',false]]){
    const r=spawnSync(process.execPath,[...common,'--sender-mode',mode,'--segmented-intents',...(terminal?['--terminal-stream']:[]),...(slots?['--reuse-result-slots']:[])],{encoding:'utf8',timeout:5000});
    assert.equal(r.status===0,ok,r.stderr);
-   if(ok){const p=JSON.parse(r.stdout);assert.equal(p.status,'prepared_only_no_processes_started');assert.equal(p.segmentedIntents,true);assert.equal(p.pacingMode,'relative');assert.deepEqual(p.clientModeArguments,['-sender-mode','ready-pool','-terminal-stream','-reuse-result-slots','-segmented-intents','-pacing-mode','relative']);assert.equal(p.totalTransactions,64);assert.equal(p.caps.rssBytes,1024**3);assert.equal(p.caps.dataBytes,32*1024**2);assert.equal(p.caps.activeMs,45000);assert.equal(p.caps.clientTimeout,'10s');}
+   if(ok){const p=JSON.parse(r.stdout);assert.equal(p.status,'prepared_only_no_processes_started');assert.equal(p.segmentedIntents,true);assert.equal(p.pacingMode,'relative');assert.deepEqual(p.clientModeArguments,['-sender-mode','ready-pool','-terminal-stream','-reuse-result-slots','-segmented-intents']);assert.equal(p.totalTransactions,64);assert.equal(p.caps.rssBytes,1024**3);assert.equal(p.caps.dataBytes,32*1024**2);assert.equal(p.caps.activeMs,45000);assert.equal(p.caps.clientTimeout,'10s');}
    assert.equal(fs.existsSync(work),false);
   }
   const ordinary=spawnSync(process.execPath,[...common],{encoding:'utf8',timeout:5000});
   assert.equal(ordinary.status,0,ordinary.stderr);
-  const p=JSON.parse(ordinary.stdout);assert.equal(p.segmentedIntents,false);assert.equal(p.pacingMode,'relative');assert.deepEqual(p.clientModeArguments,['-pacing-mode','relative']);assert.equal(fs.existsSync(work),false);
+  const p=JSON.parse(ordinary.stdout);assert.equal(p.segmentedIntents,false);assert.equal(p.pacingMode,'relative');assert.deepEqual(p.clientModeArguments,[]);assert.equal(fs.existsSync(work),false);
  }finally{fs.rmSync(root,{recursive:true})}
 });
 
@@ -105,7 +105,7 @@ test('pacing plans bind one explicit mode without starting any process', {skip:p
   ]){
    const r=spawnSync(process.execPath,[...common,...extra],{encoding:'utf8',timeout:5000});
    assert.equal(r.status===0,ok,r.stderr);
-   if(ok){const p=JSON.parse(r.stdout);assert.equal(p.pacingMode,mode);assert.deepEqual(p.clientModeArguments,['-sender-mode','ready-pool','-inclusion-mode','block-scan','-pacing-mode',mode]);assert.equal(p.totalTransactions,64);assert.equal(p.caps.rssBytes,1024**3);assert.equal(p.caps.dataBytes,32*1024**2);}
+   if(ok){const p=JSON.parse(r.stdout);assert.equal(p.pacingMode,mode);const explicit=extra.some(x=>x==='--pacing-mode'||x.startsWith('--pacing-mode='));assert.deepEqual(p.clientModeArguments,['-sender-mode','ready-pool','-inclusion-mode','block-scan',...(explicit?['-pacing-mode',mode]:[])]);assert.equal(p.totalTransactions,64);assert.equal(p.caps.rssBytes,1024**3);assert.equal(p.caps.dataBytes,32*1024**2);}
    assert.equal(fs.existsSync(work),false);
   }
  }finally{fs.rmSync(root,{recursive:true})}

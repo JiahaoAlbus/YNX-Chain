@@ -45,7 +45,8 @@ if(segmentedIntents&&!reuseResultSlots)throw Error('segmented-intents requires r
 if(!['tx-query','block-scan'].includes(inclusionMode))throw Error('unsupported inclusion-mode');
 if(inclusionMode==='block-scan'&&offeredRate<=0)throw Error('block-scan requires paced submission');
 if(!['rounds','ready-pool'].includes(senderMode))throw Error('unsupported sender-mode');
-if(tokens.filter(token=>token.kind==='option'&&token.name==='pacing-mode').length>1)throw Error('duplicate pacing-mode');
+const pacingModeOptions=tokens.filter(token=>token.kind==='option'&&token.name==='pacing-mode');
+if(pacingModeOptions.length>1)throw Error('duplicate pacing-mode');
 if(!['relative','bounded-cadence'].includes(pacingMode))throw Error('unsupported pacing-mode');
 if(pacingMode==='bounded-cadence'&&senderMode!=='ready-pool')throw Error('bounded-cadence requires ready-pool');
 if(senderMode==='ready-pool'&&(rounds<2||offeredRate<=0))throw Error('ready-pool requires at least two nonce cycles and positive offered-rate');
@@ -54,7 +55,7 @@ if (offeredRate > 0 && rounds * (count - 1) / offeredRate >= 10) throw Error('of
 if(senderMode==='ready-pool'&&(count*rounds-1)/offeredRate>=10)throw Error('ready-pool offering span does not fit client deadline');
 if (!values['bin-dir'] || !values['comet-bin']) throw Error('prebuilt --bin-dir and --comet-bin are required');
 // The prepared plan and actual launch consume one exact argument list.
-const clientModeArguments=[...(senderMode==='ready-pool'?['-sender-mode',senderMode]:[]), ...(inclusionMode==='block-scan'?['-inclusion-mode',inclusionMode]:[]), ...(terminalStream?['-terminal-stream']:[]), ...(reuseResultSlots?['-reuse-result-slots']:[]),...(segmentedIntents?['-segmented-intents']:[]), '-pacing-mode',pacingMode];
+const clientModeArguments=[...(senderMode==='ready-pool'?['-sender-mode',senderMode]:[]), ...(inclusionMode==='block-scan'?['-inclusion-mode',inclusionMode]:[]), ...(terminalStream?['-terminal-stream']:[]), ...(reuseResultSlots?['-reuse-result-slots']:[]),...(segmentedIntents?['-segmented-intents']:[]), ...(pacingModeOptions.length?['-pacing-mode',pacingMode]:[])];
 const bin = path.resolve(values['bin-dir']);
 const commands = {
   fixture: path.join(bin, 'ynx-consensus-perf-fixture'),
