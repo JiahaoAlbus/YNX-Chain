@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
@@ -361,7 +361,7 @@ test('a prewrite baseline failure clears after the user saves the document',asyn
  contribution.track(widget);await assert.rejects(contribution.flush(),error=>error===failure);fail=false;document.dirty=false;dirtyChanged();await contribution.flush();assert.deepEqual(actions,['remove']);
 });
 test('a transient baseline read failure can retry and back up the still-dirty document',async()=>{
- const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),root=await mkdtemp(join(tmpdir(),'ynx-baseline-retry-'));
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),root=await realpath(await mkdtemp(join(tmpdir(),'ynx-baseline-retry-')));
  try{
   const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.cpp');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved original');
   const uri=require('node:url').pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile}),failure=Error('temporary baseline read failed');let reads=0;
@@ -578,7 +578,7 @@ test('a failed notification cannot block subsequent draft operations',async()=>{
  await contribution.enqueue('file:///two',async()=>{attempts++;});assert.equal(attempts,1);
 });
 test('real damaged backup with no valid entries displays its warning and preserves original bytes',async t=>{
- const root=await mkdtemp(join(tmpdir(),'ynx-draft-warning-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-warning-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),archive=join(profile,'ynx-draft-recovery-v1');
  await mkdir(workspace);await mkdir(profile);await mkdir(archive);const file=join(archive,'a.json'),original='{damaged';await writeFile(file,original);
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),warnings=[];

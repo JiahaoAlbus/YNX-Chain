@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import storeModule from '../../ynx-workbench/lib/draft-store.js';
 const { DraftRecoveryStore, MAX_DRAFT } = storeModule;
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -40,6 +41,21 @@ test('new store instance recovers latest fsynced draft without touching saved Un
   assert.equal(await readFile(f.path, 'utf8'), f.original);
   assert.equal((await stat(join(f.archive, 'a.json'))).mode & 0o777, 0o600);
   assert.equal((await stat(join(f.archive, 'b.json'))).mode & 0o777, 0o600);
+});
+test('draft recovery refuses an archive swapped for a foreign link after inspection',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
+ const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',foreign=join(f.other,'foreign.json'),before=await readFile(target,'utf8'),envelope=JSON.parse(before);
+ envelope.data.entries[0].text='foreign draft';envelope.sha256=hash(JSON.stringify(envelope.data));await writeFile(foreign,JSON.stringify(envelope));
+ const oldStat=io.stat,oldOpen=io.open;let raced=false;const swap=async file=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);await symlink(foreign,target);}};
+ try{io.stat=async(file,...args)=>{const result=await oldStat(file,...args);await swap(file);return result;};io.open=async(file,...args)=>{await swap(file);return oldOpen(file,...args);};const recovered=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(recovered.status,'unavailable');assert.deepEqual(recovered.entries,[]);}
+ finally{io.stat=oldStat;io.open=oldOpen;}
+ assert.equal(await readFile(retained,'utf8'),before);assert.match(await readFile(foreign,'utf8'),/foreign draft/);
+});
+test('draft recovery refuses an identical archive at a different inode',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',before=await readFile(target),oldOpen=io.open;let raced=false;
+ try{io.open=async(file,...args)=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);await writeFile(target,before,{mode:0o600});}return oldOpen(file,...args);};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);}
+ finally{io.open=oldOpen;}
+ assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(target),before);
 });
 test('foreign profile, escaping/symlink target and oversized text fail without collateral writes', async () => {
   const f = await fixture(), foreign = join(f.other, 'foreign.js'); await writeFile(foreign, 'foreign saved');

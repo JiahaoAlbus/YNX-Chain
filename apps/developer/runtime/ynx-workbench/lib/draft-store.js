@@ -64,6 +64,14 @@ class DraftRecoveryStore {
     if (!entry || typeof entry.text !== 'string' || Buffer.byteLength(entry.text) > MAX_DRAFT || entry.baseHash !== null && !/^[a-f0-9]{64}$/.test(entry.baseHash || '')) throw fault('RECOVERY_LIMIT', 'This draft exceeds the automatic backup limit. Save it before closing.');
     await this.path(entry.uri);
   }
+  async readArchive(path) {
+    const before=await fs.lstat(path);if(!before.isFile() || before.isSymbolicLink() || before.size>MAX_ARCHIVE)throw fault('RECOVERY_DAMAGED','Draft archive changed or exceeds its limit.');
+    const flags=require('node:fs').constants;let handle;
+    try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);}catch(error){if(['ENOENT','ELOOP'].includes(error.code))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');throw error;}
+    try{const same=stat=>stat.isFile()&&stat.size<=MAX_ARCHIVE&&['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].every(key=>stat[key]===before[key]);
+      if(!same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');const bytes=await handle.readFile('utf8');if(!same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');return bytes;
+    }finally{await handle.close();}
+  }
   async load() {
     const scope = await this.scope(), valid = [], damaged = [];
     const pending = (await fs.readdir(scope.directory)).filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
@@ -71,9 +79,7 @@ class DraftRecoveryStore {
     for (const name of ['a.json', 'b.json', ...pending]) {
       const path = join(scope.directory, name);
       try {
-        if (!(await fs.lstat(path)).isFile()) throw Error('Nonregular archive');
-        if ((await fs.stat(path)).size > MAX_ARCHIVE) throw Error('Oversized archive');
-        const envelope = JSON.parse(await fs.readFile(path, 'utf8')), data = envelope.data;
+        const envelope = JSON.parse(await this.readArchive(path)), data = envelope.data;
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 || !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES || envelope.sha256 !== hash(JSON.stringify(data))) throw Error('Invalid archive');
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
