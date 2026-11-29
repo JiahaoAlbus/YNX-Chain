@@ -9,7 +9,11 @@ class LocalPythonDefaults {
   }
   async initializeOnce() {
     let context;
-    try { context = await this.contextApi.getContext(); } catch (_) { return; }
+    try { context = await this.contextApi.getContext(); }
+    catch {
+      if (this.stopped) return;
+      try { context = await this.contextApi.getContext(); } catch { return; }
+    }
     if (this.stopped || !context) return;
     const path = context.pythonDefault;
     if (context.mode !== 'local' || typeof path !== 'string' || !path.startsWith(CLT) || path.includes('\0') || path.split('/').includes('..')) return;

@@ -56,3 +56,11 @@ test('repeated startup and same-valued preexisting override preserve the origina
  const first=contribution.initialize();assert.equal(contribution.initialize(),first);await first;const values=[...schema.defaultOverrides.get(key).values()][0];assert.equal(values.length,2);
  contribution.onStop();assert.equal(values.length,1);assert.equal(values[0],original);assert.equal(schema.getDefaultValue(key),executable);
 });
+test('a transient project context failure retries Python default selection during startup',async()=>{
+ const schema=await actualSchema();let calls=0;const contribution=new defaults.LocalPythonDefaults({async getContext(){if(++calls===1)throw Error('temporary context failure');return {mode:'local',pythonDefault:executable};}},schema);
+ await contribution.initialize();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),executable);contribution.onStop();assert.equal(schema.getDefaultValue(key),'python');
+});
+test('Python default context retries are bounded and cannot register after shutdown',async()=>{
+ const schema=await actualSchema();let calls=0;const failed=new defaults.LocalPythonDefaults({async getContext(){calls++;throw Error('unavailable');}},schema);await failed.initialize();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');failed.onStop();
+ let rejectRetry;calls=0;const stopped=new defaults.LocalPythonDefaults({async getContext(){if(++calls===1)throw Error('temporary');return new Promise((_,reject)=>{rejectRetry=reject;});}},schema),starting=stopped.initialize();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);stopped.onStop();rejectRetry(Error('late failure'));await starting;assert.equal(schema.getDefaultValue(key),'python');
+});
