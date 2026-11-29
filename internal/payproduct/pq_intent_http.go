@@ -301,6 +301,22 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 	if view.State == "ISSUED" && (!nativePayHTTPHash(view.TermsNativeHash) || !nativePayHTTPHash(view.TermsABCIHash) || view.Invoice == nil) {
 		return errors.New("issued invoice lacks original proof-gated projection")
 	}
+	if view.Invoice != nil {
+		original := map[string]string{
+			"genesis": request.Genesis, "nativeChainId": request.NativeChainID,
+			"merchant": request.Merchant, "invoiceId": view.Terms.InvoiceID,
+			"sessionId": view.Terms.SessionID, "sourceOrder": request.SourceOrder,
+			"assetId": view.Terms.AssetID, "unitVersion": view.Terms.UnitVersion,
+			"principalAtoms": view.Terms.AmountAtoms, "feeRule": view.Terms.FeeRule,
+			"maxFeeAtoms": view.Terms.MaxFeeAtoms, "expiresAtHeight": view.Terms.ExpiresAtHeight,
+			"termsNativeHash": view.TermsNativeHash,
+		}
+		for name, expected := range original {
+			if actual, ok := view.Invoice[name].(string); !ok || actual != expected {
+				return errors.New("private producer returned a different original invoice projection")
+			}
+		}
+	}
 	// Reuse the original CORE codec for all terms, including IDs, fees and height.
 	raw, _ := json.Marshal(view.Terms)
 	var fields map[string]json.RawMessage

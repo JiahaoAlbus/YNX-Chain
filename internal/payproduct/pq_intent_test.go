@@ -110,6 +110,17 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 	if err != nil || restored.IntentID != view.IntentID || restored.TermsNativeHash == "" || restored.State != "PREPARED" || restored.Invoice["paidAtoms"] != "0" {
 		t.Fatal("cold normal bill lookup lost original hash or invented payment", err, restored)
 	}
+	for _, field := range []string{"genesis", "nativeChainId", "merchant", "invoiceId", "sessionId", "sourceOrder", "assetId", "unitVersion", "principalAtoms", "feeRule", "maxFeeAtoms", "expiresAtHeight", "termsNativeHash"} {
+		other := restored
+		other.Invoice = make(map[string]any, len(restored.Invoice))
+		for k, v := range restored.Invoice {
+			other.Invoice[k] = v
+		}
+		other.Invoice[field] = "different-original"
+		if err := validateNativeIntentReply(request, other); err == nil {
+			t.Fatalf("accepted mismatched nested invoice %s", field)
+		}
+	}
 	if _, err = client.CreateInvoiceIntent(ctx, request, current); err != nil || f.writes != 1 {
 		t.Fatal("same product key replanned or resubmitted unknown", err, f.writes)
 	}
