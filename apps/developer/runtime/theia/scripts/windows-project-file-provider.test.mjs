@@ -79,6 +79,32 @@ test('a read that finishes after a save cannot return stale editor content',asyn
  const stale=provider.readFile('C:\\project\\a');await provider.writeFile('C:\\project\\a',Buffer.from('new'),{});
  finishRead({content:Buffer.from('old'),sha256:'a'.repeat(64)});await assert.rejects(stale,/changed during reading/);
 });
+test('a slow older project read cannot replace a newer editor read or save baseline',async()=>{
+ let finishOld,reads=0;const disk={capabilities:2,toFilePath:value=>value},old=Buffer.from('old'),newer=Buffer.from('newer'),saved=[];
+ const channel={read(){if(++reads===1)return new Promise(resolve=>finishOld=resolve);return Promise.resolve({content:newer,sha256:digestOf(newer)});},async save(_path,expected,bytes){saved.push(expected);return{sha256:digestOf(bytes)};}};
+ const provider=projectProvider(disk,channel,'C:\\project'),slow=provider.readFile('C:\\project\\a');
+ assert.equal((await provider.readFile('C:\\project\\a')).toString(),'newer');finishOld({content:old,sha256:digestOf(old)});
+ await assert.rejects(slow,/changed during reading/);await provider.writeFile('C:\\project\\a',Buffer.from('edited'),{});assert.deepEqual(saved,[digestOf(newer)]);
+});
+test('concurrent reads of the same original version both remain usable',async()=>{
+ let finishOld,reads=0;const disk={capabilities:2,toFilePath:value=>value},content=Buffer.from('same');
+ const channel={read(){if(++reads===1)return new Promise(resolve=>finishOld=resolve);return Promise.resolve({content,sha256:digestOf(content)});}};
+ const provider=projectProvider(disk,channel,'C:\\project'),slow=provider.readFile('C:\\project\\a');assert.equal((await provider.readFile('C:\\project\\a')).toString(),'same');
+ finishOld({content,sha256:digestOf(content)});assert.equal((await slow).toString(),'same');
+});
+test('a failed later read does not invalidate an earlier successful read',async()=>{
+ let finishOld,reads=0;const disk={capabilities:2,toFilePath:value=>value},content=Buffer.from('original');
+ const channel={read(){if(++reads===1)return new Promise(resolve=>finishOld=resolve);return Promise.reject(Error('read unavailable'));}};
+ const provider=projectProvider(disk,channel,'C:\\project'),slow=provider.readFile('C:\\project\\a');await assert.rejects(provider.readFile('C:\\project\\a'),/unavailable/);
+ finishOld({content,sha256:digestOf(content)});assert.equal((await slow).toString(),'original');
+});
+test('the real Theia server rejects a stale concurrent broker read',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let finishOld,reads=0;
+ const channel={read(){if(++reads===1)return new Promise(resolve=>finishOld=resolve);const content=Buffer.from('new');return Promise.resolve({content,sha256:digestOf(content)});}};
+ const server=new FileSystemProviderServer();server.provider=projectProvider(disk,channel,'C:\\project');const uri='file:///C:/project/main.cpp',slow=server.readFile(uri);
+ assert.equal(Buffer.from(await server.readFile(uri)).toString(),'new');const old=Buffer.from('old');finishOld({content:old,sha256:digestOf(old)});await assert.rejects(slow,/changed during reading/);
+});
 test('the original Theia filesystem server uses the brokered project provider', async () => {
  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider');
  const disk={capabilities:2|4|16,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};

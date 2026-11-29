@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 // resources remain subject to the AppContainer's own filesystem permissions.
 function projectProvider(disk, channel, root, fileErrors) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
-  const versions = new Map(), generations = new Map(), saving = new Map();
+  const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map();
   const generation = key => generations.get(key) || 0;
   function relative(uri) {
     const file = disk.toFilePath(uri), candidate = path.relative(root, file);
@@ -29,10 +29,13 @@ function projectProvider(disk, channel, root, fileErrors) {
       const r = relative(uri); if (r === null) return disk.readFile(uri);
       const key = r.toLowerCase(), active = saving.get(key);
       if (active) { const outcome = await active; if (!outcome.success) throw outcome.error; }
+      const sequence = (readSequences.get(key) || 0) + 1; readSequences.set(key, sequence);
       const before = generation(key);
       const value = await projectRead(() => channel.read(r));
       if (saving.has(key) || before !== generation(key)) throw Error('The original project file changed during reading.');
-      versions.set(key, value.sha256);
+      const accepted = acceptedReads.get(key) || 0;
+      if (sequence < accepted && versions.get(key) !== value.sha256) throw Error('The original project file changed during reading.');
+      if (sequence > accepted) { acceptedReads.set(key, sequence); versions.set(key, value.sha256); }
       return value.content;
     },
     async writeFile(uri, content, options) {
