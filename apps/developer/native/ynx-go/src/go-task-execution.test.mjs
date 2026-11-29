@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
@@ -1061,5 +1061,20 @@ test('Go Test command carries the original task exit when a source changes durin
 test('Go Test command preserves observed exit when project trust changes during execution',async()=>{
  const f=await requestFixture();try{const errors=[];f.hooks.execute=async(task,execution,listeners)=>{f.api.workspace.isTrusted=false;setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:4});});return execution;};
   const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,4);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.deepEqual(f.executions,['test']);assert.match(errors[0],/could not be verified/);
+ }finally{await f.close();}
+});
+
+test('Go Test command retains actual child exit and output when that process changes its source',async()=>{
+ const f=await requestFixture();try{const errors=[],output=[];f.hooks.execute=async(task,execution,listeners)=>{
+  const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync(process.argv[1], 'package main\\n// changed by child\\n'); process.stdout.write('test output retained\\n'); process.exitCode=7;",f.document.uri.fsPath],{stdio:['ignore','pipe','pipe']});
+  child.stdout.on('data',data=>output.push(data.toString()));child.on('close',code=>{for(const fn of listeners)fn({execution,exitCode:code});});child.on('error',()=>{for(const fn of listeners)fn({execution,exitCode:undefined});});return execution;
+ };const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();
+ assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,7);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.equal(output.join(''),'test output retained\n');assert.match(errors[0],/could not be verified/);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go Test command returns the successful exit of a real child with unchanged input',async()=>{
+ const f=await requestFixture();try{const output=[],errors=[];f.hooks.execute=async(task,execution,listeners)=>{
+  const child=spawn(process.execPath,['-e',"process.stdout.write('completed\\n');"],{stdio:['ignore','pipe','pipe']});child.stdout.on('data',data=>output.push(data.toString()));child.on('close',code=>{for(const fn of listeners)fn({execution,exitCode:code});});child.on('error',()=>{for(const fn of listeners)fn({execution,exitCode:undefined});});return execution;
+ };const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.exitCode,0);assert.equal(result.inputUnverified,undefined);assert.equal(output.join(''),'completed\n');assert.deepEqual(errors,[]);assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}
 });
