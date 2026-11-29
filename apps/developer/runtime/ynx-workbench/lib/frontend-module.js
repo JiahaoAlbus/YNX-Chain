@@ -209,23 +209,25 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     context.container, '/services/ynx-local-workbench-context',
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => {
-    let uninstall;
+    let uninstall, conflictNotifier;
     return {
       initialize() {
         const { FileResourceResolver } = require('@theia/filesystem/lib/browser/file-resource');
         const { BinaryBuffer, BinaryBufferReadable } = require('@theia/core/lib/common/buffer');
-        const { toStream } = require('@theia/core/lib/common/stream');
+        const { toStream, Readable } = require('@theia/core/lib/common/stream');
         const { ApplicationError } = require('@theia/core/lib/common/application-error');
         const { ResourceError } = require('@theia/core/lib/common/resource');
         const { IDENTIFIED_NOT_FOUND, IDENTIFIED_CONFLICT } = require('./windows-identified-protocol');
-        uninstall = require('./windows-identified-editor').install(context.container.get(FileResourceResolver),
+        const identifiedEditor = require('./windows-identified-editor');
+        conflictNotifier = identifiedEditor.createConflictNotifier(context.container.get(MessageService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'));
+        uninstall = identifiedEditor.install(context.container.get(FileResourceResolver),
           context.container.get(LocalWorkspaceContextApi), WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-windows-identified-file'),
-          { BinaryBuffer, BinaryBufferReadable, toStream, crypto: globalThis.crypto,
+          { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, onConflict: conflictNotifier.notify, crypto: globalThis.crypto,
             isNotFound: error => ApplicationError.is(error) && error.code === IDENTIFIED_NOT_FOUND,
             isConflict: error => ApplicationError.is(error) && error.code === IDENTIFIED_CONFLICT,
             notFound: (uri, error) => ResourceError.NotFound({ message: error.message, data: { uri } }) });
       },
-      onStop() { uninstall?.(); },
+      onStop() { uninstall?.(); conflictNotifier?.dispose(); },
     };
   }).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => ({

@@ -25,6 +25,25 @@ function base64(bytes) {
   let value = ''; for (let offset = 0; offset < bytes.length; offset += 8192) value += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
   return btoa(value);
 }
+// Only a user-selected action creates a copy. A lost copy receipt stays
+// unknown, and is not automatically repeated for the same original editor.
+function createConflictNotifier(messages, drafts, classify = {}) {
+  const pending = new Map(), unknown = new Set(); let stopped = false;
+  function notify(uri, text) {
+    const key = uri.toString().toLowerCase(); if (stopped || pending.has(key) || unknown.has(key)) return;
+    let attempted = false;
+    const task = Promise.resolve().then(() => messages.warn('The project file changed. Your current editor remains open with its changes.', 'Open Recovery Copy')).then(async choice => {
+      if (stopped || choice !== 'Open Recovery Copy') return;
+      attempted = true; await drafts.createRecoveryCopy(text, uri.path.base);
+      try { void Promise.resolve(messages.info('A recovery copy was backed up and opened. Your original editor remains open.')).catch(() => {}); } catch {}
+    }).catch(error => {
+      if (attempted && !classify.isRetryableError?.(error) && !classify.isConflictError?.(error)) unknown.add(key);
+      if (!stopped) try { void Promise.resolve(messages.warn(attempted && unknown.has(key) ? 'The recovery copy result is unconfirmed. Keep the original editor open and review retained drafts.' : 'The recovery copy could not be opened. Your original editor remains open.')).catch(() => {}); } catch {}
+    }).finally(() => { if (pending.get(key) === task) pending.delete(key); });
+    pending.set(key, task);
+  }
+  return { notify, dispose() { stopped = true; } };
+}
 const validDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validLease = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 
@@ -76,10 +95,12 @@ function protectResource(resource, relative, rpc, helpers) {
     const unlock = await resource.writingLock.acquire();
     try {
       if (closed || uncertain || !lease || !digest) throw Error('The original project file must be read before saving.');
-      if (options?.version && options.version.etag !== resource._version?.etag) throw Error('The original editor version changed.');
+      const text = typeof content === 'string' ? content : helpers.readableToString(content);
+      const warnConflict = () => { try { helpers.onConflict?.(resource.uri, text); } catch {} };
+      if (options?.version && options.version.etag !== resource._version?.etag) { warnConflict(); throw Error('The original editor version changed.'); }
       const wanted = await service.getEncodingForResource(resource.uri, options?.encoding || encoding);
       const outputEncoding = await service.encodingService.toResourceEncoding(wanted, { overwriteEncoding: options?.overwriteEncoding, read: async length => bytes.subarray(0, length) });
-      const encoded = await service.encodingService.encodeStream(content, outputEncoding);
+      const encoded = await service.encodingService.encodeStream(text, outputEncoding);
       const output = encoded instanceof helpers.BinaryBuffer ? encoded : helpers.BinaryBufferReadable.toBuffer(encoded);
       if (output.byteLength > 16 * 1024 * 1024) throw Error('The original project file exceeds its size limit.');
       const contentBytes = new Uint8Array(output.buffer), expectedOutput = await hash(contentBytes), oldLease = lease;
@@ -88,7 +109,7 @@ function protectResource(resource, relative, rpc, helpers) {
       let receipt;
       try { receipt = await rpc.save(relative, digest, oldLease, base64(contentBytes)); }
       catch (error) {
-        if (helpers.isConflict?.(error)) { uncertain = false; throw Error('The project file changed. Your editor changes remain open; review the original file before saving again.', { cause: error }); }
+        if (helpers.isConflict?.(error)) { uncertain = false; warnConflict(); throw Error('The project file changed. Your editor changes remain open; review the original file before saving again.', { cause: error }); }
         throw error;
       }
       if (!receipt || !validLease(receipt.lease) || receipt.lease === oldLease || receipt.sha256 !== expectedOutput) throw Error('The original identified save is unresolved.');
@@ -131,4 +152,4 @@ function install(resolver, context, rpc, helpers) {
   resolver.resolve = wrapped;
   return () => { if (resolver.resolve === wrapped) resolver.resolve = original; };
 }
-module.exports = { projectRelative, protectResource, blockResource, install };
+module.exports = { projectRelative, protectResource, blockResource, createConflictNotifier, install };

@@ -37,6 +37,18 @@ test('selected interrupted save backup becomes a durable original draft through 
  await view.initialize();await view.openCopy();const listing=await store.list();assert.equal(listing.status,'ready');assert.equal(listing.entries.length,1);
  assert.equal(listing.entries[0].text,'retained backup');assert.match(listing.entries[0].uri,/^untitled:/);assert.equal(displayed,'retained backup');assert.equal(reads,1);assert.equal(original.toString(),'retained backup');
 });
+test('user-selected editor conflict copy is persisted through the original draft owner',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-conflict-copy-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()});
+ let opened;const displayed=new Promise(resolve=>opened=resolve);
+ const recovery=new DraftRecoveryContribution({async open(){return{editor:{document:{dirty:false,applySnapshot(value){opened(value.value);}}}};}},rpcModule.exports.createDraftApi(store),{},{});
+ recovery.restoration=Promise.resolve('ready');const {createConflictNotifier}=require('../../ynx-workbench/lib/windows-identified-editor');
+ const notifier=createConflictNotifier({async warn(_message,action){return action;},info(){}},recovery);
+ const URI=require('@theia/core/lib/common/uri').default;notifier.notify(new URI('file:///C:/project/main.cpp'),'unsaved edits');
+ assert.equal(await displayed,'unsaved edits');const state=await store.list();assert.equal(state.status,'ready');assert.equal(state.entries.length,1);
+ assert.equal(state.entries[0].text,'unsaved edits');assert.match(state.entries[0].uri,/^untitled:/);notifier.dispose();
+});
 test('a new workbench never asks a server without snapshot removal to remove a draft by URI',async()=>{
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory');let legacyRemovals=0;
  const legacy=new RpcProxyFactory({async getBaseline(){return {hash:null};},async upsertSnapshot(){return {status:'saved',generation:1};},async remove(){legacyRemovals++;}});

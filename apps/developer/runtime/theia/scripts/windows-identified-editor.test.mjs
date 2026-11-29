@@ -25,8 +25,8 @@ const { EncodingService } = require('@theia/core/lib/common/encoding-service');
 const { BinaryBuffer, BinaryBufferReadable } = require('@theia/core/lib/common/buffer');
 const { toStream, consumeStream, Readable } = require('@theia/core/lib/common/stream');
 const { Resource, ResourceError } = require('@theia/core/lib/common/resource');
-const { protectResource, projectRelative, install } = require('../../ynx-workbench/lib/windows-identified-editor');
-const helpers = { BinaryBuffer, BinaryBufferReadable, toStream, crypto: webcrypto };
+const { protectResource, projectRelative, install, createConflictNotifier } = require('../../ynx-workbench/lib/windows-identified-editor');
+const helpers = { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, crypto: webcrypto };
 const digest = data => createHash('sha256').update(data).digest('hex');
 function fixture(input = Buffer.from('original')) {
  let bytes=Buffer.from(input),identity='original',saveCount=0,releaseCount=0,loseReply=false; const leases=new Map();
@@ -57,11 +57,19 @@ test('an unresolved save cannot be replayed after the host actually wrote',async
  await assert.rejects(r.saveContents('again'),/read before saving/);assert.equal(f.saveCount,1);r.dispose();
 });
 test('a proven prewrite conflict preserves edits and allows an explicit reread',async()=>{
- const f=fixture(),r=f.raw(),marker=Error('conflict');let first=true;
+ const f=fixture(),r=f.raw(),marker=Error('conflict'),notices=[];let first=true;
  const rpc={...f.rpc,async save(...args){if(first){first=false;throw marker;}return f.rpc.save(...args);}};
- protectResource(r,'main.cpp',rpc,{...helpers,isConflict:error=>error===marker});await r.readContents();
+ protectResource(r,'main.cpp',rpc,{...helpers,isConflict:error=>error===marker,onConflict:(uri,text)=>notices.push([uri.toString(),text])});await r.readContents();
  await assert.rejects(r.saveContents('edit'),/editor changes remain open/);assert.equal(f.bytes.toString(),'original');
+ assert.deepEqual(notices,[[r.uri.toString(),'edit']]);
  await assert.rejects(r.saveContents('edit'),/read before saving/);await r.readContents();await r.saveContents('edit');assert.equal(f.bytes.toString(),'edit');r.dispose();
+});
+test('conflict recovery is user-selected, durably delegated once, and not repeated after an unknown receipt',async()=>{
+ const notes=[],calls=[];let choose;const messages={warn(message,action){notes.push(message);return action?new Promise(resolve=>choose=resolve):Promise.resolve();},info(message){notes.push(message);}};
+ const notifier=createConflictNotifier(messages,{async createRecoveryCopy(text,name){calls.push([text,name]);throw Error('receipt lost');}});
+ const uri=new URI('file:///C:/project/main.cpp');notifier.notify(uri,'unsaved');notifier.notify(uri,'different');await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,0);choose('Open Recovery Copy');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls,[['unsaved','main.cpp']]);
+ notifier.notify(uri,'again');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,1);assert.ok(notes.some(value=>value.includes('unconfirmed')));notifier.dispose();
 });
 test('original UTF-16 BOM and encoding survive an identified editor save',async()=>{
  const f=fixture(Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('原文','utf16le')])),r=f.open();assert.equal(await r.readContents(),'原文');
