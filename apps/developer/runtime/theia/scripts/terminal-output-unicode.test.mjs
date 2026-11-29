@@ -57,3 +57,22 @@ test('ring stream respects its configured decoder for non-UTF-8 readers',()=>{
  const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:32});ring.enq('A中B','utf16le');
  const stream=new MultiRingBufferReadableStream(ring,ring.getReader(),'utf16le');stream.deq(1);assert.equal(stream.read(),'A中B');stream.destroy();
 });
+test('real Theia macOS PTY carries a wrapped emoji through the terminal channel',{skip:process.platform!=='darwin',timeout:12000},async t=>{
+ require('reflect-metadata');const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),{TerminalProcess}=require('@theia/process/lib/node'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution');
+ require('../../ynx-workbench/lib/macos-bash-input').install(TerminalProcess.prototype,'darwin');const ring=new MultiRingBuffer({size:64});
+ const receiver=Object.assign(Object.create(TerminalProcess.prototype),{ringBuffer:ring,emitOnStarted(){},emitOnClose(){},onTerminalExit(){}});let closed=false;
+ const created=receiver.createPseudoTerminal('/bin/bash',{args:['--noprofile','--norc'],options:{name:'xterm',cols:120,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm',PS1:'',LC_ALL:'en_US.UTF-8'}}},ring);receiver.terminal=created.terminal;t.after(()=>{created.inputStream.destroy();if(!closed)created.terminal.kill();});
+ let processClosed,channelClosed,input,state='ready',received='',padding='',headAtEmoji;Object.defineProperty(receiver,'onClose',{value:fn=>{processClosed=fn;return{dispose(){}};}});
+ const routes=new Map(),contribution=new TerminalBackendContribution();contribution.processManager={get:()=>receiver};contribution.configure({registerChannelHandler:(path,handler)=>routes.set(path,handler)});
+ let resolve,reject;const completion=new Promise((ok,fail)=>{resolve=ok;reject=fail;});const send=value=>input(()=>({readString:()=>value}));
+ const sendEmoji=()=>{headAtEmoji=ring.head;state='emoji';received='';send("printf '%s' '🙂'; printf '__YNX_END__\\n'\n");};
+ routes.get('/services/terminals/:id')({id:'17'},{onMessage(fn){input=fn;},onClose(fn){channelClosed=fn;},getWriteBuffer(){let value;return{writeString(chunk){value=encoded(chunk);return this;},commit(){
+  try{received+=value;if(state==='ready'&&/(?:^|\r?\n)__YNX_READY__\r?\n/.test(received)){
+   const length=(62-((ring.head+1)%64)+64)%64;padding='a'.repeat(length);received='';if(!length)sendEmoji();else{state='padding';send("printf '%s' '"+padding+"'\n");}
+  }else if(state==='padding'&&received.includes(padding))sendEmoji();
+  else if(state==='emoji'&&received.includes('__YNX_END__')){assert.equal(headAtEmoji,61);assert.match(received,/🙂__YNX_END__/);state='exit';send('exit\n');}}
+  catch(error){reject(error);}
+ }};},close(){channelClosed?.();}});
+ created.terminal.onExit(({exitCode,signal})=>{closed=true;processClosed?.();if(state!=='exit'||exitCode!==0)reject(Error(`Unexpected PTY exit: ${exitCode}, ${signal}, ${state}`));else resolve();});
+ send("stty -echo; printf '__YNX_READY__\\n'\n");await completion;
+});
