@@ -73,6 +73,17 @@ test('draft recovery bounds archive reads and retains an archive growing during 
  finally{io.open=oldOpen;}
  assert.deepEqual(await readFile(target),Buffer.concat([before,Buffer.from('growth')]));assert.equal(await readFile(f.path,'utf8'),f.original);
 });
+test('a short baseline read is not accepted as the original saved file',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),oldOpen=io.open;let reads=0;
+ try{io.open=async(file,...args)=>{const handle=await oldOpen(file,...args);if(file===f.path){const read=handle.read.bind(handle);handle.read=async(...values)=>++reads===1?read(values[0],values[1],1,values[3]):{bytesRead:0,buffer:values[0]};}return handle;};await assert.rejects(f.store.getBaseline(f.uri,f.original),{code:'RECOVERY_SCOPE'});assert.equal(reads,2);}
+ finally{io.open=oldOpen;}
+ assert.equal(await readFile(f.path,'utf8'),f.original);
+});
+test('a baseline can be read in several partial reads',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),oldOpen=io.open;let reads=0;
+ try{io.open=async(file,...args)=>{const handle=await oldOpen(file,...args);if(file===f.path){const read=handle.read.bind(handle);handle.read=async(buffer,offset,length,position)=>{reads++;return read(buffer,offset,Math.min(length,3),position);};}return handle;};assert.equal((await f.store.getBaseline(f.uri,f.original)).hash,f.baseHash);assert.ok(reads>2);}
+ finally{io.open=oldOpen;}
+});
 test('draft recovery retains a snapshot that disappears after directory listing',async()=>{
  const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',before=await readFile(target),oldLstat=io.lstat;let raced=false;
  try{io.lstat=async(file,...args)=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);}return oldLstat(file,...args);};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);}
