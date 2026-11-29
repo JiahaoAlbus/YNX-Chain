@@ -70,8 +70,16 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (typeof value !== 'string') return;
       if (closed || ended || !ready || unknown || inputUncertain || pending >= 32) { pendingHigh = ''; warning('Original task input was not sent.'); return; }
       value = pendingHigh + value; pendingHigh = '';
-      if (value.length && /[\uD800-\uDBFF]/.test(value[value.length - 1])) { pendingHigh = value.slice(-1); value = value.slice(0, -1); }
-      for (let at = 0; at < value.length;) { let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--; if (!control({ op: 'input', request, data: value.slice(at, end) })) { pendingHigh = ''; break; } at = end; }
+      let high = '';
+      if (value.length && /[\uD800-\uDBFF]/.test(value[value.length - 1])) { high = value.slice(-1); value = value.slice(0, -1); }
+      // Reserve capacity for the whole input event before dispatching any
+      // portion. A truncated paste can otherwise execute a different command.
+      if (value.length > (32 - pending) * 4096) { warning('Original task input was not sent.'); return; }
+      const chunks = [];
+      for (let at = 0; at < value.length;) { let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--; chunks.push(value.slice(at, end)); at = end; }
+      if (chunks.length > 32 - pending) { warning('Original task input was not sent.'); return; }
+      pendingHigh = high;
+      for (const data of chunks) if (!control({ op: 'input', request, data })) { pendingHigh = ''; break; }
     },
     setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); else dimensions = size; } },
     close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },

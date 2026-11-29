@@ -101,6 +101,16 @@ test('a Unicode character split across input events is sent intact',async()=>{
   assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['😀\n']);
  } finally {view.pty.close();}
 });
+test('a paste that exceeds available input slots is rejected before any partial command is sent',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'||frame.op==='input')return{op:'control-accepted',request};throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(4096*33)+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.filter(frame=>frame.op==='input').length,0);assert.match(viewUi.text(),/input was not sent/i);}
+ finally {view.pty.close();}
+});
+test('a paste within available slots retains Unicode across chunk boundaries',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'||frame.op==='input')return{op:'control-accepted',request};throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));const text='x'.repeat(4095)+'😀'+'y'.repeat(4096)+'\n';view.pty.handleInput(text);await waitFor(()=>calls.filter(frame=>frame.op==='input').length===3);assert.equal(calls.filter(frame=>frame.op==='input').map(frame=>frame.data).join(''),text);}
+ finally {view.pty.close();}
+});
 for(const transition of ['unknown','ended','unavailable'])test('input queued during inspection is not sent after original task becomes '+transition,async()=>{
  const request=randomUUID(),calls=[];let polls=0,release,entered;const wait=new Promise(resolve=>release=resolve),inspecting=new Promise(resolve=>entered=resolve);
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){if(++polls===2){entered();await wait;if(transition==='unavailable')throw Error('original inspection failed');return{op:'snapshot',request,first:0,next:0,output:[],ended:transition==='ended',unknown:transition==='unknown',outputUnavailable:false,...(transition==='ended'?{code:0}:{})};}return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
