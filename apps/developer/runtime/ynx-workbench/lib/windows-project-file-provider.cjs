@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
   const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set(), watchErrors = new Set(), watches = new Set();
-  let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, disposed = false;
+  let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, recovering = false, disposed = false;
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
   const reportWatchError = () => { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); };
   function invalidateChanges(batch) {
@@ -33,11 +33,12 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   }
   function reconcileMonitor() {
     monitorQueue = monitorQueue.then(async () => {
+      if ((!watches.size || disposed) && monitor === 'retrying') { clearTimeout(retryTimer); monitor = 'stopped'; recovering = false; }
       if ((!watches.size || disposed) && monitor === 'running') {
         clearTimeout(timer); monitor = 'stopping'; await channel.watchStop(); monitor = 'stopped';
         if (!disposed && watches.size) reportWatchError(); // A new subscriber arrived while the original monitor stopped.
       }
-      if (!disposed && watches.size && monitor === 'stopped') { monitor = 'starting'; await channel.watchStart(); monitor = 'running'; }
+      if (!disposed && watches.size && monitor === 'stopped') { monitor = 'starting'; await channel.watchStart(); monitor = 'running'; if (recovering) { recovering = false; reportWatchError(); } }
       schedulePoll();
     }).catch(() => { monitor = 'failed'; clearTimeout(timer); reportWatchError(); });
     return monitorQueue;
@@ -46,6 +47,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     monitorQueue = monitorQueue.then(async () => {
       if (disposed || !watches.size || monitor !== 'running') return;
       const batch = await channel.watchPoll();
+      if (!batch.overflow) retried = false;
       invalidateChanges(batch);
       if (batch.overflow) reportWatchError();
       const changes = [], seen = new Set();
@@ -64,7 +66,14 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       const wasRunning = monitor === 'running'; monitor = 'failed'; clearTimeout(timer); reportWatchError();
       // A malformed event or local filtering error can leave the native
       // monitor alive even if the project channel itself remains open.
-      if (wasRunning) try { await channel.watchStop(); } catch {}
+      if (wasRunning) try {
+        await channel.watchStop();
+        if (!disposed && watches.size && !retried) {
+          retried = true; monitor = 'retrying';
+          retryTimer = setTimeout(() => { if (!disposed && watches.size && monitor === 'retrying') { monitor = 'stopped'; recovering = true; void reconcileMonitor(); } }, watchOptions.retryMs ?? 1000);
+          retryTimer.unref?.();
+        } else if (disposed || !watches.size) monitor = 'stopped';
+      } catch {}
     });
     await monitorQueue; void reconcileMonitor();
   }
@@ -94,7 +103,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       const watch = { uri, relative: r, recursive: !!options.recursive, excludes: [...(options.excludes || [])] }; watches.add(watch); void reconcileMonitor();
       let closed = false; return { dispose() { if (closed) return; closed = true; watches.delete(watch); void reconcileMonitor(); } };
     },
-    dispose() { if (disposed) return; disposed = true; watches.clear(); clearTimeout(timer); void reconcileMonitor(); disk.dispose?.(); },
+    dispose() { if (disposed) return; disposed = true; watches.clear(); clearTimeout(timer); clearTimeout(retryTimer); void reconcileMonitor(); disk.dispose?.(); },
     async stat(uri) { const r = relative(uri); return r === null ? disk.stat(uri) : metadata(await projectRead(() => channel.stat(r))); },
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await projectRead(() => channel.list(r))).map(row => [row.name, row.stat.directory ? 2 : 1]); },
     async readFile(uri) {

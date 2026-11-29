@@ -182,6 +182,34 @@ test('monitor overflow or lost polling reports an error without inventing file d
  const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(value=>events.push(value));provider.onFileWatchError(()=>errors++);
  const watcher=provider.watch(new URI('file:///C:/project'),{recursive:true});try{await waitFor(()=>errors===2);assert.deepEqual(events,[]);assert.equal(polls,2);}finally{watcher.dispose();provider.dispose();}
 });
+test('a confirmed monitor stop permits one recovery and refresh for existing watchers',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,stops=0,polls=0,errors=0;const events=[];
+ const channel={async watchStart(){starts++;},async watchStop(){stops++;},async watchPoll(){if(++polls===1)throw Error('monitor unavailable');return{overflow:false,changes:[{path:'main.cpp',type:0}]};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:10});provider.onFileWatchError(()=>errors++);provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>starts===2&&events.length>0);assert.equal(stops,1);assert.ok(errors>=2);assert.equal(events[0].resource.toString(),new URI('file:///C:/project/main.cpp').toString());}
+ finally{watch.dispose();provider.dispose();}
+});
+test('an unconfirmed monitor stop never starts another monitor',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,stops=0,errors=0;
+ const channel={async watchStart(){starts++;},async watchStop(){stops++;throw Error('stop result unknown');},async watchPoll(){throw Error('lost monitor');}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:10});provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>errors&&stops);await new Promise(resolve=>setTimeout(resolve,60));assert.equal(starts,1);}
+ finally{watch.dispose();provider.dispose();}
+});
+test('a failed recovery is bounded and does not repeatedly start monitors',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,stops=0,errors=0;
+ const channel={async watchStart(){if(++starts===2)throw Error('recovery unavailable');},async watchStop(){stops++;},async watchPoll(){throw Error('lost monitor');}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:10});provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>starts===2&&errors===2);await new Promise(resolve=>setTimeout(resolve,60));assert.equal(starts,2);assert.equal(stops,1);}
+ finally{watch.dispose();provider.dispose();}
+});
+test('closing the last project watch cancels pending monitor recovery',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let starts=0,stops=0;
+ const channel={async watchStart(){starts++;},async watchStop(){stops++;},async watchPoll(){throw Error('lost monitor');}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:80}),watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>stops===1);watch.dispose();await new Promise(resolve=>setTimeout(resolve,120));assert.equal(starts,1);}
+ finally{watch.dispose();provider.dispose();}
+});
 test('disposing the last watch during startup stops the original monitor once',async()=>{
  const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let release,starts=0,stops=0,polls=0;
  const gate=new Promise(resolve=>release=resolve),channel={async watchStart(){starts++;await gate;},async watchPoll(){polls++;return{overflow:false,changes:[]};},async watchStop(){stops++;}};

@@ -36,6 +36,14 @@ test('the original Theia server reports a monitor failure and still opens the pr
  try{await server.watch(1,'file:///C:/project',{recursive:true});const deadline=Date.now()+3000;while(!errors||!calls.includes('watch-stop')){if(Date.now()>deadline)throw Error('Monitor failure was not released');await new Promise(resolve=>setTimeout(resolve,10));}assert.equal(Buffer.from(await server.readFile('file:///C:/project/a')).toString(),'original');assert.deepEqual(calls,['watch-start','watch-poll','watch-stop','read']);}
  finally{server.dispose();channel.close();}
 });
+test('the real Theia server resumes change notifications after a confirmed broker monitor stop',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider'),{projectProvider}=require('../../ynx-workbench/lib/windows-project-file-provider.cjs');let starts=0,polls=0,stops=0,errors=0;const events=[];
+ const {channel}=fixture((frame,output)=>{let response;if(frame.op==='watch-poll'&&++polls===1)response={id:frame.id,ok:false,code:'PROJECT_REQUEST_FAILED'};else{const result=frame.op==='watch-start'?(starts++,{watching:true}):frame.op==='watch-stop'?(stops++,{stopped:true}):{overflow:false,changes:polls===2?[{path:'main.cpp',type:0}]:[]};response={id:frame.id,ok:true,result};}output.write(JSON.stringify(response)+'\n');});
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})},server=new FileSystemProviderServer();
+ server.provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10,retryMs:10});server.setClient({notifyDidChangeFile(event){events.push(event);},notifyFileWatchError(){errors++;}});server.init();
+ try{await server.watch(1,'file:///C:/project',{recursive:true});const deadline=Date.now()+3000;while(!events.length){if(Date.now()>deadline)throw Error('Monitor did not resume');await new Promise(resolve=>setTimeout(resolve,10));}assert.equal(starts,2);assert.equal(stops,1);assert.ok(errors>=2);assert.ok(events[0].changes[0].resource.endsWith('/main.cpp'));await server.unwatch(1);}
+ finally{server.dispose();channel.close();}
+});
 test('a burst of project reads waits for bounded channel capacity rather than failing',async()=>{
  const requests=[];let output;
  const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
