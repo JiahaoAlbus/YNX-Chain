@@ -10,14 +10,14 @@ const { CommandRegistry } = require('@theia/core/lib/common/command');
 // Execute unchanged owned CJS with the retained installation's normal module
 // search paths: the producer normally copies it into that installation.
 const ownedPath = fileURLToPath(new URL('../../ynx-workbench/lib/local-workspace-context.js', import.meta.url));
-const ownedModule = new Module(ownedPath); ownedModule.paths = require.resolve.paths('@theia/core');
+const ownedModule = new Module(ownedPath); ownedModule.filename = ownedPath; ownedModule.paths = require.resolve.paths('@theia/core');
 ownedModule._compile(readFileSync(ownedPath, 'utf8'), ownedPath);
 const { LocalWorkspaceContext } = ownedModule.exports;
 const boundPath = '/private/tmp/YNX 项目 #one';
 const bound = URI.fromComponents({ scheme: 'file', path: boundPath });
 const wrong = URI.fromComponents({ scheme: 'file', path: '/private/tmp/other-project' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, { native = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve() } = {}) {
+function fixture(t, { native = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs } = {}) {
   const commands = new CommandRegistry({ getContributions: () => [] }), changed = new Emitter();
   const posted = [], warnings = [], opened = [], choices = [];
   let roots = [{ resource: bound }], listeners = 0;
@@ -32,7 +32,7 @@ function fixture(t, { native = true, getContext = async () => ({ mode: 'local', 
   };
   const target = native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
   const messages = { async warn(...args) { warnings.push(args); return choices.shift(); } };
-  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target);
+  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs });
   contribution.registerCommands(commands);
   t.after(() => { contribution.onStop(); changed.dispose(); });
   return { contribution, commands, messages, posted, warnings, opened, choices, workspace, get listeners() { return listeners; },
@@ -247,6 +247,22 @@ test('project context error offers an actionable retry that restores the origina
  let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('temporarily unavailable');return {mode:'local',workspace:boundPath};}});let retry;
  f.messages.error=(message,action)=>{assert.match(message,/verify.*project/i);retry=action;return Promise.resolve(action);};
  await f.contribution.onStart();await settle();await settle();assert.equal(retry,'Retry');assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('a stalled initial project read cannot block startup or replace the successful retry with a late reply',async t=>{
+ let calls=0,late;const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls===1)return new Promise(resolve=>late=resolve);return Promise.resolve({mode:'local',workspace:boundPath});}});
+ await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.contribution.boundRoot.toString(),bound.toString());late({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
+});
+test('two stalled project reads offer a verified retry without binding their late replies',async t=>{
+ let calls=0;const late=[];const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',workspace:boundPath});}});let alerts=0;
+ f.messages.error=(_message,action)=>{alerts++;return Promise.resolve(action);};await f.contribution.onStart();await settle();await settle();assert.equal(alerts,1);assert.equal(calls,3);assert.equal(f.contribution.boundRoot.toString(),bound.toString());for(const resolve of late)resolve({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
+});
+test('a stalled workspace root read retries and cannot hide a changed project',async t=>{
+ const f=fixture(t,{contextTimeoutMs:10});let reads=0,late;Object.defineProperty(f.workspace,'roots',{get(){if(++reads===1)return new Promise(resolve=>late=resolve);return Promise.resolve([{resource:wrong}]);}});
+ await f.contribution.onStart();await new Promise(resolve=>setTimeout(resolve,35));assert.equal(reads,2);assert.equal(f.warnings.length,1);late([{resource:bound}]);await settle();assert.equal(f.warnings.length,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('malformed workspace root replies are retried and reported instead of silently suppressing verification',async t=>{
+ const f=fixture(t);let reads=0,errors=0;Object.defineProperty(f.workspace,'roots',{get(){reads++;return Promise.resolve([{}]);}});f.messages.error=()=>{errors++;};
+ await f.contribution.onStart();await settle();await settle();assert.equal(reads,2);assert.equal(errors,1);assert.equal(f.warnings.length,0);
 });
 test('invalid local project context offers retry and binds only the later valid project',async t=>{
  for(const invalid of [

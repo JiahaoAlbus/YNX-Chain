@@ -1,7 +1,8 @@
 const URI = require('@theia/core/lib/common/uri').default;
+const { readProjectContext } = require('./bounded-project-context');
 // A URL fragment is navigation, not a newly opened native project.
 class LocalWorkspaceContext {
-  constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; }
+  constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
   registerCommands(registry) {
     registry.registerCommand({ id: 'ynx.workbench.openFolder', label: this.translate('openFolder', 'Open Folder…'), category: 'YNX' }, {
       isEnabled: () => !this.stopped && !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench,
@@ -34,11 +35,11 @@ class LocalWorkspaceContext {
   }
   async initialize() {
     let context;
-    try { context = await this.context.getContext(); }
+    try { context = await readProjectContext(this.context, this.contextTimeoutMs); }
     catch {
       if(this.stopped) return;
       // A transient read failure must not permanently disable project binding.
-      try { context = await this.context.getContext(); }
+      try { context = await readProjectContext(this.context, this.contextTimeoutMs); }
       catch {
         this.reportVerificationFailure();
         return;
@@ -64,8 +65,12 @@ class LocalWorkspaceContext {
     let checkSequence = 0;
     const check = async (allowRetry = true) => {
       const sequence = ++checkSequence;
-      let roots;
-      try { roots = await this.workspace.roots; }
+      let roots, rootUris;
+      try {
+        roots = await readProjectContext({ getContext: () => this.workspace.roots }, this.contextTimeoutMs);
+        if (!Array.isArray(roots)) throw Error('Workspace root response is invalid.');
+        rootUris = roots.map(root => { if (!root?.resource || typeof root.resource.toString !== 'function') throw Error('Workspace root response is invalid.'); const uri = root.resource.toString(); if (typeof uri !== 'string' || !uri) throw Error('Workspace root response is invalid.'); return uri; });
+      }
       catch {
         if (this.stopped || sequence !== checkSequence) return;
         if (allowRetry) return check(false);
@@ -78,8 +83,8 @@ class LocalWorkspaceContext {
         return;
       }
       if (this.stopped || sequence !== checkSequence) return;
-      const signature = JSON.stringify(roots.map(root => root.resource.toString()));
-      const mismatched = roots.length !== 1 || roots[0].resource.toString() !== this.boundRoot.toString();
+      const signature = JSON.stringify(rootUris);
+      const mismatched = rootUris.length !== 1 || rootUris[0] !== this.boundRoot.toString();
       if (!mismatched) { this.lastWarning = undefined; this.warningOwner = undefined; return; }
       if (this.lastWarning === signature) { if (this.warningOwner) this.warningOwner.sequence = sequence; return; }
       this.lastWarning = signature;
