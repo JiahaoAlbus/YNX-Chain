@@ -105,6 +105,23 @@ test('a confirmed missing project file leaves the channel usable',async()=>{
  try{await assert.rejects(channel.read('missing'),{code:'PROJECT_NOT_FOUND'});assert.equal((await channel.read('existing')).content.toString(),'original');assert.deepEqual(calls,['missing','existing']);}
  finally{channel.close();}
 });
+for(const [label,invoke,invalid] of [
+ ['metadata',c=>c.stat('file'),{}], ['directory',c=>c.list(''),{}],
+ ['UI state',c=>c.uiGet('layout'),{}], ['UI flush',c=>c.uiFlush(),{}],
+ ['draft inventory',c=>c.draftList(),{}], ['draft content',c=>c.draftRead('a.json'),{content:'YQ'}],
+ ['draft location',c=>c.draftCheck('file:///project/a',true),{}], ['draft baseline',c=>c.draftBaseline('file:///project/a','text'),{}],
+]) test(`invalid ${label} receipt retires queued writes`,async()=>{
+ const requests=[];let output;const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
+ const first=invoke(channel).catch(error=>error);
+ const other=Array.from({length:7},(_,i)=>channel.read('file'+i).catch(error=>error));
+ const queued=channel.save('file',hash('original'),Buffer.from('edit')).catch(error=>error);
+ try {
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,8);
+  output.write(JSON.stringify({id:requests[0].id,ok:true,result:invalid})+'\n');
+  assert.ok((await first) instanceof Error);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,8);assert.equal((await queued).sent,false);await Promise.all(other);
+ } finally {channel.close();}
+});
 test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
  const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));
  const calls=Array.from({length:10},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));

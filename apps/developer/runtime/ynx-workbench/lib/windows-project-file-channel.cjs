@@ -22,6 +22,9 @@ function createProjectFileClient(stream) {
     for (const row of queue.splice(0)) row.reject(Object.assign(fail('Project channel closed before this request was sent.'), { sent: false }));
     queuedBytes = 0;
   }
+  function validateReceipt(validate) {
+    try { return validate(); } catch (error) { close(); throw error; }
+  }
   stream.setEncoding('utf8');
   stream.on('data', chunk => {
     if (closed) return;
@@ -65,11 +68,13 @@ function createProjectFileClient(stream) {
     });
   }
   return {
-    async stat(path) { return checkedStat(await request('stat', { path })); },
+    async stat(path) { const row = await request('stat', { path }); return validateReceipt(() => checkedStat(row)); },
     async list(path) {
       const rows = await request('list', { path });
-      if (!Array.isArray(rows) || rows.length > 10000) throw fail('Invalid project directory response.');
-      return rows.map(row => { if (!row || typeof row.Name !== 'string' || !row.Name || row.Name.includes('/') || row.Name.includes('\\')) throw fail('Invalid project directory entry.'); return { name: row.Name, stat: checkedStat(row.Stat) }; });
+      return validateReceipt(() => {
+        if (!Array.isArray(rows) || rows.length > 10000) throw fail('Invalid project directory response.');
+        return rows.map(row => { if (!row || typeof row.Name !== 'string' || !row.Name || row.Name.includes('/') || row.Name.includes('\\')) throw fail('Invalid project directory entry.'); return { name: row.Name, stat: checkedStat(row.Stat) }; });
+      });
     },
     async watchStart() {
       try { const row = await request('watch-start'); if (!row || Object.keys(row).join() !== 'watching' || row.watching !== true) throw fail('Original project monitor did not start.'); }
@@ -116,8 +121,10 @@ function createProjectFileClient(stream) {
     },
     async uiGet(key) {
       const row = await request('ui-get', { key });
-      if (!row || typeof row.Found !== 'boolean' || !Object.hasOwn(row, 'Value')) throw fail('Invalid original UI response.');
-      return row.Found ? { found: true, value: row.Value } : { found: false };
+      return validateReceipt(() => {
+        if (!row || typeof row.Found !== 'boolean' || !Object.hasOwn(row, 'Value')) throw fail('Invalid original UI response.');
+        return row.Found ? { found: true, value: row.Value } : { found: false };
+      });
     },
     async uiSet(key, value, remove) {
       try { const row = await request('ui-set', { key, value, remove }); if (!row || Object.keys(row).join() !== 'saved' || row.saved !== true) throw fail('Original UI save is unresolved.'); }
@@ -125,23 +132,29 @@ function createProjectFileClient(stream) {
     },
     async uiFlush() {
       const row = await request('ui-flush');
-      if (!row || row.flushed !== true) throw fail('Original UI flush is unresolved.');
+      validateReceipt(() => { if (!row || row.flushed !== true) throw fail('Original UI flush is unresolved.'); });
     },
     async draftList() {
       const row = await request('draft-list');
-      if (!row || Object.keys(row).join() !== 'names' || !Array.isArray(row.names) || row.names.length > 1024 || new Set(row.names).size !== row.names.length ||
-          row.names.some(name => typeof name !== 'string' || !(name === 'a.json' || name === 'b.json' || /^\.pending-[a-f0-9-]+$/.test(name)))) throw fail('Invalid original draft inventory.');
-      return row.names;
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).join() !== 'names' || !Array.isArray(row.names) || row.names.length > 1024 || new Set(row.names).size !== row.names.length ||
+            row.names.some(name => typeof name !== 'string' || !(name === 'a.json' || name === 'b.json' || /^\.pending-[a-f0-9-]+$/.test(name)))) throw fail('Invalid original draft inventory.');
+        return row.names;
+      });
     },
     async draftRead(name) {
       const row = await request('draft-read', { name });
-      if (!row || Object.keys(row).join() !== 'content') throw fail('Invalid original draft record.');
-      return decodeContent(row.content, 'Invalid original draft record.');
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).join() !== 'content') throw fail('Invalid original draft record.');
+        return decodeContent(row.content, 'Invalid original draft record.');
+      });
     },
-    async draftCheck(uri, target) { const row = await request('draft-check', { uri, target }); if (!row || Object.keys(row).join() !== 'valid' || row.valid !== true) throw fail('Original draft location is unavailable.'); },
+    async draftCheck(uri, target) { const row = await request('draft-check', { uri, target }); validateReceipt(() => { if (!row || Object.keys(row).join() !== 'valid' || row.valid !== true) throw fail('Original draft location is unavailable.'); }); },
     async draftBaseline(uri, text) {
       const row = await request('draft-baseline', { uri, text });
-      if (!row || Object.keys(row).sort().join() !== 'exists,hash' || typeof row.exists !== 'boolean' || !(row.hash === null || row.exists && /^[a-f0-9]{64}$/.test(row.hash || ''))) throw fail('Invalid original draft baseline.'); return row;
+      return validateReceipt(() => {
+        if (!row || Object.keys(row).sort().join() !== 'exists,hash' || typeof row.exists !== 'boolean' || !(row.hash === null || row.exists && /^[a-f0-9]{64}$/.test(row.hash || ''))) throw fail('Invalid original draft baseline.'); return row;
+      });
     },
     async draftCommit(target, record, content, expected) {
       if (!Buffer.isBuffer(content) || content.length > 16 * 1024 * 1024 || !Array.isArray(expected)) throw fail('Invalid original draft write.');
