@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 const require=createRequire(import.meta.url),ptyModule=require('node-pty');
@@ -98,6 +98,15 @@ test('recovered input uses original owner receipts and preserves chunk order', {
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  try {await waitFor(()=>owner.attached);await new Promise(resolve=>setTimeout(resolve,30));const text='x'.repeat(4095)+'😀'+'y'.repeat(5000);view.pty.handleInput(text);view.pty.handleInput('next');await waitFor(()=>inputs.join('')===text+'next');assert.ok(inputs.every(value=>value.length<=4096));await new Promise(resolve=>setTimeout(resolve,30));}
  finally {view.pty.close();onExit({exitCode:0});await owner.shutdown();}
+});
+test('real original PTY receives recovered multi-chunk input once in order',{skip:process.platform!=='darwin',timeout:15000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-receipt-raw-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));let output='';
+ const text='a'.repeat(24*1024)+'😀'+'b'.repeat(24*1024),expected=createHash('sha256').update(text).digest('hex'),length=Buffer.byteLength(text);
+ const program=`const c=require('node:crypto'),h=c.createHash('sha256');let n=0;process.stdin.setRawMode(true);process.stdout.write('RAW_READY\\n');process.stdin.on('data',b=>{n+=b.length;h.update(b);if(n>=${length}){process.stdout.write('HASH:'+h.digest('hex')+'\\n');process.exit(n===${length}?0:2)}});`;
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',program],cwd:base,env:process.env,request,token,socket});await owner.start();
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>output+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ try {await waitFor(()=>output.includes('RAW_READY'));view.pty.handleInput(text);await waitFor(()=>view.ended);assert.match(output,new RegExp('HASH:'+expected));await waitFor(()=>view.acknowledge());}
+ finally {view.pty.close();await owner.shutdown();}
 });
 test('recovered view reports an unknown original control and stops sending more input', {timeout:5000}, async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-control-view-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));
