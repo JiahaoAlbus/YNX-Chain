@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
   const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set(), watchErrors = new Set(), watches = new Set();
-  let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, recovering = false, disposed = false;
+  let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, hasMonitored = false, disposed = false;
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
   const reportWatchError = () => { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); };
   function invalidateChanges(batch) {
@@ -33,12 +33,17 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   }
   function reconcileMonitor() {
     monitorQueue = monitorQueue.then(async () => {
-      if ((!watches.size || disposed) && monitor === 'retrying') { clearTimeout(retryTimer); monitor = 'stopped'; recovering = false; }
+      if ((!watches.size || disposed) && monitor === 'retrying') { clearTimeout(retryTimer); monitor = 'stopped'; }
       if ((!watches.size || disposed) && monitor === 'running') {
         clearTimeout(timer); monitor = 'stopping'; await channel.watchStop(); monitor = 'stopped';
-        if (!disposed && watches.size) reportWatchError(); // A new subscriber arrived while the original monitor stopped.
       }
-      if (!disposed && watches.size && monitor === 'stopped') { monitor = 'starting'; await channel.watchStart(); monitor = 'running'; if (recovering) { recovering = false; reportWatchError(); } }
+      if (!disposed && watches.size && monitor === 'stopped') {
+        monitor = 'starting'; await channel.watchStart(); monitor = 'running';
+        // Reads taken before this monitor was established may have missed a
+        // change. Existing watchers also need a refresh after any gap.
+        if (hasMonitored) reportWatchError(); else invalidateChanges({ overflow: true, changes: [] });
+        hasMonitored = true;
+      }
       schedulePoll();
     }).catch(() => { monitor = 'failed'; clearTimeout(timer); reportWatchError(); });
     return monitorQueue;
@@ -70,7 +75,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         await channel.watchStop();
         if (!disposed && watches.size && !retried) {
           retried = true; monitor = 'retrying';
-          retryTimer = setTimeout(() => { if (!disposed && watches.size && monitor === 'retrying') { monitor = 'stopped'; recovering = true; void reconcileMonitor(); } }, watchOptions.retryMs ?? 1000);
+          retryTimer = setTimeout(() => { if (!disposed && watches.size && monitor === 'retrying') { monitor = 'stopped'; void reconcileMonitor(); } }, watchOptions.retryMs ?? 1000);
           retryTimer.unref?.();
         } else if (disposed || !watches.size) monitor = 'stopped';
       } catch {}
@@ -108,6 +113,9 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await projectRead(() => channel.list(r))).map(row => [row.name, row.stat.directory ? 2 : 1]); },
     async readFile(uri) {
       const r = relative(uri); if (r === null) return disk.readFile(uri);
+      // A concurrently opening watch must bind its monitor before this read
+      // establishes a version; otherwise initial startup invalidates the read.
+      if (watches.size && (monitor === 'stopped' || monitor === 'starting')) await monitorQueue;
       const key = r.toLowerCase(), active = saving.get(key);
       if (active) { const outcome = await active; if (!outcome.success) throw outcome.error; }
       const sequence = (readSequences.get(key) || 0) + 1; readSequences.set(key, sequence);

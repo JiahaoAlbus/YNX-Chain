@@ -155,6 +155,27 @@ test('an external project change invalidates an in-flight older read and its sav
  try{await provider.readFile(uri);const stale=provider.readFile(uri);await waitFor(()=>releasePoll);releasePoll({overflow:false,changes:[{path:'main.cpp',type:0}]});await waitFor(()=>events===1);finishRead({content:Buffer.from('old'),sha256:digestOf('old')});await assert.rejects(stale,/changed during reading/);await assert.rejects(provider.writeFile(uri,Buffer.from('edit'),{}),/read before saving/);assert.equal(saves,0);}
  finally{watch.dispose();provider.dispose();}
 });
+test('starting project monitoring invalidates reads obtained during the unmonitored gap',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let started=0,saves=0;
+ const channel={async watchStart(){started++;},async watchStop(){},async watchPoll(){return{overflow:false,changes:[]};},async read(){return{content:Buffer.from('old'),sha256:digestOf('old')};},async save(){saves++;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10000}),uri=new URI('file:///C:/project/main.cpp');let watch;
+ try{await provider.readFile(uri);watch=provider.watch(new URI('file:///C:/project'),{recursive:true});await waitFor(()=>started===1);await assert.rejects(provider.writeFile(uri,Buffer.from('edit'),{}),/read before saving/);assert.equal(saves,0);}
+ finally{watch?.dispose();provider.dispose();}
+});
+test('opening a project file waits for its in-flight monitor startup',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let release,starts=0,reads=0;const gate=new Promise(resolve=>release=resolve);
+ const channel={async watchStart(){starts++;await gate;},async watchStop(){},async watchPoll(){return{overflow:false,changes:[]};},async read(){reads++;return{content:Buffer.from('original'),sha256:digestOf('original')};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10000}),watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{const read=provider.readFile(new URI('file:///C:/project/main.cpp'));await waitFor(()=>starts===1);assert.equal(reads,0);release();assert.equal((await read).toString(),'original');assert.equal(reads,1);}
+ finally{release();watch.dispose();provider.dispose();}
+});
+test('a confirmed unavailable project monitor does not prevent opening a file',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let errors=0;
+ const channel={async watchStart(){throw Object.assign(Error('monitor unavailable'),{code:'PROJECT_REQUEST_FAILED'});},async read(){return{content:Buffer.from('original'),sha256:digestOf('original')};}};
+ const provider=projectProvider(disk,channel,'C:\\project');provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{assert.equal((await provider.readFile(new URI('file:///C:/project/main.cpp'))).toString(),'original');assert.equal(errors,1);}
+ finally{watch.dispose();provider.dispose();}
+});
 test('a monitor overflow invalidates old project baselines even without an event path',async()=>{
  const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let releasePoll,errors=0,saves=0;
  const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},async read(){return{content:Buffer.from('old'),sha256:digestOf('old')};},async save(){saves++;}};
