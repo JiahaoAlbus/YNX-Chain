@@ -527,6 +527,9 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	return s.acceptSettlementContext(context.Background(), invoice, merchant, v)
 }
 func (s *Service) acceptSettlementContext(ctx context.Context, invoice Invoice, merchant Merchant, v chain.PaySettlement) (Invoice, error) {
+	return s.acceptSettlementGuarded(ctx, invoice, merchant, v, nil)
+}
+func (s *Service) acceptSettlementGuarded(ctx context.Context, invoice Invoice, merchant Merchant, v chain.PaySettlement, guard func() error) (Invoice, error) {
 	if err := ctx.Err(); err != nil {
 		return Invoice{}, err
 	}
@@ -547,6 +550,11 @@ func (s *Service) acceptSettlementContext(ctx context.Context, invoice Invoice, 
 	if err := s.store.Update(func(data *Snapshot) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
 		}
 		current, exists := data.Invoices[invoice.ID]
 		if !exists || (current.Settlement == nil && hashJSON(current) != originalInvoiceHash) {

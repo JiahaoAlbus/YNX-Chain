@@ -273,6 +273,38 @@ func TestCancelledSettlementClaimDoesNotCommitWhileStoreBusy(t *testing.T) {
 	}
 }
 
+func TestSettlementClaimChecksPayerGuardAfterStoreWait(t *testing.T) {
+	s, merchant, invoice, evidence := settlementClaimFixture(t)
+	expired := false // accessed only after the Store lock is acquired
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	s.store.mu.Lock()
+	go func() {
+		close(started)
+		_, err := s.acceptSettlementGuarded(context.Background(), invoice, merchant, evidence, func() error {
+			if expired {
+				return errors.New("active payer session required")
+			}
+			return nil
+		})
+		done <- err
+	}()
+	<-started
+	expired = true
+	s.store.mu.Unlock()
+	if err := <-done; err == nil || err.Error() != "active payer session required" {
+		t.Fatalf("expired claim accepted after store wait: %v", err)
+	}
+	if err := s.store.View(func(data Snapshot) error {
+		if hashJSON(data.Invoices[invoice.ID]) != hashJSON(invoice) {
+			t.Fatal("expired claim changed original invoice")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSettlementColdReplayPreservesWalletProofAndRejectsReplacement(t *testing.T) {
 	s, m, invoice, v := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, m, v); err != nil {
