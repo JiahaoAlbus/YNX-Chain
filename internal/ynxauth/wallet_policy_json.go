@@ -90,6 +90,73 @@ func EncodeWalletPolicyProjection(s State, expectedOwner string) ([]byte, error)
 	return raw, nil
 }
 
+// boundedWalletPolicyArray consumes the complete array to retain the original
+// JSON error precedence, but never retains more than the existing limit. Each
+// duplicate JSON field replaces the previous array just like encoding/json.
+// The canonical byte comparison below still rejects duplicate/noncanonical data.
+type boundedWalletPolicyArray[T any] struct {
+	values []T
+	count  int
+}
+
+func (a *boundedWalletPolicyArray[T]) UnmarshalJSON(raw []byte) error {
+	a.count = 0
+	if bytes.Equal(raw, []byte("null")) {
+		a.values = nil
+		return nil
+	}
+	// encoding/json reuses existing slice elements for duplicate fields. Keep
+	// those values until overwritten so malformed duplicates retain the old
+	// error category even though canonical comparison will ultimately reject.
+	a.values = a.values[:0]
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	opening, err := d.Token()
+	if err != nil || opening != json.Delim('[') {
+		return errors.New("invalid wallet policy array")
+	}
+	limit := MaxWalletPolicyProjectionRecords
+	var zero T
+	if _, ok := any(zero).(WalletPolicyRevocationProjection); ok {
+		limit = 1
+	}
+	var discarded T
+	for d.More() {
+		var target *T
+		if a.count < limit {
+			if len(a.values) < cap(a.values) {
+				a.values = a.values[:len(a.values)+1]
+			} else {
+				a.values = append(a.values, zero)
+			}
+			target = &a.values[len(a.values)-1]
+		} else {
+			discarded = zero
+			target = &discarded
+		}
+		if err := d.Decode(target); err != nil {
+			return err
+		}
+		a.count++
+	}
+	if a.count == 0 {
+		a.values = []T{}
+	}
+	closing, err := d.Token()
+	if err != nil || closing != json.Delim(']') || d.Decode(&struct{}{}) != io.EOF {
+		return errors.New("invalid wallet policy array")
+	}
+	return nil
+}
+
+type boundedWalletPolicyProjection struct {
+	Version     string                                                     `json:"version"`
+	NetworkID   string                                                     `json:"networkId"`
+	EnableAt    uint64                                                     `json:"enableAt,string"`
+	Records     boundedWalletPolicyArray[WalletPolicyRecordProjection]     `json:"records"`
+	Revocations boundedWalletPolicyArray[WalletPolicyRevocationProjection] `json:"revocations"`
+}
+
 // DecodeWalletPolicyProjection consumes the exact policy object emitted by
 // PQWalletAccountView. The expected network/owner must be chosen independently
 // by the original caller. This check does not authenticate the HTTP source,
@@ -99,18 +166,18 @@ func DecodeWalletPolicyProjection(raw, expectedNetwork []byte, expectedOwner str
 	if len(raw) == 0 || len(raw) > MaxWalletPolicyProjectionBytes || len(expectedNetwork) != 32 {
 		return s, errors.New("invalid bounded wallet policy projection")
 	}
-	var p WalletPolicyProjection
+	var p boundedWalletPolicyProjection
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&p) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return s, errors.New("invalid wallet policy projection JSON")
 	}
 	network, err := walletPolicyHex(p.NetworkID, 32)
-	if err != nil || !bytes.Equal(network, expectedNetwork) || len(p.Records) > MaxWalletPolicyProjectionRecords || len(p.Revocations) > 1 {
+	if err != nil || !bytes.Equal(network, expectedNetwork) || p.Records.count > MaxWalletPolicyProjectionRecords || p.Revocations.count > 1 {
 		return s, errors.New("wallet policy network or record bound mismatch")
 	}
 	s = State{Version: p.Version, NetworkID: network, EnableAt: p.EnableAt, Records: []Record{}}
-	for _, r := range p.Records {
+	for _, r := range p.Records.values {
 		a, aerr := walletPolicyHex(r.PKA, 2592)
 		b, berr := walletPolicyHex(r.PKB, 64)
 		if aerr != nil || berr != nil {
@@ -118,7 +185,7 @@ func DecodeWalletPolicyProjection(raw, expectedNetwork []byte, expectedOwner str
 		}
 		s.Records = append(s.Records, Record{AlgorithmVersion: r.AlgorithmVersion, Owner: r.Owner, PKA: a, PKB: b, Revision: r.Revision, RegisteredAt: r.RegisteredAt, ActiveFrom: r.ActiveFrom, LedgerNonce: r.LedgerNonce})
 	}
-	for _, r := range p.Revocations {
+	for _, r := range p.Revocations.values {
 		s.Revocations = append(s.Revocations, RevocationRecord{Owner: r.Owner, AuthorizingRevision: r.AuthorizingRevision, ThroughRevision: r.ThroughRevision, RegisteredAt: r.RegisteredAt, RevokedFrom: r.RevokedFrom, LedgerNonce: r.LedgerNonce})
 	}
 	canonical, err := EncodeWalletPolicyProjection(s, expectedOwner)

@@ -642,6 +642,54 @@ jobs:
       - name: Verify compiler output preserves controlled evidence and scanner failures
         run: node --test scripts/contracts/hardhat-output.test.mjs
       - run: make static-check
+      - name: Verify bounded wallet policy parsing in the original signer
+        run: |
+          set -euo pipefail
+          events="$RUNNER_TEMP/ynx-wallet-policy-bounds.jsonl"
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s \
+              -run '^(TestWalletPolicyProjectionBoundedDifferential|TestWalletPolicyProjectionManyTinyRecords|TestTransactionPolicyBoundedPreflight)$' \
+              ./internal/ynxauth ./cmd/ynx-artifact-release-cabi > "$events"; then
+            cat "$events"
+            exit 1
+          fi
+          cat "$events"
+          python3 - "$events" <<'PY'
+          import collections, json, sys
+          expected = {
+              ('github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth', 'TestWalletPolicyProjectionBoundedDifferential'),
+              ('github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth', 'TestWalletPolicyProjectionManyTinyRecords'),
+              ('github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-artifact-release-cabi', 'TestTransactionPolicyBoundedPreflight'),
+          }
+          auth = 'github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth'
+          prefix = 'TestWalletPolicyProjectionBoundedDifferential/'
+          expected.update((auth, prefix + suffix) for suffix in (
+              'canonical', 'valid_records_0', 'valid_records_1', 'valid_records_1024',
+              'valid_terminal_revocation', 'valid_terminal_revocation/reuse',
+              'valid_terminal_revocation/empty_then_object', 'valid_terminal_revocation/null_then_object',
+              'duplicate_records_reuse', 'duplicate_records_partial', 'duplicate_records_shrink_expand',
+              'duplicate_empty_then_object', 'duplicate_null_then_object', 'oversize_valid_first_then_shrink',
+              'oversize_then_duplicate_empty', 'oversize_then_wrong_type', 'oversize_then_unknown_record_field',
+              'duplicate_revocations', 'duplicate_escaped_key', 'escaped_key', 'null_records', 'records_object',
+              'nested_records', 'unknown_field', 'trailing_object', 'byte_mutations',
+              'independently_selected_owner_and_network', 'short_public_key', 'long_public_key',
+          ))
+          expected.add(('github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-artifact-release-cabi',
+                        'TestTransactionPolicyBoundedPreflight/original_C_export_refuses_without_writing_member'))
+          seen = collections.Counter()
+          packages = collections.Counter()
+          with open(sys.argv[1], encoding='utf-8') as source:
+              for line in source:
+                  event = json.loads(line)
+                  action, package, test = event.get('Action'), event.get('Package'), event.get('Test')
+                  if action in ('fail', 'skip'):
+                      raise SystemExit('wallet policy bounds test failed or skipped')
+                  if (package, test) in expected and action in ('run', 'pass'):
+                      seen[(package, test, action)] += 1
+                  if not test and action == 'pass':
+                      packages[package] += 1
+          if any(seen[(package, test, action)] != 1 for package, test in expected for action in ('run', 'pass')) or any(packages[package] != 1 for package, _ in expected):
+              raise SystemExit('wallet policy bounds expected events missing or duplicated')
+          PY
       - run: make streambft-candidate-check
       - run: make consensus-abci-check
       - name: Verify exact original state capture and proof authority controls
