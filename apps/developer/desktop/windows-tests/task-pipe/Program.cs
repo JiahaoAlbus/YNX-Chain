@@ -45,6 +45,8 @@ if (Environment.GetEnvironmentVariable("YNX_HTTP_BRIDGE_TEST_NODE") is string ht
     await WindowsHttpMuxTests.RunAsync(httpTestNode, httpTestSource);
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string draftTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string draftTestChannel && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_STORE") is string draftTestStore)
     await WindowsDraftBridgeTests.RunAsync(draftTestNode, draftTestChannel, draftTestStore);
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string largeReadNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string largeReadChannel)
+    await WindowsDraftBridgeTests.RunLargeReadAsync(largeReadNode, largeReadChannel);
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel)
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string transcriptTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string transcriptTestChannel)

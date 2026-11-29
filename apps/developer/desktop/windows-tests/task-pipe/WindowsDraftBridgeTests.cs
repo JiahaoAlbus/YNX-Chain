@@ -5,6 +5,24 @@ using YNXDeveloper;
 
 internal static class WindowsDraftBridgeTests
 {
+    internal static async Task RunLargeReadAsync(string node, string channel)
+    {
+        var original = new byte[16 * 1024 * 1024]; Array.Fill(original, (byte)'a');
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original)).ToLowerInvariant(); var reads = 0;
+        var broker = new WindowsProjectFileBroker(_ => { reads++; return new WindowsProjectFiles.Snapshot(original, digest); }, _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+            () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException());
+        var options = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        options.ArgumentList.Add("-e"); options.ArgumentList.Add("const {Duplex}=require('node:stream'),{createProjectFileClient}=require(process.argv[1]);const c=createProjectFileClient(Duplex.from({readable:process.stdin,writable:process.stdout}));(async()=>{const r=await c.read('large.cpp');if(r.content.length!==16*1024*1024||r.content.some(x=>x!==97)||r.sha256!==process.argv[2])throw Error('original large read changed');c.close()})().catch(e=>{process.stderr.write(String(e.stack||e));c.close();process.exitCode=1});");
+        options.ArgumentList.Add(channel); options.ArgumentList.Add(digest);
+        using var child = Process.Start(options) ?? throw new IOException("Large project read fixture did not start.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try {
+            await broker.RunAsync(child.StandardOutput.BaseStream, child.StandardInput.BaseStream, deadline.Token);
+            await child.WaitForExitAsync(deadline.Token); var error = await child.StandardError.ReadToEndAsync(deadline.Token);
+            if (child.ExitCode != 0 || reads != 1) throw new IOException("Large original project read failed or repeated: " + error);
+            Console.WriteLine("Native project broker delivered the maximum original file through the Node channel once.");
+        } finally { if (!child.HasExited) child.Kill(); }
+    }
     internal static async Task RunAsync(string node, string channel, string store)
     {
         var fixture = new FixtureDrafts();
