@@ -3,16 +3,23 @@ const KEY = 'python.defaultInterpreterPath';
 class LocalPythonDefaults {
   constructor(contextApi, schema) { this.contextApi = contextApi; this.schema = schema; this.stopped = false; }
   initialize() {
+    if (this.stopped) return Promise.resolve();
     if (this.initialization) return this.initialization;
-    this.initialization = this.initializeOnce();
+    const current = this.initializeOnce().then(result => {
+      if (result === false && this.initialization === current) this.initialization = undefined;
+    });
+    this.initialization = current;
     return this.initialization;
   }
+  // Theia starts contributions after initialization. Retry a context outage
+  // once at that real lifecycle boundary without failing application startup.
+  onStart() { return this.initialize(); }
   async initializeOnce() {
     let context;
     try { context = await this.contextApi.getContext(); }
     catch {
       if (this.stopped) return;
-      try { context = await this.contextApi.getContext(); } catch { return; }
+      try { context = await this.contextApi.getContext(); } catch { return false; }
     }
     if (this.stopped || !context) return;
     const path = context.pythonDefault;

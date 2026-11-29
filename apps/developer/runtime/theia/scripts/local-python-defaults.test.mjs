@@ -53,7 +53,7 @@ test('stopping during synchronous registration releases the late Python default'
 test('repeated startup and same-valued preexisting override preserve the original tuple',async()=>{
  const schema=await actualSchema();schema.registerOverride(key,undefined,executable);const original=[...schema.defaultOverrides.get(key).values()][0][0];
  const contribution=new defaults.LocalPythonDefaults({getContext:async()=>({mode:'local',pythonDefault:executable})},schema);
- const first=contribution.initialize();assert.equal(contribution.initialize(),first);await first;const values=[...schema.defaultOverrides.get(key).values()][0];assert.equal(values.length,2);
+ const first=contribution.initialize();assert.equal(contribution.initialize(),first);await first;await contribution.onStart();const values=[...schema.defaultOverrides.get(key).values()][0];assert.equal(values.length,2);
  contribution.onStop();assert.equal(values.length,1);assert.equal(values[0],original);assert.equal(schema.getDefaultValue(key),executable);
 });
 test('a transient project context failure retries Python default selection during startup',async()=>{
@@ -63,4 +63,12 @@ test('a transient project context failure retries Python default selection durin
 test('Python default context retries are bounded and cannot register after shutdown',async()=>{
  const schema=await actualSchema();let calls=0;const failed=new defaults.LocalPythonDefaults({async getContext(){calls++;throw Error('unavailable');}},schema);await failed.initialize();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');failed.onStop();
  let rejectRetry;calls=0;const stopped=new defaults.LocalPythonDefaults({async getContext(){if(++calls===1)throw Error('temporary');return new Promise((_,reject)=>{rejectRetry=reject;});}},schema),starting=stopped.initialize();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);stopped.onStop();rejectRetry(Error('late failure'));await starting;assert.equal(schema.getDefaultValue(key),'python');
+});
+test('frontend startup retries the Python default after the initial project context becomes available',async()=>{
+ const schema=await actualSchema();let calls=0;const contribution=new defaults.LocalPythonDefaults({async getContext(){if(++calls<=2)throw Error('temporary context outage');return {mode:'local',pythonDefault:executable};}},schema);
+ await contribution.initialize();assert.equal(schema.getDefaultValue(key),'python');await contribution.onStart();assert.equal(calls,3);assert.equal(schema.getDefaultValue(key),executable);contribution.onStop();assert.equal(schema.getDefaultValue(key),'python');
+});
+test('frontend startup does not retry Python defaults after shutdown',async()=>{
+ const schema=await actualSchema();let calls=0;const contribution=new defaults.LocalPythonDefaults({async getContext(){calls++;throw Error('offline');}},schema);
+ await contribution.initialize();contribution.onStop();await contribution.onStart();assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');
 });
