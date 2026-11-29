@@ -57,17 +57,22 @@ final class SetupHTTP:URLProtocol,@unchecked Sendable {
         create.lost();try await until{!model.busy};try check(model.stores.isEmpty && model.pendingOriginalCount==1,"lost new-store acknowledgement remains UNKNOWN without a fake store in UI")
         model.recoverOriginals();let read=try await take("seller/mutations/lookup");let query=try read.body()
         try check(query["OriginalBody"] as? String==String(data:original.body,encoding:.utf8) && query["IdempotencyKey"]==nil,"creation recovery queries only exact retained original body")
-        try read.respond(["Actor":authority.account,"Method":"POST","Path":"/seller/stores","IdempotencyKey":input["IdempotencyKey"]!,"Result":store]);try await until{!model.busy && model.stores.count==1}
-        try check(model.selectedStoreID==storeID && model.stores[0].Status=="onboarding" && model.pendingOriginalCount==0,"only matching original acknowledgement and fresh owned read adopt the created onboarding store")
-        model.perform(.activateStore(expectedUpdatedAt:time,expectedPolicy:"Different unreviewed policy",expectedSettlementAccount:authority.account));try await until{!model.busy};try check(writes==2,"changed activation terms are refused before durable preparation or HTTP")
+        var foreignStore=store;foreignStore["Owner"]="ynx1"+String(repeating:"p",count:38)
+        try read.respond(["Actor":authority.account,"Method":"POST","Path":"/seller/stores","IdempotencyKey":input["IdempotencyKey"]!,"Result":foreignStore]);try await until{!model.busy}
+        try check(try journal.records(authority.account)[original.key]?.phase=="unknown" && model.stores.isEmpty,"foreign owner cannot acknowledge the original store creation")
+        store["Name"]="Later store name";model.recoverOriginals();let originalRead=try await take("seller/mutations/lookup")
+        try originalRead.respond(["Actor":authority.account,"Method":"POST","Path":"/seller/stores","IdempotencyKey":input["IdempotencyKey"]!,"Result":store]);try await until{!model.busy && model.stores.count==1}
+        try check(model.selectedStoreID==storeID && model.stores[0].Name=="Later store name" && model.pendingOriginalCount==0,"original creation read accepts the same owner's later store name")
+        let beforeActivation=writes
+        model.perform(.activateStore(expectedUpdatedAt:time,expectedPolicy:"Different unreviewed policy",expectedSettlementAccount:authority.account));try await until{!model.busy};try check(writes==beforeActivation,"changed activation terms are refused before durable preparation or HTTP")
         authority.proofFails=true;model.perform(.activateStore(expectedUpdatedAt:time,expectedPolicy:"Reviewed policy",expectedSettlementAccount:authority.account));try await until{!model.busy}
         let preparedActivation=try journal.records(authority.account).values.first(where:{$0.kind=="activate-store" && $0.phase=="prepared"})!
         authority.proofFails=false;store["Policy"]="Changed policy";model.refresh();try await until{!model.busy}
         model.retryPreparedOriginals();try await until{!model.busy}
-        try check(writes==2 && (try journal.records(authority.account)[preparedActivation.key])==preparedActivation,"changed activation terms keep original request unsent")
+        try check(writes==beforeActivation && (try journal.records(authority.account)[preparedActivation.key])==preparedActivation,"changed activation terms keep original request unsent")
         store["Policy"]="Reviewed policy";role="viewer";model.refresh();try await until{!model.busy}
         model.retryPreparedOriginals();try await until{!model.busy}
-        try check(writes==2 && (try journal.records(authority.account)[preparedActivation.key])==preparedActivation,"lost owner role keeps activation unsent")
+        try check(writes==beforeActivation && (try journal.records(authority.account)[preparedActivation.key])==preparedActivation,"lost owner role keeps activation unsent")
         role="owner";model.refresh();try await until{!model.busy};model.retryPreparedOriginals();let activate=try await take("seller/stores/"+storeID+"/native-activate");let activationBody=try activate.body()
         try check(try CanonicalJSON.data(activationBody)==preparedActivation.body,"restored activation sends the same original body and key")
         try check(activationBody["ExpectedPolicy"] as? String=="Reviewed policy" && activationBody["ExpectedSettlementAccount"] as? String==authority.account,"activation freezes the actual reviewed policy and payout as well as its timestamp")
@@ -135,6 +140,18 @@ final class SetupHTTP:URLProtocol,@unchecked Sendable {
         let beforeNativeInvalid=writes
         var invalid=model.draft(for:model.products[0]);invalid.variants[0].nativePrice?.amountAtoms="01";model.perform(.publish(invalid))
         try check(writes==beforeNativeInvalid && pending.isEmpty,"noncanonical native amount is refused before durable mutation and HTTP")
+        let secondStoreDraft=("Second store","Second description","Second policy")
+        model.perform(.createStore(name:secondStoreDraft.0,description:secondStoreDraft.1,policy:secondStoreDraft.2,trustURL:"",settlementAccount:authority.account));let secondStoreRequest=try await take("seller/stores")
+        let secondStoreOriginal=try journal.records(authority.account).values.first(where:{$0.kind=="create-store" && $0.phase=="unknown"})!
+        let secondStore:[String:Any]=["ID":"store_second","Owner":authority.account,"Name":secondStoreDraft.0,"Description":secondStoreDraft.1,"Policy":secondStoreDraft.2,"TrustURL":"","SettlementAccount":authority.account,"Status":"onboarding","CreatedAt":time,"UpdatedAt":time]
+        var mismatchedStore=secondStore;mismatchedStore["Description"]="Different description"
+        try secondStoreRequest.respond(mismatchedStore);try await until{!model.busy};try check(try journal.records(authority.account)[secondStoreOriginal.key]?.phase=="unknown","mismatched initial store details preserve original UNKNOWN")
+        model.recoverOriginals();let secondStoreLookup=try await take("seller/mutations/lookup");try secondStoreLookup.respond(["Actor":authority.account,"Method":"POST","Path":secondStoreOriginal.path,"IdempotencyKey":secondStoreOriginal.key,"Result":secondStore]);try await until{!model.busy}
+        try check(try journal.records(authority.account)[secondStoreOriginal.key]?.phase=="confirmed","same owner original store can be recovered after mismatch")
+        model.perform(.createStore(name:"Third store",description:"Description",policy:"Policy",trustURL:"",settlementAccount:authority.account));let thirdStoreRequest=try await take("seller/stores")
+        let thirdOriginal=try journal.records(authority.account).values.first(where:{$0.kind=="create-store" && $0.phase=="unknown"})!
+        let third:[String:Any]=["ID":"store_third","Owner":authority.account,"Name":"Third store","Description":"Description","Policy":"Policy","TrustURL":"","SettlementAccount":authority.account,"Status":"onboarding","CreatedAt":time,"UpdatedAt":time]
+        try thirdStoreRequest.respond(third);try await until{!model.busy};try check(try journal.records(authority.account)[thirdOriginal.key]?.phase=="confirmed","matching initial store creation confirms original")
         try check(saved["retained-Pay-UNKNOWN"]==sentinel && pending.isEmpty,"setup creates no payment and preserves unrelated original invoice UNKNOWN")
         print("Actual Seller setup checks PASS \(checks); controlled fixture only, no real account, Store, provider or funds")
     }

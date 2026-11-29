@@ -464,7 +464,8 @@ import SwiftUI
             }
         case "create-store":
             let store=try JSONDecoder().decode(SellerStore.self,from:CanonicalJSON.data(response))
-            guard validID(store.ID),!store.Owner.isEmpty,store.Name==(input["Name"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),store.Policy==input["Policy"] as? String,store.SettlementAccount==input["SettlementAccount"] as? String,(recovery || store.Status=="onboarding") else{throw ShopError.security}
+            guard validID(store.ID),store.Owner==original.account else{throw ShopError.security}
+            if !recovery {guard store.Name==(input["Name"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),store.Description==input["Description"] as? String,store.Policy==input["Policy"] as? String,store.TrustURL==input["TrustURL"] as? String,store.SettlementAccount==input["SettlementAccount"] as? String,store.Status=="onboarding" else{throw ShopError.security}}
         case "create-product":
             let product=try JSONDecoder().decode(SellerProduct.self,from:CanonicalJSON.data(response))
             guard validID(product.ID),product.StoreID==original.storeID,product.Revision>=1,!product.Variants.isEmpty,Set(product.Variants.map(\.ID)).count==product.Variants.count,Set(product.Variants.map(\.SKU)).count==product.Variants.count,product.Variants.allSatisfy({validID($0.ID) && !$0.SKU.isEmpty && !$0.Name.isEmpty && $0.PriceYNXT>0 && $0.Inventory>=0 && $0.Reserved>=0 && $0.Inventory >= $0.Reserved}) else{throw ShopError.security}
