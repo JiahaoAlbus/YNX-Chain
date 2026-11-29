@@ -110,3 +110,18 @@ test('pacing plans bind one explicit mode without starting any process', {skip:p
   }
  }finally{fs.rmSync(root,{recursive:true})}
 });
+
+test('ready-pool span matches the client nanosecond deadline boundary', {skip:process.platform!=='darwin'},()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ynx-pacing-span-'));
+ try{
+  for(const name of ['ynx-consensus-perf-fixture','ynx-abci','ynx-consensus-perf-client','ynx-consensus-perf-host','cometbft'])fs.writeFileSync(path.join(root,name),'',{mode:0o700});
+  const work=path.join(root,'must-not-exist');
+  for(const [count,rate,ok] of [[2,'0.3',true],[2,'0.2999999999',false],[1,'0.1',false],[1,'0.2',true],[1,'1e-320',false]]){
+   const r=spawnSync(process.execPath,[runner,'--count',String(count),'--rounds','2','--offered-rate',rate,'--sender-mode','ready-pool','--bin-dir',root,'--comet-bin',path.join(root,'cometbft'),'--work-parent',work],{encoding:'utf8',timeout:5000});
+   assert.equal(r.status===0,ok,`count=${count} rate=${rate}: ${r.stderr}`);
+   if(ok)assert.equal(JSON.parse(r.stdout).status,'prepared_only_no_processes_started');
+   if(count===1&&rate==='1e-320')assert.match(r.stderr,/ready-pool offering span does not fit client deadline/);
+   assert.equal(fs.existsSync(work),false);
+  }
+ }finally{fs.rmSync(root,{recursive:true})}
+});

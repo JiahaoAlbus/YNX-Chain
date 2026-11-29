@@ -9,3 +9,9 @@ export function readyClientModeArguments({senderMode, inclusionMode, terminalStr
     ...(pacingModeExplicit ? ['-pacing-mode', pacingMode] : []),
   ];
 }
+
+// Inputs are already bounded and validated by the launcher. Match the client's
+// per-interval nanosecond truncation without multiplying large durations.
+export function readyPoolSpanFits(count, rounds, rate, deadlineNs) {
+  return Math.trunc(1e9 / rate) < Math.ceil(deadlineNs / (count * rounds - 1));
+}

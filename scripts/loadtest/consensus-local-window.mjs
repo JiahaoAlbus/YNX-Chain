@@ -6,7 +6,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { createNativeResourceProbe } from './native-resource-probe.mjs';
 import { validateNativeResourceSample } from './native-resource-sample.mjs';
-import { readyClientModeArguments } from './ready-pacing-arguments.mjs';
+import { readyClientModeArguments, readyPoolSpanFits } from './ready-pacing-arguments.mjs';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -53,7 +53,10 @@ if(pacingMode==='bounded-cadence'&&senderMode!=='ready-pool')throw Error('bounde
 if(senderMode==='ready-pool'&&(rounds<2||offeredRate<=0))throw Error('ready-pool requires at least two nonce cycles and positive offered-rate');
 if (!Number.isFinite(offeredRate) || offeredRate < 0 || offeredRate > 2048) throw Error('offered-rate must be in 0..2048');
 if (offeredRate > 0 && rounds * (count - 1) / offeredRate >= 10) throw Error('offering span does not fit the full 10-second client deadline');
-if(senderMode==='ready-pool'&&(count*rounds-1)/offeredRate>=10)throw Error('ready-pool offering span does not fit client deadline');
+// The ready-pool client truncates each interval to nanoseconds. Compare the
+// same integer interval against ceil(deadline / interval count), avoiding a
+// large duration product for very small rates.
+if(senderMode==='ready-pool'&&!readyPoolSpanFits(count,rounds,offeredRate,10e9))throw Error('ready-pool offering span does not fit client deadline');
 if (!values['bin-dir'] || !values['comet-bin']) throw Error('prebuilt --bin-dir and --comet-bin are required');
 // The prepared plan and actual launch consume one exact argument list.
 const clientModeArguments=readyClientModeArguments({senderMode,inclusionMode,terminalStream,reuseResultSlots,segmentedIntents,pacingMode,pacingModeExplicit:pacingModeOptions.length===1});
