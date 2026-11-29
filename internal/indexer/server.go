@@ -379,6 +379,9 @@ func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	err := s.indexer.Store().View(func(db Database) error {
 		block, ok = db.Blocks[r.PathValue("height")]
+		if ok {
+			block = cloneBlockForRead(block)
+		}
 		return nil
 	})
 	if err != nil {
@@ -425,6 +428,9 @@ func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	err := s.indexer.Store().View(func(db Database) error {
 		tx, ok = db.Transactions[r.PathValue("hash")]
+		if ok {
+			tx = cloneTransactionForRead(tx)
+		}
 		return nil
 	})
 	if err != nil {

@@ -1067,6 +1067,11 @@ func LatestBlocksPage(db Database, limit int, after string) ([]chain.Block, stri
 		blocks = blocks[:limit]
 		nextAfter = strconv.FormatUint(blocks[len(blocks)-1].Height, 10)
 	}
+	// Blocks in the map own nested transaction slices. Return detached values
+	// while the caller still holds any Store read lock.
+	for i := range blocks {
+		blocks[i] = cloneBlockForRead(blocks[i])
+	}
 	return blocks, nextAfter, nil
 }
 
@@ -1133,6 +1138,9 @@ func filteredTransactionsPage(db Database, limit int, after string, include func
 	}
 	end := min(start+limit, len(txs))
 	page := append([]chain.Transaction(nil), txs[start:end]...)
+	for i := range page {
+		page[i] = cloneTransactionForRead(page[i])
+	}
 	nextAfter := ""
 	if end < len(txs) && len(page) > 0 {
 		nextAfter = page[len(page)-1].Hash
@@ -1254,6 +1262,32 @@ func cloneTransaction(transaction chain.Transaction) chain.Transaction {
 			if log.Topics != nil {
 				next.Logs[position].Topics = append([]string(nil), log.Topics...)
 			}
+		}
+	}
+	return next
+}
+
+// Read projections preserve the original nil/empty shape; persistence keeps
+// the established cloneTransaction normalization used before this change.
+func cloneTransactionForRead(transaction chain.Transaction) chain.Transaction {
+	next := cloneTransaction(transaction)
+	if transaction.LotFlows != nil && len(transaction.LotFlows) == 0 {
+		next.LotFlows = []chain.LotFlow{}
+	}
+	for position, log := range transaction.Logs {
+		if log.Topics != nil && len(log.Topics) == 0 {
+			next.Logs[position].Topics = []string{}
+		}
+	}
+	return next
+}
+
+func cloneBlockForRead(block chain.Block) chain.Block {
+	next := block
+	if block.Transactions != nil {
+		next.Transactions = make([]chain.Transaction, len(block.Transactions))
+		for position, transaction := range block.Transactions {
+			next.Transactions[position] = cloneTransactionForRead(transaction)
 		}
 	}
 	return next
