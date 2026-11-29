@@ -5,13 +5,41 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 const require = createRequire(import.meta.url);
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
+test('reconnectable supervisor accepts coalesced output frames and acknowledges after delivery',async()=>{
+ class Socket extends EventEmitter {
+  constructor(backend){super();this.backend=backend;this.destroyed=false;this.writes=[];}
+  setEncoding(){return this;} setTimeout(){return this;}
+  write(value){this.writes.push(value);if(this.backend)setImmediate(()=>this.emit('data','OK\n'));return true;}
+  destroy(){if(!this.destroyed){this.destroyed=true;this.emit('close');}} end(){this.destroy();}
+ }
+ const sockets=[],fakeNet={createConnection(){const socket=new Socket(sockets.length===0);sockets.push(socket);setImmediate(()=>socket.emit('connect'));return socket;}};
+ const nativeFs=require('node:fs'),fakeFs={...nativeFs,lstatSync:()=>({isFile:()=>true,isSymbolicLink:()=>false}),realpathSync:p=>p,openSync:()=>42,fstatSync:()=>({dev:1,ino:1,nlink:1}),closeSync(){},unlinkSync(){}};
+ const owner={pid:123,async start(){},cancel(){},async shutdown(){}};
+ const module=new Module(supervisor);module.filename=supervisor;module.paths=Module._nodeModulePaths(dirname(supervisor));const originalRequire=module.require;
+ module.require=function(name){if(name==='node:net')return fakeNet;if(name==='node:fs')return fakeFs;if(name==='./cpp-pty-owner.cjs')return {createPtyOwner:()=>owner};if(name==='/fixture/pty.cjs')return {};return originalRequire.call(this,name);};
+ module._compile((await readFile(supervisor,'utf8'))+'\nmodule.exports.testReconnectable = superviseReconnectable;\n',supervisor);
+ const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
+ let outputBytes=0;runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;});
+ const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){}};
+ await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime});
+ await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
+ const output={op:'output',data:Buffer.alloc(16384,65).toString('base64')};
+ bridge.emit('data',Array.from({length:20},()=>JSON.stringify(output)+'\n').join('')+JSON.stringify({op:'exit',code:0,signal:null})+'\n');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(outputBytes,20*16384);assert.equal(bridge.destroyed,false);assert.ok(bridge.writes.some(value=>JSON.parse(value).op==='ack'));
+ bridge.emit('data',JSON.stringify({op:'output',data:'A'.repeat(256*1024)})+'\n'+JSON.stringify(output)+'\n');
+ assert.equal(bridge.destroyed,true);assert.equal(outputBytes,20*16384);
+ sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();
+});
 async function fixture(t) {
  const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-supervisor-'))),workspace=join(base,'workspace'),profile=join(base,'profile'),projectId=randomUUID();
  await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});let retain=false;t.after(()=>retain?undefined:rm(base,{recursive:true,force:true}));

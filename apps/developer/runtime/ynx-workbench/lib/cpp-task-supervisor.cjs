@@ -64,8 +64,9 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     bridge.on('error', () => detach());
     bridge.on('connect', () => send({ op: 'attach', request, token, cursor: 0 }));
     bridge.on('data', chunk => {
-      pending += chunk; if (Buffer.byteLength(pending) > 256 * 1024) { detach(); return; }
+      pending += chunk;
       for (let at; (at = pending.indexOf('\n')) >= 0;) {
+        if (Buffer.byteLength(pending.slice(0, at)) > 256 * 1024) { detach(); return; }
         let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
         if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
         else if (frame.op === 'gap' && outerAlive) { outputGap = true; runtime.stdout.write('\r\n[Earlier terminal output is unavailable. Original terminal will be retained for review.]\r\n'); }
@@ -73,6 +74,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) send({ op: 'ack' }); else detach(); });
         else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
       }
+      if (Buffer.byteLength(pending) > 256 * 1024) detach();
     });
     runtime.stdout.on('error', detach); runtime.stdin.on('error', detach); runtime.stdin.on('end', detach);
     if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
