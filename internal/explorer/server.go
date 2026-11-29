@@ -3,7 +3,6 @@ package explorer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -334,6 +333,9 @@ func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	page, err := s.service.TransactionsPage(r.Context(), intQuery(r, "limit", 10), r.URL.Query().Get("cursor"))
 	if err != nil {
+		if writeIndexerPageError(w, err) {
+			return
+		}
 		writePublicError(w, http.StatusBadGateway, "indexer_unavailable", "Indexed transactions are temporarily unavailable.")
 		return
 	}
@@ -350,16 +352,14 @@ func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
-	address, err := normalizeExplorerAddress(r.PathValue("address"))
+	address, err := normalizeActivityAddress(r.PathValue("address"))
 	if err != nil {
 		writePublicError(w, http.StatusBadRequest, "invalid_address", "A valid account address is required.")
 		return
 	}
 	activity, err := s.service.AccountActivity(r.Context(), address, intQuery(r, "limit", 25), r.URL.Query().Get("cursor"))
 	if err != nil {
-		var cursorErr *indexerAccountCursorError
-		if errors.As(err, &cursorErr) {
-			writePublicError(w, http.StatusBadRequest, cursorErr.code, "The pagination cursor is invalid or expired. Restart pagination.")
+		if writeIndexerPageError(w, err) {
 			return
 		}
 		writePublicError(w, http.StatusBadGateway, "indexer_unavailable", "Account activity is temporarily unavailable.")

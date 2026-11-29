@@ -1,14 +1,11 @@
 package explorer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,82 +60,6 @@ func newClient(baseURL string) *client {
 
 func (c *client) getJSON(ctx context.Context, path string, out any) error {
 	return c.getJSONWithHeaders(ctx, path, nil, out)
-}
-
-type indexerAccountCursorError struct{ code string }
-
-func (e *indexerAccountCursorError) Error() string { return "indexer account cursor " + e.code }
-
-// Only the original Indexer account-activity 400 response has this mapping.
-// Its bounded body is strict and duplicate-free; arbitrary upstream messages
-// are never copied to the public response or treated as a cursor failure.
-func readIndexerAccountCursorError(resp *http.Response) *indexerAccountCursorError {
-	if resp.StatusCode != http.StatusBadRequest {
-		return nil
-	}
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-	if err != nil || len(raw) > 4096 {
-		return nil
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return nil
-	}
-	seen := map[string]bool{}
-	code := ""
-	for decoder.More() {
-		key, err := decoder.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || (name != "code" && name != "message") || seen[name] {
-			return nil
-		}
-		seen[name] = true
-		var decoded any
-		if decoder.Decode(&decoded) != nil {
-			return nil
-		}
-		value, ok := decoded.(string)
-		if !ok {
-			return nil
-		}
-		if name == "code" {
-			code = value
-		}
-	}
-	if token, err = decoder.Token(); err != nil || token != json.Delim('}') {
-		return nil
-	}
-	if decoder.Decode(&struct{}{}) != io.EOF || !seen["code"] || !seen["message"] {
-		return nil
-	}
-	if code != "invalid_cursor" && code != "legacy_cursor_expired" {
-		return nil
-	}
-	return &indexerAccountCursorError{code: code}
-}
-
-func (c *client) getAccountActivityJSON(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if cursorErr := readIndexerAccountCursorError(resp); cursorErr != nil {
-			return cursorErr
-		}
-		return fmt.Errorf("GET %s returned %d", path, resp.StatusCode)
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func (c *client) getJSONWithHeaders(ctx context.Context, path string, headers map[string]string, out any) error {
@@ -387,7 +308,7 @@ func (s *Service) TransactionsPage(ctx context.Context, limit int, cursor string
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
-	if err := s.indexerClient.getJSON(ctx, "/txs?"+query.Encode(), &out); err != nil {
+	if err := s.indexerClient.getIndexerPageJSON(ctx, "/txs?"+query.Encode(), &out); err != nil {
 		return TransactionPage{}, err
 	}
 	return out, nil
@@ -664,7 +585,7 @@ func (s *Service) accountFromRPC(ctx context.Context, address string) (AccountDe
 }
 
 func (s *Service) AccountActivity(ctx context.Context, address string, limit int, cursor string) (AccountActivity, error) {
-	address, err := normalizeExplorerAddress(address)
+	address, err := normalizeActivityAddress(address)
 	if err != nil {
 		return AccountActivity{}, err
 	}
@@ -673,7 +594,7 @@ func (s *Service) AccountActivity(ctx context.Context, address string, limit int
 		query.Set("cursor", cursor)
 	}
 	var activity AccountActivity
-	if err := s.indexerClient.getAccountActivityJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
+	if err := s.indexerClient.getIndexerPageJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
 		return AccountActivity{}, err
 	}
 	// These fields are Explorer's projection of this page, never upstream
@@ -878,4 +799,15 @@ func normalizeExplorerAddress(value string) (string, error) {
 		return accountaddress.Normalize(value)
 	}
 	return value, nil
+}
+
+// The Indexer account-activity route bounds its decoded, trimmed identifier to
+// 256 bytes. Check the same boundary before making a request so invalid input
+// cannot be confused with a failed Indexer.
+func normalizeActivityAddress(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 256 {
+		return "", errors.New("invalid account activity address")
+	}
+	return normalizeExplorerAddress(value)
 }
