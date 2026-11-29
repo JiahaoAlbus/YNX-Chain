@@ -226,7 +226,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // model has not crossed this request's save RPC, even if its dirty mirror
     // still says clean. Let a fresh request save it instead of chasing edits.
     if(operation.sourcesSaved)for(const document of api.workspace.textDocuments||[]) {
-     if(document.isClosed || document.uri?.scheme!=='file' || !document.uri.fsPath.endsWith('.go') || operation.savedSources.some(saved=>saved.document===document))continue;
+     if(document.isClosed || document.uri?.scheme!=='file' || (!document.uri.fsPath.endsWith('.go') && !operation.inputDescriptors?.has(document.uri.fsPath)) || operation.savedSources.some(saved=>saved.document===document))continue;
      const relative=path.relative(binding.root,document.uri.fsPath);
      if(relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))throw Error(t('Save the Go sources before running.'));
     }
@@ -256,6 +256,12 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(operation.cancelled)return {cancelled:true};
    const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);
    const descriptors=await moduleInputs(binding,prepared.cwd,[...documents]);
+   operation.inputDescriptors=new Set(descriptors);
+   // A newly opened, unsaved nearer manifest can change the owning module.
+   for(let directory=prepared.cwd;;directory=path.dirname(directory)) {
+    const manifest=path.join(directory,'go.mod');operation.inputDescriptors.add(manifest);
+    if(directory===binding.root || descriptors.has(manifest))break;
+   }
    // The dirty flag is an asynchronous mirror. Cross the editor's normal save
    // RPC even when it still appears clean; no compiler may read an old disk copy.
    for(const document of documents) {

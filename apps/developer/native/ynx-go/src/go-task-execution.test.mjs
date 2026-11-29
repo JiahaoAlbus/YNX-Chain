@@ -825,6 +825,23 @@ async function moduleSaveFixture(name='go.mod') {
 for(const name of ['go.mod','go.sum'])test(`Go module save: ${name} refusal blocks task dispatch`,async()=>{
  const f=await moduleSaveFixture(name);try{let saves=0;f.descriptor.save=async()=>{saves++;return false;};await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.equal(saves,1);assert.deepEqual(f.executions,[]);}finally{await f.close();}
 });
+for(const name of ['go.mod','go.sum'])test(`Go module save: newly opened ${name} blocks dispatch until its editor is saved`,async()=>{
+ const f=await moduleSaveFixture(name);try{
+  f.api.workspace.textDocuments=[f.document];let saves=0;
+  f.descriptor.save=async()=>{saves++;f.descriptor.isDirty=false;return true;};
+  f.document.save=async()=>{f.api.workspace.textDocuments.push(f.descriptor);return true;};
+  await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);assert.equal(saves,0);
+  f.document.save=async()=>true;await f.workflow.test();assert.deepEqual(f.executions,['test']);assert.equal(saves,1);
+ }finally{await f.close();}
+});
+test('Go module save: a newly opened nearer module cannot be skipped during dispatch',async()=>{
+ const f=await moduleSaveFixture();try{
+  const nested=join(f.root,'nested');await mkdir(nested);await writeFile(join(nested,'main.go'),'package main\n');f.document.uri.fsPath=join(nested,'main.go');
+  f.api.workspace.textDocuments=[f.document];const nearer={uri:{scheme:'file',fsPath:join(nested,'go.mod')},isDirty:true,isClosed:false,version:1,save:async()=>true};
+  f.document.save=async()=>{f.api.workspace.textDocuments.push(nearer);return true;};
+  await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('Go module save: saves owning module before dispatch and leaves unrelated modules alone',async()=>{
  const f=await moduleSaveFixture();try{
   const child=join(f.root,'other');await mkdir(child);await writeFile(join(child,'go.mod'),'module other\n');
