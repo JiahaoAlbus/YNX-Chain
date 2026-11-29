@@ -126,8 +126,11 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 		if !ok || invoice.ID != invoiceID || invoice.MerchantID != record.MerchantID {
 			return errors.New("original payment invoice requires recovery")
 		}
-		if record.Phase == "confirmed" && (invoice.Settlement == nil || invoice.Settlement.TransactionHash != p.TransactionHash || invoice.Settlement.Payer != p.Payer || invoice.Settlement.IdempotencyKey != p.Key) {
-			return errors.New("original confirmed payment evidence requires recovery")
+		if record.Phase == "confirmed" {
+			e := invoice.Settlement
+			if e == nil || (invoice.Status != "committed" && invoice.Status != "late_payment_review") || e.TransactionHash != p.TransactionHash || e.Payer != p.Payer || e.IdempotencyKey != p.Key || e.InvoiceID != invoice.ID || e.CentralInvoiceID != invoice.CentralID || e.IntentID != invoice.IntentID || e.IntentDigest != p.IntentDigest || e.RequestNonce != p.RequestNonce || e.Amount != invoice.Amount || e.Asset != invoice.Asset || e.ChainID != invoice.Network || e.PayoutAddress != invoice.PayoutAddress || e.Payee != invoice.PayoutAddress || e.Status != "committed" || e.Finality != "committed" || e.Confidence != "authoritative" || e.Source != "authoritative-central-pay-api" || e.BlockNumber == 0 || e.ReceiptID == "" || e.ID != e.ReceiptID {
+				return errors.New("original confirmed payment evidence requires recovery")
+			}
 		}
 		return nil
 	})

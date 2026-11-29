@@ -140,6 +140,25 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 	if outcome.Invoice.Settlement.IntentDigest != result.IntentDigest || outcome.Invoice.Settlement.RequestNonce != result.RequestID {
 		t.Fatal("original Wallet proof lost on recovery")
 	}
+	originalInvoice := outcome.Invoice
+	for _, change := range []func(*SettlementEvidence){func(e *SettlementEvidence) { e.Amount++ }, func(e *SettlementEvidence) { e.IntentID = "foreign" }, func(e *SettlementEvidence) { e.CentralInvoiceID = "foreign" }, func(e *SettlementEvidence) { e.RequestNonce = "foreign" }, func(e *SettlementEvidence) { e.PayoutAddress = "foreign" }} {
+		if err = s.store.Update(func(data *Snapshot) error {
+			saved := data.Invoices[invoice.ID]
+			evidence := *saved.Settlement
+			change(&evidence)
+			saved.Settlement = &evidence
+			data.Invoices[invoice.ID] = saved
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil {
+			t.Fatal("mismatched original settlement was accepted")
+		}
+		if err = s.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = originalInvoice; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = s.store.Update(func(data *Snapshot) error {
 		saved := data.Invoices[invoice.ID]
 		saved.Settlement = nil
@@ -201,6 +220,28 @@ func TestPaymentOutcomeHTTPRequiresFreshOriginalPayerProof(t *testing.T) {
 	server.Handler().ServeHTTP(w, req)
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &outcome) != nil || outcome.Status != "committed" || p.writes != 1 {
 		t.Fatal("HTTP original readback failed or resubmitted", w.Code, w.Body)
+	}
+	var savedInvoice Invoice
+	if err := s.store.Update(func(data *Snapshot) error {
+		savedInvoice = data.Invoices[invoice.ID]
+		changed := savedInvoice
+		ev := *changed.Settlement
+		ev.Amount++
+		changed.Settlement = &ev
+		data.Invoices[invoice.ID] = changed
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest("GET", "/v1/invoices/"+invoice.ID+"/payment-outcome", nil)
+	signPayGatewayRequest(t, req, nil, account, now, "changed-settlement-outcome-nonce")
+	w = httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	if w.Code == 200 || p.writes != 1 {
+		t.Fatal("HTTP accepted mismatched original settlement or resubmitted", w.Code, w.Body)
+	}
+	if err := s.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = savedInvoice; return nil }); err != nil {
+		t.Fatal(err)
 	}
 	refund, err := s.CreateRefundRequest(WalletSession{Account: account}, invoice.ID, 30, "original partial refund", "original-http-refund")
 	if err != nil {
