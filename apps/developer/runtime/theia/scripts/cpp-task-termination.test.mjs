@@ -38,6 +38,19 @@ test('Go list backend creates a distinct controller identity for every task exec
  const first=await server.run(config),second=await server.run(config);assert.notEqual(first.__ynxGoMenuExecution,second.__ynxGoMenuExecution);assert.equal(Object.hasOwn(config,'__ynxGoMenuExecution'),false);
  await assert.rejects(server.run({...config,__ynxGoMenuExecution:first.__ynxGoMenuExecution}),/identity/i);
 });
+test('real Theia custom task server delivers per-execution Go list identity to the plugin',async t=>{
+ const {Host,Main}=await compiled(t),{TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{CustomTask}=require('@theia/task/lib/node/custom/custom-task');
+ const root='/private/tmp/ynx-original-project',logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl();
+ require('../../ynx-workbench/lib/cpp-task-end-reconciliation').install(TaskServerImpl.prototype,{env:{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}});
+ server.logger=logger;server.taskManager=manager;server.runnerRegistry={getRunner:()=>({run:async(config,context)=>new CustomTask(manager,logger,{config,context,label:'Go',process:{id:72}})})};
+ const observed=[],host=new Host({getProxy:()=>({})},{attachPtyToTerminal(){}});host.customExecutionFunctions.set('test-controller',async definition=>{observed.push(definition.__ynxGoMenuExecution);return {onDidClose(){return{dispose(){}};}};});
+ const config={type:'ynx-go-menu',_source:'YNX Go Build',_scope:pathToFileURL(root).toString(),runId:randomUUID(),target:'.',label:'Build Go package',executionType:'customExecution',executionId:'test-controller'};
+ const first=await server.run(config,'test'),second=await server.run(config,'test');
+ try{
+  const main={};for(const info of [first,second])await host.$onDidStartTask({id:info.taskId,task:Main.prototype.fromTaskConfiguration.call(main,info.config)},info.terminalId);
+  assert.deepEqual(observed,[first.config.__ynxGoMenuExecution,second.config.__ynxGoMenuExecution]);assert.notEqual(observed[0],observed[1]);
+ }finally{await server.customExecutionComplete(first.taskId,0);await server.customExecutionComplete(second.taskId,0);server.dispose();}
+});
 test('compiled plugin host delivers observed Go exit only to the same execution identity',async t=>{
  const {Host}=await compiled(t),ext=new Host({getProxy:()=>({})},{}),events=[],marker=randomUUID(),other=randomUUID();let completed;
  const task={type:'ynx-go',source:'YNX Go',scope:'file:///project',label:'Go',runId:randomUUID(),stage:'run',executionType:'process',command:'/usr/bin/true',args:[],__ynxGoExecution:marker};
