@@ -17,7 +17,7 @@ class LocalWorkbenchStorageStore {
     if(value.schemaVersion!==1||value.projectId!==this.projectId||value.workspace!==this.workspace||value.profile!==this.profile)throw fail('Local layout project binding changed.');
     return join(this.profile,'ynx-workbench-ui-v1.json');
   }
-  async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||s.size>limit||await fs.realpath(path)!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
+  async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);let canonical;try{canonical=await fs.realpath(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during validation.');throw error;}if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||s.size>limit||canonical!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
   key(key) {
     if(!uiKey(key)||!UI_KEYS.has(key)&&!['_global_:',pathToFileURL(this.workspace).href+':'].some(prefix=>key.startsWith(prefix)))throw fail('Only this project’s workbench presentation state can be stored.');
   }

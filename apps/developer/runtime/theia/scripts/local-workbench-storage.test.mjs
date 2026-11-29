@@ -23,6 +23,12 @@ test('a layout archive removed after admission is not treated as an empty histor
  finally {io.readFile=originalRead;}
  assert.match(await readFile(retained,'utf8'),/original\.cpp/);
 }));
+test('a layout archive removed during canonical-path validation is not treated as empty',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalRealpath=io.realpath;let raced=false;
+ try {io.realpath=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalRealpath(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/);assert.equal(raced,true);}
+ finally {io.realpath=originalRealpath;}
+ assert.match(await readFile(retained,'utf8'),/original\.cpp/);
+}));
 test('a layout write does not replace a history that vanished during its initial read',async()=>fixture(async({store,profile,env})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalRead=io.readFile;let raced=false;
  try {io.readFile=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalRead(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).setData('layout',{tabs:['new.cpp']}),/changed/);assert.equal(raced,true);}
