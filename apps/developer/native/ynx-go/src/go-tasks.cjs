@@ -355,7 +355,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   const definition={type:'ynx-go-menu',target:config.target,runId:randomUUID()};
   const execution=new api.CustomExecution(async resolved=>{
    const instance=resolved?.__ynxGoMenuExecution;
-   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||'') || menuControllers.has(instance))throw Error('The original Go build controller identity is unavailable.');
+   if(resolved?.type!==definition.type || resolved.target!==definition.target || resolved.runId!==definition.runId || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||'') || menuControllers.has(instance))throw Error('The original Go build controller identity is unavailable.');
    const owner={binding,configuration};
    const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}

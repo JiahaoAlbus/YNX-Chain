@@ -200,6 +200,13 @@ test('Go list callback refuses a missing backend execution identity before dispa
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{CustomExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),f=await requestFixture();
  try{await f.workflow.configure();f.api.CustomExecution=CustomExecution;const [task]=await f.provider.provideTasks();await assert.rejects(task.execution.callback(task.definition),/identity.*unavailable/i);assert.deepEqual(f.executions,[]);}finally{await f.close();}
 });
+test('Go list callback refuses changed task type, target or request before dispatch',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  for(const change of [{type:'other'},{target:'other'},{runId:randomUUID()}])await assert.rejects(task.execution.callback({...task.definition,...change}),/identity.*unavailable/i);
+  assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('real Theia task provider starts the guarded Go build and reports its exit',async()=>{
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),{Emitter}=runtime('@theia/core/lib/common/event'),{TasksExtImpl}=runtime('@theia/plugin-ext/lib/plugin/tasks/tasks');
