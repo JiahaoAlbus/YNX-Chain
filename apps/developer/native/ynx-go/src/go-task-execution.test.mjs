@@ -263,6 +263,7 @@ test('Go list cancellation rejects missing ownership and leaves ordinary task ca
  service.getRunningTasks=async()=>[{taskId:2,config:{type:'process'}}];await service.kill(2);assert.equal(original,1);assert.equal(command,0);
  service.getRunningTasks=async()=>[{taskId:3,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555'}}];
  await assert.rejects(service.kill(3),/unavailable/);assert.equal(original,1);assert.equal(command,1);
+ service.getRunningTasks=async()=>[];await assert.rejects(service.kill(3),/identity.*unavailable/i);assert.equal(original,1);assert.equal(command,1);
 });
 test('closing the Go task-list terminal before dispatch never cancels restored tasks',async()=>{
  const f=await requestFixture();try{
