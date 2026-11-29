@@ -12,7 +12,13 @@ class LocalWorkspaceContext {
       execute: () => { if(this.stopped || !this.boundRoot) throw Error('The original project window is unavailable.'); return this.workspace.open(this.boundRoot, { preserveWindow: true }); },
     });
   }
-  async onStart() {
+  onStart() {
+    if(this.stopped || this.listener) return Promise.resolve();
+    if(this.starting) return this.starting;
+    const pending=this.initialize();this.starting=pending;
+    return pending.finally(()=>{if(this.starting===pending)this.starting=undefined;});
+  }
+  async initialize() {
     let context;
     try { context = await this.context.getContext(); }
     catch {

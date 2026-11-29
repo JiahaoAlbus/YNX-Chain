@@ -101,6 +101,15 @@ test('a transient local project context failure does not permanently disable pro
  let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return {mode:'local',workspace:boundPath};}});await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.listeners,1);
  f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
 });
+test('concurrent project startup registers only one listener and retires it on stop',async t=>{
+ let release,calls=0;const gate=new Promise(resolve=>release=resolve),f=fixture(t,{getContext:async()=>{calls++;await gate;return {mode:'local',workspace:boundPath};}});
+ const first=f.contribution.onStart(),second=f.contribution.onStart();await settle();assert.equal(calls,1);release();await Promise.all([first,second]);assert.equal(f.listeners,1);
+ await f.contribution.onStart();assert.equal(calls,1);assert.equal(f.listeners,1);f.contribution.onStop();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,1);
+});
+test('a later project startup may retry after both context lookups failed',async t=>{
+ let calls=0;const f=fixture(t,{getContext:async()=>{calls++;if(calls<=2)throw Error('temporary');return {mode:'local',workspace:boundPath};}});
+ await f.contribution.onStart();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);
+});
 test('a stopped project context cannot register after a delayed context retry',async t=>{
  let calls=0,release;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return new Promise(resolve=>release=resolve);}}),starting=f.contribution.onStart();await settle();assert.equal(calls,2);f.contribution.onStop();release({mode:'local',workspace:boundPath});await starting;assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
 });
