@@ -9,7 +9,7 @@ const { timingSafeEqual } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, identityRecorded = false, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
+  let child, controller, exited, identityError, controlFailure, identityRecorded = false, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
@@ -29,6 +29,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
           if (frame?.op !== 'attach' || frame.request !== request || !supplied || !timingSafeEqual(supplied, Buffer.from(token, 'hex')) || controller || !Number.isSafeInteger(cursor) || cursor < 0 || cursor > offset) { connection.destroy(); return; }
           authenticated = true; controller = connection;
           send({ op: 'attached', first, next: offset, exited: !!exited });
+          if (controlFailure) send({ op:'error',message:controlFailure,controlUnknown:true });
           if (cursor < first) send({ op: 'gap', droppedBytes: first - cursor });
           for (const chunk of chunks) {
             const skip = Math.max(0, cursor - chunk.offset); if (skip >= chunk.bytes) continue;
@@ -37,8 +38,12 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
           if (exited) send({ op: 'exit', ...exited });
           continue;
         }
-        if (frame?.op === 'input' && !exited && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) child.write(frame.data);
-        else if (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000) child.resize(frame.cols, frame.rows);
+        if ((frame?.op === 'input' && !exited && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) ||
+            (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000)) {
+          if (controlFailure) { send({op:'error',message:controlFailure,controlUnknown:true});continue; }
+          try { if(frame.op==='input')child.write(frame.data);else child.resize(frame.cols,frame.rows); }
+          catch(error) { controlFailure='Original terminal control outcome is unknown: '+(error?.message || 'control failed');send({op:'error',message:controlFailure,controlUnknown:true}); }
+        }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           try { onAcknowledge?.(); acknowledged = true; send({ op: 'acknowledged' }); connection.end(); }

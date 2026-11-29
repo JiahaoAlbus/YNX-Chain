@@ -69,6 +69,26 @@ test('outer PTY resize ignores transient invalid dimensions and bounds large dim
  for(const dimensions of [{columns:0,rows:24},{columns:80,rows:0},{columns:-1,rows:24},{columns:80.5,rows:24},{columns:undefined,rows:24}])assert.equal(terminalResizeFrame(dimensions),undefined);
  assert.deepEqual(terminalResizeFrame({columns:1200,rows:1500}),{op:'resize',cols:1000,rows:1000});assert.deepEqual(terminalResizeFrame({columns:80,rows:24}),{op:'resize',cols:80,rows:24});
 });
+for(const operation of ['input','resize'])test(`a failing PTY ${operation} reports an unknown control without retiring the original owner`,{timeout:4000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-control-error-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,kills=0,calls=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){calls++;throw Error('original input failure');},resize(){calls++;throw Error('original resize failure');},kill(){kills++;}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket});await owner.start();
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));
+  session.send(operation==='input'?{op:'input',data:'abc'}:{op:'resize',cols:80,rows:24});await waitFor(()=>session.frames.some(frame=>frame.op==='error'));
+  assert.match(session.frames.find(frame=>frame.op==='error').message,/unknown/i);session.send({op:'input',data:'must not replay'});await waitFor(()=>session.frames.filter(frame=>frame.op==='error').length===2);
+  assert.equal(calls,1);assert.equal(kills,0);assert.equal(owner.exited,undefined);session.socket.destroy();await waitFor(()=>!owner.attached);
+  const reconnected=client(socket,token,request);await waitFor(()=>reconnected.frames.some(frame=>frame.op==='error'));assert.match(reconnected.frames.find(frame=>frame.op==='error').message,/unknown/i);assert.equal(calls,1);reconnected.socket.destroy();
+ }finally{onExit({exitCode:0});await owner.shutdown();}
+});
+test('a real PTY continues output and records its natural exit after an input control failure',{skip:process.platform==='win32',timeout:10000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-control-live-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
+ const wrapped={spawn(...args){const child=pty.spawn(...args);child.write=()=>{throw Error('injected original input failure');};return child;}};
+ const code="process.stdout.write('READY\\n');setTimeout(()=>process.stdout.write('STILL_RUNNING\\n'),150);setTimeout(()=>process.exit(7),350)";
+ const owner=createPtyOwner({pty:wrapped,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onExit:value=>result=value});await owner.start();
+ try{const session=client(socket,token,request);await waitFor(()=>session.text().includes('READY'));session.send({op:'input',data:'x'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'));
+  await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.match(session.text(),/STILL_RUNNING/);assert.deepEqual(result,{code:7,signal:null});session.socket.destroy();
+ }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
 test('a bounded replay reports a gap and authenticated cancellation waits for the original PTY exit',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const code=`process.stdout.write('X'.repeat(6000));setTimeout(()=>{},30000);`;

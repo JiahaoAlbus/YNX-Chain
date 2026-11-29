@@ -24,7 +24,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const socket = journal.terminalLocation(ipc, socketName), token = randomBytes(32).toString('hex'), leasePath = join(ipc, socketName + '.lease');
   const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
   if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
-  let owner, bridge, backendConnection, outerAlive = true, result, onInput, onResize, cancelRequested = false;
+  let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, result, onInput, onResize, cancelRequested = false;
   const send = value => { if (bridge && !bridge.destroyed) bridge.write(JSON.stringify(value) + '\n'); };
   const detach = () => { if (!outerAlive) return; outerAlive = false; bridge?.destroy(); };
   const hangup = () => detach(), terminate = () => { cancelRequested = true; owner?.cancel(); };
@@ -69,6 +69,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         let frame; try { frame = JSON.parse(pending.slice(0, at)); } catch { detach(); return; } pending = pending.slice(at + 1);
         if (frame.op === 'output' && outerAlive) runtime.stdout.write(Buffer.from(frame.data, 'base64'));
         else if (frame.op === 'gap' && outerAlive) runtime.stdout.write('\r\n[Earlier terminal output is unavailable.]\r\n');
+        else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)controlUncertain=true;runtime.stdout.write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) runtime.stdout.write('', error => { if (!error && outerAlive) send({ op: 'ack' }); else detach(); });
         else if (frame.op === 'exit' && outerAlive && frame.recoveryError) runtime.stdout.write('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
       }
@@ -77,11 +78,11 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
     const decoder = new StringDecoder('utf8');
     onInput = data => {
-      if (!outerAlive) return;
+      if (!outerAlive || controlUncertain) return;
       const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
       for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; send({ op: 'input', data: text.slice(index, end) }); index = end; }
     }; runtime.stdin.on('data', onInput);
-    onResize = () => { const frame=terminalResizeFrame(runtime.stdout);if (outerAlive && frame) send(frame); }; runtime.stdout.on('resize', onResize);
+    onResize = () => { const frame=terminalResizeFrame(runtime.stdout);if (outerAlive && !controlUncertain && frame) send(frame); }; runtime.stdout.on('resize', onResize);
   } catch (error) {
     // Once the child exists, a failed outer PTY must not strand the control
     // socket or tear down its witness. Its output remains recoverable.

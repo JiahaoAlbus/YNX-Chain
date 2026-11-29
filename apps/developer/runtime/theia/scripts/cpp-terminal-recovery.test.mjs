@@ -36,6 +36,16 @@ test('a partial Unicode input is not replayed across recovery connections', { ti
  await waitFor(()=>text.includes('CONNECTION2'));view.pty.handleInput('\uDE00\n');await waitFor(()=>inputs.length>0);
  assert.deepEqual(inputs,['\uDE00\n']);
 });
+test('recovered view reports an unknown original control and stops sending more input', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-control-view-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));
+ let onExit,calls=0,text='',result;const child={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){calls++;throw Error('original write failed');},resize(){calls++;},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>child},command:'fixture',args:[],cwd:base,env:{},request,token,socket,onExit:value=>result=value});await owner.start();
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ try{await waitFor(()=>owner.attached);view.pty.handleInput('first');await waitFor(()=>text.includes('control outcome is unknown'));view.pty.handleInput('second');view.pty.setDimensions({columns:80,rows:24});
+  assert.match(text,/input was not sent/);assert.equal(calls,1);onExit({exitCode:3});await waitFor(()=>view.ended);assert.deepEqual(result,{code:3,signal:null});
+ }finally{view.pty.close();if(!owner.exited)onExit({exitCode:0});await owner.shutdown();}
+});
 test('recovered terminal reconnects, accepts input, and retains output until explicit acknowledgement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-client-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
  const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'abcdef12-'));
