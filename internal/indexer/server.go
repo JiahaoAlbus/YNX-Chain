@@ -354,12 +354,16 @@ func (s *Server) handleLatestBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	var blocks []chain.Block
 	var nextAfter string
+	var pageErr error
 	err = s.indexer.Store().View(func(db Database) error {
-		var pageErr error
 		blocks, nextAfter, pageErr = LatestBlocksPage(db, intQuery(r, "limit", 25), after)
-		return pageErr
+		return nil
 	})
 	if err != nil {
+		writePublicError(w, http.StatusServiceUnavailable, "store_unavailable", "The canonical index is temporarily unavailable.")
+		return
+	}
+	if pageErr != nil {
 		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired.")
 		return
 	}
@@ -403,12 +407,16 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	}
 	var transactions []chain.Transaction
 	var nextAfter string
+	var pageErr error
 	err = s.indexer.Store().View(func(db Database) error {
-		var pageErr error
 		transactions, nextAfter, pageErr = LatestTransactionsPage(db, intQuery(r, "limit", 25), after)
-		return pageErr
+		return nil
 	})
 	if err != nil {
+		writePublicError(w, http.StatusServiceUnavailable, "store_unavailable", "The canonical index is temporarily unavailable.")
+		return
+	}
+	if pageErr != nil {
 		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired.")
 		return
 	}
@@ -466,18 +474,22 @@ func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
 	var nextAfter string
 	var lastIndexedHeight uint64
 	var indexedTxCount int
+	var pageErr error
 	err = s.indexer.Store().View(func(db Database) error {
 		lastIndexedHeight = db.LastIndexedHeight
 		indexedTxCount = len(db.Transactions)
-		var pageErr error
 		// HTTP already authenticates the exact-account feed. Avoid wrapping the
 		// in-process helper cursor in a second unrelated cursor format.
 		transactions, nextAfter, pageErr = filteredTransactionsPage(db, intQuery(r, "limit", 25), after, func(tx chain.Transaction) bool {
 			return tx.From == address || tx.To == address || tx.Sponsor == address
 		})
-		return pageErr
+		return nil
 	})
 	if err != nil {
+		writePublicError(w, http.StatusServiceUnavailable, "store_unavailable", "The canonical index is temporarily unavailable.")
+		return
+	}
+	if pageErr != nil {
 		writePublicError(w, http.StatusBadRequest, "invalid_cursor", "The pagination cursor is invalid or expired. Restart pagination.")
 		return
 	}
