@@ -32,3 +32,20 @@ test('real macOS Bash PTY preserves paced UTF-8 input and exits normally',{skip:
  });
  terminal.write("stty -echo; printf '__YNX_READY__\\n'\n");await completion;assert.equal(matched,true);
 });
+test('real macOS Bash PTY cancels queued input before the original command can execute',{skip:process.platform!=='darwin',timeout:12000},async t=>{
+ const {createRequire}=await import('node:module'),pty=createRequire(import.meta.url)('node-pty');
+ const terminal=pty.spawn('/bin/bash',['--noprofile','--norc'],{name:'xterm',cols:120,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm',PS1:'',LC_ALL:'en_US.UTF-8'}});
+ adapter.paceBashInput(terminal);let exited=false;t.after(()=>{if(!exited)terminal.kill();});let received='',state='ready',cancelledCommandRan=false;
+ const completion=new Promise((resolve,reject)=>{
+  terminal.onData(data=>{
+   received+=data;
+   if(state==='ready'&&/(?:^|\r?\n)__YNX_READY__\r?\n/.test(received)){
+    state='running';received='';terminal.write(' '.repeat(2000)+"printf '__YNX_CANCELED_COMMAND__\\n'\n");terminal.write('\x03');terminal.write("printf '__YNX_AFTER_CANCEL__\\n'\n");
+   } else if(state==='running'&&/(?:^|\r?\n)__YNX_AFTER_CANCEL__\r?\n/.test(received)){
+    cancelledCommandRan=/(?:^|\r?\n)__YNX_CANCELED_COMMAND__\r?\n/.test(received);state='exit';terminal.write('exit\n');
+   }
+  });
+  terminal.onExit(({exitCode,signal})=>{exited=true;if(state!=='exit'||exitCode!==0)reject(Error(`Unexpected PTY exit: ${exitCode}, ${signal}, ${state}`));else resolve();});
+ });
+ terminal.write("stty -echo; printf '__YNX_READY__\\n'\n");await completion;assert.equal(cancelledCommandRan,false);
+});
