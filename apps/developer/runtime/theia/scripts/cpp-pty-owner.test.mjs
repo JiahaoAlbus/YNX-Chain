@@ -29,6 +29,19 @@ test('reconnecting to a wrapped terminal retains the complete bounded suffix',{t
   assert.equal(resumed.frames.some(frame=>frame.op==='gap'),false);assert.equal(resumed.frames.find(frame=>frame.op==='output').offset,2000);assert.equal(resumed.text(),'w'.repeat(826));resumed.socket.destroy();
  }finally{onExit({exitCode:0});await owner.shutdown();}
 });
+test('original terminal owner accepts coalesced bounded control frames in order',async()=>{
+ const modulePath=require.resolve('../../ynx-workbench/lib/cpp-pty-owner.cjs'),compiled=new Module(modulePath);compiled.filename=modulePath;compiled.paths=Module._nodeModulePaths(dirname(modulePath));const server=new EventEmitter();
+ server.listen=(_path,callback)=>callback();server.close=callback=>callback();const original=compiled.require;compiled.require=function(name){return name==='node:net'?{createServer:handler=>(server.on('connection',handler),server)}:original.call(this,name);};compiled._compile(await readFile(modulePath,'utf8'),modulePath);
+ const request=randomUUID(),token=randomBytes(32).toString('hex'),connection=new EventEmitter(),received=[];let onExit;
+ Object.assign(connection,{destroyed:false,setEncoding(){},write(){return true;},destroy(){this.destroyed=true;this.emit('close');},end(){this.destroy();}});
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){received.push(value);},resize(){},kill(){}};
+ const owner=compiled.exports.createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:'/fixture',env:{},request,token,socket:'/fixture/socket'});await owner.start();server.emit('connection',connection);
+ try{const values=Array.from({length:6},(_,i)=>String(i)+'x'.repeat(65535));connection.emit('data',JSON.stringify({op:'attach',request,token})+'\n'+values.map(data=>JSON.stringify({op:'input',data})+'\n').join(''));
+  assert.equal(received.length,values.length);assert.ok(received.every((value,index)=>value===values[index]));assert.equal(connection.destroyed,false);
+  connection.emit('data',JSON.stringify({op:'input',data:'x'.repeat(256*1024)})+'\n'+JSON.stringify({op:'input',data:'later'})+'\n');
+  assert.equal(connection.destroyed,true);assert.equal(received.length,values.length);
+ }finally{connection.destroy();onExit({exitCode:0});await owner.shutdown();}
+});
 test('ConPTY-style delayed identity, unsigned exit and signal-free cancellation keep the original owner',{skip:process.platform==='win32'},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-windows-contract-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onData,onExit,started,ended,killed;
  const terminal=new EventEmitter();Object.assign(terminal,{pid:0,onData(fn){onData=fn;},onExit(fn){onExit=fn;},write(){},resize(){},kill(...args){killed=args;}});

@@ -20,9 +20,10 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     connection.setEncoding('utf8'); connection.on('error', () => {});
     connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (controller === connection) controller = undefined; });
     connection.on('data', bytes => {
-      input += bytes; if (Buffer.byteLength(input) > 256 * 1024) { connection.destroy(); return; }
+      input += bytes;
       for (let end; (end = input.indexOf('\n')) >= 0;) {
         const line = input.slice(0, end); input = input.slice(end + 1); let frame;
+        if (Buffer.byteLength(line) > 256 * 1024) { connection.destroy(); return; }
         try { frame = JSON.parse(line); } catch { connection.destroy(); return; }
         if (!authenticated) {
           const supplied = typeof frame?.token === 'string' && /^[a-f0-9]{64}$/.test(frame.token) ? Buffer.from(frame.token, 'hex') : undefined;
@@ -56,6 +57,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         else if (frame?.op === 'detach') connection.end();
         else { connection.destroy(); return; }
       }
+      if (Buffer.byteLength(input) > 256 * 1024) connection.destroy();
     });
   });
   function push(data) {
