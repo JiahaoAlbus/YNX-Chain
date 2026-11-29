@@ -15,9 +15,10 @@ function configurePython(api, environment, t = text => text) {
 async function configurePythonOnce(api, environment, t, markUnconfirmed) {
   const folder = api.workspace.workspaceFolders?.[0];
   const root = environment.YNX_LOCAL_WORKSPACE;
+  const projectId = environment.YNX_LOCAL_PROJECT_ID;
   const folderPath = folder?.uri?.fsPath;
   function assertCurrentProject() {
-    if (environment.YNX_WORKSPACE_MODE !== 'local' || environment.YNX_LOCAL_WORKSPACE !== root || !root || !api.workspace.isTrusted ||
+    if (environment.YNX_WORKSPACE_MODE !== 'local' || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || environment.YNX_LOCAL_WORKSPACE !== root || environment.YNX_LOCAL_PROJECT_ID !== projectId || !root || !api.workspace.isTrusted ||
         api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== folder ||
         folder?.uri?.scheme !== 'file' || typeof folderPath !== 'string' || folder.uri.fsPath !== folderPath)
       throw Error(t('Open one trusted local project to configure Python.'));

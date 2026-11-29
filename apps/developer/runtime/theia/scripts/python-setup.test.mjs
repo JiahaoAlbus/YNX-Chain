@@ -78,8 +78,10 @@ for(const [label,change]of [
  ['trust is revoked',f=>{f.api.workspace.isTrusted=false;}],
  ['workspace instance changes',f=>{f.api.workspace.workspaceFolders=[{uri:{...f.api.workspace.workspaceFolders[0].uri}}];}],
  ['runtime project changes',f=>{f.env.YNX_LOCAL_WORKSPACE+='-retired';}],
+ ['project identity changes',f=>{f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';}],
+ ['hosted context appears',f=>{f.env.YNX_CORE_SESSION_ID='other-session';}],
 ])test('no stale configuration writes when '+label+' during asynchronous path checks',async t=>{
- const f=await fixture(t);let picked=false,scheduled=false,trusted=true;
+ const f=await fixture(t);f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';let picked=false,scheduled=false,trusted=true;
  Object.defineProperty(f.api.workspace,'isTrusted',{get(){
   if(picked&&!scheduled){scheduled=true;queueMicrotask(()=>change(f));}
   return trusted;
