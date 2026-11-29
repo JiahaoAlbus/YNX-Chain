@@ -12,6 +12,58 @@ import (
 )
 
 type refundLostPay struct{ *fakeAuthorizedRefundPay }
+
+func TestRefundRequestOriginalReceiptMustRemainBound(t *testing.T) {
+	for _, change := range []string{"missing", "invoice", "payer", "amount", "id"} {
+		t.Run(change, func(t *testing.T) {
+			s, merchant, invoice, payment := settlementClaimFixture(t)
+			if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {
+				t.Fatal(err)
+			}
+			session := WalletSession{Account: payment.Payer}
+			request, err := s.CreateRefundRequest(session, invoice.ID, 30, "original refund", "original-refund-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay, err := s.CreateRefundRequest(session, invoice.ID, 30, "original refund", "original-refund-key")
+			if err != nil || replay.ID != request.ID {
+				t.Fatalf("original replay failed: %+v %v", replay, err)
+			}
+			if err = s.store.Update(func(data *Snapshot) error {
+				r := data.Refunds[request.ID]
+				switch change {
+				case "missing":
+					delete(data.Refunds, request.ID)
+					return nil
+				case "invoice":
+					r.InvoiceID = "other"
+				case "payer":
+					r.Payer = "other"
+				case "amount":
+					r.Amount++
+				case "id":
+					r.ID = "other"
+				}
+				data.Refunds[request.ID] = r
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.CreateRefundRequest(session, invoice.ID, 30, "original refund", "original-refund-key"); err == nil || err.Error() != "original refund request requires recovery" {
+				t.Fatalf("wrong result: %v", err)
+			}
+			if err = s.store.View(func(data Snapshot) error {
+				if len(data.Refunds) != map[bool]int{true: 0, false: 1}[change == "missing"] {
+					t.Fatal("refund record replaced")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 type refundCancelAfterResponse struct {
 	*fakeAuthorizedRefundPay
 	cancel context.CancelFunc

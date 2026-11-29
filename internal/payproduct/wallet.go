@@ -354,6 +354,9 @@ func (s *Service) CreateRefundRequest(session WalletSession, invoiceID string, a
 				return errors.New("refund request idempotency key reused with different input")
 			}
 			existing, replay = data.Refunds[idem.ObjectID]
+			if !replay || existing.ID != idem.ObjectID || existing.ID != id || existing.InvoiceID != invoiceID || existing.MerchantID != invoice.MerchantID || existing.Payer != session.Account || existing.Amount != amount || existing.Reason != strings.TrimSpace(reason) {
+				return errors.New("original refund request requires recovery")
+			}
 			return nil
 		}
 		var reserved int64
