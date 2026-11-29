@@ -495,7 +495,7 @@ test('save cancellation settles without its late reply launching a task and retr
 });
 test('all project Go files cross save while foreign and non-Go documents stay untouched',{timeout:2000},async()=>{
  const f=await requestFixture();try{let currentSaves=0,otherSaves=0,foreignSaves=0;f.document.save=async()=>{currentSaves++;return true;};
-  const other={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','other.go')},version:1,isDirty:false,save:async()=>{otherSaves++;return true;}};
+  const other={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','other.go')},version:1,isDirty:false,save:async()=>{otherSaves++;await writeFile(other.uri.fsPath,'package main\n');return true;}};
   const outside={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','..','foreign.go')},isDirty:true,save:async()=>{foreignSaves++;return true;}};
   const readme={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','README.md')},save:outside.save};
   f.api.workspace.textDocuments=[f.document,other,outside,readme];await f.workflow.test();assert.equal(currentSaves,1);assert.equal(otherSaves,1);assert.equal(foreignSaves,0);assert.deepEqual(f.executions,['test']);
@@ -1030,4 +1030,13 @@ for(const action of ['dispose','workspace'])test('Go restoration barrier: '+acti
   await f.restore();gate.resolve(13);await new Promise(ok=>setImmediate(ok));assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();
   if(action==='dispose')f.open();delete f.hooks.restoration;await f.workflow.test();assert.deepEqual(f.executions,['test']);
  }finally{gate.resolve(13);await pending?.catch(()=>{});if(f.ext.taskExecutions.length)f.end();await f.close();}
+});
+test('Go source race: a later source save cannot replace an earlier saved source',async()=>{
+ const f=await requestFixture();try{const file=join(f.document.uri.fsPath,'..','other.go');await writeFile(file,'package main\n');const other={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\n// replaced\n');await rename(next,f.document.uri.fsPath);return true;}};f.api.workspace.textDocuments=[f.document,other];await assert.rejects(f.workflow.test(),/Save the Go sources/);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
+test('Go source race: external source replacement during build blocks program launch',async()=>{
+ const f=await requestFixture();try{f.hooks.execute=async(task,execution,listeners)=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\n// replaced\n');await rename(next,f.document.uri.fsPath);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.run(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);}finally{await f.close();}
+});
+test('Go source save may atomically replace its own previous file',async()=>{
+ const f=await requestFixture();try{f.document.save=async()=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\nfunc main() {}\n');await rename(next,f.document.uri.fsPath);return true;};await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
 });

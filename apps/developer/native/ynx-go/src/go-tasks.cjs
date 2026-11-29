@@ -277,7 +277,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     operation.savedSources.push({document,path:savingPath,version:document.version});
     // Capture after save so the editor's legitimate atomic replacement is
     // accepted, then reject any later disk or editor change before dispatch.
-    if(descriptors.has(savingPath))operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
+    operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
    }
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
