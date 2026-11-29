@@ -132,13 +132,16 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         };
         function fail(error) {
           if (disposed) { console.error('Python debug late session error:', error); return; }
+          let detail = 'The original Python debug outcome is unconfirmed.';
+          try { if (typeof error?.message === 'string' && error.message) detail = error.message; } catch {}
+          try { console.error('Python debug session failure:', error); } catch {}
           clearTimeout(timeout);
           testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.fail(error);
           if (!ready) reject(error);
           else {
-            for (const message of pending.values()) emitter.fire({ type: 'response', seq: 0, request_seq: message.seq, command: message.command, success: false, message: error.message });
+            for (const message of pending.values()) emitter.fire({ type: 'response', seq: 0, request_seq: message.seq, command: message.command, success: false, message: detail });
             pending.clear();
-            emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: `Local Python debug session: ${error.message}\n` } });
+            emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: `Local Python debug session: ${detail}\n` } });
             emitter.fire({ type: 'event', seq: 0, event: 'terminated' });
           }
           dispose(true);

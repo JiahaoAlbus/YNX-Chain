@@ -381,6 +381,12 @@ test('Python graceful debugger termination still drains real terminal tail and i
   assert.equal(f.calls.some(x=>x.id===COMMANDS.abandon),false);
  }finally{f.dispose();}
 });
+test('a falsy Python terminal finish failure ends the debug session and preserves its original failure',async()=>{
+ const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.reject(null):undefined});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
+  assert.ok(messages.some(value=>value.event==='output' && /unconfirmed/i.test(value.body.output)));assert.ok(messages.some(value=>value.event==='terminated'));assert.ok(f.errors.some(args=>args.includes(null)));assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);
+ }finally{f.dispose();}
+});
 
 test('late Python prepare UNKNOWN is retained as the original error without affecting a newer session',async()=>{
  let reject,entered;const preparing=new Promise(resolve=>entered=resolve),unknown=Object.assign(Error('original prepare outcome UNKNOWN'),{code:'UNKNOWN'});
