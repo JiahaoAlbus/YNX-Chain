@@ -6,9 +6,10 @@ const { spawnSync } = require('node:child_process');
 
 // flock belongs to the shared open-file description. The helper acquires it
 // on inherited fd 3; this process retains that fd through the whole mutation.
-async function withDraftProcessLease(directory, task, helper) {
+async function withDraftProcessLease(directory, task, helper, lockName = '.commit.lock') {
   if (!helper) throw Error('The original draft lock helper is unavailable.');
-  const path = join(directory, '.commit.lock');
+  if (!['.commit.lock', '.ynx-ui-commit.lock'].includes(lockName)) throw Error('Invalid original storage lock.');
+  const path = join(directory, lockName);
   const file = await fs.open(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   let value, failed = false, originalError;
   try {

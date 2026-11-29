@@ -5,6 +5,8 @@ import {mkdtemp,mkdir,readFile,writeFile,realpath,rm,symlink,lstat} from 'node:f
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url);
 const {LocalWorkbenchStorageStore,MAX_VALUE}=require('../../ynx-workbench/lib/local-workbench-storage-store');
 const {LocalWorkbenchStorage}=require('../../ynx-workbench/lib/local-workbench-storage');
@@ -99,6 +101,21 @@ test('two layout stores for the same project serialize the original read-modify-
  const results=await Promise.allSettled([first,second]);assert.equal(overlapped,false);assert.ok(results.every(result=>result.status==='fulfilled'));
  const reopened=new LocalWorkbenchStorageStore(env);assert.equal((await reopened.getData('layout')).value.tabs[0],'first.cpp');
  assert.equal((await reopened.getData('_global_:perspective-layouts')).value.active,'second');
+}));
+test('a second backend cannot enter the same project layout mutation', {skip:process.platform!=='darwin',timeout:30000},async()=>fixture(async({env,root,profile})=>{
+ const helper=join(root,'helper'),source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url));
+ const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const {withDraftProcessLease}=require('../../ynx-workbench/lib/draft-process-lease'),lease=(directory,task)=>withDraftProcessLease(directory,task,helper,'.ynx-ui-commit.lock'),store=new LocalWorkbenchStorageStore(env,{processLease:lease});
+ const io=require('node:fs/promises'),open=io.open;let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ try {io.open=async(file,...args)=>{if(typeof file==='string'&&file.includes('.ynx-ui-pending-')){entered();await gate;}return open(file,...args);};const first=store.setData('layout',{tabs:['first.cpp']});await started;
+  const storePath=require.resolve('../../ynx-workbench/lib/local-workbench-storage-store'),leasePath=require.resolve('../../ynx-workbench/lib/draft-process-lease'),code="const {LocalWorkbenchStorageStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const env=JSON.parse(process.argv[3]),helper=process.argv[4];const store=new LocalWorkbenchStorageStore(env,{processLease:(directory,task)=>withDraftProcessLease(directory,task,helper,'.ynx-ui-commit.lock')});store.setData('layout',{tabs:['second.cpp']}).then(()=>process.exit(2),e=>process.exit(e.code==='RECOVERY_BUSY'?0:3));";
+  const other=spawnSync(process.execPath,['-e',code,storePath,leasePath,JSON.stringify(env),helper],{encoding:'utf8'});release();await first;assert.equal(other.status,0,other.stderr);assert.equal((await store.getData('layout')).value.tabs[0],'first.cpp');
+ }finally{io.open=open;release?.();}
+}));
+test('a lost layout lease release after a committed write blocks later writes',async()=>fixture(async({env,profile})=>{
+ const failure=Error('original layout lease release unknown'),store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{await task();throw failure;}}),other=new LocalWorkbenchStorageStore(env);
+ await assert.rejects(store.setData('layout',{tabs:['original.cpp']}),error=>error===failure);const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive);
+ await assert.rejects(other.setData('layout',{tabs:['replacement.cpp']}),error=>error===failure);assert.deepEqual(await readFile(archive),before);assert.equal(JSON.parse(before).data.entries.layout.tabs[0],'original.cpp');
 }));
 test('an unacknowledged layout rename blocks a second store from overwriting it',async()=>fixture(async({store,env,profile})=>{
  const io=require('node:fs/promises'),originalOpen=io.open,failure=Object.assign(Error('directory sync unavailable'),{code:'EIO'});

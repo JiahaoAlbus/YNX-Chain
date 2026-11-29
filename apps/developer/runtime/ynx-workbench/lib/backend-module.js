@@ -116,7 +116,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       getData: key => windowsProjectChannel.uiGet(key),
       setData: (key, value, remove) => windowsProjectChannel.uiSet(key, value, remove),
       flush: () => windowsProjectChannel.uiFlush(),
-    } : new LocalWorkbenchStorageStore();
+    } : new LocalWorkbenchStorageStore(process.env,{processLease: process.platform === 'darwin' ? (directory, task) => require('./draft-process-lease').withDraftProcessLease(directory, task,
+      process.env.THEIA_APP_PROJECT_PATH && join(process.env.THEIA_APP_PROJECT_PATH, 'lib/backend/ynx-process-tree'), '.ynx-ui-commit.lock') : undefined});
     const api = Object.freeze({ getData: key => storage.getData(key), setData: (key, value, remove) => storage.setData(key, value, remove), flush: () => storage.flush() });
     bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-workbench-storage', () => api));
     const fileJournal = createWorkspaceFileJournalApi();
