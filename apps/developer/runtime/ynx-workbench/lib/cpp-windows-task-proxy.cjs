@@ -6,7 +6,7 @@ const { StringDecoder } = require('node:string_decoder');
 // the original ConPTY; reconnects inspect that same request and never resend
 // start or previously submitted input.
 async function bridge({ channel, request, command, args, cwd, env, input, output, intervalMs = 200, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, unknownWarned = false;
+  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, unknownWarned = false, outputGap = false;
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
@@ -45,7 +45,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       if (state.outputUnavailable) { note('Original task output is unavailable; its record was retained.'); return 1; }
       if (state.unknown) { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); if (!unknownWarned) { unknownWarned = true; note('Original task outcome is unknown; observing the original task.'); } }
       active = !controlUncertain && !state.ended; warned = false;
-      if (cursor < state.first) { note('Earlier original task output is unavailable.'); cursor = state.first; }
+      if (cursor < state.first) { outputGap = true; note('Earlier original task output is unavailable.'); cursor = state.first; }
       for (const chunk of state.output) {
         if (!chunk || chunk.offset !== cursor || typeof chunk.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.data)) { note('Original task output is invalid; its record was retained.'); return 1; }
         const bytes = Buffer.from(chunk.data, 'base64'); cursor += bytes.length;
@@ -58,6 +58,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
         complete = true; active = false;
         await new Promise(resolve => output.write('', resolve));
         if (outputFailed) return 1;
+        if (outputGap) { note('Original task record was retained for review in the recovery terminal.'); return state.code; }
         try { const ack = await rpc({ op: 'ack', request }); if (ack.op !== 'acknowledged' || ack.request !== request) throw Error(); }
         catch { note('Original task acknowledgement is unknown; its record was retained.'); }
         return state.code;
