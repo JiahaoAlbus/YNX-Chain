@@ -472,6 +472,20 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 		if e != nil || out.NetPrincipal != 70 {
 			t.Fatalf("original refund not counted: %+v %v", out, e)
 		}
+		for _, change := range []func(*SettlementEvidence){func(v *SettlementEvidence) { v.Amount++ }, func(v *SettlementEvidence) { v.IntentID = "other" }, func(v *SettlementEvidence) { v.PayoutAddress = "other" }} {
+			altered := bill
+			evidence := *bill.Settlement
+			change(&evidence)
+			altered.Settlement = &evidence
+			if _, e = paymentFinancials(data, altered); e == nil {
+				t.Fatal("mismatched original payment counted")
+			}
+		}
+		missing := bill
+		missing.Settlement = nil
+		if _, e = paymentFinancials(data, missing); e == nil {
+			t.Fatal("refund without original payment evidence hidden")
+		}
 		copies := make(map[string]RefundRequest, len(data.Refunds))
 		for id, value := range data.Refunds {
 			copies[id] = value

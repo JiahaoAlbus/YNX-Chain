@@ -18,7 +18,16 @@ type PaymentFinancials struct {
 func paymentFinancials(data Snapshot, invoice Invoice) (PaymentFinancials, error) {
 	out := PaymentFinancials{Asset: invoice.Asset, InvoicePrincipal: invoice.Amount, NetworkFeeQuoted: invoice.Fee, RefundStatus: "none"}
 	if invoice.Settlement == nil {
+		for _, refund := range data.Refunds {
+			if refund.InvoiceID == invoice.ID && (refund.Status == "unknown" || refund.Status == "submitted" || refund.Status == "refunded") {
+				return PaymentFinancials{}, errors.New("original refund invoice requires reconciliation")
+			}
+		}
 		return out, nil
+	}
+	settlement := invoice.Settlement
+	if settlement.InvoiceID != invoice.ID || settlement.CentralInvoiceID != invoice.CentralID || settlement.IntentID != invoice.IntentID || settlement.Amount != invoice.Amount || settlement.Asset != invoice.Asset || settlement.ChainID != invoice.Network || settlement.PayoutAddress != invoice.PayoutAddress || settlement.Payee != invoice.PayoutAddress || settlement.Status != "committed" || settlement.Finality != "committed" || settlement.Source != "authoritative-central-pay-api" || settlement.Confidence != "authoritative" || settlement.BlockNumber == 0 || settlement.ReceiptID == "" || settlement.ID != settlement.ReceiptID {
+		return PaymentFinancials{}, errors.New("original payment evidence requires reconciliation")
 	}
 	out.PaidPrincipal = invoice.Settlement.Amount
 	unconfirmed := false
