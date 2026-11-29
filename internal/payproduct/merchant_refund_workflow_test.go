@@ -112,6 +112,10 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_ORIGINAL_CHANGED"`) || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
 		t.Fatal("wrong refund evidence exported as CSV", w.Code, w.Body)
 	}
+	w = merchantQARequest(server, "GET", "/v1/merchant/analytics", "", carrier.Token, "")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_ORIGINAL_CHANGED"`) || strings.Contains(w.Body.String(), `"netYnxt"`) {
+		t.Fatal("wrong refund evidence returned merchant totals", w.Code, w.Body)
+	}
 	verifier.active.Store(false)
 	w = merchantQARequest(server, "GET", "/v1/merchant/state", "", carrier.Token, "")
 	if w.Code != 401 || strings.Contains(w.Body.String(), invoice.ID) {

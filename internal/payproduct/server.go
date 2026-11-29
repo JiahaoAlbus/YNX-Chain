@@ -469,6 +469,10 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.service.Analytics(p.Merchant.ID)
+	if errors.Is(err, errOriginalRefundEvidence) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
+		return
+	}
 	respond(w, 200, out, err)
 }
 func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {

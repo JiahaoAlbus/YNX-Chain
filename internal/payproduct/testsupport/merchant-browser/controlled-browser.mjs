@@ -16,5 +16,6 @@ try{
  await page.reload({waitUntil:'networkidle'});await page.locator('[data-view="cases"]').first().click();await page.getByRole('button',{name:'Check original status',exact:true}).click();await page.getByText(/original refund outcome is still unknown/i).waitFor();
  await page.locator('[data-view="reconciliation"]').first().click();await page.getByRole('button',{name:'Export CSV',exact:true}).click();await page.getByText(/refund outcome is unconfirmed/i).waitFor();
  await page.evaluate(()=>fetch('/__controlled/mismatch',{method:'POST'}));await page.getByRole('button',{name:'Export CSV',exact:true}).click();await page.getByText(/original refund evidence does not match/i).waitFor();
+ await page.getByRole('button',{name:'Refresh',exact:true}).first().click();await page.getByText(/original refund evidence does not match/i).waitFor();if(await page.getByText('Merchant net',{exact:true}).count())throw Error('stale merchant totals remained visible after evidence conflict');
  console.log('CONTROLLED_BROWSER_UI_STORE_API PASS; original100 refund30 net70; unknown and mismatch refused; no real holder');
 }catch(e){console.error('VISIBLE_TEXT', (await page.locator('body').innerText()).slice(0,3000));throw e}finally{await browser.close()}
