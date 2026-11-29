@@ -27,3 +27,23 @@ test('Windows readiness waits for the original draft restoration to complete',as
  await contribution.onStart();let done=false;const check=target.__ynxWindowsWorkbenchReady().then(value=>{done=true;return value;});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(done,false);release();assert.equal(await check,true);contribution.onStop();
 });
+test('Windows can retry the same unavailable draft restoration without presenting it early',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let restored=false,retries=0;
+ const recovery={async whenRestored(){if(!restored)throw Error('unavailable');},async retryRestoration(){retries++;restored=true;return'ready';}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:restored?'ready':'unavailable',entries:[]})},{reachedState:async()=>{}},target,recovery);await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchReady(),/unavailable/);assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(retries,1);assert.equal(await target.__ynxWindowsWorkbenchReady(),true);contribution.onStop();assert.equal(target.__ynxWindowsWorkbenchRetryDraft,undefined);
+});
+test('Windows draft retry refuses a changed local project before touching recovery',async()=>{
+ const target={chrome:{webview:{}}};let binding={mode:'local',platform:'win32',workspace:'C:\\original'},retries=0;const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,{async whenRestored(){},async retryRestoration(){retries++;return'ready';}});await contribution.onStart();binding={...binding,workspace:'C:\\other'};assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),false);assert.equal(retries,0);contribution.onStop();
+});
+test('a draft retry that finishes after the Windows workbench stops cannot present the editor',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let release;const pending=new Promise(ok=>release=ok),recovery={async whenRestored(){},retryRestoration:()=>pending};const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,recovery);await contribution.onStart();const retry=target.__ynxWindowsWorkbenchRetryDraft();await new Promise(ok=>setImmediate(ok));contribution.onStop();release('ready');assert.equal(await retry,false);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
+});
+test('a project switch during Windows draft retry prevents readiness',async()=>{
+ const target={chrome:{webview:{}}};let binding={mode:'local',platform:'win32',workspace:'C:\\original'},release;const pending=new Promise(ok=>release=ok),contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,{async whenRestored(){},retryRestoration:()=>pending});await contribution.onStart();const retry=target.__ynxWindowsWorkbenchRetryDraft();await new Promise(ok=>setImmediate(ok));binding={...binding,workspace:'C:\\other'};release('ready');assert.equal(await retry,false);contribution.onStop();
+});
+test('Windows readiness retries the actual workbench recovery contribution',async()=>{
+ const vm=await import('node:vm'),{readFile}=await import('node:fs/promises'),source=await readFile(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),module={exports:{}};
+ const resolve=name=>name==='./draft-recovery-rpc'?{isRetryableError:()=>false,isConflictError:()=>false}:require(name);vm.runInNewContext(source,{module,require:resolve,setTimeout,clearTimeout,Date});const {DraftRecoveryContribution}=module.exports;
+ let available=false,lists=0;const service={async list(){lists++;return available?{status:'ready',entries:[],generation:0}:{status:'unavailable',entries:[],warning:'Profile unavailable'};}},recovery=new DraftRecoveryContribution({all:[],onCreated(){}},service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();await assert.rejects(recovery.whenRestored(),/unavailable/);
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'},readiness=new WindowsLocalReadiness({getContext:async()=>binding},service,{reachedState:async()=>{}},target,recovery);await readiness.onStart();available=true;assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.ok(lists>=3);readiness.onStop();
+});

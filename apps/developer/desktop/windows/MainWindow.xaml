@@ -10,7 +10,11 @@
   <Grid>
    <wv2:WebView2 x:Name="Browser"/>
    <Border x:Name="LocalLoadingShield" Background="#FFF5F5F5" Visibility="Collapsed">
-    <TextBlock Text="Preparing the local project…" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="18"/>
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+     <TextBlock x:Name="LocalLoadingMessage" Text="Preparing the local project…" HorizontalAlignment="Center" FontSize="18"/>
+     <Button x:Name="LocalRetryDraft" Content="Retry draft recovery" Click="RetryLocalDraft" Visibility="Collapsed" Margin="0,16,0,0" Padding="16,8"/>
+     <Button x:Name="LocalLeaveDraft" Content="Return to projects" Click="LeaveLocalDraft" Visibility="Collapsed" Margin="0,8,0,0" Padding="16,8"/>
+    </StackPanel>
    </Border>
   </Grid>
  </DockPanel>

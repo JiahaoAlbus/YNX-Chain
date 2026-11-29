@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     bool ready, closing, closed;
     Mutex? profileLock;
     WindowsLocalWorkbenchSession? localSession;
-    bool localPresented, localPreparing;
+    bool localPresented, localPreparing, localRecoveryLeaving;
     string profilePath = "", geometryPath = "";
     public MainWindow() : this(null) { }
     internal MainWindow(AcceptanceOptions? options)
@@ -77,7 +77,8 @@ public partial class MainWindow : Window
                     return;
                 }
                 if (localSession != null ? !LocalDocument(args.Uri) : !HostPolicy.BrowserDocument(args.Uri)) { args.Cancel = true; Status.Text = "This address cannot open in the current workspace. Saved projects are retained."; return; }
-                generation++; ready = false;
+                generation++; ready = false; LocalRetryDraft.Visibility = Visibility.Collapsed; LocalLeaveDraft.Visibility = Visibility.Collapsed;
+                LocalLoadingMessage.Text = "Preparing the local project…";
                 Status.Text = "Opening " + new Uri(args.Uri).Host + "…";
             };
             Browser.CoreWebView2.NewWindowRequested += (_, args) => {
@@ -132,8 +133,15 @@ public partial class MainWindow : Window
                 {
                     AssertDocument(expected);
                     var state = await Evaluate("(async()=>{if(!window.__ynxWindowsWorkbenchClose||!window.__ynxWindowsWorkbenchCommand||!window.__ynxWindowsWorkbenchReady)return 'starting';try{return await window.__ynxWindowsWorkbenchReady()?'ready':'starting'}catch{return 'draft-unavailable'}})()", expected);
-                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "draft-unavailable") throw new IOException("Original draft recovery is unavailable; the local editor was not opened.");
-                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "ready") { ready = true; localPresented = true; LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested(); return; }
+                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "draft-unavailable")
+                    {
+                        Status.Text = "Original draft recovery is unavailable; the local editor remains closed.";
+                        LocalLoadingMessage.Text = "Draft recovery is unavailable. Original backups are retained.";
+                        LocalRetryDraft.IsEnabled = true; LocalLeaveDraft.IsEnabled = true;
+                        LocalRetryDraft.Visibility = Visibility.Visible; LocalLeaveDraft.Visibility = localPresented ? Visibility.Collapsed : Visibility.Visible;
+                        return;
+                    }
+                    if (state.ValueKind == JsonValueKind.String && state.GetString() == "ready") { PresentLocalWorkbench(); return; }
                     await Task.Delay(500);
                 }
                 throw new TimeoutException("The local workbench did not confirm its original project context.");
@@ -178,6 +186,39 @@ public partial class MainWindow : Window
             }
             if (acceptance != null) await FinishAcceptance(error);
         }
+    }
+    void PresentLocalWorkbench()
+    {
+        ready = true; localPresented = true; LocalRetryDraft.Visibility = Visibility.Collapsed; LocalLeaveDraft.Visibility = Visibility.Collapsed;
+        LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; Status.Text = "Local project ready."; CommandManager.InvalidateRequerySuggested();
+    }
+    async void RetryLocalDraft(object sender, RoutedEventArgs e)
+    {
+        var expected = generation; var original = localSession;
+        if (closed || closing || ready || original == null || localRecoveryLeaving) return;
+        LocalRetryDraft.IsEnabled = false; LocalLeaveDraft.IsEnabled = false;
+        try
+        {
+            var result = await Evaluate("(async()=>{if(typeof window.__ynxWindowsWorkbenchRetryDraft!=='function')return false;return await window.__ynxWindowsWorkbenchRetryDraft()})()", expected);
+            if (closed || expected != generation || localSession != original) return;
+            if (result.ValueKind == JsonValueKind.True) PresentLocalWorkbench();
+            else Status.Text = "Draft recovery is still unavailable. Original backups are retained.";
+        }
+        catch (Exception error) { if (!closed && expected == generation && localSession == original) Status.Text = "Draft recovery could not be confirmed: " + error.Message; }
+        finally { if (!closed && expected == generation && localSession == original && !ready && !localRecoveryLeaving) { LocalRetryDraft.IsEnabled = true; LocalLeaveDraft.IsEnabled = true; } }
+    }
+    async void LeaveLocalDraft(object sender, RoutedEventArgs e)
+    {
+        var expected = generation; var original = localSession;
+        if (closed || closing || ready || original == null || localPresented || localRecoveryLeaving) return;
+        localRecoveryLeaving = true; LocalRetryDraft.IsEnabled = false; LocalLeaveDraft.IsEnabled = false;
+        try
+        {
+            await original.DisposeAsync();
+            if (closed || expected != generation || localSession != original) return;
+            localSession = null; localRecoveryLeaving = false; Browser.CoreWebView2.Navigate(WorkspaceUrl + "projects");
+        }
+        catch (Exception error) { if (!closed && expected == generation && localSession == original) Status.Text = "Local project closure is unconfirmed; original data is retained: " + error.Message; }
     }
     void AssertDocument(long expected)
     {
@@ -286,6 +327,7 @@ public partial class MainWindow : Window
     async void OpenProject(object s, RoutedEventArgs e) => await RunMenu(() => FileCommand("import-project"));
     async void OpenLocalFolder(object s, RoutedEventArgs e)
     {
+        if (localSession != null && !ready) { Status.Text = "Resolve or leave the current draft recovery first."; return; }
         if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
         try
         {
@@ -344,7 +386,7 @@ public partial class MainWindow : Window
             if (history < 0 && Browser.CoreWebView2.CanGoBack) Browser.CoreWebView2.GoBack();
             else if (history > 0 && Browser.CoreWebView2.CanGoForward) Browser.CoreWebView2.GoForward();
             else if (destination != null && HostPolicy.BrowserDocument(destination)) Browser.CoreWebView2.Navigate(destination);
-        } catch (Exception error) { if (localSession != null) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; } Status.Text = error.Message; }
+        } catch (Exception error) { if (localSession != null && ready) { LocalLoadingShield.Visibility = Visibility.Collapsed; Browser.IsEnabled = true; } Status.Text = error.Message; }
         finally { menuLock.Release(); }
     }
     async void WalletProjects(object s, RoutedEventArgs e) => await NavigateWorkspace(WorkspaceUrl + "projects");
@@ -367,7 +409,7 @@ public partial class MainWindow : Window
             if (acceptance != null) { acceptance.Result["normalCloseSaveAcknowledged"] = true; await acceptance.Finish(null); }
             closed = true; Browser.Dispose(); ReleaseProfile(); Close();
         }
-        catch (Exception error) { closing = false; Browser.IsEnabled = true; Status.Text = "Close paused because save was not acknowledged: " + error.Message; }
+        catch (Exception error) { closing = false; Browser.IsEnabled = localSession == null || ready; Status.Text = "Close paused because save was not acknowledged: " + error.Message; }
     }
     async Task FinishAcceptance(Exception? error)
     {

@@ -16,8 +16,16 @@ class WindowsLocalReadiness {
       if (drafts?.status !== 'ready' || !Array.isArray(drafts.entries)) throw Error('Original draft recovery is unavailable.');
       return !this.stopped;
     };
+    this.retry = async () => {
+      if (this.stopped || typeof this.recovery?.retryRestoration !== 'function') return false;
+      const current = await this.context.getContext();
+      if (this.stopped || current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== binding.workspace) return false;
+      if (await this.recovery.retryRestoration() !== 'ready') return false;
+      return this.check();
+    };
     this.target.__ynxWindowsWorkbenchReady = this.check;
+    this.target.__ynxWindowsWorkbenchRetryDraft = this.retry;
   }
-  onStop() { this.stopped = true; if (this.target.__ynxWindowsWorkbenchReady === this.check) delete this.target.__ynxWindowsWorkbenchReady; }
+  onStop() { this.stopped = true; if (this.target.__ynxWindowsWorkbenchReady === this.check) delete this.target.__ynxWindowsWorkbenchReady; if (this.target.__ynxWindowsWorkbenchRetryDraft === this.retry) delete this.target.__ynxWindowsWorkbenchRetryDraft; }
 }
 module.exports = { WindowsLocalReadiness };

@@ -35,3 +35,9 @@ test('Windows local payload and main window bind a separately guarded project se
  assert.ok(session.indexOf('LocalWorkbenchPayload.Inspect')<session.indexOf('WindowsLocalProject.Open'));
  for(const marker of ['ConnectOwnerAsync','PrepareRuntime','CreateUiTransport','WindowsLocalGateway','WindowsJobProcess.Start','WaitReadyAsync'])assert.ok(session.includes(marker),marker);
 });
+test('Windows recovery shield retains the session until retry readiness or explicit departure',async()=>{
+ const window=await read('MainWindow.xaml.cs'),markup=await read('MainWindow.xaml');
+ assert.match(markup,/x:Name="LocalRetryDraft"[^>]*Click="RetryLocalDraft"/);assert.match(markup,/x:Name="LocalLeaveDraft"[^>]*Click="LeaveLocalDraft"/);
+ const retry=window.slice(window.indexOf('async void RetryLocalDraft'),window.indexOf('async void LeaveLocalDraft'));assert.match(retry,/__ynxWindowsWorkbenchRetryDraft/);assert.match(retry,/JsonValueKind.True\) PresentLocalWorkbench/);assert.match(retry,/expected != generation \|\| localSession != original/);
+ const leave=window.slice(window.indexOf('async void LeaveLocalDraft'),window.indexOf('void AssertDocument'));assert.match(leave,/await original.DisposeAsync\(\)/);assert.ok(leave.indexOf('await original.DisposeAsync()')<leave.indexOf('localSession = null'));assert.match(window,/localSession != null && ready\) \{ LocalLoadingShield.Visibility = Visibility.Collapsed/);assert.match(window,/localSession != null && !ready\) \{ Status.Text = \"Resolve or leave/);assert.match(window,/Browser.IsEnabled = localSession == null \|\| ready/);
+});
