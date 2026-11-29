@@ -143,7 +143,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     releaseListeners();
   } });
   function start(noDebug = false) {
-    if (unresolved) return Promise.reject(Error(`The original TypeScript ${unresolved.unresolvedPhase} start is unresolved. Wait for its original task or session to end.`, { cause: unresolved.startError }));
+    if (unresolved) { const original=unresolved; reconcileOriginal(original); return Promise.reject(Error(`The original TypeScript ${original.unresolvedPhase} start is unresolved. Wait for its original task or session to end.`, { cause: original.startError })); }
     if (pending) return Promise.resolve(false);
     activeRuns++;
     const running = run(noDebug);
