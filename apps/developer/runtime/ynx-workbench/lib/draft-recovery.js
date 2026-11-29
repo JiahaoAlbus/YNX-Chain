@@ -245,7 +245,7 @@ class DraftRecoveryContribution {
         const current = this.tracked.get(uri); let text;
         try { text = current?.document.getText(); }
         catch (error) { this.enqueue(uri, () => { throw error; }, () => true); continue; }
-        if (current ? captured.some(entry => entry.text !== text) : captured.some(entry => entry.text !== captured[0].text))
+        if (captured.some(entry => isConflictError(entry.error)) || (current ? captured.some(entry => entry.text !== text) : captured.some(entry => entry.text !== captured[0].text)))
           this.recoverDetachedConflicts(uri, captured);
       }
       for (const [uri, record] of this.tracked) {

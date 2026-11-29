@@ -56,6 +56,29 @@ test('two workbenches with the same baseline cannot overwrite each other’s dra
  assert.equal(second.prewriteErrors.has(uri),true);await assert.rejects(second.flush(),/changed|review/i);
  assert.equal((await a.list()).entries[0].text,'first draft');assert.equal(await readFile(file,'utf8'),'disk');
 });
+test('a closed conflicting draft is recovered separately without replacing the other workbench',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-conflict-copy-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),lease=async(_directory,task)=>task(),a=new DraftRecoveryStore({workspace,profile,processLease:lease}),b=new DraftRecoveryStore({workspace,profile,processLease:lease}),uri=require('node:url').pathToFileURL(file).toString();
+ let close,copy;const document={dirty:true,version:1,getText:()=> 'second draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){close=fn;}};
+ const editors={all:[widget],async open(resource){const doc={dirty:false,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;}};copy={uri:resource.toString(),editor:{document:doc}};return copy;}};
+ const saved={uri,text:'first draft',baseHash:null};await a.upsertSnapshot(saved,null);
+ const recovery=new DraftRecoveryContribution(editors,rpcModule.exports.createDraftApi(b),{warn(){}},{});recovery.track(widget);await assert.rejects(recovery.flush(),/changed/);
+ close();await recovery.serial;editors.all=[];await recovery.flush();
+ const entries=(await b.list()).entries;assert.equal(entries.find(entry=>entry.uri===uri).text,'first draft');assert.equal(entries.find(entry=>entry.uri===copy.uri).text,'second draft');assert.equal(copy.editor.document.text,'second draft');assert.equal(await readFile(file,'utf8'),'disk');
+});
+test('a lost conflicting-copy receipt never replays or retires either draft',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-conflict-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri='untitled:original';
+ await store.upsertSnapshot({uri,text:'other draft',baseHash:null},null);const api=rpcModule.exports.createDraftApi(store),lost=Error('copy receipt lost');let close,copies=0;
+ const document={dirty:true,version:1,getText:()=> 'my draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){close=fn;}};
+ const editors={all:[widget],async open(){const doc={dirty:false,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;}};return{editor:{document:doc}};}};
+ const service={...api,async upsertSnapshot(entry,expected){if(entry.uri!==uri){copies++;await api.upsertSnapshot(entry,expected);throw lost;}return api.upsertSnapshot(entry,expected);}};
+ const recovery=new DraftRecoveryContribution(editors,service,{warn(){}},{});recovery.track(widget);await assert.rejects(recovery.flush(),/changed/);close();await recovery.serial;editors.all=[];
+ await assert.rejects(recovery.flush(),error=>error===lost);await assert.rejects(recovery.flush(),error=>error===lost);assert.equal(copies,1);
+ const entries=(await store.list()).entries;assert.deepEqual(entries.map(entry=>entry.text).sort(),['my draft','other draft']);
+});
 test('a workbench removes its own unchanged draft after saving',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-saved-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
  const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString();
