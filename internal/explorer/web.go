@@ -490,6 +490,9 @@ const indexHTML = `<!doctype html>
 	  fieldKeys.forEach((key,index) => { messages[locale][key] = values[index]; });
 	});
 	messages.en.restartHistory = 'This history page is no longer available. Refresh or reopen the account to start again.';
+	messages.en.retryHistoryPage = 'History is temporarily unavailable. Retry this page.';
+	messages['zh-CN'].retryHistoryPage = '历史记录暂时不可用，请重试当前页。';
+	messages['zh-TW'].retryHistoryPage = '歷史記錄暫時無法使用，請重試目前頁面。';
 	messages.en.restartAction = 'Start again';
 	messages['zh-CN'].restartAction = '重新开始';
 	messages['zh-TW'].restartAction = '重新開始';
@@ -578,7 +581,7 @@ const indexHTML = `<!doctype html>
     const exactTime = (value) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString([], {dateStyle:'medium',timeStyle:'medium'}); };
     async function get(path) {
       const response = await fetch(api + path, {headers:{accept:'application/json'}});
-	  if (!response.ok) { let detail = '', code = ''; try { const failure = await response.json(); detail = failure.message || ''; if (response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) code = failure.code; } catch (_) {} const error = new Error(detail || t('unavailable')); error.code = code; throw error; }
+	  if (!response.ok) { let detail = '', code = ''; try { const failure = await response.json(); detail = failure.message || ''; if ((response.status === 400 && (failure.code === 'invalid_cursor' || failure.code === 'legacy_cursor_expired')) || (response.status === 503 && ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable'].includes(failure.code))) code = failure.code; } catch (_) {} const error = new Error(detail || t('unavailable')); error.code = code; throw error; }
       return response.json();
     }
 	function sameHistorySnapshot(first, next) {
@@ -607,6 +610,7 @@ const indexHTML = `<!doctype html>
 	  return sameHistorySnapshot(page, page);
 	}
 	function restartHistoryError(error) { return error?.code === 'invalid_cursor' || error?.code === 'legacy_cursor_expired' || error?.code === 'snapshot_changed' || error?.code === 'ambiguous_page'; }
+	function retryHistoryPageError(error) { return error?.code === 'capacity_exhausted' || error?.code === 'snapshot_capacity_exhausted' || error?.code === 'snapshot_unavailable'; }
 	function unambiguousHistoryPage(previous, incoming) {
 	  if (previous == null) previous = [];
 	  if (incoming == null) incoming = [];
@@ -1143,7 +1147,7 @@ const indexHTML = `<!doctype html>
 		} catch (error) {
 		  if (!stillCurrent()) return;
 		  if (restartHistoryError(error)) { currentDetail.activity = {...currentDetail.activity,nextCursor:''}; accountRestartDetail = currentDetail; showDrawer('account', selectedQuery, currentDetail); showToast(t('restartHistory')); }
-		  else { showToast(t('unavailable')); pageButton.disabled = false; }
+		  else { showToast(t(retryHistoryPageError(error) ? 'retryHistoryPage' : 'unavailable')); pageButton.disabled = false; }
 		}
 		return;
 	  }
@@ -1204,7 +1208,7 @@ const indexHTML = `<!doctype html>
 	  } catch (error) {
 		if (transactionCursor === selectedCursor && transactionSnapshot === selectedSnapshot) {
 		  if (restartHistoryError(error)) { transactionCursor = ''; $('olderTransactions').hidden = true; showToast(t('restartHistory')); }
-		  else showToast(t('unavailable'));
+		  else showToast(t(retryHistoryPageError(error) ? 'retryHistoryPage' : 'unavailable'));
 		}
 	  } finally { $('olderTransactions').disabled = false; }
 	};

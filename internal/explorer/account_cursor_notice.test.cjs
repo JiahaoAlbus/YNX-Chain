@@ -85,3 +85,9 @@ test('closing during restart cannot reopen the old account',async()=>{
  const wait=deferred();v.queue.push({path:/^\/api\/accounts\/alice$/,response:wait.promise});const pending=v.restart();v.api.closeDrawer();
  wait.resolve(ok(detail('alice','STALE','')));await pending;assert.equal(v.document.getElementById('detailBackdrop').getAttribute('aria-hidden'),'true');
 });
+for(const code of ['capacity_exhausted','snapshot_capacity_exhausted','snapshot_unavailable'])test(`503 ${code} keeps account history and clearly offers retry`,async()=>{
+ const v=setup();v.open();v.queue.push({path:/alice\/activity.*cursor=older/,response:bad(503,code)});await v.more();
+ assert.match(v.document.getElementById('detailContent').textContent,/A1/);assert.equal(v.document.querySelector('[data-activity-cursor]').disabled,false);assert.equal(v.document.querySelector('[data-restart-account]'),null);
+ assert.match(v.document.getElementById('toast').textContent,/retry this page/i);
+ v.queue.push({path:/alice\/activity.*cursor=older/,response:ok(activity('A2',''))});await v.more();assert.match(v.document.getElementById('detailContent').textContent,/A1/);assert.match(v.document.getElementById('detailContent').textContent,/A2/);
+});
