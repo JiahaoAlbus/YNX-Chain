@@ -1,4 +1,6 @@
 using YNXDeveloper;
+using System.Text;
+using System.Text.Json;
 
 internal static class WindowsProjectChangeJournalTests
 {
@@ -7,6 +9,15 @@ internal static class WindowsProjectChangeJournalTests
     {
         var root = Directory.CreateTempSubdirectory("ynx-watch-fixture-"); var lease = new Lease();
         try {
+            var broker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(Encoding.UTF8.GetBytes("original"), new string('a', 64)), _ => throw new IOException(), _ => throw new IOException(), (_, _, _) => throw new IOException(),
+                () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(), watchFactory: () => throw new IOException("Unexpected monitor start."));
+            var frames = string.Join('\n', new[] { "watch-poll", "watch-stop", "read" }.Select(op => JsonSerializer.Serialize(op == "read" ? (object)new { id = Guid.NewGuid(), op, path = "a" } : new { id = Guid.NewGuid(), op }))) + "\n";
+            using (var input = new MemoryStream(Encoding.UTF8.GetBytes(frames))) using (var output = new MemoryStream()) {
+                await broker.RunAsync(input, output, CancellationToken.None);
+                var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                using var poll = JsonDocument.Parse(replies[0]); using var stop = JsonDocument.Parse(replies[1]); using var read = JsonDocument.Parse(replies[2]);
+                if (poll.RootElement.GetProperty("code").GetString() != "PROJECT_REQUEST_FAILED" || !stop.RootElement.GetProperty("result").GetProperty("stopped").GetBoolean() || !read.RootElement.GetProperty("ok").GetBoolean()) throw new IOException("Absent monitor was not safely stopped while preserving project access.");
+            }
             var failedLease = new Lease();
             try { using var invalid = new WindowsProjectChangeJournal(Path.Combine(root.FullName, "missing"), failedLease, _ => { }); throw new IOException("Missing monitor root was accepted."); }
             catch (ArgumentException) { } catch (DirectoryNotFoundException) { }

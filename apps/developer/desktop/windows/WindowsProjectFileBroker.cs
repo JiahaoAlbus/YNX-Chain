@@ -65,7 +65,7 @@ internal sealed class WindowsProjectFileBroker
                     "list" when Keys(frame, "id", "op", "path") => list(frame.GetProperty("path").GetString()!),
                     "watch-start" when Keys(frame, "id", "op") && watchFactory != null => StartWatch(),
                     "watch-poll" when Keys(frame, "id", "op") && watcher != null => watcher.Drain(),
-                    "watch-stop" when Keys(frame, "id", "op") && watcher != null => StopWatch(),
+                    "watch-stop" when Keys(frame, "id", "op") && watchFactory != null => StopWatch(),
                     "save" when Keys(frame, "content", "expected", "id", "op", "path") => Save(frame.GetProperty("path").GetString()!, frame.GetProperty("expected").GetString()!, frame.GetProperty("content").GetString()!),
                     "pending" when Keys(frame, "id", "op") => pending(),
                     "reconcile" when Keys(frame, "expected", "id", "op", "record") => Reconcile(frame.GetProperty("record").GetString()!, frame.GetProperty("expected").GetString()!),
@@ -98,7 +98,7 @@ internal sealed class WindowsProjectFileBroker
     }
     object Read(string path) { var value = read(path); return new { content = Convert.ToBase64String(value.Content), sha256 = value.Sha256 }; }
     object StartWatch() { watcher ??= watchFactory!(); return new { watching = true }; }
-    object StopWatch() { watcher!.Dispose(); watcher = null; return new { stopped = true }; }
+    object StopWatch() { watcher?.Dispose(); watcher = null; return new { stopped = true }; }
     object Save(string path, string expected, string content) { var bytes = Convert.FromBase64String(content); if (bytes.Length > 16 * 1024 * 1024) throw new ArgumentException("Project file exceeds its limit."); return new { sha256 = save(path, expected, bytes) }; }
     object Reconcile(string record, string expected) { reconcile(record, expected); return new { reconciled = true }; }
     object SetUi(JsonElement frame) { uiSet!(frame.GetProperty("key").GetString()!, frame.GetProperty("value"), frame.GetProperty("remove").GetBoolean()); return new { saved = true }; }

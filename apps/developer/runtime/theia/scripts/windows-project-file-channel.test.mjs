@@ -24,6 +24,18 @@ test('a confirmed unavailable monitor does not disable project reads',async()=>{
  const {channel}=fixture((frame,output)=>{const response=frame.op==='watch-start'?{id:frame.id,ok:false,code:'PROJECT_REQUEST_FAILED'}:{id:frame.id,ok:true,result:{content:Buffer.from('original').toString('base64'),sha256:hash('original')}};output.write(JSON.stringify(response)+'\n');});
  await assert.rejects(channel.watchStart(),{code:'PROJECT_REQUEST_FAILED'});assert.equal((await channel.read('a')).content.toString(),'original');channel.close();
 });
+test('a confirmed monitor poll failure can release the monitor without disabling project reads',async()=>{
+ const calls=[],{channel}=fixture((frame,output)=>{calls.push(frame.op);const response=frame.op==='watch-poll'?{id:frame.id,ok:false,code:'PROJECT_REQUEST_FAILED'}:{id:frame.id,ok:true,result:frame.op==='watch-stop'?{stopped:true}:{content:Buffer.from('original').toString('base64'),sha256:hash('original')}};output.write(JSON.stringify(response)+'\n');});
+ await assert.rejects(channel.watchPoll(),{code:'PROJECT_REQUEST_FAILED'});await channel.watchStop();assert.equal((await channel.read('a')).content.toString(),'original');assert.deepEqual(calls,['watch-poll','watch-stop','read']);channel.close();
+});
+test('the original Theia server reports a monitor failure and still opens the project file',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider'),{projectProvider}=require('../../ynx-workbench/lib/windows-project-file-provider.cjs');
+ const calls=[],{channel}=fixture((frame,output)=>{calls.push(frame.op);const response=frame.op==='watch-poll'?{id:frame.id,ok:false,code:'PROJECT_REQUEST_FAILED'}:{id:frame.id,ok:true,result:frame.op==='watch-start'?{watching:true}:frame.op==='watch-stop'?{stopped:true}:{content:Buffer.from('original').toString('base64'),sha256:hash('original')}};output.write(JSON.stringify(response)+'\n');});
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})},server=new FileSystemProviderServer();let errors=0;
+ server.provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});server.setClient({notifyDidChangeFile(){},notifyFileWatchError(){errors++;}});server.init();
+ try{await server.watch(1,'file:///C:/project',{recursive:true});const deadline=Date.now()+3000;while(!errors||!calls.includes('watch-stop')){if(Date.now()>deadline)throw Error('Monitor failure was not released');await new Promise(resolve=>setTimeout(resolve,10));}assert.equal(Buffer.from(await server.readFile('file:///C:/project/a')).toString(),'original');assert.deepEqual(calls,['watch-start','watch-poll','watch-stop','read']);}
+ finally{server.dispose();channel.close();}
+});
 test('a burst of project reads waits for bounded channel capacity rather than failing',async()=>{
  const requests=[];let output;
  const {channel}=fixture((frame,stream)=>{requests.push(frame);output=stream;});
