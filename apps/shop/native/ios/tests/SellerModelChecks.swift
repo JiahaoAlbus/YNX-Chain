@@ -78,7 +78,14 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         model.perform(.inventory(productID:"p1",variantID:"vp1",expectedRevision:"1",inventory:"9"));for _ in 0..<1000{await Task.yield()}
         try check(paths.count==1 && mutations.isEmpty,"lost Seller acknowledgement cannot resend or replace its original key")
         func inventoryResult(_ product:String,_ revision:String,_ count:String)->[String:Any]{["StoreID":store,"RequestHash":String(repeating:"a",count:64),"OriginalApplied":true,"QueryOnly":true,"Products":[["ID":product,"StoreID":store,"Revision":revision,"Variants":[["ID":"v"+product,"Inventory":count,"Reserved":"0"]]]]]}
-        model.perform(.inventory(productID:"p2",variantID:"vp2",expectedRevision:"1",inventory:"8"));let independent=try await take("seller/inventory/batch");counts["p2"]=(2,8);try independent.respond(inventoryResult("p2","2","8"));try await until{!model.busy}
+        model.perform(.inventory(productID:"p2",variantID:"vp2",expectedRevision:"1",inventory:"8"));let independent=try await take("seller/inventory/batch")
+        let p2Original=try journal.records(account).values.first(where:{$0.target=="p2" && $0.phase=="unknown"})!
+        var wrongInventory=inventoryResult("p2","2","7");wrongInventory["QueryOnly"]=false;try independent.respond(wrongInventory);try await until{!model.busy}
+        try check(try model.hasPending("p2") && journal.records(account)[p2Original.key]?.phase=="unknown","wrong first inventory acknowledgement preserves exact original UNKNOWN")
+        model.recoverOriginals(for:"p2");let p2Lookup=try await take("seller/mutations/lookup");counts["p2"]=(3,10)
+        try p2Lookup.respond(["Actor":account,"Method":"POST","Path":p2Original.path,"IdempotencyKey":p2Original.key,"Result":inventoryResult("p2","3","10")]);try await until{!model.busy}
+        try check(!model.hasPending("p2") && model.products.first(where:{$0.ID=="p2"})?.Variants[0].Inventory==10,"original lookup accepts later inventory without rewriting the original")
+        counts["p2"]=(2,8);model.refresh();try await until{!model.busy}
         try check(model.hasPending("p1") && !model.hasPending("p2") && model.products.first(where:{$0.ID=="p2"})?.Revision==2,"independent Seller object completes and refreshes while original UNKNOWN remains preserved")
         model.recoverOriginals();let foreign=try await take("seller/mutations/lookup");let lookup=try JSONSerialization.jsonObject(with:foreign.body()) as! [String:Any]
         try check(lookup["OriginalBody"] as? String==String(data:frozen,encoding:.utf8) && lookup["Path"] as? String==original.path,"Seller recovery reads the exact stored original request without reconstruction")
@@ -100,7 +107,7 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         allowedPermissions.append("inventory.write");model.refresh();try await until{!model.busy}
         model.retryPreparedOriginals();let retry=try await take("seller/inventory/batch")
         try check(try retry.body()==prepared.body,"explicit known-unsent retry sends only original frozen bytes and key")
-        counts["p2"]=(3,12);try retry.respond(inventoryResult("p2","3","12"));try await until{!model.busy}
+        counts["p2"]=(3,12);var confirmedInventory=inventoryResult("p2","3","12");confirmedInventory["QueryOnly"]=false;try retry.respond(confirmedInventory);try await until{!model.busy}
         try check(model.preparedOriginalCount==0 && !model.hasPending("p2"),"confirmed known-unsent original leaves no stale action lock")
         var listingDraft=model.draft(for:model.products.first(where:{$0.ID=="p2"})!);listingDraft.title="Reviewed listing"
         authority.proofFails=true;model.perform(.publish(listingDraft));try await until{!model.busy}

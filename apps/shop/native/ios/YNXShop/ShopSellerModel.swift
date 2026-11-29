@@ -491,14 +491,14 @@ import SwiftUI
                 }
             }
         case "inventory":
-            guard response["StoreID"] as? String==original.storeID,response["OriginalApplied"] as? Bool==true,(!recovery || response["QueryOnly"] as? Bool==true),let hash=response["RequestHash"] as? String,NativeWire.matches(hash,"^[a-f0-9]{64}$"),let rows=response["Products"] as? [[String:Any]],rows.count==1,rows[0]["ID"] as? String==original.target,rows[0]["StoreID"] as? String==original.storeID else{throw ShopError.security}
+            guard response["StoreID"] as? String==original.storeID,response["OriginalApplied"] as? Bool==true,let queryOnly=response["QueryOnly"] as? Bool,(!recovery || queryOnly),let hash=response["RequestHash"] as? String,NativeWire.matches(hash,"^[a-f0-9]{64}$"),let rows=response["Products"] as? [[String:Any]],rows.count==1,rows[0]["ID"] as? String==original.target,rows[0]["StoreID"] as? String==original.storeID else{throw ShopError.security}
             guard let originalItems=input["Items"] as? [[String:Any]],originalItems.count==1,
                   let outputProducts=response["Products"] as? [[String:Any]],
                   let revision=outputProducts[0]["Revision"] as? String,try integer(revision,positive:true)>integer(originalItems[0]["ExpectedRevision"] as? String ?? ""),
                   let variants=outputProducts[0]["Variants"] as? [[String:Any]],variants.count==1,
                   variants[0]["ID"] as? String==originalItems[0]["VariantID"] as? String,
                   let inventory=variants[0]["Inventory"] as? String,let reserved=variants[0]["Reserved"] as? String,
-                  try integer(inventory)>=integer(reserved) else{throw ShopError.security}
+                  try integer(inventory)>=integer(reserved),queryOnly || inventory==originalItems[0]["Inventory"] as? String else{throw ShopError.security}
         case "ship","return":
             let order=try JSONDecoder().decode(SellerOrder.self,from:CanonicalJSON.data(response));guard order.ID==original.target,order.StoreID==original.storeID else{throw ShopError.security}
             if original.kind=="ship"{guard let shipment=order.Shipment,shipment.Carrier==input["Carrier"] as? String,shipment.TrackingNumber==input["TrackingNumber"] as? String,["shipped","delivered","reviewed","return_requested","return_approved","return_rejected","refund_requested","refund_approved","refund_rejected","refunded","disputed"].contains(order.Status) else{throw ShopError.security}}
