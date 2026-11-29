@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
 const require=createRequire(import.meta.url),{createWindowsTaskChannel}=require('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs');
 const {bridge}=require('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs');
 test('completed bridge exits while its inherited input remains open',{timeout:5000},async()=>{
@@ -15,6 +16,16 @@ test('completed bridge exits while its inherited input remains open',{timeout:50
  const child=spawn(process.execPath,['-e',code,proxy],{stdio:['pipe','pipe','pipe']});child.stdout.resume();let stderr='';child.stderr.on('data',data=>stderr+=data);
  let timer;try{const result=await Promise.race([new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));}),new Promise(resolve=>{timer=setTimeout(()=>resolve('timeout'),2000);})]);assert.deepEqual(result,{code:0,signal:null},stderr);}
  finally{clearTimeout(timer);if(child.exitCode===null&&child.signalCode===null)child.kill();child.stdin.destroy();}
+});
+test('closed output during the final flush retains the original task without acknowledging', {timeout:1000},async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new EventEmitter(),calls=[];output.destroyed=false;output.write=(value,callback)=>{if(value===''){setImmediate(()=>{output.destroyed=true;output.emit('close');});return true;}if(callback)callback();return true;};
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ try{assert.equal(await bridge({channel,request,command:'fixture',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);}finally{input.destroy();}
+});
+test('a final output flush failure retains the original task without acknowledging',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new EventEmitter(),calls=[];output.destroyed=false;output.write=(value,callback)=>{if(value==='' && callback)callback(Error('output flush failed'));return true;};
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ try{assert.equal(await bridge({channel,request,command:'fixture',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);}finally{input.destroy();}
 });
 test('the backend and extension ship the same original Windows task channel',async()=>{
  const native=await readFile(new URL('../../../native/ynx-cpp/src/cpp-windows-task-channel.cjs',import.meta.url));const backend=await readFile(new URL('../../ynx-workbench/lib/cpp-windows-task-channel.cjs',import.meta.url));assert.deepEqual(backend,native);

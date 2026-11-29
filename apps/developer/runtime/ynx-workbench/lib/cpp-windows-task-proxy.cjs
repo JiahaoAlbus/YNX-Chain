@@ -10,6 +10,16 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
+  function flushOutput() {
+    return new Promise(resolve => {
+      if (outputFailed || output.destroyed) return resolve(false);
+      let settled = false;
+      const finish = accepted => { if (settled) return; settled = true; output.removeListener('close', closed); output.removeListener('error', closed); resolve(accepted && !outputFailed && !output.destroyed); };
+      const closed = () => finish(false);
+      output.once('close', closed); output.once('error', closed);
+      try { output.write('', error => finish(!error)); } catch { finish(false); }
+    });
+  }
   function rpc(frame, onReply) {
     const result = queue.then(async () => {
       try { const reply = await channel.call(frame); onReply?.(reply); return reply; }
@@ -79,8 +89,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       if (state.outputUnavailable) { note('Original task output is unavailable; its record was retained.'); return 1; }
       if (state.ended) {
         complete = true; active = false;
-        await new Promise(resolve => output.write('', resolve));
-        if (outputFailed) return 1;
+        if (!await flushOutput()) return 1;
         if (state.unknown) { note('Original task outcome is unknown; its record was retained for review.'); return 1; }
         if (outputGap) { note('Original task record was retained for review in the recovery terminal.'); return state.code; }
         try { const ack = await rpc({ op: 'ack', request }); if (ack.op !== 'acknowledged' || ack.request !== request) throw Error(); }
