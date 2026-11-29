@@ -23,6 +23,7 @@ class PythonTerminalLifecycle {
     for (const [operation, id] of Object.entries(COMMANDS)) this.disposables.push(registry.registerCommand({ id }, { execute: (...args) => this[operation](...args) }));
   }
   initialize() {
+    if (this.stopped) return;
     this.creationListener ||= this.terminals.onDidCreateTerminal(widget => {
       const capability = widget instanceof PythonTerminalWidget && widget.ownedPythonCreation;
       const entry = capability && this.entries.get(capability);
@@ -32,6 +33,7 @@ class PythonTerminalLifecycle {
     });
   }
   async prepare(sessionId) {
+    if (this.stopped) throw Error('Python terminal lifecycle has stopped.');
     this.initialize();
     const context = await this.context.getContext();
     const session = this.sessions.getSession(sessionId);
@@ -130,13 +132,17 @@ class PythonTerminalLifecycle {
   }
   finish(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
+    if (entry?.phase === 'finish-unknown') throw entry.finishError;
     if (this.stopped || entry?.phase !== 'running' || !widget || widget.isDisposed || widget.terminalId < 0 ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
     // The session may have just ended normally. Its established creation binding
     // survives that ordering, but cannot be reused after widget close or finish.
-    this.watcher.getTerminalClient().onTerminalExitChanged({ terminalId: widget.terminalId, code, reason: 2, attached: false });
-    if (widget.exitStatus?.code !== code || widget.exitStatus?.reason !== 2) throw Error('The native Python terminal did not accept its exit status.');
-    widget.sealOwnedPythonResult(capability); entry.phase = 'completed'; return true;
+    entry.phase = 'finishing';
+    try {
+      this.watcher.getTerminalClient().onTerminalExitChanged({ terminalId: widget.terminalId, code, reason: 2, attached: false });
+      if (widget.exitStatus?.code !== code || widget.exitStatus?.reason !== 2) throw Error('The native Python terminal did not accept its exit status.');
+      widget.sealOwnedPythonResult(capability); entry.phase = 'completed'; return true;
+    } catch (error) { entry.phase = 'finish-unknown'; entry.finishError = error; throw error; }
   }
   release(capability) {
     const entry = this.entries.get(capability); if (!entry) return;

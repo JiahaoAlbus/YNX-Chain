@@ -78,6 +78,17 @@ test('real native watcher and widget close retain actual Process exit0 and exit1
   widget.close();assert.equal(widget.isDisposed,true);assert.deepEqual(close,{code,reason:2});assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
  }
 });
+test('an unconfirmed Python exit notification retains its first error and is never replayed',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('exit notification outcome unknown');let deliveries=0;
+ await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){deliveries++;original().onTerminalExitChanged(event);throw failure;}});
+ assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.deepEqual(widget.exitStatus,{code:17,reason:2});
+ assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.equal(deliveries,1);f.lifecycle.onStop();
+});
+test('a stopped Python terminal lifecycle never registers a new listener or requests context',async()=>{
+ let listeners=0,lookups=0;const lifecycle=new PythonTerminalLifecycle({async getContext(){lookups++;return {mode:'local',workspace:'/tmp/project'};}},{onDidCreateTerminal(){listeners++;return {dispose(){}};}},{},{getSession(){}});
+ lifecycle.onStop();lifecycle.initialize();await assert.rejects(lifecycle.prepare('one'),/retired|stopped/i);assert.equal(listeners,0);assert.equal(lookups,0);
+});
 test('signalled Python terminal keeps its exit code unknown through the native watcher and close',async()=>{
  const f=fixture(),cap=await f.registry.executeCommand(COMMANDS.prepare,'one'),widget=f.create(cap);let close;
  widget.onTerminalDidClose(value=>close=value.exitStatus);
