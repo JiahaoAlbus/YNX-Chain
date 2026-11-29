@@ -49,6 +49,7 @@ enum PayBridge {
     @Published var status = "Checking original Wallet / Source…"
     @Published var sourceReady = false
     private let invoiceReference = PayInvoiceReferenceStore(defaults: .standard)
+    private let orderReference = PayOrderReferenceStore(defaults: .standard)
     private var lifecycle = PayReconnectState()
     func invalidate() { lifecycle.invalidate(); result = ""; sourceReady = false; status = "Reconnect Wallet, then read the original invoice again." }
     func becameActive() { if lifecycle.activate(busy: busy) { perform("status") } }
@@ -118,6 +119,26 @@ enum PayBridge {
         invoiceReference.clear()
         status = "Saved invoice reference cleared. Original Wallet and merchant records remain unchanged."
     }
+    func rememberOrderReference() {
+        do { try orderReference.save(.init(order: sourceOrder, nativeHash: nativeHash)); status = "Original order and transaction references saved on this device." }
+        catch PayOrderReferenceStore.Failure.retainedOriginal { status = "Different original references are saved. Check or clear them first." }
+        catch { status = "The original order or transaction reference is invalid or cannot be read." }
+    }
+    func restoreOrderReference() {
+        do {
+            guard let original = try orderReference.read() else { status = "No original order and transaction references are saved."; return }
+            guard (sourceOrder.isEmpty || sourceOrder == original.order) && (nativeHash.isEmpty || nativeHash == original.nativeHash) else {
+                status = "Current references differ from the saved originals. Check them before replacing your entries."
+                return
+            }
+            sourceOrder = original.order; nativeHash = original.nativeHash
+            status = "Original references restored. Connect the original Wallet to check them."
+        } catch { status = "The saved original references cannot be read. Check them before clearing." }
+    }
+    func clearOrderReference() {
+        orderReference.clear()
+        status = "Saved lookup references cleared. Original Wallet and Shop records remain unchanged."
+    }
 }
 
 struct PayHome: View {
@@ -152,10 +173,19 @@ struct PayHome: View {
                 Button("Clear saved ID") { model.clearInvoiceReference() }
             }.disabled(model.busy)
             Text("Only the invoice ID is stored locally; the original Wallet session is still required.").font(.caption).foregroundStyle(.secondary)
+            if PayBridge.supportsOriginalOrder {
+                HStack {
+                    TextField("Original Shop order", text: $model.sourceOrder)
+                    TextField("Original Native transaction hash", text: $model.nativeHash)
+                    Button("Remember references") { model.rememberOrderReference() }
+                    Button("Restore references") { model.restoreOrderReference() }
+                    Button("Clear references") { model.clearOrderReference() }
+                }.disabled(model.busy)
+                Text("These lookup references do not store approval or payment status. The original Wallet and Shop session is required to read them.").font(.caption).foregroundStyle(.secondary)
+            }
             TabView {
                 if PayBridge.supportsOriginalOrder {
                     ScrollView { Form {
-                        TextField("Original Shop order", text: $model.sourceOrder)
                         HStack {
                             Button("Read original invoice") { model.perform("order-invoice") }
                             Button("Find original intent") { model.perform("lookup-intent") }
@@ -168,7 +198,6 @@ struct PayHome: View {
                         TextField("Original refund reference", text: $model.refund)
                         TextField("Refund amount (atoms)", text: $model.amount)
                         Button("Review refund in Wallet") { model.perform("order-refund-review") }
-                        TextField("Original Native transaction hash", text: $model.nativeHash)
                         HStack {
                             Button("Read original receipt") { model.perform("order-receipt") }
                             Button("Reconcile original transaction") { model.perform("order-reconcile-operation") }
