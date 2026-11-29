@@ -1,13 +1,18 @@
 const { realpath } = require('node:fs/promises');
 const configuring = new WeakMap();
+const unconfirmed = new WeakMap();
 
 function configurePython(api, environment, t = text => text) {
   const existing = configuring.get(api); if (existing) return existing;
-  const pending = configurePythonOnce(api, environment, t); configuring.set(api, pending);
+  const scope = JSON.stringify([environment.YNX_LOCAL_WORKSPACE, environment.YNX_LOCAL_PROJECT_ID]);
+  const previous = unconfirmed.get(api)?.get(scope);
+  if (previous) return Promise.reject(Error(t('The previous Python configuration result is unconfirmed. Check the original project settings and interpreter before continuing.'), { cause: previous.error }));
+  const markUnconfirmed = error => { let entries = unconfirmed.get(api); if (!entries) unconfirmed.set(api, entries = new Map()); if (!entries.has(scope)) entries.set(scope, { error }); };
+  const pending = configurePythonOnce(api, environment, t, markUnconfirmed); configuring.set(api, pending);
   void pending.then(() => { if (configuring.get(api) === pending) configuring.delete(api); }, () => { if (configuring.get(api) === pending) configuring.delete(api); });
   return pending;
 }
-async function configurePythonOnce(api, environment, t) {
+async function configurePythonOnce(api, environment, t, markUnconfirmed) {
   const folder = api.workspace.workspaceFolders?.[0];
   const root = environment.YNX_LOCAL_WORKSPACE;
   const folderPath = folder?.uri?.fsPath;
@@ -39,14 +44,17 @@ async function configurePythonOnce(api, environment, t) {
   // The normal configuration API changes these keys at project scope only.
   // Interpreter selection remains the installed Python extension's own UI.
   const config = api.workspace.getConfiguration('python', folder.uri);
-  await config.update('languageServer', 'Jedi', api.ConfigurationTarget.WorkspaceFolder);
+  try { await config.update('languageServer', 'Jedi', api.ConfigurationTarget.WorkspaceFolder); }
+  catch (error) { markUnconfirmed(error); throw error; }
   if (!api.extensions.getExtension('ms-python.vscode-python-envs')) {
     await assertProject();
     assertCurrentProject();
-    await config.update('useEnvironmentsExtension', false, api.ConfigurationTarget.WorkspaceFolder);
+    try { await config.update('useEnvironmentsExtension', false, api.ConfigurationTarget.WorkspaceFolder); }
+    catch (error) { markUnconfirmed(error); throw error; }
   }
   await assertProject();
   assertCurrentProject();
-  await api.commands.executeCommand('python.setInterpreter');
+  try { await api.commands.executeCommand('python.setInterpreter'); }
+  catch (error) { markUnconfirmed(error); throw error; }
 }
 module.exports = { configurePython };

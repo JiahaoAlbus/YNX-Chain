@@ -45,6 +45,21 @@ test('a failed Python picker releases the request without writing and permits re
  const f=await fixture(t),failure=Error('picker unavailable');let calls=0;f.api.window.showQuickPick=async items=>{if(++calls===1)throw failure;return items[0];};
  await assert.rejects(configurePython(f.api,f.env),error=>error===failure);assert.deepEqual(f.updates,[]);await configurePython(f.api,f.env);assert.equal(calls,2);assert.deepEqual(f.commands,['python.setInterpreter']);
 });
+for(const phase of ['setting','interpreter'])test('unconfirmed Python '+phase+' is not blindly replayed',async t=>{
+ const f=await fixture(t),failure=Error('original reply lost');let writes=0,pickers=0,commands=0;
+ f.api.window.showQuickPick=async items=>{pickers++;return items[0];};
+ f.api.workspace.getConfiguration=()=>({async update(){writes++;if(phase==='setting')throw failure;}});
+ f.api.commands.executeCommand=async()=>{commands++;if(phase==='interpreter')throw failure;};
+ await assert.rejects(configurePython(f.api,f.env),error=>error===failure);const before={writes,pickers,commands};
+ await assert.rejects(configurePython(f.api,f.env),error=>/unconfirmed/i.test(error.message)&&error.cause===failure);assert.deepEqual({writes,pickers,commands},before);
+});
+test('an unconfirmed Python configuration does not block a different project',async t=>{
+ const f=await fixture(t),original=f.env.YNX_LOCAL_WORKSPACE,other=await realpath(await mkdtemp(join(tmpdir(),'ynx-python-other-')));t.after(()=>rm(other,{recursive:true,force:true}));
+ const failure=Error('original project result unknown');let writes=0;f.api.workspace.getConfiguration=()=>({async update(){if(++writes===1)throw failure;}});
+ await assert.rejects(configurePython(f.api,f.env),error=>error===failure);
+ f.env.YNX_LOCAL_WORKSPACE=other;f.api.workspace.workspaceFolders[0].uri.fsPath=other;await configurePython(f.api,f.env);assert.deepEqual(f.commands,['python.setInterpreter']);
+ f.env.YNX_LOCAL_WORKSPACE=original;f.api.workspace.workspaceFolders[0].uri.fsPath=original;await assert.rejects(configurePython(f.api,f.env),error=>error.cause===failure);assert.equal(writes,3);
+});
 test('changed workspace, restricted trust and missing Python reject before writing', async t => {
   const f = await fixture(t);
   f.api.workspace.isTrusted = false; await assert.rejects(configurePython(f.api, f.env), /trusted/);
