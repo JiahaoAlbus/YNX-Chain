@@ -36,11 +36,14 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
             !path.isAbsolute(environment.YNX_LOCAL_WORKSPACE || '')) throw Error('Open this file in its active local project before running it.');
       };
       validate();
+      const admitted = await assertWorkspacePath(originalFile, folderPath);
+      if (admitted.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project.');
+      validate();
       if (!await waitForSignal(() => { validate(); return document.save(); }, request.signal)) return false;
       savedVersion = document.version; saved = true;
       validate();
       const location = await assertWorkspacePath(originalFile, folderPath);
-      if (location.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project.');
+      if (location.realWorkspace !== admitted.realWorkspace || location.realFile !== admitted.realFile || location.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project or changed while saving.');
       validate();
       const extension = vscode.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Install and enable the JavaScript Debugger extension before running this file.');

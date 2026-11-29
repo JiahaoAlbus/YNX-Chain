@@ -32,7 +32,7 @@ test('save cancellation, changed focus and revoked trust never launch; rejection
  assert.equal(f.calls.length,0);f.vscode.workspace.isTrusted=true;f.document.save=async()=>true;assert.equal(await f.run(),true);
 }));
 test('duplicate pending clicks admit once and false start can be retried',()=>fixture(async f=>{
- let resolve;f.document.save=()=>new Promise(ok=>resolve=ok);const pending=f.run();assert.equal(await f.run(),false);resolve(true);await pending;assert.equal(f.calls.length,1);
+ let resolve,entered;const ready=new Promise(ok=>entered=ok);f.document.save=()=>new Promise(ok=>{resolve=ok;entered();});const pending=f.run();assert.equal(await f.run(),false);await ready;resolve(true);await pending;assert.equal(f.calls.length,1);
  f.document.save=async()=>true;f.vscode.debug.startDebugging=async()=>false;await assert.rejects(f.run(),/cancelled or failed/);
  f.vscode.debug.startDebugging=async()=>true;assert.equal(await f.run(),true);
 }));
@@ -59,6 +59,13 @@ test('a file redirected outside the project during debugger activation is not la
   f.vscode.extensions.getExtension=()=>({activate:async()=>{await unlink(f.document.uri.fsPath);await symlink(target,f.document.uri.fsPath);}});
   await assert.rejects(f.run(),/outside this project|changed/);assert.equal(f.calls.length,0);
  } finally {await rm(outside,{recursive:true,force:true});}
+}));
+test('a JavaScript file linked outside the project is never saved or launched',()=>fixture(async f=>{
+ const {symlink,unlink,readFile}=await import('node:fs/promises');const outside=await mkdtemp(join(tmpdir(),'ynx-js-save-foreign-'));let saves=0;
+ try{const target=join(outside,'foreign.js');await writeFile(target,'foreign original');await unlink(f.document.uri.fsPath);await symlink(target,f.document.uri.fsPath);
+  f.document.save=async()=>{saves++;await writeFile(f.document.uri.fsPath,'overwritten');return true;};
+  await assert.rejects(f.run(),/outside this project/);assert.equal(saves,0);assert.equal(await readFile(target,'utf8'),'foreign original');assert.equal(f.calls.length,0);
+ }finally{await rm(outside,{recursive:true,force:true});}
 }));
 
 for(const phase of ['save','activation'])test('disposed JavaScript runner cannot resume a late '+phase+' reply into launch',()=>fixture(async f=>{
