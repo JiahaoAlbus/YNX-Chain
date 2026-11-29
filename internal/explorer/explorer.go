@@ -37,6 +37,7 @@ type Service struct {
 	leaderboardCache    AccountLeaderboard
 	leaderboardCacheAt  time.Time
 	leaderboardCacheCap int
+	leaderboardFlight   chan struct{}
 }
 
 func New(cfg Config) (*Service, error) {
@@ -446,11 +447,56 @@ func (s *Service) AccountLeaderboard(ctx context.Context, limit int) (AccountLea
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
-	s.leaderboardMu.Lock()
-	defer s.leaderboardMu.Unlock()
-	if !s.leaderboardCacheAt.IsZero() && time.Since(s.leaderboardCacheAt) < 15*time.Second && limit <= s.leaderboardCacheCap {
-		return leaderboardPage(s.leaderboardCache, limit), nil
+	for {
+		s.leaderboardMu.Lock()
+		if !s.leaderboardCacheAt.IsZero() && time.Since(s.leaderboardCacheAt) < 15*time.Second && limit <= s.leaderboardCacheCap {
+			page := leaderboardPage(s.leaderboardCache, limit)
+			s.leaderboardMu.Unlock()
+			return page, nil
+		}
+		if flight := s.leaderboardFlight; flight != nil {
+			s.leaderboardMu.Unlock()
+			select {
+			case <-flight:
+				continue
+			case <-ctx.Done():
+				return AccountLeaderboard{}, ctx.Err()
+			}
+		}
+		flight := make(chan struct{})
+		s.leaderboardFlight = flight
+		s.leaderboardMu.Unlock()
+		return s.refreshLeaderboard(ctx, limit, flight)
 	}
+}
+
+// Only the flight owner performs network work. Cache hits keep using a still
+// valid earlier observation while a larger request refreshes in parallel.
+func (s *Service) refreshLeaderboard(ctx context.Context, limit int, flight chan struct{}) (AccountLeaderboard, error) {
+	var fresh AccountLeaderboard
+	complete := false
+	defer func() {
+		s.leaderboardMu.Lock()
+		if complete && ctx.Err() == nil {
+			s.cacheLeaderboard(fresh, limit)
+		}
+		s.leaderboardFlight = nil
+		close(flight)
+		s.leaderboardMu.Unlock()
+	}()
+	var err error
+	fresh, err = s.loadLeaderboard(ctx, limit)
+	if err != nil {
+		return AccountLeaderboard{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return AccountLeaderboard{}, err
+	}
+	complete = true
+	return leaderboardPage(fresh, limit), nil
+}
+
+func (s *Service) loadLeaderboard(ctx context.Context, limit int) (AccountLeaderboard, error) {
 	var leaderboard AccountLeaderboard
 	if err := s.rpcClient.getJSON(ctx, "/accounts?limit="+strconv.Itoa(limit), &leaderboard); err == nil {
 		if leaderboard.Ranking != "liquid-ynxt-balance-descending" || leaderboard.TruthfulStatus != "authoritative-public-ledger-account-ranking" {
@@ -458,8 +504,7 @@ func (s *Service) AccountLeaderboard(ctx context.Context, limit int) (AccountLea
 		}
 		leaderboard.Coverage = "full-public-ledger-account-state"
 		leaderboard.CheckedAt = time.Now().UTC()
-		s.cacheLeaderboard(leaderboard, limit)
-		return leaderboardPage(leaderboard, limit), nil
+		return leaderboard, nil
 	}
 
 	transactions, err := s.Transactions(ctx, 500)
@@ -527,8 +572,7 @@ func (s *Service) AccountLeaderboard(ctx context.Context, limit int) (AccountLea
 		CheckedAt:      time.Now().UTC(),
 		TruthfulStatus: "observed-indexed-participant-account-ranking",
 	}
-	s.cacheLeaderboard(leaderboard, limit)
-	return leaderboardPage(leaderboard, limit), nil
+	return leaderboard, nil
 }
 
 func (s *Service) cacheLeaderboard(leaderboard AccountLeaderboard, limit int) {
