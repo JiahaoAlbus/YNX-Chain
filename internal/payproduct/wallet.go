@@ -105,7 +105,24 @@ func (s *Service) SubmitSignedSettlement(ctx context.Context, session WalletSess
 		return Invoice{}, err
 	}
 	if invoice.Status == "committed" && invoice.Settlement != nil && invoice.Settlement.TransactionHash == result.TransactionHash {
-		return invoice, nil
+		requestHash := hashCanonical(map[string]any{"intent": intent, "result": result})
+		if err := s.store.View(func(data Snapshot) error {
+			original, record, found, err := s.paymentDispatch(data, invoiceID)
+			if err != nil {
+				return err
+			}
+			if !found || record.Phase != "confirmed" || original.RequestHash != requestHash || original.Key != key || original.Payer != session.Account || original.TransactionHash != result.TransactionHash {
+				return errors.New("original confirmed payment operation requires recovery")
+			}
+			return nil
+		}); err != nil {
+			return Invoice{}, err
+		}
+		out, err := s.ReconcilePaymentOutcome(ctx, session, invoiceID)
+		if err != nil {
+			return Invoice{}, err
+		}
+		return out.Invoice, nil
 	}
 	requestHash := hashCanonical(map[string]any{"intent": intent, "result": result})
 	var previous IdempotencyRecord

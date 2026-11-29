@@ -322,6 +322,30 @@ func TestGatewayBoundPaymentCreatesPayerCases(t *testing.T) {
 	if _, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, intent, result, "settle-key-03"); err != nil {
 		t.Fatal(err)
 	}
+	if replay, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, intent, result, "settle-key-03"); err != nil || replay.ID != invoice.ID {
+		t.Fatalf("original payment replay failed: %v", err)
+	}
+	if _, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, intent, result, "replacement-key-03"); err == nil {
+		t.Fatal("replacement payment key was accepted")
+	}
+	var savedInvoice Invoice
+	if err := service.store.Update(func(data *Snapshot) error {
+		savedInvoice = data.Invoices[invoice.ID]
+		changed := savedInvoice
+		evidence := *changed.Settlement
+		evidence.Amount++
+		changed.Settlement = &evidence
+		data.Invoices[invoice.ID] = changed
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, intent, result, "settle-key-03"); err == nil {
+		t.Fatal("changed original settlement accepted")
+	}
+	if err := service.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = savedInvoice; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	tampered := intent
 	tampered.Amount++
 	if _, err := service.SubmitSignedSettlement(context.Background(), session, invoice.ID, tampered, result, "settle-key-04"); err == nil {
