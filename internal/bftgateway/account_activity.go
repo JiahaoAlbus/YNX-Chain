@@ -248,10 +248,15 @@ func (g *Gateway) handleAccountActivityBound(w http.ResponseWriter, r *http.Requ
 	}
 	q := r.URL.Query()
 	for key, values := range q {
-		if len(values) != 1 || (key != "page" && key != "upper" && key != "source" && key != "head" && key != "member" && key != "outer" && key != "account" && key != "previous" && key != "total") {
+		if len(values) != 1 || (key != "page" && key != "upper" && key != "source" && key != "head" && key != "member" && key != "outer" && key != "account" && key != "previous" && key != "total" && key != "view") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid activity continuation"})
 			return
 		}
+	}
+	exact := q.Has("view")
+	if exact && q.Get("view") != "exact-v2" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported activity view"})
+		return
 	}
 	page := 1
 	if q.Has("page") {
@@ -349,7 +354,7 @@ func (g *Gateway) handleAccountActivityBound(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		previous, exists, e := activityRowPosition(prior)
-		if e != nil || !exists || previous.token() != q.Get("previous") || member == 0 && !activityFollows(previous, position) {
+		if e != nil || !exists || activityViewToken(previous, exact) != q.Get("previous") || member == 0 && !activityFollows(previous, position) {
 			writeJSON(w, 409, map[string]string{"error": "activity row continuity changed"})
 			return
 		}
@@ -436,7 +441,10 @@ func (g *Gateway) handleAccountActivityBound(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		next := page
-		vals := url.Values{"page": {strconv.Itoa(page)}, "upper": {strconv.FormatInt(upper, 10)}, "source": {anchor.SourceAnchor}, "head": {head}, "account": {account}, "previous": {position.token()}, "total": {strconv.FormatUint(history.Total, 10)}}
+		vals := url.Values{"page": {strconv.Itoa(page)}, "upper": {strconv.FormatInt(upper, 10)}, "source": {anchor.SourceAnchor}, "head": {head}, "account": {account}, "previous": {activityViewToken(position, exact)}, "total": {strconv.FormatUint(history.Total, 10)}}
+		if exact {
+			vals.Set("view", "exact-v2")
+		}
 		if moreMember > 0 {
 			vals.Set("member", strconv.Itoa(moreMember))
 			vals.Set("outer", outer)
@@ -457,7 +465,7 @@ func (g *Gateway) handleAccountActivityBound(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, 409, map[string]string{"error": "upper block changed during activity read"})
 		return
 	}
-	raw, e := json.Marshal(out)
+	raw, e := marshalActivityPage(out, exact)
 	if e != nil || len(raw)+1 > activityMaxResponse {
 		writeJSON(w, 502, map[string]string{"error": "activity response exceeds bound"})
 		return

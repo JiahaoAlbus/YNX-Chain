@@ -42,6 +42,7 @@ class ChainQueryDetachCIControls(unittest.TestCase):
             'TestGatewayAccountActivityRequiresSnapshot': (),
             'TestGatewayAccountActivityAdmissionBounded': (),
             'TestGatewayAccountActivityLoopbackHTTP': ('first_continuation', 'unknown_oversize', 'busy_cancel'),
+            'TestGatewayAccountActivityExactIntegers': ('all_original_fields_and_boundaries', 'loopback_negotiation_and_continuation'),
             'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
             'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
             'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),
@@ -62,6 +63,12 @@ class ChainQueryDetachCIControls(unittest.TestCase):
         rows.append({'Action': 'pass', 'Package': package})
         check.validate(stream(rows), package, expected)
         for changed in ([rows[0], rows[-1]], rows[:-1] + [{'Action':'skip','Package':package,'Test':next(iter(expected))}] + rows[-1:]):
+            with self.assertRaises(ValueError):
+                check.validate(stream(changed), package, expected)
+        new_test = 'TestGatewayAccountActivityExactIntegers'
+        missing = [row for row in rows if row.get('Test') != new_test and not row.get('Test', '').startswith(new_test + '/')]
+        skipped = rows[:-1] + [{'Action': 'skip', 'Package': package, 'Test': new_test + '/all_original_fields_and_boundaries'}] + rows[-1:]
+        for changed in (missing, skipped):
             with self.assertRaises(ValueError):
                 check.validate(stream(changed), package, expected)
 
