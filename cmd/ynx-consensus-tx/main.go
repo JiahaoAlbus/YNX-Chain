@@ -30,8 +30,16 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "read-pq-whole-account" {
+		if err := runReadPQWholeAccount(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Use wrap-pq-whole -wire <signed file> [-format raw|json] to wrap an already signed PQ batch.")
+		fmt.Fprintln(flag.CommandLine.Output(), "Use read-pq-whole-account -wire <signed file> -rpc <Comet URL> to read the sender's committed account.")
 		flag.PrintDefaults()
 	}
 	keyPath := flag.String("key", "", "mode-0600 raw 32-byte secp256k1 private key file")

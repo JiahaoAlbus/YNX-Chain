@@ -41,34 +41,9 @@ func runWrapPQWhole(args []string, output, diagnostics io.Writer) error {
 	if *format != "raw" && *format != "json" {
 		return errors.New("-format must be raw or json")
 	}
-	const maxWireBytes = min(chain.MaxPQBatchBytes, ynxbatch.MaxWholeBytes)
-	info, err := os.Stat(*path)
+	wire, whole, err := readSignedPQWhole(*path)
 	if err != nil {
-		return fmt.Errorf("stat signed Whole: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > int64(maxWireBytes) {
-		return errors.New("signed Whole must be a non-empty regular file within the protocol size limit")
-	}
-	file, err := os.Open(*path)
-	if err != nil {
-		return fmt.Errorf("open signed Whole: %w", err)
-	}
-	defer file.Close()
-	wire, err := io.ReadAll(io.LimitReader(file, int64(maxWireBytes)+1))
-	if err != nil {
-		return fmt.Errorf("read signed Whole: %w", err)
-	}
-	if len(wire) == 0 || len(wire) > maxWireBytes {
-		return errors.New("signed Whole is empty or exceeds the protocol size limit")
-	}
-	// The CLI converts the original wire. The node checks account policy and
-	// both signatures at the actual execution height.
-	whole, err := ynxbatch.DecodeWhole(wire)
-	if err != nil {
-		return fmt.Errorf("decode signed Whole: %w", err)
-	}
-	if whole.Certificate.Purpose != ynxauth.TransactionPurpose {
-		return errors.New("signed Whole must use the native transaction purpose")
+		return err
 	}
 	payload, err := consensus.EncodePQTransaction(consensus.PQWholeType, wire)
 	if err != nil {
@@ -87,4 +62,37 @@ func runWrapPQWhole(args []string, output, diagnostics io.Writer) error {
 		return io.ErrShortWrite
 	}
 	return err
+}
+
+func readSignedPQWhole(path string) ([]byte, ynxbatch.Whole, error) {
+	const maxWireBytes = min(chain.MaxPQBatchBytes, ynxbatch.MaxWholeBytes)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, ynxbatch.Whole{}, fmt.Errorf("stat signed Whole: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > int64(maxWireBytes) {
+		return nil, ynxbatch.Whole{}, errors.New("signed Whole must be a non-empty regular file within the protocol size limit")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, ynxbatch.Whole{}, fmt.Errorf("open signed Whole: %w", err)
+	}
+	defer file.Close()
+	wire, err := io.ReadAll(io.LimitReader(file, int64(maxWireBytes)+1))
+	if err != nil {
+		return nil, ynxbatch.Whole{}, fmt.Errorf("read signed Whole: %w", err)
+	}
+	if len(wire) == 0 || len(wire) > maxWireBytes {
+		return nil, ynxbatch.Whole{}, errors.New("signed Whole is empty or exceeds the protocol size limit")
+	}
+	// The CLI converts the original wire. The node checks account policy and
+	// both signatures at the actual execution height.
+	whole, err := ynxbatch.DecodeWhole(wire)
+	if err != nil {
+		return nil, ynxbatch.Whole{}, fmt.Errorf("decode signed Whole: %w", err)
+	}
+	if whole.Certificate.Purpose != ynxauth.TransactionPurpose {
+		return nil, ynxbatch.Whole{}, errors.New("signed Whole must use the native transaction purpose")
+	}
+	return wire, whole, nil
 }

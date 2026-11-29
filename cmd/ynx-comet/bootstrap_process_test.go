@@ -148,6 +148,41 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	payload, firstHeight := f.transfer, f.doc.InitialHeight
 	wantNonce, wantBalance := uint64(1), int64(992)
 	var wholeWire []byte
+	var wholeWirePath string
+	readWholeAccount := func(status string, height int64, appHash []byte, nonce uint64, balance int64) []byte {
+		t.Helper()
+		rpcURL := strings.Replace(config.RPC.ListenAddress, "tcp://", "http://", 1)
+		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", wholeWirePath, "-rpc", rpcURL)
+		var diagnostics bytes.Buffer
+		read.Stderr = &diagnostics
+		raw, err := read.Output()
+		if (err == nil) != (status == "observed") {
+			t.Fatalf("unexpected read-only CLI exit for %s: %v\n%s", status, err, diagnostics.String())
+		}
+		var view struct {
+			Schema, Status, Owner, BatchHash, ABCITransactionHash string
+			Account                                               *struct {
+				Height  int64 `json:"height,string"`
+				AppHash string
+				Balance int64  `json:"balance,string"`
+				Nonce   uint64 `json:"nonce,string"`
+			}
+		}
+		if err := json.Unmarshal(raw, &view); err != nil || view.Status != status ||
+			view.Schema != "ynx-consensus-pq-whole-account/v1" || view.Owner != f.owner || view.BatchHash != consensus.SignedTransactionHash(wholeWire) ||
+			view.ABCITransactionHash != consensus.SignedTransactionHash(payload) {
+			t.Fatalf("read-only CLI changed Whole identity or status: %v", err)
+		}
+		if status == "observed" {
+			if view.Account == nil || view.Account.Height != height || view.Account.AppHash != hex.EncodeToString(appHash) ||
+				view.Account.Nonce != nonce || view.Account.Balance != balance {
+				t.Fatalf("read-only CLI returned the wrong committed account snapshot: %+v", view.Account)
+			}
+		} else if view.Account != nil {
+			t.Fatal("unknown account observation carried state")
+		}
+		return raw
+	}
 	if accountPQ {
 		registration, wire := loopbackCometPQAccountWires(t, f)
 		registered := commitLoopbackCometTx(t, ctx, client, registration, firstHeight)
@@ -155,11 +190,11 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 			t.Fatal("account PQ registration has not reached its activation height")
 		}
 		t.Logf("account PQ registration height=%d", registered.blockHeight)
-		wirePath := filepath.Join(t.TempDir(), "signed-whole.wire")
-		if err := os.WriteFile(wirePath, wire, 0600); err != nil {
+		wholeWirePath = filepath.Join(t.TempDir(), "signed-whole.wire")
+		if err := os.WriteFile(wholeWirePath, wire, 0600); err != nil {
 			t.Fatal(err)
 		}
-		wrap := exec.CommandContext(ctx, txTool, "wrap-pq-whole", "-wire", wirePath)
+		wrap := exec.CommandContext(ctx, txTool, "wrap-pq-whole", "-wire", wholeWirePath)
 		var diagnostics bytes.Buffer
 		wrap.Stderr = &diagnostics
 		payload, err = wrap.Output()
@@ -173,6 +208,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Logf("offline Whole envelope batch=%s abci=%s", consensus.SignedTransactionHash(wire), consensus.SignedTransactionHash(payload))
 		wholeWire, firstHeight = wire, registered.blockHeight+1
 		wantNonce, wantBalance = 2, 991
+		readWholeAccount("observed", registered.applicationHeight, registered.appHash, 1, 999)
 	}
 
 	checkpoint := commitLoopbackCometTx(t, ctx, client, payload, firstHeight)
@@ -187,11 +223,15 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	}
 	ownerBytes := readAccount(f.owner, wantNonce, wantBalance)
 	recipientBytes := readAccount(f.recipient, 0, 7)
-	var proofBytes []byte
+	var proofBytes, wholeAccountBytes []byte
 	if accountPQ {
+		wholeAccountBytes = readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 	}
 	stop()
+	if accountPQ {
+		readWholeAccount("unknown", 0, nil, 0, 0)
+	}
 	committed, err := os.ReadFile(options.state)
 	if err != nil || len(committed) == 0 {
 		t.Fatalf("read committed block journal: %v", err)
@@ -206,6 +246,14 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Fatal("cold process changed the original account readback")
 	}
 	if accountPQ {
+		if !bytes.Equal(wholeAccountBytes, readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)) {
+			t.Fatal("cold process changed the read-only CLI account observation")
+		}
+		originalWire, err := os.ReadFile(wholeWirePath)
+		if err != nil || !bytes.Equal(wholeWire, originalWire) {
+			t.Fatalf("client changed the original signed wire: %v", err)
+		}
+		t.Logf("Whole account CLI observed nonce=1 then nonce=2, unknown during shutdown, original snapshot restored after cold startup")
 		if !bytes.Equal(proofBytes, readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)) {
 			t.Fatal("cold process changed the committed Whole proof and partial results")
 		}

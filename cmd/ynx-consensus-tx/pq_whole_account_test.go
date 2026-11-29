@@ -1,0 +1,115 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
+	abci "github.com/cometbft/cometbft/abci/types"
+	cmtjson "github.com/cometbft/cometbft/libs/json"
+)
+
+func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
+	wire := signedWholeFixture(t, ynxauth.TransactionPurpose)
+	path := filepath.Join(t.TempDir(), "signed-whole.wire")
+	if err := os.WriteFile(path, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := consensus.EncodePQTransaction(consensus.PQWholeType, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const owner = "0x0000000000000000000000000000000000000001"
+	const height = 20
+	for _, tc := range []struct {
+		name, genesis, accountAddress, wantError string
+		accountHeight                            int64
+		wantQueries                              int32
+	}{
+		{"matching", strings.Repeat("37", 32), owner, "", height, 2},
+		{"different-chain", strings.Repeat("38", 32), owner, "does not match", height, 1},
+		{"different-owner", strings.Repeat("37", 32), "0x0000000000000000000000000000000000000002", "original Whole owner", height, 2},
+		{"advanced-height", strings.Repeat("37", 32), owner, "differs from", height + 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := consensus.PQWalletIdentityView{
+				Version: consensus.PQWalletIdentityVersion, Source: "configured-abci-bootstrap", RecordsView: "committed", HashAlgorithm: "sha256",
+				NativeChainID: 6423, NativeGenesisHash: tc.genesis, CometChainID: "ynx_6423-1",
+				CometGenesisSHA256: strings.Repeat("01", 32), MigrationStateHash: strings.Repeat("02", 32),
+				MigrationHeight: 1, InitialHeight: 2, CurrentStateHeight: height, CurrentStateAppHash: strings.Repeat("03", 32),
+			}
+			identityJSON, err := json.Marshal(identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			accountJSON, err := json.Marshal(map[string]any{"address": tc.accountAddress, "balance": 991, "nonce": 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count := calls.Add(1)
+				var request struct {
+					ID     json.RawMessage
+					Method string
+					Params struct{ Path string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Method != "abci_query" {
+					t.Errorf("unexpected request method %q: %v", request.Method, err)
+					http.Error(w, "unexpected method", http.StatusBadRequest)
+					return
+				}
+				var response abci.ResponseQuery
+				switch {
+				case count == 1 && request.Params.Path == consensus.PQWalletIdentityPath:
+					response = abci.ResponseQuery{Height: height, Value: identityJSON}
+				case count == 2 && request.Params.Path == "/accounts/"+owner:
+					response = abci.ResponseQuery{Height: tc.accountHeight, Key: []byte(owner), Value: accountJSON}
+				default:
+					t.Errorf("unexpected query %d to %q", count, request.Params.Path)
+					http.Error(w, "unexpected path", http.StatusBadRequest)
+					return
+				}
+				result, err := cmtjson.Marshal(struct {
+					Response abci.ResponseQuery `json:"response"`
+				}{Response: response})
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "encode failure", http.StatusInternalServerError)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": json.RawMessage(result)})
+			}))
+			defer server.Close()
+			var output bytes.Buffer
+			err = runReadPQWholeAccount([]string{"-wire", path, "-rpc", server.URL}, &output, io.Discard)
+			var observation pqWholeAccountObservation
+			if decodeErr := json.Unmarshal(output.Bytes(), &observation); decodeErr != nil {
+				t.Fatalf("decode account observation: %v, command: %v", decodeErr, err)
+			}
+			if observation.Owner != owner || observation.BatchHash != consensus.SignedTransactionHash(wire) ||
+				observation.ABCITransactionHash != consensus.SignedTransactionHash(payload) || calls.Load() != tc.wantQueries {
+				t.Fatal("read-only command changed original identities or made unexpected requests")
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || observation.Status != "unknown" || observation.Account != nil {
+					t.Fatalf("unbound observation was accepted: %+v %v", observation, err)
+				}
+				return
+			}
+			want := pqWholeAccountSnapshot{Height: height, AppHash: identity.CurrentStateAppHash, Balance: 991, Nonce: 2}
+			if err != nil || observation.Status != "observed" || observation.Account == nil || *observation.Account != want {
+				t.Fatalf("wrong committed observation: %+v %v", observation, err)
+			}
+		})
+	}
+}
