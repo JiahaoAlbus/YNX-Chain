@@ -37,10 +37,12 @@ test('merchant can check the same unknown refund without submitting another refu
  globalThis.fetch=async(url,options)=>{calls++;assert.ok(url.endsWith('/v1/merchant/refunds/refund-original/refresh'));assert.equal(options.method,'POST');assert.deepEqual(JSON.parse(options.body),{});return new Response(JSON.stringify({id:'refund-original',status:'unknown'}));};
  try{const result=await api.refreshRefund('refund-original');assert.equal(result.id,'refund-original');assert.equal(result.status,'unknown');assert.match(merchantRefundRecoveryNotice(result,'refund-original'),/still unknown/);assert.equal(calls,1);}finally{globalThis.fetch=before;}
  assert.match(merchantRefundRecoveryNotice({id:'refund-original',status:'submitted'},'refund-original'),/Check chain evidence/);
- const evidence={id:'central-original',requestId:'refund-original',payer:'payer-original',amount:30,merchantAccount:'merchant-original',asset:'YNXT',status:'refunded',finality:'committed',confidence:'authoritative',source:'authoritative-central-pay-api',blockNumber:101,transactionHash:'0x'+'a'.repeat(64),receiptId:'receipt-original'};
- const original={id:'refund-original',status:'refunded',centralRefundId:evidence.id,payer:evidence.payer,amount:30,approvedBy:evidence.merchantAccount,refundTransactionHash:evidence.transactionHash,evidence};
+ const evidence={id:'central-original',requestId:'refund-original',invoiceId:'central-invoice',intentId:'original-intent',chainId:'ynx_6423-1',payer:'payer-original',amount:30,merchantAccount:'merchant-original',asset:'YNXT',status:'refunded',finality:'committed',confidence:'authoritative',source:'authoritative-central-pay-api',blockNumber:101,transactionHash:'0x'+'a'.repeat(64),receiptId:'receipt-original'};
+ const original={id:'refund-original',invoiceId:'invoice-original',merchantId:subject.merchantId,status:'refunded',centralRefundId:evidence.id,payer:evidence.payer,amount:30,approvedBy:evidence.merchantAccount,refundTransactionHash:evidence.transactionHash,evidence};
+ const invoice={id:original.invoiceId,merchantId:subject.merchantId,centralInvoiceId:evidence.invoiceId,intentId:evidence.intentId,amount:100,fee:0,asset:'YNXT',network:'ynx_6423-1',version:1,createdAt:'2026-10-03T12:00:00Z',expiresAt:'2026-10-03T13:00:00Z'};
  assert.match(merchantRefundRecoveryNotice(original,'refund-original'),/authoritative evidence/);
- assert.equal(merchantRefundEvidence(original),evidence);
+ assert.equal(merchantRefundEvidence(original,[invoice]),evidence);
+ for(const changed of [[],[{...invoice,intentId:'other'}],[{...invoice,centralInvoiceId:'other'}],[invoice,invoice]])assert.equal(merchantRefundEvidence(original,changed),null);
  assert.equal(merchantRefundEvidence({...original,status:'unknown'}),null);
  assert.equal(merchantRefundEvidence({...original,status:'submitted'}),null);
  assert.equal(merchantRefundEvidence({...original,evidence:{...evidence,requestId:'other'}}),null);
