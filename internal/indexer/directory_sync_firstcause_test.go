@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,6 +89,28 @@ func TestDirectorySyncAfterVisibleChangePreservesFirstCause(t *testing.T) {
 			}
 			if err := store.Save(Database{}); err != first {
 				t.Errorf("Save lost first cause: %v", err)
+			}
+			var group sync.WaitGroup
+			failures := make(chan error, 12)
+			for i := 0; i < cap(failures); i++ {
+				group.Add(1)
+				go func(i int) {
+					defer group.Done()
+					var err error
+					if i%2 == 0 {
+						err = store.View(func(Database) error { return errors.New("callback must not run") })
+					} else {
+						err = store.Save(Database{})
+					}
+					if err != first {
+						failures <- errors.New("concurrent operation lost first cause")
+					}
+				}(i)
+			}
+			group.Wait()
+			close(failures)
+			for err := range failures {
+				t.Error(err)
 			}
 			server := NewServer(&Indexer{store: store})
 			server.lastSyncedAt = time.Now()
