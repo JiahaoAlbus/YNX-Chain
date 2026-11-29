@@ -422,6 +422,8 @@ func (s *Service) createInvoice(ctx context.Context, merchant Merchant, input In
 	return invoice, nil
 }
 
+var errInvoiceSnapshotChanged = errors.New("original invoice changed before settlement claim")
+
 func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 	var invoice Invoice
 	var merchant Merchant
@@ -446,13 +448,14 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 		if err == nil {
 			return confirmed, nil
 		}
-		if s.now().Before(invoice.ExpiresAt) {
+		if errors.Is(err, errInvoiceSnapshotChanged) || s.now().Before(invoice.ExpiresAt) {
 			return Invoice{}, err
 		}
 	}
 	if !s.now().Before(invoice.ExpiresAt) && invoice.Status != "expired" {
+		original := invoice
 		invoice.Status = "expired"
-		if err := s.saveInvoice(invoice, "invoice.expired"); err != nil {
+		if err := s.saveInvoice(invoice, original, "invoice.expired"); err != nil {
 			return Invoice{}, err
 		}
 	}
@@ -505,7 +508,7 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	if err := s.store.Update(func(data *Snapshot) error {
 		current, exists := data.Invoices[invoice.ID]
 		if !exists || (current.Settlement == nil && hashJSON(current) != originalInvoiceHash) {
-			return errors.New("original invoice changed before settlement claim")
+			return errInvoiceSnapshotChanged
 		}
 		pending, record, found, err := s.paymentDispatch(*data, invoice.ID)
 		if err != nil {
@@ -552,8 +555,11 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	}
 	return invoice, nil
 }
-func (s *Service) saveInvoice(invoice Invoice, action string) error {
+func (s *Service) saveInvoice(invoice, original Invoice, action string) error {
 	return s.store.Update(func(data *Snapshot) error {
+		if current, ok := data.Invoices[invoice.ID]; !ok || hashJSON(current) != hashJSON(original) {
+			return errInvoiceSnapshotChanged
+		}
 		data.Invoices[invoice.ID] = invoice
 		appendAudit(data, invoice.MerchantID, "system", action, invoice.ID, "committed", "", s.now())
 		return nil

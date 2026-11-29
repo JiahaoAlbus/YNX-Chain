@@ -120,6 +120,40 @@ func TestSettlementClaimDoesNotOverwriteChangedOriginalInvoice(t *testing.T) {
 	}
 }
 
+func TestExpiredInvoiceReadDoesNotOverwriteConcurrentOriginal(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		t.Run(map[bool]string{false: "provider-unavailable", true: "provider-receipt"}[available], func(t *testing.T) {
+			s, _, invoice, evidence := settlementClaimFixture(t)
+			s.now = func() time.Time { return invoice.ExpiresAt.Add(time.Minute) }
+			provider := &paymentLossPay{fakePay: s.pay.(*fakePay), ready: available}
+			provider.settlement = evidence
+			provider.during = func() {
+				if err := s.store.Update(func(data *Snapshot) error {
+					current := data.Invoices[invoice.ID]
+					current.Status = "concurrent-review"
+					data.Invoices[invoice.ID] = current
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.pay = provider
+			if _, err := s.Invoice(context.Background(), invoice.ID); err == nil || err.Error() != "original invoice changed before settlement claim" {
+				t.Fatalf("changed original not rejected: %v", err)
+			}
+			if err := s.store.View(func(data Snapshot) error {
+				current := data.Invoices[invoice.ID]
+				if current.Status != "concurrent-review" || current.Settlement != nil {
+					t.Fatal("changed invoice overwritten")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSettlementColdReplayPreservesWalletProofAndRejectsReplacement(t *testing.T) {
 	s, m, invoice, v := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, m, v); err != nil {
