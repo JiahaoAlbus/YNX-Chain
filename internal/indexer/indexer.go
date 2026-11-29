@@ -251,7 +251,34 @@ func (s *Store) UpsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 	return s.upsertBlocks(sourceURL, status, blocks, false)
 }
 
+type storeUpsertSummary struct {
+	lastIndexedHeight uint64
+	indexedBlockCount int
+	indexedTxCount    int
+}
+
 func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Block, observe bool) (Database, error) {
+	return s.upsertBlocksWithSummary(sourceURL, status, blocks, observe, nil)
+}
+
+func (s *Store) upsertBlocksForSync(sourceURL string, status Status, blocks []chain.Block) (storeUpsertSummary, error) {
+	var summary storeUpsertSummary
+	_, err := s.upsertBlocksWithSummary(sourceURL, status, blocks, true, &summary)
+	return summary, err
+}
+
+// finishUpsertResult is called with s.mu held, only after the corresponding
+// successful publication and cleanup. A sync caller receives only detached
+// scalar values; public callers retain the original deep-copied Database.
+func finishUpsertResult(next Database, summary *storeUpsertSummary) Database {
+	if summary != nil {
+		*summary = storeUpsertSummary{lastIndexedHeight: next.LastIndexedHeight, indexedBlockCount: len(next.Blocks), indexedTxCount: len(next.Transactions)}
+		return Database{}
+	}
+	return cloneDatabase(next)
+}
+
+func (s *Store) upsertBlocksWithSummary(sourceURL string, status Status, blocks []chain.Block, observe bool, summary *storeUpsertSummary) (Database, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoadedLocked(); err != nil {
@@ -355,7 +382,7 @@ func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 	if len(blocks) == 0 {
 		s.db = next
 		s.loaded = true
-		return cloneDatabase(next), nil
+		return finishUpsertResult(next, summary), nil
 	}
 	s.db = next
 	s.loaded = true
@@ -381,7 +408,7 @@ func (s *Store) upsertBlocks(sourceURL string, status Status, blocks []chain.Blo
 			}
 		}
 	}
-	return cloneDatabase(next), nil
+	return finishUpsertResult(next, summary), nil
 }
 
 func (s *Store) RollbackTo(height uint64) (Database, int, int, error) {
@@ -1012,13 +1039,13 @@ func (i *Indexer) syncOnce(ctx context.Context) (SyncResult, error) {
 		result.NewBlocksThisRun++
 		expectedParent = block.Hash
 	}
-	db, err = i.store.upsertBlocks(i.cfg.RPCURL, status, blocks, true)
+	summary, err := i.store.upsertBlocksForSync(i.cfg.RPCURL, status, blocks)
 	if err != nil {
 		return SyncResult{}, err
 	}
-	result.LastIndexedHeight = db.LastIndexedHeight
-	result.IndexedBlockCount = len(db.Blocks)
-	result.IndexedTxCount = len(db.Transactions)
+	result.LastIndexedHeight = summary.lastIndexedHeight
+	result.IndexedBlockCount = summary.indexedBlockCount
+	result.IndexedTxCount = summary.indexedTxCount
 	return result, nil
 }
 
