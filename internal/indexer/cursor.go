@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -53,9 +54,15 @@ func (c *cursorCodec) encode(feed, after string) (string, error) {
 	if strings.TrimSpace(feed) == "" || strings.TrimSpace(after) == "" {
 		return "", fmt.Errorf("cursor feed and position are required")
 	}
+	if len(after) > 512 || !utf8.ValidString(after) || !utf8.ValidString(feed) {
+		return "", fmt.Errorf("cursor position or feed is invalid")
+	}
 	body, err := json.Marshal(cursorPayload{Version: cursorVersion, Feed: feed, After: after})
 	if err != nil {
 		return "", fmt.Errorf("encode cursor payload: %w", err)
+	}
+	if base64.RawURLEncoding.EncodedLen(len(body))+1+base64.RawURLEncoding.EncodedLen(sha256.Size) > maximumCursorLen {
+		return "", fmt.Errorf("cursor exceeds maximum length")
 	}
 	mac := hmac.New(sha256.New, c.key)
 	_, _ = mac.Write(body)
