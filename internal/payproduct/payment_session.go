@@ -167,6 +167,11 @@ func (s *Service) PaymentSession(ctx context.Context, merchant Merchant, sourceO
 }
 
 func (s *Service) paymentSessionView(invoice Invoice, current Merchant, sourceOrder string, createdAt time.Time) (PaymentSession, error) {
+	if invoice.Status == "committed" || invoice.Status == "late_payment_review" {
+		if err := validateOriginalPaymentEvidence(invoice); err != nil {
+			return PaymentSession{}, err
+		}
+	}
 	status := "awaiting_wallet"
 	if invoice.Status != "pending" {
 		status = invoice.Status

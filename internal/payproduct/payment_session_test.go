@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
 	"strings"
@@ -13,6 +14,45 @@ import (
 	"testing"
 	"time"
 )
+
+func TestPaymentSessionRejectsChangedOriginalSettlement(t *testing.T) {
+	s, merchant, invoice, payment := settlementClaimFixture(t)
+	input := PaymentSessionInput{InvoiceID: invoice.ID, SourceOrder: "original-order-evidence"}
+	if _, err := s.OpenPaymentSession(context.Background(), merchant, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.acceptSettlement(invoice, merchant, payment); err != nil {
+		t.Fatal(err)
+	}
+	read, err := s.PaymentSession(context.Background(), merchant, input.SourceOrder)
+	if err != nil || read.Status != "committed" || read.ID != invoice.IntentID {
+		t.Fatalf("original committed session: %+v %v", read, err)
+	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		row := data.Invoices[invoice.ID]
+		evidence := *row.Settlement
+		evidence.IntentID = "another-original-intent"
+		row.Settlement = &evidence
+		data.Invoices[invoice.ID] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PaymentSession(context.Background(), merchant, input.SourceOrder); !errors.Is(err, errOriginalPaymentEvidence) {
+		t.Fatalf("read accepted changed evidence: %v", err)
+	}
+	if _, err = s.OpenPaymentSession(context.Background(), merchant, input); !errors.Is(err, errOriginalPaymentEvidence) {
+		t.Fatalf("replay accepted changed evidence: %v", err)
+	}
+	reopened, err := OpenStore(s.store.path, s.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.store = reopened
+	if _, err = s.PaymentSession(context.Background(), merchant, input.SourceOrder); !errors.Is(err, errOriginalPaymentEvidence) {
+		t.Fatalf("cold read accepted changed evidence: %v", err)
+	}
+}
 
 func TestOpenPaymentSessionBindsOriginalOrderAliasesAndColdRead(t *testing.T) {
 	now := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
