@@ -1608,7 +1608,7 @@ func (s *Server) handleContractLookup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, artifact)
 }
 func (s *Server) handleMonitoring(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "height": s.devnet.LatestBlock().Height, "service": "ynx-monitoring-local"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "height": s.devnet.LatestHeight(), "service": "ynx-monitoring-local"})
 }
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	cfg := s.devnet.Config()
@@ -1828,13 +1828,13 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 }
 
 func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
-	latest := s.devnet.LatestBlock()
+	latestHeight := s.devnet.LatestHeight()
 	switch method {
 	case "eth_blockNumber":
 		if len(params) != 0 {
 			return nil, rpcInvalidParams("eth_blockNumber accepts no parameters")
 		}
-		return hexQuantity(latest.Height), nil
+		return hexQuantity(latestHeight), nil
 	case "eth_getBalance", "eth_getTransactionCount":
 		if len(params) < 1 || len(params) > 2 {
 			return nil, rpcInvalidParams(method + " requires an address and optional latest/pending block tag")
@@ -1947,7 +1947,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		}
 		return "0x", nil
 	case "eth_getLogs":
-		filter, err := parseEVMLogFilter(params, latest.Height)
+		filter, err := parseEVMLogFilter(params, latestHeight)
 		if err != nil {
 			return nil, rpcInvalidParams(err.Error())
 		}
@@ -1987,7 +1987,7 @@ func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error)
 	var height uint64
 	switch tag {
 	case "latest", "pending":
-		height = s.devnet.LatestBlock().Height
+		height = s.devnet.LatestHeight()
 	case "earliest":
 		height = 0
 	default:

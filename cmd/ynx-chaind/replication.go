@@ -38,8 +38,8 @@ func startReplicationPolling(ctx context.Context, devnet *chain.Devnet, sourceUR
 	}
 	poll := func() {
 		devnet.BeginReplicationAttempt()
-		local := devnet.LatestBlock()
-		payload, err := fetchReplicationSnapshot(ctx, client, sourceURL, key, local.Height, local.Hash)
+		height, hash := devnet.LatestBlockPosition()
+		payload, err := fetchReplicationSnapshot(ctx, client, sourceURL, key, height, hash)
 		if err != nil {
 			devnet.RecordReplicationFailure("fetch", err)
 			log.Printf("authoritative replication fetch failed source=%s: %v", sourceURL, err)

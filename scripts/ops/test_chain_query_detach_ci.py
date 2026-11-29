@@ -64,6 +64,16 @@ class ChainQueryDetachCIControls(unittest.TestCase):
             with self.subTest(data=data[-80:]), self.assertRaises(ValueError):
                 check.validate(data)
 
+    def test_other_package_keeps_its_own_exact_test_set(self):
+        package = 'github.com/JiahaoAlbus/YNX-Chain/internal/api'
+        names = check.GROUPS['internal/api']
+        rows = [{'Action': 'start', 'Package': package}]
+        rows += [{'Action': action, 'Package': package, 'Test': name} for name in names for action in ('run', 'pass')]
+        rows.append({'Action': 'pass', 'Package': package})
+        check.validate(stream(rows), package, names)
+        with self.assertRaises(ValueError):
+            check.validate(stream(rows), check.PACKAGE, names)
+
 
 if __name__ == '__main__':
     unittest.main()

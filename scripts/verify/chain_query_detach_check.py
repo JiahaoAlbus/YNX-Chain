@@ -17,29 +17,35 @@ CHILDREN = {
     'TestDetachedQueryConcurrentMutation': (),
     'TestPQOriginalResultsDoNotAliasLedger': ('migration', 'transfer', 'action_stake', 'revocation'),
     'TestPQRevocationUncertainResultsDoNotAliasLedger': (),
+    'TestLatestBlockPositionMatchesCommitted': (),
+}
+GROUPS = {
+    'internal/chain': CHILDREN,
+    'internal/api': {'TestEVMRPCSubset': (), 'TestEVMRPCBatch': ()},
+    'cmd/ynx-chaind': {'TestReplicationPollingReportsFailureRecoveryAndRestart': ()},
 }
 
 
-def validate(raw):
+def validate(raw, package=PACKAGE, children=CHILDREN):
     if not raw or len(raw) > 8 * 1024 * 1024 or not raw.endswith(b'\n'):
         raise ValueError('incomplete or oversized original Go test stream')
     rows = [json.loads(line) for line in raw.splitlines()]
     if any(not isinstance(row, dict) or row.get('Action') in ('fail', 'skip', 'build-fail') or
-           ('Package' in row and row['Package'] != PACKAGE) or
-           (row.get('Test') and row.get('Package') != PACKAGE) or
-           (row.get('Package') == PACKAGE and row.get('Action') not in ('start', 'run', 'output', 'pass'))
+           ('Package' in row and row['Package'] != package) or
+           (row.get('Test') and row.get('Package') != package) or
+           (row.get('Package') == package and row.get('Action') not in ('start', 'run', 'output', 'pass'))
            for row in rows):
         raise ValueError('Go test failed, skipped, or changed package')
     boundaries = [(i, row['Action']) for i, row in enumerate(rows)
-                  if row.get('Package') == PACKAGE and not row.get('Test') and row.get('Action') in ('start', 'pass')]
+                  if row.get('Package') == package and not row.get('Test') and row.get('Action') in ('start', 'pass')]
     if len(boundaries) != 2 or [action for _, action in boundaries] != ['start', 'pass'] or boundaries[-1][0] != len(rows) - 1:
         raise ValueError('Go package lifecycle differs')
     if any(row.get('Action') != 'build-output' or not isinstance(row.get('ImportPath'), str) or
            not isinstance(row.get('Output'), str) or row.get('Test') or 'Package' in row
-           for row in rows[:boundaries[0][0]]) or any(row.get('Package') != PACKAGE for row in rows[boundaries[0][0]:]):
+           for row in rows[:boundaries[0][0]]) or any(row.get('Package') != package for row in rows[boundaries[0][0]:]):
         raise ValueError('Go build prefix or package stream differs')
-    names = set(CHILDREN)
-    names.update(parent + '/' + child for parent, children in CHILDREN.items() for child in children)
+    names = set(children)
+    names.update(parent + '/' + child for parent, items in children.items() for child in items)
     if {row['Test'] for row in rows if row.get('Test')} != names:
         raise ValueError('Go test set differs')
     positions = {}
@@ -49,8 +55,8 @@ def validate(raw):
         if len(found) != 2 or [action for _, action in found] != ['run', 'pass'] or not boundaries[0][0] < found[0][0] < found[1][0] < boundaries[1][0]:
             raise ValueError('Go test lifecycle differs: ' + name)
         positions[name] = (found[0][0], found[1][0])
-    for parent, children in CHILDREN.items():
-        for child in children:
+    for parent, items in children.items():
+        for child in items:
             start, end = positions[parent + '/' + child]
             if not positions[parent][0] < start < end < positions[parent][1]:
                 raise ValueError('Go child lifecycle differs: ' + parent + '/' + child)
@@ -63,16 +69,17 @@ def main():
     source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if source != os.environ.get('GITHUB_SHA') or subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT).strip():
         raise RuntimeError('ledger controls require the exact clean workflow source')
-    names = '^(' + '|'.join(CHILDREN) + ')$'
-    with tempfile.TemporaryFile() as output:
-        result = subprocess.run(['go', 'test', '-mod=readonly', '-json', '-p', '1', '-count=1',
-                                 '-timeout=120s', '-run', names, './internal/chain'], cwd=ROOT, stdout=output)
-        output.seek(0)
-        raw = output.read(8 * 1024 * 1024 + 1)
-    print(raw.decode('utf-8', errors='replace'), end='', flush=True)
-    if result.returncode:
-        raise RuntimeError('ledger return-value controls failed')
-    validate(raw)
+    for package, children in GROUPS.items():
+        names = '^(' + '|'.join(children) + ')$'
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(['go', 'test', '-mod=readonly', '-json', '-p', '1', '-count=1',
+                                     '-timeout=120s', '-run', names, './' + package], cwd=ROOT, stdout=output)
+            output.seek(0)
+            raw = output.read(8 * 1024 * 1024 + 1)
+        print(raw.decode('utf-8', errors='replace'), end='', flush=True)
+        if result.returncode:
+            raise RuntimeError('ledger return-value controls failed: ' + package)
+        validate(raw, 'github.com/JiahaoAlbus/YNX-Chain/' + package, children)
     if subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != source or subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT).strip():
         raise RuntimeError('ledger control source changed while running')
     print('ledger return-value controls passed on exact workflow source', flush=True)

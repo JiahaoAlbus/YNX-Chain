@@ -304,3 +304,23 @@ func TestDetachedQueryConcurrentMutation(t *testing.T) {
 	}
 	<-done
 }
+
+func TestLatestBlockPositionMatchesCommitted(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 20; i++ {
+			d.ProduceBlock()
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		height, hash := d.LatestBlockPosition()
+		block, found := d.BlockByHeight(height)
+		if !found || block.Hash != hash {
+			<-done
+			t.Fatal("height and hash did not describe the same committed block")
+		}
+	}
+	<-done
+}

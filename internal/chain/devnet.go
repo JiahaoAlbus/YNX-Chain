@@ -554,6 +554,15 @@ func (d *Devnet) LatestHeight() uint64 {
 	return d.blocks[len(d.blocks)-1].Height
 }
 
+// LatestBlockPosition returns the height and hash from one locked observation
+// without copying the transaction contents of the latest block.
+func (d *Devnet) LatestBlockPosition() (uint64, string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	latest := d.blocks[len(d.blocks)-1]
+	return latest.Height, latest.Hash
+}
+
 func (d *Devnet) Status() map[string]any {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
