@@ -378,6 +378,19 @@ func TestMerchantClosedProductionReadinessAndLegacyCarrier(t *testing.T) {
 	}
 }
 
+func TestMerchantAuthorityDoesNotMountLegacyPayerOutcome(t *testing.T) {
+	s, m, _, server := merchantBusinessQA(t)
+	provider := s.pay.(*fakePay)
+	carrier := merchantQASession(t, server, m, "")
+	w := merchantQARequest(server, "GET", "/v1/invoices/original/payment-outcome", "", carrier.Token, "")
+	if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"PAY_CANONICAL_AUTHORITY_NOT_CONFIGURED"`) {
+		t.Fatalf("merchant authority unexpectedly mounted legacy payer read: %d %s", w.Code, w.Body)
+	}
+	if provider.invoiceCalls != 0 || provider.intentCalls != 0 {
+		t.Fatal("unqualified payer read reached original provider")
+	}
+}
+
 func TestMerchantCanonicalInvoiceKeepsOriginalSigningAndIdempotency(t *testing.T) {
 	s, m, _, server := merchantBusinessQA(t)
 	provider := &fakePay{invoice: chain.Invoice{Merchant: m.CentralMerchantID, PayoutAddress: m.PayoutAddress, Amount: 8}}
