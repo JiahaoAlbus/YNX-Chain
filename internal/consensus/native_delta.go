@@ -126,12 +126,15 @@ func (a nativeAccountValue) lotKeys() []string {
 	sort.Strings(keys)
 	return keys
 }
-func moveNativeLots(sender, receiver *nativeAccountValue, senderLotKeys []string, amount int64) error {
+
+// A successful move returns the length of the sender's ordered prefix it could
+// have changed. Skipped zero entries stay in the prefix.
+func moveNativeLots(sender, receiver *nativeAccountValue, senderLotKeys []string, amount int64) (int, error) {
+	if amount == 0 {
+		return 0, nil
+	}
 	remaining := amount
-	for _, id := range senderLotKeys {
-		if remaining == 0 {
-			break
-		}
+	for i, id := range senderLotKeys {
 		available := sender.lot(id)
 		if available <= 0 {
 			continue
@@ -141,16 +144,16 @@ func moveNativeLots(sender, receiver *nativeAccountValue, senderLotKeys []string
 			moved = remaining
 		}
 		if sender != receiver && receiver.lot(id) > math.MaxInt64-moved {
-			return errors.New("native recipient lot would overflow")
+			return 0, errors.New("native recipient lot would overflow")
 		}
 		sender.setLot(id, available-moved)
 		receiver.setLot(id, receiver.lot(id)+moved)
 		remaining -= moved
+		if remaining == 0 {
+			return i + 1, nil
+		}
 	}
-	if remaining != 0 {
-		return errors.New("insufficient traceable YNXT lot balance")
-	}
-	return nil
+	return 0, errors.New("insufficient traceable YNXT lot balance")
 }
 
 func ownedNativeAccount(value nativeAccountValue) chain.ConsensusAccount {

@@ -156,7 +156,10 @@ func TestNativeDeltaLateFeeFailurePreservesPriorOverlay(t *testing.T) {
 	sender := mustNativeAddress(t, key)
 	receiver := mustNativeAddress(t, deterministicPrivateKey(172))
 	app := &Application{migration: chain.ConsensusMigrationState{Network: chain.DefaultNetworkConfig("testnet")}, feeRecipient: "ynx_sparse_fee"}
-	state := executionState{accounts: []chain.ConsensusAccount{{Address: sender, Balance: 100, Lots: map[string]int64{"lot": 3}}}}
+	state := executionState{
+		accounts:  []chain.ConsensusAccount{{Address: sender, Balance: 100, Lots: map[string]int64{"lot": 3}}},
+		traceLots: map[string]chain.TrustTraceLot{"lot": {LastInbound: "before first transfer"}},
+	}
 	apply := func(state executionState, nonce uint64) (executionState, error) {
 		tx, err := NewSignedTransfer(key, 6423, receiver, 1, nonce)
 		if err != nil {
@@ -173,12 +176,15 @@ func TestNativeDeltaLateFeeFailurePreservesPriorOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := nativeProjection(t, first)
+	before := batchCandidateJSON(t, first)
+	if first.traceLots["lot"].LastInbound == state.traceLots["lot"].LastInbound {
+		t.Fatal("first transfer did not establish a new lineage")
+	}
 	if _, err := apply(first, 2); err == nil || transactionCode(err) != CodeInsufficientYNXT {
 		t.Fatal("expected late fee-lot failure")
 	}
-	if !bytes.Equal(before, nativeProjection(t, first)) {
-		t.Fatal("failed fee movement mutated prior sparse lots")
+	if !bytes.Equal(before, batchCandidateJSON(t, first)) {
+		t.Fatal("failed fee movement mutated prior accounts, lineage or effects")
 	}
 }
 

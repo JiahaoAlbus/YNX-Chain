@@ -1307,20 +1307,23 @@ func (a *Application) executeNativeTransfer(state executionState, tx SignedTrans
 	// Both movements update balances for existing sender keys and keep zero
 	// entries. Reuse their order, including keys added by earlier transactions.
 	senderLotKeys := sender.lotKeys()
-	if err := moveNativeLots(from, to, senderLotKeys, tx.Amount); err != nil {
+	tracePrefix, err := moveNativeLots(from, to, senderLotKeys, tx.Amount)
+	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
 	if options.moveFeeLots {
-		if err := moveNativeLots(from, fee, senderLotKeys, tx.Fee); err != nil {
+		feePrefix, err := moveNativeLots(from, fee, senderLotKeys, tx.Fee)
+		if err != nil {
 			return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 		}
+		tracePrefix = max(tracePrefix, feePrefix)
 	}
 
 	// Publish trace updates only after both fallible lot movements have succeeded.
 	if !options.traceOwned {
 		state.traceLots = cloneTraceLots(state.traceLots)
 	}
-	for _, lotID := range senderLotKeys {
+	for _, lotID := range senderLotKeys[:tracePrefix] {
 		if from.lot(lotID) < sender.lot(lotID) {
 			if lot, ok := state.traceLots[lotID]; ok {
 				lot.LastInbound = transactionHash
