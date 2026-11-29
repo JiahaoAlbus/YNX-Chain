@@ -22,10 +22,12 @@ type leaderboardWriteRecorder struct {
 	*httptest.ResponseRecorder
 	wroteHeader bool
 	wroteBody   bool
+	headerCount int
 }
 
 func (w *leaderboardWriteRecorder) WriteHeader(status int) {
 	w.wroteHeader = true
+	w.headerCount++
 	w.ResponseRecorder.WriteHeader(status)
 }
 
@@ -176,8 +178,19 @@ func TestLeaderboardColdSingleFlightAndCancelableWaiter(t *testing.T) {
 	case observed := <-canceled:
 		if !observed.wroteHeader && !observed.wroteBody {
 			// Canceled while awaiting admission; the handler emitted nothing.
-		} else if observed.Code != http.StatusBadGateway || !observed.wroteHeader || !observed.wroteBody || !strings.Contains(observed.Body.String(), `"code":"leaderboard_unavailable"`) {
-			t.Fatalf("canceled status=%d header=%v bodyWritten=%v body=%q", observed.Code, observed.wroteHeader, observed.wroteBody, observed.Body.String())
+		} else {
+			var public struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(observed.Body.String()))
+			decoder.DisallowUnknownFields()
+			decodeErr := decoder.Decode(&public)
+			tailErr := decoder.Decode(&struct{}{})
+			const expected = "{\"code\":\"leaderboard_unavailable\",\"message\":\"The account leaderboard is temporarily unavailable.\"}\n"
+			if observed.Code != http.StatusBadGateway || observed.headerCount != 1 || !observed.wroteBody || decodeErr != nil || tailErr != io.EOF || public.Code != "leaderboard_unavailable" || public.Message != "The account leaderboard is temporarily unavailable." || observed.Body.String() != expected {
+				t.Fatalf("canceled status=%d headerCount=%d bodyWritten=%v body=%q decode=%v tail=%v", observed.Code, observed.headerCount, observed.wroteBody, observed.Body.String(), decodeErr, tailErr)
+			}
 		}
 	case <-time.After(time.Second):
 		releaseOnce.Do(func() { close(release) })
@@ -404,5 +417,92 @@ func TestLeaderboardFailedRefreshActualHTTPPreservesCache(t *testing.T) {
 				t.Fatalf("small=%d large=%d index=%d", small.Load(), large.Load(), indexCalls.Load())
 			}
 		})
+	}
+}
+
+// The Service calls Done only after it observes an existing flight. The
+// notification proves the waiter reached that branch before cancellation.
+type leaderboardObservedContext struct {
+	context.Context
+	seen chan struct{}
+	once sync.Once
+}
+
+func (c *leaderboardObservedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.seen) })
+	return c.Context.Done()
+}
+
+func TestLeaderboardFlightWaiterCancelAfterRegistration(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce, enteredOnce sync.Once
+	var rpcCalls, indexCalls atomic.Int32
+	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rpcCalls.Add(1)
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"accounts":[{"address":"synthetic","balance":7}],"total":1,"ranking":"liquid-ynxt-balance-descending","truthfulStatus":"authoritative-public-ledger-account-ranking"}`)
+	}))
+	defer rpc.Close()
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { indexCalls.Add(1); http.Error(w, "unused", 500) }))
+	defer index.Close()
+	defer releaseOnce.Do(func() { close(release) })
+	service, err := New(Config{RPCURL: rpc.URL, IndexerURL: index.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := make(chan error, 1)
+	go func() { _, err := service.AccountLeaderboard(context.Background(), 10); owner <- err }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("owner did not reach RPC")
+	}
+	service.leaderboardMu.Lock()
+	flight := service.leaderboardFlight
+	service.leaderboardMu.Unlock()
+	if flight == nil {
+		t.Fatal("owner did not install flight")
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &leaderboardObservedContext{Context: parent, seen: make(chan struct{})}
+	waiter := make(chan error, 1)
+	go func() { _, err := service.AccountLeaderboard(observed, 10); waiter <- err }()
+	select {
+	case <-observed.seen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not reach flight branch")
+	}
+	cancel()
+	select {
+	case err := <-waiter:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiter err=%v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("registered waiter did not return on cancellation")
+	}
+	select {
+	case err := <-owner:
+		t.Fatalf("owner finished before release: %v", err)
+	default:
+	}
+	if rpcCalls.Load() != 1 || indexCalls.Load() != 0 {
+		t.Fatalf("unexpected calls rpc=%d index=%d", rpcCalls.Load(), indexCalls.Load())
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-owner:
+		if err != nil {
+			t.Fatalf("owner err=%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("owner did not finish after release")
 	}
 }
