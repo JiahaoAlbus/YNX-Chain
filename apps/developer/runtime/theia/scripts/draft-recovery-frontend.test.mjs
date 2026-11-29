@@ -488,6 +488,15 @@ for(const registered of [false,true])test(`last surviving view is watched once w
  document.text='latest';document.version++;assert.equal(typeof closeSecond,'function');second.isDisposed=true;closeSecond();await contribution.serial;
  assert.deepEqual(writes,['latest']);assert.equal(contribution.tracked.size,0);assert.equal(registrations,1);
 });
+test('dirty draft is captured before Theia releases the editor model',async()=>{
+ const {DisposableCollection,Disposable}=require('@theia/core/lib/common/disposable');let modelDisposed=false;const writes=[];
+ const document={dirty:true,version:1,getText(){if(modelDisposed)throw Error('model already disposed');return 'last changes';},onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const toDispose=new DisposableCollection();toDispose.push(Disposable.create(()=>{modelDisposed=true;}));
+ const widget={editor:{document},isDisposed:false,getResourceUri:()=>({toString:()=> 'file:///project/closing.cpp'}),toDispose,onDispose:toDispose.onDispose};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return{hash:null};},async upsert(entry){writes.push(entry.text);return{generation:1};}},{warn(){}},{});
+ contribution.track(widget);widget.isDisposed=true;toDispose.dispose();await contribution.serial;
+ assert.deepEqual(writes,['last changes']);assert.equal(contribution.errors.size,0);
+});
 test('failed original file open or baseline lookup preserves the original draft and rejects readiness',async()=>{
  for(const failAt of ['open','baseline']){
   const failure=Error('original lookup unavailable'),actions=[];

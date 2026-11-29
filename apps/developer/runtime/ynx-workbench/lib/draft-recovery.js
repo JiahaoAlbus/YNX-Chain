@@ -287,7 +287,7 @@ class DraftRecoveryContribution {
     record.watchedWidgets ||= new WeakSet();
     if (record.watchedWidgets.has(widget)) return;
     record.watchedWidgets.add(widget);
-    widget.onDispose(() => {
+    const capture = () => {
       if (this.tracked.get(uri) !== record) return;
       const other = this.editors.all.find(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);
       if (other) { record.widget = other; this.watchClose(other, uri, record); return; }
@@ -307,7 +307,11 @@ class DraftRecoveryContribution {
       // The framework reverts after an explicit Don't Save. Reload/disconnect
       // of a dirty model retains its checkpoint instead of discarding it.
       if (record.hadDirty && !record.document.dirty) this.removeClean(uri);
-    });
+    };
+    // EditorWidget's onDispose fires after its editor/model disposables have
+    // run. The collection is LIFO, so register ahead of model retirement.
+    if (typeof widget.toDispose?.push === 'function') widget.toDispose.push({ dispose: capture });
+    else widget.onDispose(capture);
   }
   async restore() {
     const result = await this.service.list();
