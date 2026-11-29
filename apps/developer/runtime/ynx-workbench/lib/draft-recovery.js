@@ -5,8 +5,15 @@ const { isRetryableError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
+  advanceGeneration(receipt) {
+    const generation=receipt?.generation;
+    if(!Number.isSafeInteger(generation) || generation<1) return;
+    if(this.knownGeneration!==undefined && generation===this.knownGeneration+1) for(const snapshot of this.snapshots.values()) if(snapshot.generation===this.knownGeneration) snapshot.generation=generation;
+    this.knownGeneration=generation;
+  }
+  remember(entry,receipt) { this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt?.generation}); }
   onStart() {
     this.editors.onCreated(widget => this.track(widget));
     for (const widget of this.editors.all) this.track(widget);
@@ -65,7 +72,9 @@ class DraftRecoveryContribution {
             prewriteConflict = true; throw Error('An earlier closed draft differs and needs review.');
           }
         }
-        await this.service.remove(uri);
+        const expected=this.snapshots.get(uri) || null;
+        const receipt=await this.service.remove(uri, expected);
+        this.advanceGeneration(receipt); if(this.snapshots.get(uri)===expected)this.snapshots.delete(uri);
         if (!this.tracked.get(uri)?.document.dirty) this.forgetDetached(uri, predecessors);
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
       }
@@ -123,7 +132,7 @@ class DraftRecoveryContribution {
           }
           if (!document.dirty || document.getText() !== entry.text) throw Error('The recovered draft changed and needs review.');
           prewriteFailed = false;
-          try { await this.service.upsert({ uri: copy.uri, text: entry.text, baseHash: null }); }
+          try { const saved={ uri: copy.uri, text: entry.text, baseHash: null };this.remember(saved,await this.service.upsert(saved)); }
           catch (error) {
             if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
             throw error;
@@ -157,7 +166,7 @@ class DraftRecoveryContribution {
         if (predecessors.some(value => value.text !== text)) { prewriteFailed = true; throw Error('Earlier closed drafts differ and need review.'); }
         try { if (!matchesReopened()) throw Error('The reopened draft changed and needs review.'); }
         catch (error) { prewriteFailed = true; throw error; }
-        await this.service.upsert({ uri, text, baseHash: original.hash });
+        const saved={ uri, text, baseHash: original.hash };this.remember(saved,await this.service.upsert(saved));
         let unchanged = false;
         try { unchanged = matchesReopened(); } catch {}
         if (unchanged) { this.forgetDetached(uri, predecessors); entry.state = 'done'; }
@@ -213,7 +222,7 @@ class DraftRecoveryContribution {
       if (document.dirty && document.version === version) {
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
         if (predecessors.some(entry => entry.text !== text)) { baselineFailed = true; throw Error('An earlier closed draft differs and needs review.'); }
-        await this.service.upsert({ uri, text, baseHash: baseline.hash });
+        const saved={ uri, text, baseHash: baseline.hash };this.remember(saved,await this.service.upsert(saved));
         if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
       }
     }, () => baselineFailed);
@@ -299,7 +308,7 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
-    let generation = result.generation;
+    let generation = result.generation; this.knownGeneration=generation;
     // A prior copy write may have succeeded even when its acknowledgement was
     // lost. Identical text is not proof that an untitled draft belongs to that
     // original, so preserve both and do not replay migration automatically.
@@ -348,6 +357,7 @@ class DraftRecoveryContribution {
       if(preflight && (!widget || widget.editor.document!==preflight.document || widget.editor.document.version!==preflight.version || baseline?.hash!==entry.baseHash)) throw Error('The original draft changed during recovery. Existing backups were kept.');
       if (widget && (uri.scheme === 'untitled' || entry.baseHash && baseline?.hash === entry.baseHash)) {
         widget.editor.document.applySnapshot({ value: entry.text });
+        this.snapshots.set(entry.uri,{entry:{...entry},generation});
       } else {
         if (ambiguous.has(entry.uri)) continue;
         // Keep the newer file on disk. A recovered untitled copy is backed up
@@ -372,9 +382,9 @@ class DraftRecoveryContribution {
           if (!Number.isSafeInteger(generation) || generation<1) throw Error('Original draft generation is unavailable. Existing backups were kept.');
           const receipt=await this.service.relocate(entry.uri, entry, recoveredEntry, generation);
           if (!receipt || receipt.status!=='saved' || receipt.generation!==generation+1) throw Error('Original draft relocation acknowledgement is unavailable. Existing backups were kept.');
-          generation=receipt.generation;
+          this.advanceGeneration(receipt);this.snapshots.delete(entry.uri);this.snapshots.set(recoveredEntry.uri,{entry:recoveredEntry,generation:receipt.generation});generation=receipt.generation;
         }
-        else { await this.service.upsert(recoveredEntry); await this.service.remove(entry.uri); }
+        else { const copied=await this.service.upsert(recoveredEntry);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.remove(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }

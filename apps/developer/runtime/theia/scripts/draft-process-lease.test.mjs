@@ -8,6 +8,15 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { withDraftProcessLease } = require('../../ynx-workbench/lib/draft-process-lease');
 const { DraftRecoveryStore } = require('../../ynx-workbench/lib/draft-store');
+test('another backend cannot retire a newer independently committed draft',{skip:process.platform!=='darwin',timeout:30000},async()=>{
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-remove-owner-')),workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
+ const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const store=new DraftRecoveryStore({workspace,profile,processLease:(directory,task)=>withDraftProcessLease(directory,task,helper)}),entry={uri:'untitled:shared',text:'draft',baseHash:null},receipt=await store.upsert(entry);
+ const storeFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-store.js',import.meta.url)),leaseFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url));
+ const code="const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);new DraftRecoveryStore({workspace,profile,processLease:(directory,task)=>withDraftProcessLease(directory,task,helper)}).upsert({uri:'untitled:shared',text:'draft',baseHash:null}).then(()=>{},e=>{console.error(e);process.exitCode=1});";
+ const child=spawnSync(process.execPath,['-e',code,storeFile,leaseFile,workspace,profile,helper],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);
+ await assert.rejects(store.remove(entry.uri,{entry,generation:receipt.generation}),{code:'RECOVERY_STALE'});assert.deepEqual((await store.list()).entries,[entry]);const latest=await store.list();await store.remove(entry.uri,{entry,generation:latest.generation});assert.deepEqual((await store.list()).entries,[]);
+});
 test('atomic relocation waits for an independently held real draft lease',{skip:process.platform!=='darwin',timeout:30000},async()=>{
  const root=await realpath(await mkdtemp('/private/tmp/ynx-relocate-lease-')),workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
  const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);

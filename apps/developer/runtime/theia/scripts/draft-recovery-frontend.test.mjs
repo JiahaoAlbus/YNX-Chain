@@ -14,6 +14,22 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+test('an older workbench cannot remove a newer workbench draft on save',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-two-windows-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),lease=async(_directory,task)=>task(),a=new DraftRecoveryStore({workspace,profile,processLease:lease}),b=new DraftRecoveryStore({workspace,profile,processLease:lease}),uri=require('node:url').pathToFileURL(file).toString();
+ const document={dirty:true,version:1,getText:()=> 'first draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},rpcModule.exports.createDraftApi(a),{warn(){}},{});contribution.track(widget);await contribution.flush();
+ const original=(await b.list()).entries[0];await b.upsert({...original,text:'newer draft'});document.dirty=false;document.version++;
+ await assert.rejects(contribution.flush(),/changed/);assert.equal((await b.list()).entries[0].text,'newer draft');assert.equal(await readFile(file,'utf8'),'saved');
+});
+test('a workbench removes its own unchanged draft after saving',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-saved-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString();
+ const document={dirty:true,version:1,getText:()=> 'draft',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},rpcModule.exports.createDraftApi(store),{warn(){}},{});contribution.track(widget);await contribution.flush();document.dirty=false;document.version++;await contribution.flush();assert.deepEqual((await store.list()).entries,[]);assert.equal(await readFile(file,'utf8'),'saved');
+});
 test('close flush waits for a draft operation appended while an earlier one is pending',async()=>{
  let releaseFirst,releaseSecond,enteredSecond;const first=new Promise(resolve=>releaseFirst=resolve),second=new Promise(resolve=>releaseSecond=resolve),started=new Promise(resolve=>enteredSecond=resolve);
  const contribution=new DraftRecoveryContribution({}, {}, {warn(){}},{});
@@ -597,9 +613,9 @@ test('read-only recovery opens a changed-file draft as a copy without altering e
 test('changed-file recovery checkpoints the copy through Theia RPC before retiring the original',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-rpc-recover-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original on disk');
- const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'unsaved original draft'});await writeFile(file,'changed on disk');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'original on disk');await store.upsert({uri,baseHash:base.hash,text:'unsaved original draft'});await writeFile(file,'changed on disk');
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');let copyAtRemoval;
- const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async remove(value){copyAtRemoval=(await store.list()).entries.find(entry=>entry.uri.startsWith('untitled:'));return bound.remove(value);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ const bound=rpcModule.exports.createDraftApi(store),factory=new RpcProxyFactory({...bound,async remove(value,expected){copyAtRemoval=(await store.list()).entries.find(entry=>entry.uri.startsWith('untitled:'));return bound.remove(value,expected);}}),roundTrip=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
  const service=Object.fromEntries(['list','getBaseline','upsert','remove'].map(method=>[method,(...args)=>Promise.resolve(factory.onRequest(method,...roundTrip(args))).then(result=>result===undefined?undefined:roundTrip(result))]));
  const opened=[],applied=[],editors={all:[],async open(resource){opened.push(resource.toString());return resource.scheme==='file'?{editor:{document:{dirty:false,version:1,getText:()=> 'changed on disk'}}}:{editor:{document:{dirty:false,applySnapshot(value){applied.push(value.value);}}}};}};
  const contribution=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});assert.equal(await contribution.restore(),'ready');assert.deepEqual(applied,['unsaved original draft']);assert.equal(opened.length,2);assert.equal(copyAtRemoval?.text,'unsaved original draft');

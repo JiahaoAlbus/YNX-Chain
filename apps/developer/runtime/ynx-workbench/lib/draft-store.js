@@ -180,10 +180,15 @@ class DraftRecoveryStore {
       return this.persistOriginal([...state.entries.filter(entry=>entry.uri!==source),{uri:copy.uri,text:copy.text,baseHash:null}],state);
     });
   }
-  remove(uri) {
+  remove(uri, expected) {
     return this.operation(async () => {
       await this.path(uri); const state = await this.load();
-      if (!state.entries.some(item => item.uri === uri)) return { status: 'unchanged' };
+      if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
+      const current=state.entries.find(item => item.uri === uri);
+      if (!current && expected === null) return { status: 'unchanged' };
+      if (!expected || !Number.isSafeInteger(expected.generation) || expected.generation !== state.generation || !current || expected.entry?.uri !== uri || expected.entry.text !== current.text || expected.entry.baseHash !== current.baseHash)
+        throw fault('RECOVERY_STALE', 'The original draft changed. Existing backups were kept.');
+      if (!this.supportsAtomicRelocation()) throw fault('RECOVERY_UNAVAILABLE', 'Exclusive draft removal is unavailable on this host. Existing backups were kept.');
       return this.persistOriginal(state.entries.filter(item => item.uri !== uri), state);
     });
   }

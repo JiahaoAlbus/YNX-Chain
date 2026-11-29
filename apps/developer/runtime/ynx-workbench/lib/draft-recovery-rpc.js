@@ -14,7 +14,7 @@ function createDraftApi(store) {
     }
   };
   return Object.freeze({ list: () => store.list(), getBaseline: (uri, text) => invoke(() => store.getBaseline(uri, text)),
-    upsert: entry => invoke(() => store.upsert(entry)), remove: uri => invoke(() => store.remove(uri)),
+    upsert: entry => invoke(() => store.upsert(entry)), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
     relocate: (source, expected, copy, generation) => invoke(() => store.relocate(source, expected, copy, generation)) });
 }
 module.exports = { CAPACITY_ERROR, BUSY_ERROR, createDraftApi, isRetryableError };

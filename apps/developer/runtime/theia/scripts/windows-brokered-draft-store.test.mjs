@@ -29,12 +29,17 @@ test('original snapshot format saves, reopens and rejects a stale baseline witho
  const reopened=f.store();assert.equal((await reopened.list()).entries[0].text,'unsaved 一');
  await assert.rejects(reopened.upsert({uri,text:'overwrite',baseHash:'a'.repeat(64)}),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);
  await reopened.upsert({uri,text:'later',baseHash:baseline.hash});assert.equal((await f.store().list()).entries[0].text,'later');assert.equal(f.commits,2);
- await f.store().remove(uri);assert.deepEqual((await f.store().list()).entries,[]);assert.equal(f.commits,3);
+ const current=await f.store().list();await f.store().remove(uri,{entry:current.entries[0],generation:current.generation});assert.deepEqual((await f.store().list()).entries,[]);assert.equal(f.commits,3);
 });
 test('brokered draft relocation uses one snapshot commit and preserves stale originals',async()=>{
  const f=fixture(),store=f.store(),expected={uri,text:'unsaved',baseHash:hash(f.files.get(uri))},copy={uri:'untitled:Recovered-original',text:'unsaved',baseHash:null};await store.upsert(expected);
  await assert.rejects(store.relocate(uri,{...expected,baseHash:'a'.repeat(64)},copy,1),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);assert.deepEqual((await f.store().list()).entries,[expected]);
  await store.relocate(uri,expected,copy,1);assert.equal(f.commits,2);assert.deepEqual((await f.store().list()).entries,[copy]);assert.equal(f.files.get(uri).toString(),'before\r\n');
+});
+test('brokered clean removal rejects a newer snapshot and an unqualified old client',async()=>{
+ const f=fixture(),a=f.store(),b=f.store(),entry={uri,text:'draft',baseHash:hash(f.files.get(uri))};const first=await a.upsert(entry);await b.upsert(entry);
+ await assert.rejects(a.remove(uri,{entry,generation:first.generation}),{code:'RECOVERY_STALE'});await assert.rejects(a.remove(uri),{code:'RECOVERY_STALE'});assert.equal(f.commits,2);assert.deepEqual((await b.list()).entries,[entry]);
+ const current=await b.list();await b.remove(uri,{entry,generation:current.generation});assert.deepEqual((await b.list()).entries,[]);assert.equal(f.commits,3);
 });
 test('original pending or damaged snapshots are retained and block writes',async()=>{
  const f=fixture(),store=f.store();await store.upsert({uri:'untitled:Untitled-1',text:'first',baseHash:null});

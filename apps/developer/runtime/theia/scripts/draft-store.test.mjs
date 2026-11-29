@@ -16,7 +16,7 @@ async function fixture() {
   for (const path of [workspace, profile, other]) await mkdir(path, { mode: 0o700 });
   const path = join(workspace, '用户合约.js'), uri = pathToFileURL(path).toString(), original = 'export const balance = 42;\n';
   await writeFile(path, original, { mode: 0o600 });
-  const store = new DraftRecoveryStore({ workspace, profile });
+  const store = new DraftRecoveryStore({ workspace, profile, processLease:async(_directory,task)=>task() });
   const baseHash = (await store.getBaseline(uri, original)).hash;
   return { root, workspace, profile, other, path, uri, original, baseHash, store, archive: join(profile, 'ynx-draft-recovery-v1') };
 }
@@ -45,7 +45,7 @@ test('new store instance recovers latest fsynced draft without touching saved Un
 });
 test('draft relocation commits original removal and recovered copy together without replacing conflicts',async()=>{
  const f=await fixture(),lease=async(_directory,task)=>task(),store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:lease}),expected={uri:f.uri,baseHash:f.baseHash,text:'original draft'},copy={uri:'untitled:Recovered-original',baseHash:null,text:expected.text};await store.upsert(expected);
- await assert.rejects(f.store.relocate(f.uri,expected,copy,1),{code:'RECOVERY_UNAVAILABLE'});assert.deepEqual((await f.store.list()).entries,[expected]);
+ await assert.rejects(new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).relocate(f.uri,expected,copy,1),{code:'RECOVERY_UNAVAILABLE'});assert.deepEqual((await f.store.list()).entries,[expected]);
  await assert.rejects(store.relocate(f.uri,{...expected,baseHash:'f'.repeat(64)},copy,1),{code:'RECOVERY_STALE'});assert.deepEqual((await store.list()).entries,[expected]);
  await store.upsert(expected);await assert.rejects(store.relocate(f.uri,expected,copy,1),{code:'RECOVERY_STALE'});assert.deepEqual((await store.list()).entries,[expected]);
  const receipt=await store.relocate(f.uri,expected,copy,2);assert.equal(receipt.status,'saved');const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:lease});assert.deepEqual((await reopened.list()).entries,[copy]);assert.equal(await readFile(f.path,'utf8'),f.original);
@@ -191,9 +191,20 @@ test('serialized concurrent drafts survive reopening; explicit clean removal sta
   const f = await fixture();
   await Promise.all(Array.from({ length: 8 }, (_, index) => f.store.upsert({ uri: `untitled:Draft-${index}`, baseHash: null, text: String(index) })));
   assert.equal((await f.store.list()).entries.length, 8);
-  await f.store.remove('untitled:Draft-3');
+  const current=await f.store.list();await f.store.remove('untitled:Draft-3',{entry:current.entries.find(entry=>entry.uri==='untitled:Draft-3'),generation:current.generation});
   const reopened = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
   assert.equal((await reopened.list()).entries.length, 7); assert.ok(!(await reopened.list()).entries.some(entry => entry.uri === 'untitled:Draft-3'));
+});
+test('a stale window cannot delete a newer snapshot, even with identical text',async()=>{
+ const f=await fixture(),other=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()}),entry={uri:f.uri,text:'unsaved',baseHash:f.baseHash};
+ const first=await f.store.upsert(entry);await other.upsert(entry);
+ await assert.rejects(f.store.remove(f.uri,{entry,generation:first.generation}),{code:'RECOVERY_STALE'});
+ assert.deepEqual((await other.list()).entries,[entry]);assert.equal(await readFile(f.path,'utf8'),f.original);
+ const current=await other.list();await other.remove(f.uri,{entry,generation:current.generation});assert.deepEqual((await f.store.list()).entries,[]);
+});
+test('a store without cross-process exclusion cannot retire an existing snapshot',async()=>{
+ const f=await fixture(),unlocked=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}),entry={uri:f.uri,text:'draft',baseHash:f.baseHash};const receipt=await f.store.upsert(entry);
+ await assert.rejects(unlocked.remove(f.uri,{entry,generation:receipt.generation}),{code:'RECOVERY_UNAVAILABLE'});assert.deepEqual((await f.store.list()).entries,[entry]);
 });
 test('two store instances for one project serialize original draft updates', async () => {
   const f = await fixture(), other = new DraftRecoveryStore({ workspace: f.workspace, profile: f.profile });
@@ -253,6 +264,6 @@ test('a confirmed prewrite capacity limit permits the user to reduce drafts', as
     return persist(...args);
   };
   await assert.rejects(f.store.upsert({ uri: 'untitled:new', baseHash: null, text: 'new' }), { code: 'RECOVERY_LIMIT' });
-  await f.store.remove('untitled:original');
+  const current=await f.store.list();await f.store.remove('untitled:original',{entry:current.entries[0],generation:current.generation});
   assert.deepEqual((await f.store.list()).entries, []);
 });
