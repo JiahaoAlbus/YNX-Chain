@@ -99,12 +99,22 @@ class DraftRecoveryStore {
     if (typeof loadedText !== 'string' || Buffer.byteLength(loadedText) > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
     const path = await this.path(uri, true);
     if (!path) return { hash: null, exists: false };
+    let before;try{before=await fs.stat(path);}catch(error){if(error.code==='ENOENT')return {hash:null,exists:false};throw error;}
+    if(!before.isFile())throw fault('RECOVERY_SCOPE','The original draft baseline is not a regular file.');
+    if(!Number.isSafeInteger(before.size) || before.size<0 || before.size>MAX_DRAFT)throw fault('RECOVERY_LIMIT','This file exceeds the automatic draft backup limit.');
+    const flags=require('node:fs').constants;let handle;
+    try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NONBLOCK);}catch(error){if(error.code==='ENOENT')throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');throw error;}
     try {
-      if ((await fs.stat(path)).size > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
-      const raw = await fs.readFile(path);
+      const same=stat=>stat.isFile()&&['dev','ino','mode','size','mtimeMs','ctimeMs'].every(key=>stat[key]===before[key]);
+      if(!same(await handle.stat()))throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
+      const buffer=Buffer.alloc(before.size+1);let used=0;
+      while(used<buffer.length){const {bytesRead}=await handle.read(buffer,used,buffer.length-used,null);if(!bytesRead)break;used+=bytesRead;}
+      if(used>before.size)throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
+      if(!same(await handle.stat()))throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
+      const raw=buffer.subarray(0,used);
       const normalized = text => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
       return { hash: typeof loadedText === 'string' && normalized(raw.toString('utf8')) === normalized(loadedText) ? hash(raw) : null, exists: true };
-    } catch (error) { if (error.code === 'ENOENT') return { hash: null, exists: false }; throw error; }
+    } finally { await handle.close(); }
   }
   async persist(entries, state) {
     if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');

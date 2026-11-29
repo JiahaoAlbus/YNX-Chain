@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {mkdtemp,mkdir,writeFile,readFile,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -648,4 +649,10 @@ test('a baseline change after matching-draft preflight never migrates or overwri
  const service={async list(){return {status:'ready',generation:2,entries};},async getBaseline(){return {hash:++reads===1?'a'.repeat(64):'b'.repeat(64)};},async relocate(){writes++;},async upsert(){writes++;},async remove(){writes++;}};
  const editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'disk',applySnapshot(){applied++;}}}};}};
  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/changed during recovery/);assert.equal(reads,2);assert.equal(writes,0);assert.equal(applied,0);
+});
+test('a FIFO substituted for the original file blocks recovery without retiring its draft',{skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-recover-fifo-')));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),store=new DraftRecoveryStore({workspace,profile}),uri=require('node:url').pathToFileURL(file).toString(),base=await store.getBaseline(uri,'saved'),entry={uri,baseHash:base.hash,text:'unsaved draft'};await store.upsert(entry);const archive=join(profile,'ynx-draft-recovery-v1','a.json'),before=await readFile(archive),io=require('node:fs/promises');await io.rename(file,file+'-retained');execFileSync('/usr/bin/mkfifo',[file]);
+ let writes=0;const service={list:()=>store.list(),getBaseline:(...args)=>store.getBaseline(...args),async upsert(){writes++;},async remove(){writes++;},async relocate(){writes++;}},editors={all:[],async open(){return {editor:{document:{dirty:false,version:1,getText:()=> 'saved',applySnapshot(){assert.fail('no draft should be applied');}}}};}};
+ await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}).restore(),/regular file/);assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file+'-retained','utf8'),'saved');
 });

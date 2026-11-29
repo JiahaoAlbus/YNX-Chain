@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import storeModule from '../../ynx-workbench/lib/draft-store.js';
 const { DraftRecoveryStore, MAX_DRAFT } = storeModule;
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -86,6 +87,24 @@ test('foreign profile, escaping/symlink target and oversized text fail without c
   assert.equal(await readFile(foreign, 'utf8'), 'foreign saved');
   assert.deepEqual((await f.store.list()).entries, []);
   assert.equal((await new DraftRecoveryStore({ workspace: f.workspace, profile: f.workspace }).list()).status, 'unavailable');
+});
+test('draft baseline rejects a FIFO without waiting for a writer',{skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async()=>{
+ const f=await fixture(),fifo=join(f.workspace,'pipe.js'),io=createRequire(import.meta.url)('node:fs/promises'),originalRead=io.readFile;execFileSync('/usr/bin/mkfifo',[fifo]);
+ try{io.readFile=async(file,...args)=>{if(file===fifo)throw Error('unexpected blocking FIFO read');return originalRead(file,...args);};await assert.rejects(f.store.getBaseline(pathToFileURL(fifo).toString(),''),/regular|changed/i);}
+ finally{io.readFile=originalRead;}
+});
+test('draft baseline rejects a FIFO substituted after the initial file check',{skip:process.platform==='win32'?'FIFO is not available on Windows':false,timeout:3000},async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),originalOpen=io.open,originalRead=io.readFile,retained=f.path+'-retained';let raced=false;
+ const swap=async file=>{if(file===f.path&&!raced){raced=true;await io.rename(f.path,retained);execFileSync('/usr/bin/mkfifo',[f.path]);}};
+ try{io.open=async(file,...args)=>{await swap(file);return originalOpen(file,...args);};io.readFile=async(file,...args)=>{await swap(file);if(file===f.path)throw Error('unexpected blocking FIFO read');return originalRead(file,...args);};await assert.rejects(f.store.getBaseline(f.uri,f.original),/regular|changed/i);assert.equal(raced,true);}
+ finally{io.open=originalOpen;io.readFile=originalRead;}
+ assert.equal(await readFile(retained,'utf8'),f.original);
+});
+test('draft baseline rejects an in-place change during descriptor reading',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),originalOpen=io.open;let raced=false;
+ try{io.open=async(file,...args)=>{const handle=await originalOpen(file,...args);if(file===f.path&&!raced){const read=handle.read.bind(handle);handle.read=async(...values)=>{const result=await read(...values);if(!raced){raced=true;await writeFile(f.path,'changed while reading');}return result;};}return handle;};await assert.rejects(f.store.getBaseline(f.uri,f.original),/changed/);assert.equal(raced,true);}
+ finally{io.open=originalOpen;}
+ assert.equal(await readFile(f.path,'utf8'),'changed while reading');
 });
 test('own settings and untitled documents are scoped backups, other profile contents are rejected', async () => {
   const f = await fixture(), path = join(f.profile, 'settings.json'), text = '{"editor.fontSize":17}'; await writeFile(path, text);
