@@ -1,7 +1,9 @@
 package commerce
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync"
 )
@@ -16,12 +18,13 @@ type shopV4ResponseOwner struct {
 	held                originalShopInvoiceReadHold
 	session             *OriginalShopSession
 	product, order      string
+	currentSnapshot     func(context.Context) error
 	closing, sourceDone bool
 	first               error
 }
 
 func (o *shopV4ResponseOwner) Current(r *http.Request) error {
-	if o == nil || r == nil || r != o.request || o.service == nil || o.held == nil || o.session == nil {
+	if o == nil || r == nil || r != o.request || o.service == nil || o.held == nil || o.session == nil || o.currentSnapshot == nil {
 		return errShopInvoiceReadDenied
 	}
 	o.mu.Lock()
@@ -36,7 +39,47 @@ func (o *shopV4ResponseOwner) Current(r *http.Request) error {
 	if err := o.session.CurrentOrder(r.Context(), o.product, o.order); err != nil {
 		return err
 	}
+	if err := o.currentSnapshot(r.Context()); err != nil {
+		return err
+	}
 	return o.held.current(r.Context())
+}
+
+// Compare the captured original under the same Store lock that protects both
+// the order and its original invoice effect. This is a first-write fence, not
+// a claim that a remote caller can continue to query current after the reply.
+func (s *OriginalShopInvoiceReadService) currentInvoiceSnapshot(ctx context.Context, held originalShopInvoiceReadHold, session *OriginalShopSession, scope originalShopInvoiceReadScope, orderID, token string, encoded []byte) error {
+	if s == nil || s.store == nil || held == nil || session == nil || ctx == nil || !validBuyerOrderReviewToken(token) || len(encoded) == 0 {
+		return errShopInvoiceReadDenied
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	check := func() error {
+		if s.retired.Load() || ctx.Err() != nil || session.CurrentLocal() != nil {
+			return errShopInvoiceReadDenied
+		}
+		return held.current(ctx)
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	order, ok := s.store.s.Orders[orderID]
+	if !ok || order.StoreID != scope.storeID {
+		return errShopInvoiceReadDenied
+	}
+	current, err := buyerOrderReviewToken(s.store.orderCancellationProjectionLocked(order))
+	if err != nil || current != token {
+		return ErrConflict
+	}
+	data, err := s.store.readOriginalShopNativeInvoiceRequestLocked(scope.actor, scope.role, orderID)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(data)
+	if err != nil || !bytes.Equal(raw, encoded) {
+		return ErrConflict
+	}
+	return check()
 }
 
 func (o *shopV4ResponseOwner) Close() error {

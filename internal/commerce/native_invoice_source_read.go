@@ -563,6 +563,7 @@ func (s *OriginalShopInvoiceReadService) serveHTTP(w http.ResponseWriter, r *htt
 	// Scope current is local/no-I/O. ACL, exact original order/bill and DATA
 	// copy share this same original Store lock; no nonce/journal/state is written.
 	s.store.mu.Lock()
+	var snapshotToken string
 	data, err := func() (NativeShopInvoiceRequestDATA, error) {
 		if e := fence(); e != nil {
 			return NativeShopInvoiceRequestDATA{}, e
@@ -577,6 +578,12 @@ func (s *OriginalShopInvoiceReadService) serveHTTP(w http.ResponseWriter, r *htt
 		v, e := s.store.readOriginalShopNativeInvoiceRequestLocked(scope.actor, scope.role, order)
 		if e != nil {
 			return v, e
+		}
+		if session != nil {
+			snapshotToken, e = buyerOrderReviewToken(s.store.orderCancellationProjectionLocked(o))
+			if e != nil {
+				return NativeShopInvoiceRequestDATA{}, e
+			}
 		}
 		if e = fence(); e != nil {
 			return NativeShopInvoiceRequestDATA{}, e
@@ -615,7 +622,10 @@ func (s *OriginalShopInvoiceReadService) serveHTTP(w http.ResponseWriter, r *htt
 		return
 	}
 	if s.sessionRequired {
-		owner := &shopV4ResponseOwner{service: s, request: r, childID: childID, held: held, session: session, product: product, order: order}
+		owner := &shopV4ResponseOwner{service: s, request: r, childID: childID, held: held, session: session, product: product, order: order,
+			currentSnapshot: func(ctx context.Context) error {
+				return s.currentInvoiceSnapshot(ctx, held, session, scope, order, snapshotToken, encoded)
+			}}
 		s.stateMu.Lock()
 		if s.retired.Load() {
 			s.stateMu.Unlock()

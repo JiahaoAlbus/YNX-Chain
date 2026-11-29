@@ -28,6 +28,11 @@ public class NativeInvoiceJourneyTest {
   NativeInvoiceJourney.Record retained=NativeInvoiceJourney.observed(store,cold,observation());assertEquals(OP,retained.operation);assertEquals(prepared.key,retained.key);assertFalse(retained.mayCreate());assertTrue(retained.path().endsWith("-lookup"));assertEquals(0,NativeInvoiceJourney.records(store,B).length());
   Map<String,String> before=new HashMap<>(store.rows);assertThrows(IllegalStateException.class,()->NativeInvoiceJourney.prepare(store,session(A),order().put("TotalYNXT",9)));assertEquals(before,store.rows);
  }
+ @Test public void undispatchedNativeCreationCannotAdoptAnInvoiceReference()throws Exception{
+  Memory store=new Memory();NativeInvoiceJourney.Record prepared=NativeInvoiceJourney.prepare(store,session(A),order());Map<String,String> before=new HashMap<>(store.rows);
+  assertThrows(SecurityException.class,()->NativeInvoiceJourney.observed(store,prepared,observation()));assertEquals(before,store.rows);
+  NativeInvoiceJourney.dispatched(store,prepared);assertEquals(OP,NativeInvoiceJourney.observed(store,prepared,observation()).operation);
+ }
  @Test public void existingOriginalUsesReadOnlyGetAndNoLegacyOrForgedFunds()throws Exception{
   Memory store=new Memory();NativeInvoiceJourney.Record original=NativeInvoiceJourney.prepare(store,session(A),order().put("PayIntentID",OP));assertEquals("GET",original.method());assertFalse(original.lookupByKey);
   assertThrows(SecurityException.class,()->NativeInvoiceJourney.observed(store,original,observation().put("fundsVerified",true)));

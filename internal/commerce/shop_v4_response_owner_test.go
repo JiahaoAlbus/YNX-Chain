@@ -3,6 +3,7 @@ package commerce
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,132 @@ import (
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/securelink"
 )
+
+// Controlled Store/Source/session only: this checks the first-response
+// comparison, not a production Auth holder or remote review lifetime.
+func TestShopSessionInventoryV4InvoiceSnapshotRejectsChangedOrderOrSource(t *testing.T) {
+	s, buyer, order, data := publicSourceInvoiceRecord(t)
+	service := &OriginalShopInvoiceReadService{store: s}
+	authority := &publicInvoiceReadAuthority{}
+	held := &publicInvoiceReadHold{owner: authority}
+	session := &OriginalShopSession{store: s, domain: &originalShopSessionDomain{}, deadline: time.Now().Add(time.Minute)}
+	scope := originalShopInvoiceReadScope{actor: buyer, role: "buyer", storeID: order.StoreID}
+	projection, err := s.Order(buyer, "buyer", order.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := buyerOrderReviewToken(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func() error {
+		return service.currentInvoiceSnapshot(context.Background(), held, session, scope, order.ID, token, encoded)
+	}
+	if err := check(); err != nil {
+		t.Fatalf("original snapshot rejected: %v", err)
+	}
+	s.mu.Lock()
+	changed := s.s.Orders[order.ID]
+	changed.Address.Line1 = "PUBLIC changed address"
+	s.s.Orders[order.ID] = changed
+	s.mu.Unlock()
+	if !errors.Is(check(), ErrConflict) {
+		t.Fatal("changed original order passed first-write fence")
+	}
+	s.mu.Lock()
+	s.s.Orders[order.ID] = order
+	for id, effect := range s.s.BusinessEffects {
+		if effect.Kind != "pay.native-create" || effect.Target != order.ID {
+			continue
+		}
+		var input nativeInvoiceInput
+		if err := json.Unmarshal(effect.Input, &input); err != nil {
+			s.mu.Unlock()
+			t.Fatal(err)
+		}
+		input.Request.AmountAtoms = "123"
+		effect.Input, err = json.Marshal(input)
+		if err != nil {
+			s.mu.Unlock()
+			t.Fatal(err)
+		}
+		s.s.BusinessEffects[id] = effect
+	}
+	s.mu.Unlock()
+	if !errors.Is(check(), ErrConflict) {
+		t.Fatal("changed original Source data passed first-write fence")
+	}
+	authority.retired.Store(true)
+	if check() == nil {
+		t.Fatal("retired original Source passed first-write fence")
+	}
+}
+
+func TestShopSessionInventoryV4ResponseOwnerChecksCapturedInvoiceSnapshot(t *testing.T) {
+	s, verified, ctx, buyer := publicShopSessionFixture(t, "buyer")
+	_, merchant := actor(t, 9)
+	store, product := setupCatalog(t, s, merchant, 4)
+	order, err := s.CreateOrder(buyer, orderInput(store, product, "PUBLIC-v4-snapshot-order"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := nativeInvoiceRequestDATA(order, publicNativePriceDATA())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(nativeInvoiceInput{Order: cloneOrder(order), Origin: "https://public.invalid", Request: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := effectDigest(buyer, "buyer", "pay.native-create", order.ID, "PUBLIC-original")
+	s.s.BusinessEffects[id] = BusinessEffect{ID: id, Actor: buyer, Role: "buyer", Kind: "pay.native-create", Target: order.ID, Input: input}
+	session := observeCaptureShopSession(t, s, verified, ctx)
+	authority := &publicInvoiceReadAuthority{}
+	held := &publicInvoiceReadHold{owner: authority}
+	service := &OriginalShopInvoiceReadService{store: s, children: map[uint64]originalShopInvoiceReadHold{1: held}}
+	scope := originalShopInvoiceReadScope{actor: buyer, role: "buyer", storeID: store.ID}
+	projection, err := s.Order(buyer, "buyer", order.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := buyerOrderReviewToken(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	owner := &shopV4ResponseOwner{service: service, request: req, childID: 1, held: held, session: session, product: "shop.order", order: order.ID,
+		currentSnapshot: func(ctx context.Context) error {
+			return service.currentInvoiceSnapshot(ctx, held, session, scope, order.ID, token, encoded)
+		}}
+	if err := owner.Current(req); err != nil {
+		t.Fatalf("original owner rejected: %v", err)
+	}
+	s.mu.Lock()
+	changed := s.s.Orders[order.ID]
+	changed.Address.Line1 = "PUBLIC changed"
+	s.s.Orders[order.ID] = changed
+	s.mu.Unlock()
+	if err := owner.Current(req); !errors.Is(err, ErrConflict) {
+		t.Fatalf("owner accepted changed order: %v", err)
+	}
+	if owner.PhysicalClosed() || held.closes.Load() != 0 {
+		t.Fatal("comparison released original holders")
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !owner.PhysicalClosed() || held.closes.Load() != 1 {
+		t.Fatal("original holders not closed exactly once")
+	}
+}
 
 type publicUnknownShopListener struct {
 	closes int
@@ -211,7 +338,7 @@ func checkShopV4ResponseOwnerRealUnixConnection(t *testing.T, revoked bool) {
 				t.Error(e)
 				return
 			}
-			owner := &shopV4ResponseOwner{service: service, request: r, childID: 1, held: held, session: session, product: "shop.order", order: order.ID}
+			owner := &shopV4ResponseOwner{service: service, request: r, childID: 1, held: held, session: session, product: "shop.order", order: order.ID, currentSnapshot: func(context.Context) error { return nil }}
 			lease, e := caller.AdoptOriginalV4ResponseOwner(r, owner)
 			if e != nil {
 				t.Error(e)
@@ -306,10 +433,15 @@ func TestShopSessionInventoryV4ResponseOwnerFencesExactRequestAndOrder(t *testin
 	held := &publicInvoiceReadHold{owner: authority}
 	service := &OriginalShopInvoiceReadService{children: map[uint64]originalShopInvoiceReadHold{1: held}}
 	req := httptest.NewRequest("GET", "/", nil)
-	owner := &shopV4ResponseOwner{service: service, request: req, childID: 1, held: held, session: session, product: "shop.order", order: order.ID}
+	owner := &shopV4ResponseOwner{service: service, request: req, childID: 1, held: held, session: session, product: "shop.order", order: order.ID, currentSnapshot: func(context.Context) error { return nil }}
 	if err := owner.Current(req); err != nil {
 		t.Fatalf("original request and order: %v", err)
 	}
+	owner.currentSnapshot = nil
+	if err := owner.Current(req); err == nil {
+		t.Fatal("missing original snapshot fence was accepted")
+	}
+	owner.currentSnapshot = func(context.Context) error { return nil }
 	if err := owner.Current(req.Clone(req.Context())); err == nil {
 		t.Fatal("different request borrowed the original owner")
 	}
