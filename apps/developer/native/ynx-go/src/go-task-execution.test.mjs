@@ -158,6 +158,12 @@ test('Go refuses output replaced while its opened executable is being inspected'
   await assert.rejects(f.workflow.run(),/Go.*output.*changed/i);assert.deepEqual(f.executions,['build']);assert.ok(replacement);assert.deepEqual(await readFile(original),Buffer.from('cffaedfe','hex'));assert.deepEqual(await readFile(replacement),Buffer.from('cffaedfe','hex'));
  }finally{await f.close();}
 });
+test('Go refuses an executable changed in place during inspection',async()=>{
+ const f=await requestFixture();try {
+  let output;f.hooks.headerRead=async()=>{if(output)return;const build=f.submitted.find(task=>task.definition.stage==='build');output=build.execution.args[build.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe01020304','hex'));};
+  await assert.rejects(f.workflow.run(),/Go output changed/);assert.deepEqual(f.executions,['build']);assert.deepEqual(await readFile(output),Buffer.from('cffaedfe01020304','hex'));
+ }finally{await f.close();}
+});
 test('Go does not start its program while another execution shares its run ID',async()=>{
  const f=await requestFixture();try {
   let foreign;
