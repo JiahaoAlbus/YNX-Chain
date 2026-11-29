@@ -103,8 +103,28 @@ test('a Unicode character split across input events is sent intact',async()=>{
 });
 test('a paste that exceeds available input slots is rejected before any partial command is sent',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'||frame.op==='input')return{op:'control-accepted',request};throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
- try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(4096*33)+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.filter(frame=>frame.op==='input').length,0);assert.match(viewUi.text(),/input was not sent/i);}
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.filter(frame=>frame.op==='input').length,0);assert.match(viewUi.text(),/input was not sent/i);}
  finally {view.pty.close();}
+});
+test('a large paste is delivered once in order and before subsequent input',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'||frame.op==='input')return{op:'control-accepted',request};throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));const text='x'.repeat(4096*33)+'😀';view.pty.handleInput(text);view.pty.handleInput('next\n');await waitFor(()=>calls.filter(frame=>frame.op==='input').map(frame=>frame.data).join('')===text+'next\n');assert.ok(calls.filter(frame=>frame.op==='input').every(frame=>frame.data.length<=4096));}
+ finally {view.pty.close();}
+});
+test('a lost large-paste receipt never sends its later chunks or subsequent input',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input'){if(calls.filter(call=>call.op==='input').length===2)throw Error('receipt lost');return{op:'control-accepted',request};}throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(4096*33));view.pty.handleInput('next');await waitFor(()=>viewUi.text().includes('outcome is unknown'));assert.equal(calls.filter(frame=>frame.op==='input').length,2);}
+ finally {view.pty.close();}
+});
+test('an earlier rejected paste does not hide a later unknown input outcome',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input')throw Error('receipt lost');throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));view.pty.handleInput('valid');await waitFor(()=>calls.some(frame=>frame.op==='input'));await new Promise(resolve=>setImmediate(resolve));assert.match(viewUi.text(),/input was not sent/);assert.match(viewUi.text(),/outcome is unknown/);}
+ finally {view.pty.close();}
+});
+test('closing during a large paste never sends the remaining chunks',async()=>{
+ const request=randomUUID(),calls=[];let release;const hold=new Promise(resolve=>release=resolve),channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input'){await hold;return{op:'control-accepted',request};}throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(4096*33));await waitFor(()=>calls.some(frame=>frame.op==='input'));view.pty.close();release();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.filter(frame=>frame.op==='input').length,1);}
+ finally {release();view.pty.close();}
 });
 test('a paste within available slots retains Unicode across chunk boundaries',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'||frame.op==='input')return{op:'control-accepted',request};throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});

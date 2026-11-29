@@ -4,8 +4,8 @@ const { StringDecoder } = require('node:string_decoder');
 // A recovered view controls only the existing authenticated request. It does
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
-  const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, unknown = false, unavailable = false, ready = false, dimensions, timer, queue = Promise.resolve(), pending = 0, pendingHigh = '';
+  const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set();
+  let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, unknown = false, ready = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
   function rpc(frame, requireOpen = false, onReply) {
     const result = queue.then(async () => {
@@ -23,7 +23,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     });
     queue = result.catch(() => {}); return result;
   }
-  function warning(value) { if (!unavailable) { unavailable = true; write('\r\n[' + value + ']\r\n'); } }
+  function warning(value) { if (!warnings.has(value)) { warnings.add(value); write('\r\n[' + value + ']\r\n'); } }
   async function poll() {
     if (closed || acknowledged) return;
     try {
@@ -44,7 +44,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (nextCursor !== state.next) throw Error('Incomplete original task output.');
       unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) pendingHigh = '';
-      if (ready) unavailable = false;
+      if (ready) warnings.clear();
       if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and some output is unavailable.' : 'Some original task output is unavailable.');
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
       for (const bytes of pieces) { cursor += bytes.length; write(decoder.write(bytes)); }
@@ -63,6 +63,22 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     pending++; void rpc(frame, true).catch(() => {}).finally(() => { pending--; });
     return true;
   }
+  function inputBatch(chunks, bytes) {
+    pending++; inputBytes += bytes;
+    const result = queue.then(async () => {
+      for (const data of chunks) {
+        if (closed || ended || !ready || unknown || inputUncertain) throw Error('Original terminal control was not sent.');
+        try {
+          const reply = await channel.call({ op: 'input', request, data });
+          if (reply?.op !== 'control-accepted' || reply.request !== request) throw Error('Invalid original control acknowledgement.');
+        } catch (error) {
+          inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); throw error;
+        }
+      }
+    });
+    queue = result.catch(() => {});
+    void result.catch(() => {}).finally(() => { pending--; inputBytes -= bytes; });
+  }
   const pty = {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { if (dimensions) this.setDimensions(dimensions); void poll(); },
@@ -72,14 +88,15 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       value = pendingHigh + value; pendingHigh = '';
       let high = '';
       if (value.length && /[\uD800-\uDBFF]/.test(value[value.length - 1])) { high = value.slice(-1); value = value.slice(0, -1); }
-      // Reserve capacity for the whole input event before dispatching any
-      // portion. A truncated paste can otherwise execute a different command.
-      if (value.length > (32 - pending) * 4096) { warning('Original task input was not sent.'); return; }
+      // Reserve bounded capacity for the whole input event before dispatching
+      // any portion, and serialize its chunks before later terminal input.
+      if (value.length > 1024 * 1024) { warning('Original task input was not sent.'); return; }
+      const bytes = Buffer.byteLength(value);
+      if (inputBytes + bytes > 1024 * 1024) { warning('Original task input was not sent.'); return; }
       const chunks = [];
       for (let at = 0; at < value.length;) { let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--; chunks.push(value.slice(at, end)); at = end; }
-      if (chunks.length > 32 - pending) { warning('Original task input was not sent.'); return; }
       pendingHigh = high;
-      for (const data of chunks) if (!control({ op: 'input', request, data })) { pendingHigh = ''; break; }
+      if (chunks.length) inputBatch(chunks, bytes);
     },
     setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); else dimensions = size; } },
     close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
