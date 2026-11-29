@@ -253,6 +253,15 @@ test('Windows workspace storage retries a transient context read before writing'
  const adapter=new LocalWorkbenchStorage({setData(){fallbackWrites++;}},{async setData(){localWrites++;},async flush(){}},{error(){assert.fail('transient context should recover');}},{chrome:{webview:{}}},context);
  await adapter.setData('layout',{tabs:['main.go']});await adapter.flush();assert.equal(contexts,2);assert.equal(localWrites,1);assert.equal(fallbackWrites,0);
 });
+test('a stalled Windows project context is retried before one original layout write',async()=>{
+ let contexts=0,localWrites=0,fallbackWrites=0,late;const context={getContext(){if(++contexts===1)return new Promise(resolve=>late=resolve);return Promise.resolve({mode:'local',platform:'win32'});}};
+ const adapter=new LocalWorkbenchStorage({setData(){fallbackWrites++;}},{async setData(){localWrites++;},async flush(){}},{error(){assert.fail('read-only context retry should recover');}},{chrome:{webview:{}}},context,{contextTimeoutMs:10});
+ await adapter.setData('layout',{tabs:['main.go']});late({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));await adapter.flush();assert.equal(contexts,2);assert.equal(localWrites,1);assert.equal(fallbackWrites,0);
+});
+test('two stalled Windows project checks retain the original layout and report the first timeout',async()=>{
+ let contexts=0,writes=0,notifications=0;const late=[];const adapter=new LocalWorkbenchStorage({setData(){writes++;}},{setData(){writes++;}},{error(){notifications++;}},{chrome:{webview:{}}},{getContext(){contexts++;return new Promise(resolve=>late.push(resolve));}},{contextTimeoutMs:10});
+ const error=await adapter.setData('layout',{}).then(()=>assert.fail('unverified layout was written'),error=>error);assert.match(error.message,/timed out/);await assert.rejects(adapter.flush(),cause=>cause===error);for(const resolve of late)resolve({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(contexts,2);assert.equal(notifications,1);
+});
 test('invalid Windows workspace context cannot authorize browser-storage fallback',async()=>{
  for(const value of [undefined,null,{}, {mode:'local'}, {mode:'local',platform:'darwin'}, {mode:'unexpected'}]){
   let fallbackWrites=0,localWrites=0;const adapter=new LocalWorkbenchStorage({setData(){fallbackWrites++;}},{setData(){localWrites++;}},{error(){}},{chrome:{webview:{}}},{getContext:async()=>value});

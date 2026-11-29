@@ -1,6 +1,7 @@
 const {uiKey} = require('./local-workbench-storage-keys');
+const {readProjectContext} = require('./bounded-project-context');
 class LocalWorkbenchStorage {
-  constructor(fallback,api,messages,target=window,context){this.fallback=fallback;this.api=api;this.messages=messages;this.target=target;this.context=context;this.pending=new Set();this.reads=new Set();this.writeSerial=Promise.resolve();this.writeGeneration=0;this.failure=undefined;this.hasFailure=false;this.reported=false;}
+  constructor(fallback,api,messages,target=window,context,options={}){this.fallback=fallback;this.api=api;this.messages=messages;this.target=target;this.context=context;this.contextTimeoutMs=options.contextTimeoutMs??1000;this.pending=new Set();this.reads=new Set();this.writeSerial=Promise.resolve();this.writeGeneration=0;this.failure=undefined;this.hasFailure=false;this.reported=false;}
   isLocal(){return Boolean(this.target.webkit?.messageHandlers?.ynxLocalWorkbench);}
   isWindowsCandidate(){return Boolean(this.target.chrome?.webview && this.context);}
   windowsLocal(){
@@ -9,7 +10,7 @@ class LocalWorkbenchStorage {
     // storage. Retain that failure for the native close barrier.
     return this.windowsContext ??= (async()=>{
       const read=async()=>{
-        const value=await this.context.getContext();
+        const value=await readProjectContext(this.context,this.contextTimeoutMs);
         if(value?.mode==='hosted')return false;
         if(value?.mode==='local' && value.platform==='win32')return true;
         throw Error('Project context is unavailable or invalid. Existing workspace data was retained.');
