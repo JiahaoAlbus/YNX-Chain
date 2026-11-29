@@ -71,6 +71,22 @@ test('a failed undo event fence preserves all workspace history and leaves notif
  finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
  first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);
 });
+test('undo setup and release failures preserve history and block a later retry',async t=>{
+ const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);
+ const first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),values=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),end=first._eventEmitter.endDeferredEmit,begin=second._onDidChangeDecorations.beginDeferredEmit;let failed=false;
+ try{first._eventEmitter.endDeferredEmit=function(...args){const result=end.apply(this,args);failed=true;throw Error('rollback event release unknown');};second._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('undo setup unavailable');};await h.undoRedo.undo(h.resources[0]);}
+ finally{first._eventEmitter.endDeferredEmit=end;second._onDidChangeDecorations.beginDeferredEmit=begin;}
+ assert.equal(failed,true);assert.deepEqual(h.values(),values);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);
+ await h.undoRedo.undo(h.resources[1]);assert.deepEqual(h.values(),values);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
+test('redo setup and release failures preserve history and block a later retry',async t=>{
+ const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);await h.undoRedo.undo(h.resources[0]);
+ const first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),values=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),end=first._eventEmitter.endDeferredEmit,begin=second._onDidChangeDecorations.beginDeferredEmit;let failed=false;
+ try{first._eventEmitter.endDeferredEmit=function(...args){const result=end.apply(this,args);failed=true;throw Error('rollback event release unknown');};second._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('redo setup unavailable');};await h.undoRedo.redo(h.resources[0]);}
+ finally{first._eventEmitter.endDeferredEmit=end;second._onDidChangeDecorations.beginDeferredEmit=begin;}
+ assert.equal(failed,true);assert.deepEqual(h.values(),values);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);
+ await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),values);assert.match(String(h.warnings.at(-1)),/release.*unconfirmed/i);
+});
 test('a failed redo event fence preserves the whole redo and can be retried',async t=>{
  const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const after=h.values();await h.undoRedo.undo(h.resources[0]);
  const before=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),second=h.models.get(h.resources[1].toString()),original=second._onDidChangeDecorations.beginDeferredEmit;

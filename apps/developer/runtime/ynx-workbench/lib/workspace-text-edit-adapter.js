@@ -1,5 +1,11 @@
 // Preserve one ordinary cross-file text edit as one Monaco workspace undo
 // element. Upstream Theia 1.76 applies each resource to a separate text stack.
+const unconfirmedEventRelease = Symbol('unconfirmed workspace event release');
+function eventSetupFailure(error, failures) {
+  const failure = new AggregateError([error,...failures], 'Workspace event setup and rollback failed.', {cause:error});
+  failure[unconfirmedEventRelease] = true;
+  return failure;
+}
 function deferModels(models, warn) {
   const opened=[];
   try {
@@ -9,7 +15,7 @@ function deferModels(models, warn) {
     }
   } catch(error) {
     const failures=[];for(const emitter of opened.reverse())try{emitter.endDeferredEmit();}catch(failure){failures.push(failure);}
-    if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
+    if(failures.length)throw eventSetupFailure(error,failures);
     throw error;
   }
   let released=false;
@@ -25,7 +31,7 @@ function deferModels(models, warn) {
 }
 function failAfterReleasing(releases,error) {
   const failures=[];for(const release of releases.reverse())try{const result=release();if(Array.isArray(result))failures.push(...result);}catch(failure){failures.push(failure);}
-  if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
+  if(failures.length)throw eventSetupFailure(error,failures);
   throw error;
 }
 function disposeReferences(references) {
@@ -42,7 +48,7 @@ function deferWorkspaceSnippetEvents(editor, controller, warn) {
   const releaseState = require('./workspace-snippet-notifications').deferSnippetNotifications(controller, warn);
   let releaseEditor;
   try { releaseEditor = deferEditorEvents(editor, warn); }
-  catch (error) { releaseState(); throw error; }
+  catch (error) { try { releaseState(); } catch (failure) { throw eventSetupFailure(error,[failure]); } throw error; }
   let released = false;
   return () => { if (released) return; released = true; try { releaseState(); } finally { releaseEditor(); } };
 }
@@ -364,7 +370,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
           catch (error) { failAfterReleasing(releaseEditors,error); }
           try { publish = deferModels(records.map(row => row.model), warn); }
           catch(error) { failAfterReleasing(releaseEditors,error); }
-        } catch(error) { if(transaction.fenceRecovery)transaction.fenceRecovery.error=error;throw error; }
+        } catch(error) { if(error?.[unconfirmedEventRelease]) retainReleaseFailure(transaction,[error],warn,'Workspace event setup failed and release is unconfirmed');if(transaction.fenceRecovery)transaction.fenceRecovery.error=error;throw error; }
         let completed=false,failed=false,originalFailure;
         try {
           if (direction === 'undo') for (const handle of snippetHandles) handle.onUndoDecision(true);
