@@ -662,6 +662,11 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		}{PaymentOutcome: invoice, Invoice: invoiceHTTPProjection(invoice.Invoice)}
 	case PaymentSession:
 		value = paymentSessionHTTPProjection(invoice)
+	case PaymentReview:
+		value = struct {
+			PaymentReview
+			Invoice any `json:"invoice"`
+		}{PaymentReview: invoice, Invoice: invoiceHTTPProjection(invoice.Invoice)}
 	}
 	writeJSON(w, status, value)
 }

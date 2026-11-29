@@ -2,6 +2,8 @@ package payproduct
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,17 @@ func TestPaymentReviewHTTPShowsSignedTermsButNeverInventsApproval(t *testing.T) 
 	var review PaymentReview
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &review) != nil || review.Principal != 100 || review.Fee != 1 || review.Total != 101 || review.Recipient != m.PayoutAddress || review.ApprovalAvailable || review.UnavailableReason == "" {
 		t.Fatal("review lost signed terms or fabricated authority", response.Code, response.Body)
+	}
+	var wire struct {
+		Invoice map[string]json.RawMessage `json:"invoice"`
+	}
+	if json.Unmarshal(response.Body.Bytes(), &wire) != nil || string(wire.Invoice["tipAmount"]) != "0" {
+		t.Fatalf("review omitted signed zero tip: %s", response.Body)
+	}
+	key, _ := hex.DecodeString(m.InvoiceSigningPublicKey)
+	signature, _ := hex.DecodeString(review.Invoice.Signature)
+	if !ed25519.Verify(key, invoiceSigningMaterial(review.Invoice), signature) {
+		t.Fatal("review changed the original invoice signature")
 	}
 	s.store.Update(func(data *Snapshot) error {
 		v := data.Invoices[invoice.ID]
