@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { transformConptyReady } from './cpp-conpty-ready.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const require=createRequire(import.meta.url),{createConptyWorker}=require('../../ynx-workbench/lib/cpp-conpty-worker.cjs');
@@ -23,6 +27,14 @@ test('the private ConPTY worker runs one admitted command and retains delayed id
 test('uncertain asynchronous input stops further controls but retains original output and exit',async()=>{
  const input=new PassThrough(),output=new PassThrough(),messages=frames(output),terminal=new EventEmitter();let data,exit,writes=0,kills=0,resizes=0;Object.assign(terminal,{pid:4321,onData(fn){data=fn;},onExit(fn){exit=fn;},write(){writes++;},resize(){resizes++;},kill(){kills++;},pause(){},resume(){}});
  const worker=createConptyWorker({pty:{spawn(){return terminal;}},input,output,platform:'win32'});control(input,{op:'start',request:randomUUID(),command:'C:\\cc.exe',cwd:'C:\\project',args:[],env:{PATH:'C:\\bin'},cols:80,rows:24});control(input,{op:'input',data:'first'});terminal.emit('ynxWriteError',new Error('pipe failed'));control(input,{op:'input',data:'second'});control(input,{op:'resize',cols:90,rows:30});control(input,{op:'cancel'});data('still running');exit({exitCode:0});await waitFor(()=>messages.some(value=>value.op==='exit'));assert.equal(writes,1);assert.equal(resizes,0);assert.equal(kills,0);assert.equal(worker.ended,true);assert.ok(messages.some(value=>value.op==='unknown'));assert.ok(messages.some(value=>value.op==='output'&&Buffer.from(value.data,'base64').toString()==='still running'));input.end();output.end();
+});
+
+test('pinned ConPTY input failure reaches the original worker and keeps its output and exit',async()=>{
+ const vendor=require.resolve('node-pty/lib/windowsTerminal'),source=await readFile(vendor,'utf8'),input=new PassThrough(),output=new PassThrough(),messages=frames(output);let agent,writes=[];
+ class Agent { constructor(){agent=this;this.innerPid=0;this.exitCode=0;this.outSocket=new EventEmitter();this.inSocket=new EventEmitter();this.inSocket.write=value=>writes.push(value);} kill(){} }
+ const compiled=new Module(vendor);compiled.filename=vendor;compiled.paths=Module._nodeModulePaths(dirname(vendor));const original=compiled.require;compiled.require=function(name){return name==='./windowsPtyAgent'?{WindowsPtyAgent:Agent}:original.call(this,name);};compiled._compile(transformConptyReady(source),vendor);
+ const worker=createConptyWorker({pty:{spawn(){return new compiled.exports.WindowsTerminal('fixture.exe',[],{cwd:tmpdir(),env:{},cols:80,rows:24});}},input,output,platform:'win32'});
+ control(input,{op:'start',request:randomUUID(),command:'C:\\cc.exe',cwd:'C:\\project',args:[],env:{PATH:'C:\\bin'},cols:80,rows:24});agent.innerPid=1234;agent.outSocket.emit('ready_datapipe');control(input,{op:'input',data:'first'});agent.inSocket.emit('error',Object.assign(new Error('lost pipe'),{code:'EPIPE'}));control(input,{op:'input',data:'second'});agent.outSocket.emit('data','after error');agent.outSocket.emit('close');await waitFor(()=>messages.some(value=>value.op==='exit'));assert.deepEqual(writes,['first']);assert.equal(worker.ended,true);assert.equal(messages.filter(value=>value.op==='unknown').length,1);assert.ok(messages.some(value=>value.op==='output'&&Buffer.from(value.data,'base64').toString()==='after error'));assert.equal(messages.find(value=>value.op==='exit').code,0);input.end();output.end();
 });
 
 test('lost supervisor connection pauses output without cancelling or replaying the original child',async()=>{
