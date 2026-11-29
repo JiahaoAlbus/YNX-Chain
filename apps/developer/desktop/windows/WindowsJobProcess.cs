@@ -70,7 +70,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
         var lockPath = Path.Combine(profileDirectory, "local-workbench.lock");
         if (File.Exists(lockPath)) LocalWorkbenchPayload.RequireCanonical(lockPath, false);
         FileStream? lease = null; KernelHandle? job = null, child = null, thread = null;
-        IntPtr block = IntPtr.Zero; GCHandle descriptorPin = default; bool created = false, transferred = false;
+        IntPtr block = IntPtr.Zero; GCHandle descriptorPin = default; bool created = false, transferred = false; Exception? startupFailure = null;
         try
         {
             // Reuses the existing OS-user profile boundary; never a PID lease or
@@ -109,6 +109,7 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
             var result = new WindowsJobProcess(job, child, lease, info.dwProcessId);
             transferred = true; return result;
         }
+        catch (Exception error) { startupFailure = error; throw; }
         finally
         {
             if (block != IntPtr.Zero) Marshal.FreeHGlobal(block);
@@ -120,10 +121,33 @@ internal sealed class WindowsJobProcess : IAsyncDisposable
                 // This handle was returned by our own CREATE_SUSPENDED call.
                 // It is never looked up by PID, so startup failure cannot target
                 // an unrelated process or another application's Job.
-                if (created && child != null && !child.IsInvalid) TerminateProcess(child, 1);
+                if (created)
+                {
+                    try
+                    {
+                        if (child == null || child.IsInvalid) throw new IOException("Original startup process handle is unavailable.");
+                        WindowsStartupExitCheck.Confirm(
+                            () => { if (!TerminateProcess(child, 1)) throw new Win32Exception(Marshal.GetLastWin32Error()); },
+                            () => { var result = WaitForSingleObject(child, 5000); if (result == WaitObject0) return true; if (result == 258) return false; throw new Win32Exception(Marshal.GetLastWin32Error()); });
+                    }
+                    catch (Exception error)
+                    {
+                        // Keep the original process, job and profile lease reachable;
+                        // never infer exit from an unsuccessful termination request.
+                        var retained = new StartupHandles(job, child, lease); job = null; child = null; lease = null;
+                        throw new WindowsLocalStartupUncertainException(new List<Exception> { startupFailure ?? new IOException("Original startup failed."), error }, new IAsyncDisposable?[] { retained });
+                    }
+                }
                 job?.Dispose(); child?.Dispose(); lease?.Dispose();
             }
         }
+    }
+
+    sealed class StartupHandles : IAsyncDisposable
+    {
+        readonly IDisposable?[] handles;
+        internal StartupHandles(params IDisposable?[] handles) { this.handles = handles; }
+        public ValueTask DisposeAsync() { foreach (var handle in handles) handle?.Dispose(); return ValueTask.CompletedTask; }
     }
 
     public ValueTask DisposeAsync()

@@ -28,3 +28,17 @@ internal static class WindowsLocalStartupCleanup
         if (errors.Count > 1) throw new WindowsLocalStartupUncertainException(errors, resources);
     }
 }
+
+internal static class WindowsStartupExitCheck
+{
+    // A failed termination call may mean that the process already exited.
+    // Only the wait result proves that the original process is no longer live.
+    internal static void Confirm(Action terminate, Func<bool> waitForExit)
+    {
+        Exception? terminationError = null;
+        try { terminate(); } catch (Exception error) { terminationError = error; }
+        try { if (waitForExit()) return; }
+        catch (Exception error) { throw new AggregateException("Original startup process exit is unconfirmed.", terminationError == null ? new[] { error } : new[] { terminationError, error }); }
+        throw new AggregateException("Original startup process exit is unconfirmed.", terminationError == null ? Array.Empty<Exception>() : new[] { terminationError });
+    }
+}
