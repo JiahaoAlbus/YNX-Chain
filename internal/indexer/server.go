@@ -489,9 +489,7 @@ func (s *Server) handleAccountActivity(w http.ResponseWriter, r *http.Request) {
 		indexedTxCount = len(db.Transactions)
 		// HTTP already authenticates the exact-account feed. Avoid wrapping the
 		// in-process helper cursor in a second unrelated cursor format.
-		transactions, nextAfter, pageErr = filteredTransactionsPage(db, intQuery(r, "limit", 25), after, func(tx chain.Transaction) bool {
-			return tx.From == address || tx.To == address || tx.Sponsor == address
-		})
+		transactions, nextAfter, pageErr = boundedTransactionPage(db, intQuery(r, "limit", 25), after, &address)
 		return nil
 	})
 	if err != nil {

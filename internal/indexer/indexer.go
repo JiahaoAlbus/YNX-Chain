@@ -1211,7 +1211,7 @@ func LatestTransactions(db Database, limit int) []chain.Transaction {
 }
 
 func LatestTransactionsPage(db Database, limit int, after string) ([]chain.Transaction, string, error) {
-	return filteredTransactionsPage(db, limit, after, func(chain.Transaction) bool { return true })
+	return boundedTransactionPage(db, limit, after, nil)
 }
 
 func AccountTransactionsPage(db Database, address string, limit int, after string) ([]chain.Transaction, string, error) {
@@ -1225,9 +1225,7 @@ func AccountTransactionsPage(db Database, address string, limit int, after strin
 			return nil, "", err
 		}
 	}
-	page, next, err := filteredTransactionsPage(db, limit, after, func(tx chain.Transaction) bool {
-		return tx.From == address || tx.To == address || tx.Sponsor == address
-	})
+	page, next, err := boundedTransactionPage(db, limit, after, &address)
 	if err != nil || next == "" {
 		return page, "", err
 	}
