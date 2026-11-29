@@ -488,6 +488,7 @@ func (s *Service) SubmitSettlement(ctx context.Context, id, payer, tx, key strin
 	return s.acceptSettlement(invoice, merchant, settlement)
 }
 func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.PaySettlement) (Invoice, error) {
+	originalInvoiceHash := hashJSON(invoice)
 	_, payerErr := nativewallet.NormalizeNativeAddress(v.Payer)
 	if payerErr != nil || !identifierRE.MatchString(v.ID) || v.CreatedAt.IsZero() || !walletTxPattern.MatchString(v.TransactionHash) || !walletDigestPattern.MatchString(v.AuditHash) {
 		return Invoice{}, errors.New("authoritative settlement evidence is incomplete or mismatched")
@@ -502,6 +503,10 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	auditID := "aud_" + hashString(invoice.MerchantID, "invoice.committed", invoice.ID, v.CreatedAt.Format(time.RFC3339Nano))[:20]
 	invoice.Settlement = &SettlementEvidence{ID: v.ID, ChainID: ChainID, TransactionHash: v.TransactionHash, BlockNumber: v.BlockNumber, Finality: "committed", Payer: v.Payer, Payee: v.PayoutAddress, PayoutAddress: v.PayoutAddress, Amount: v.Amount, Asset: v.Currency, InvoiceID: invoice.ID, CentralInvoiceID: v.InvoiceID, IntentID: v.IntentID, IdempotencyKey: v.IdempotencyKey, ReceiptID: v.ID, Status: "committed", AuditHash: v.AuditHash, AuditID: auditID, CommittedAt: v.CreatedAt, Source: "authoritative-central-pay-api", SourceAsOf: v.CreatedAt, SourceVersion: 1, Confidence: "authoritative"}
 	if err := s.store.Update(func(data *Snapshot) error {
+		current, exists := data.Invoices[invoice.ID]
+		if !exists || (current.Settlement == nil && hashJSON(current) != originalInvoiceHash) {
+			return errors.New("original invoice changed before settlement claim")
+		}
 		pending, record, found, err := s.paymentDispatch(*data, invoice.ID)
 		if err != nil {
 			return err

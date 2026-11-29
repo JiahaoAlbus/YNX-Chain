@@ -96,6 +96,30 @@ func TestSettlementClaimCannotBeReboundOrDuplicateAudit(t *testing.T) {
 	}
 }
 
+func TestSettlementClaimDoesNotOverwriteChangedOriginalInvoice(t *testing.T) {
+	s, merchant, invoice, evidence := settlementClaimFixture(t)
+	if err := s.store.Update(func(data *Snapshot) error {
+		current := data.Invoices[invoice.ID]
+		current.Status = "expired"
+		data.Invoices[invoice.ID] = current
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.acceptSettlement(invoice, merchant, evidence); err == nil || err.Error() != "original invoice changed before settlement claim" {
+		t.Fatalf("changed original accepted: %v", err)
+	}
+	if err := s.store.View(func(data Snapshot) error {
+		current := data.Invoices[invoice.ID]
+		if current.Status != "expired" || current.Settlement != nil {
+			t.Fatal("changed invoice overwritten")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSettlementColdReplayPreservesWalletProofAndRejectsReplacement(t *testing.T) {
 	s, m, invoice, v := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, m, v); err != nil {

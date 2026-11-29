@@ -142,6 +142,31 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 		t.Fatal("mismatched receipt caused another dispatch")
 	}
 	p.settlement.IdempotencyKey = "original-payment-operation"
+	p.during = func() {
+		if e := s.store.Update(func(data *Snapshot) error {
+			changed := data.Invoices[invoice.ID]
+			changed.Status = "expired"
+			data.Invoices[invoice.ID] = changed
+			return nil
+		}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil || err.Error() != "original invoice changed before settlement claim" {
+		t.Fatalf("changed original settlement accepted: %v", err)
+	}
+	p.during = nil
+	if err = s.store.View(func(data Snapshot) error {
+		if data.Invoices[invoice.ID].Status != "expired" || data.Invoices[invoice.ID].Settlement != nil {
+			t.Fatal("changed invoice overwritten by receipt")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.Update(func(data *Snapshot) error { data.Invoices[invoice.ID] = invoice; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	outcome, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID)
 	if err != nil || outcome.Status != "late_payment_review" || outcome.Invoice.Settlement == nil || p.writes != 1 {
 		t.Fatal("late money was resubmitted or silently fulfilled", err, outcome.Status)
