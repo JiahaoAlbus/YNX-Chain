@@ -8,6 +8,12 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 const require=createRequire(import.meta.url);
 async function run(executable,args,env,cwd){return new Promise((resolve,reject)=>{const child=spawn(executable,args,{env,cwd,stdio:'pipe',windowsHide:true});let output='';child.stdout.on('data',v=>output+=v);child.stderr.on('data',v=>output+=v);child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal,output}));});}
+test('Windows independent task owner compiles its complete production source',{skip:process.platform!=='win32',timeout:180000},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-win-owner-closure-')),project=fileURLToPath(new URL('../../../desktop/windows-task-owner/WindowsTaskOwner.csproj',import.meta.url)),dotnet=process.env.YNX_DOTNET||'dotnet';let success=false;
+ t.after(async()=>{if(success)await rm(root,{recursive:true,force:true});else t.diagnostic('Original failed owner build evidence retained at '+root);});
+ const env={...process.env,DOTNET_GENERATE_ASPNET_CERTIFICATE:'false',DOTNET_CLI_TELEMETRY_OPTOUT:'1'};
+ const result=await run(dotnet,['build',project,'--configuration','Release','-p:BaseOutputPath='+join(root,'bin')+sep,'-p:BaseIntermediateOutputPath='+join(root,'obj')+sep,'-clp:ErrorsOnly'],env,process.cwd());assert.equal(result.code,0,result.output);success=true;
+});
 test('Windows owner compiles and exercises authenticated original-task recovery',{skip:process.platform!=='win32',timeout:180000},async t=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-win-owner-ci-')),project=fileURLToPath(new URL('../../../desktop/windows-tests/task-pipe/TaskPipe.Tests.csproj',import.meta.url)),worker=fileURLToPath(new URL('../../ynx-workbench/lib/cpp-conpty-worker.cjs',import.meta.url)),dotnet=process.env.YNX_DOTNET || 'dotnet';let success=false;
  t.after(async()=>{if(success)await rm(root,{recursive:true,force:true});else t.diagnostic('Original failed build evidence retained at '+root);});

@@ -222,11 +222,16 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
         if (!state.Transcripts.TryGetValue(request, out var identity)) return null;
         var path = Path.Combine(root, "output-" + request + ".jsonl");
         try {
-            using var stream = new FileStream(WindowsProjectFiles.OpenHandle(path, false, false), FileAccess.Read);
+            const uint GenericRead = 0x80000000, ShareRead = 1, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+            var handle = CreateFileW(path, GenericRead, ShareRead, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+            if (handle.IsInvalid) { var code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code); }
+            FileStream stream; try { stream = new FileStream(handle, FileAccess.Read); } catch { handle.Dispose(); throw; }
+            using (stream) {
             CheckFile(stream); if (FileIdentity(stream) != identity) throw new IOException("Original task transcript file identity changed.");
             var capture = WindowsTaskTranscript.Read(stream, project, workspace, request);
             if (state.SealedTranscripts.TryGetValue(request, out var seal) && (!capture.Complete || capture.Digest != seal)) throw new IOException("Original task transcript seal changed.");
             return capture with { Sealed = state.SealedTranscripts.ContainsKey(request) };
+            }
         } catch (Exception error) when (error is Win32Exception or UnauthorizedAccessException) { throw new IOException("Original task transcript cannot be verified; its data was retained.", error); }
     }
     [SupportedOSPlatform("windows")]
@@ -305,5 +310,6 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     [StructLayout(LayoutKind.Sequential)] struct FileInformation { public uint FileAttributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow; }
     [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes { public int Length; public IntPtr Descriptor; [MarshalAs(UnmanagedType.Bool)] public bool Inherit; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool CreateDirectoryW(string directory, ref SecurityAttributes attributes);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation information);
 }
