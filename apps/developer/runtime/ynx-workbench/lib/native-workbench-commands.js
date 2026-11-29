@@ -1,5 +1,6 @@
 // The local Cocoa menu delegates to the same registry as the workbench menus.
 // It accepts command IDs only, never command arguments or shell text.
+const { readProjectContext } = require('./bounded-project-context');
 const NATIVE_COMMANDS = new Set([
   'workbench.action.files.newUntitledFile', 'workspace:openFile', 'workspace:openWorkspace', 'core.save', 'file.saveAs', 'core.saveAll', 'core.close.tab', 'preferences:open',
   'core.undo', 'core.redo', 'core.cut', 'core.copy', 'core.paste', 'core.find', 'core.replace', 'editor.action.commentLine', 'editor.action.formatDocument',
@@ -17,14 +18,24 @@ const RUN_COMMANDS = new Map([
   ['workbench.action.debug.run', 'ynx.workbench.runCurrentFile'],
 ]);
 class NativeWorkbenchCommands {
-  constructor(commands, target = window, locale = 'en', context) { Object.assign(this, { commands, target, locale, context }); }
+  constructor(commands, target = window, locale = 'en', context, options = {}) { Object.assign(this, { commands, target, locale, context }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
   onStart() {
+    if (this.stopped || this.dispatch) return;
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(bridge);
     if (!this.target.chrome?.webview || !this.context) return;
-    return Promise.resolve().then(() => this.context.getContext()).then(value => {
-      if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install();
-    });
+    if (this.starting) return this.starting;
+    const attempt = (async () => {
+      for (let index = 0; index < 2 && !this.stopped; index++) {
+        let value;
+        try { value = await readProjectContext(this.context, this.contextTimeoutMs); } catch { continue; }
+        if (this.stopped) return;
+        if (value?.mode === 'local' && value.platform === 'win32') { this.install(); return; }
+        if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string') return;
+      }
+    })();
+    this.starting = attempt; void attempt.finally(() => { if (this.starting === attempt) this.starting = undefined; }).catch(() => {});
+    return attempt;
   }
   install(bridge) {
     this.dispatch = async (commandId, requestId) => {

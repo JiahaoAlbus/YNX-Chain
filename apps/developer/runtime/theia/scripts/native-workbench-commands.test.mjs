@@ -19,6 +19,22 @@ test('Windows hosted window does not expose local native commands',async()=>{
  const target={chrome:{webview:{}}},contribution=new NativeWorkbenchCommands({},target,'en',{getContext:async()=>({mode:'hosted'})});
  await contribution.onStart();assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
 });
+test('Windows native commands recover from a stalled project-context read without accepting the late reply',async()=>{
+ const commands=new CommandRegistry({getContributions:()=>[]}),target={chrome:{webview:{}}};let calls=0,late,executions=0;
+ commands.registerCommand({id:'terminal:new'},{execute:()=>{executions++;}});
+ const contribution=new NativeWorkbenchCommands(commands,target,'en',{getContext(){if(++calls===1)return new Promise(resolve=>late=resolve);return Promise.resolve({mode:'local',platform:'win32'});}},{contextTimeoutMs:10});
+ await contribution.onStart();assert.equal(calls,2);assert.equal((await target.__ynxWindowsWorkbenchCommand('terminal:new',requestId)).accepted,true);assert.equal(executions,1);
+ late({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));assert.equal((await target.__ynxWindowsWorkbenchCommand('terminal:new','93e885f4-1679-4de7-a163-930b559a7101')).accepted,true);assert.equal(executions,2);contribution.onStop();
+});
+test('Windows native commands remain unavailable when both project reads fail or when startup is stopped',async()=>{
+ const target={chrome:{webview:{}}};let calls=0;const failed=new NativeWorkbenchCommands({},target,'en',{getContext(){calls++;return Promise.reject(Error('offline'));}},{contextTimeoutMs:10});
+ await failed.onStart();assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
+ let release;const stopped=new NativeWorkbenchCommands({},target,'en',{getContext:()=>new Promise(resolve=>release=resolve)},{contextTimeoutMs:10});const pending=stopped.onStart();await new Promise(resolve=>setImmediate(resolve));stopped.onStop();release({mode:'local',platform:'win32'});await pending;assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
+});
+test('concurrent Windows menu startup shares one original project check',async()=>{
+ const target={chrome:{webview:{}}};let calls=0,release;const contribution=new NativeWorkbenchCommands({},target,'en',{getContext(){calls++;return new Promise(resolve=>release=resolve);}},{contextTimeoutMs:1000});
+ const first=contribution.onStart(),second=contribution.onStart();assert.equal(first,second);assert.equal(calls,1);release({mode:'local',platform:'win32'});await first;const original=target.__ynxWindowsWorkbenchCommand;await contribution.onStart();assert.equal(target.__ynxWindowsWorkbenchCommand,original);assert.equal(calls,1);contribution.onStop();
+});
 function fixture() {
   const commands = new CommandRegistry({ getContributions: () => [] });
   const messages = [];

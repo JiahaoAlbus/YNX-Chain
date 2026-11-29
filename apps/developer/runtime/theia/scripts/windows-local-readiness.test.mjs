@@ -16,6 +16,16 @@ test('a transient initial project context failure does not strand the Windows st
  const contribution=new WindowsLocalReadiness({async getContext(){if(++calls===1)throw Error('temporary context failure');return binding;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target);
  await contribution.onStart();assert.equal(typeof target.__ynxWindowsWorkbenchReady,'function');assert.equal(await target.__ynxWindowsWorkbenchReady(),true);assert.equal(calls,4);contribution.onStop();
 });
+test('a stalled initial project query retries without trusting its late result',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0,late;
+ const contribution=new WindowsLocalReadiness({getContext(){if(++calls===1)return new Promise(resolve=>late=resolve);return Promise.resolve(binding);}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,undefined,{contextTimeoutMs:10});
+ await contribution.onStart();late({mode:'local',platform:'win32',workspace:'C:\\other'});await new Promise(resolve=>setImmediate(resolve));assert.equal(await target.__ynxWindowsWorkbenchReady(),true);assert.equal(calls,4);contribution.onStop();
+});
+test('a stalled project check cannot present the Windows editor or consume its late result',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0,late;
+ const contribution=new WindowsLocalReadiness({getContext(){if(++calls===2)return new Promise(resolve=>late=resolve);return Promise.resolve(binding);}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,undefined,{contextTimeoutMs:10});
+ await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchReady(),/timed out/);late(binding);await new Promise(resolve=>setImmediate(resolve));assert.equal(await target.__ynxWindowsWorkbenchReady(),true);contribution.onStop();
+});
 test('malformed initial Windows context is retried before installing readiness',async()=>{
  for(const invalid of [undefined,null,{}, {mode:'local',platform:'win32'}, {mode:'unexpected'}]){
   const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let calls=0;
