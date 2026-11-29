@@ -4,6 +4,13 @@ export class ContextChangedError extends Error {
   constructor() { super('The account or workspace changed.'); this.code = 'COMMERCE_CONTEXT_CHANGED'; }
 }
 export const contextChanged = error => error?.code === 'COMMERCE_CONTEXT_CHANGED';
+export function clearUnverifiedMerchantRecords(session, error) {
+  if (!['MERCHANT_REFUND_ORIGINAL_CHANGED', 'MERCHANT_TOTALS_UNAVAILABLE', 'MERCHANT_REFUND_OUTCOME_UNCONFIRMED'].includes(error?.code)) return false;
+  session.snapshot = null;
+  session.analytics = null;
+  session.invoiceReview = null;
+  return true;
+}
 // Display only reviewed classes. A transport or liveness response is never
 // evidence that an earlier mutation failed or that a fresh action is safe.
 export function merchantFailureMessage(error, locale = 'en') {
