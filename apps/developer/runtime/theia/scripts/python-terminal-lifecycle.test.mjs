@@ -387,6 +387,21 @@ test('a falsy Python terminal finish failure ends the debug session and preserve
   assert.ok(messages.some(value=>value.event==='output' && /unconfirmed/i.test(value.body.output)));assert.ok(messages.some(value=>value.event==='terminated'));assert.ok(f.errors.some(args=>args.includes(null)));assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);
  }finally{f.dispose();}
 });
+test('Python terminal exit requires an explicit acknowledgement and never abandons an unknown outcome',async()=>{
+ for(const receipt of [false,undefined]){
+  const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):id===COMMANDS.finish?Promise.resolve(receipt):undefined});
+  try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
+   assert.ok(messages.some(value=>value.event==='output' && /unconfirmed|not.*confirm/i.test(value.body.output)));assert.ok(messages.some(value=>value.event==='terminated'));assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
+  }finally{f.dispose();}
+ }
+});
+test('disposing during Python exit acknowledgement does not abandon or resend the original finish',async()=>{
+ let resolve,entered;const waiting=new Promise(ok=>entered=ok),cap='44444444-4444-4444-8444-444444444444';
+ const f=await asyncPythonAdapterFixture({command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.finish){entered();return new Promise(ok=>resolve=ok);}}});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await waiting;run.adapter.dispose();await flushPythonCallbacks();
+  assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);resolve(true);await flushPythonCallbacks();assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
+ }finally{f.dispose();}
+});
 
 test('late Python prepare UNKNOWN is retained as the original error without affecting a newer session',async()=>{
  let reject,entered;const preparing=new Promise(resolve=>entered=resolve),unknown=Object.assign(Error('original prepare outcome UNKNOWN'),{code:'UNKNOWN'});

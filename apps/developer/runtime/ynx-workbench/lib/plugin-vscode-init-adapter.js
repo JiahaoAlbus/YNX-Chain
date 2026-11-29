@@ -62,7 +62,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
-        let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
+        let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
         const terminalSize = value => {
@@ -123,9 +123,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           // Result widgets are user-owned after process completion. Disposing
           // the adapter must not discard their transcript or actual exit code.
           if (!terminal || terminalClosed) releaseTerminal();
-          if (terminalCapability && !terminalResultPublished && !terminalClosed) {
-            // No accepted frontend result exists: retire the unfinished widget,
-            // including rejected finish calls; never leave a Running result.
+          if (terminalCapability && !terminalResultPublished && !terminalClosed && !terminalFinishDispatched) {
+            // No finish request was dispatched, so this unfinished widget can
+            // still be retired. A dispatched request may already have applied.
             void abandonTerminal();
           }
           emitter.dispose();
@@ -228,7 +228,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   // Older hosts can send node-pty's exitCode 0 with a signal.
                   // A signalled process has no observed ordinary exit code.
                   const signalled = message.signal !== undefined && message.signal !== null && message.signal !== 0;
-                  await api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, signalled ? undefined : message.exitCode);
+                  terminalFinishDispatched = true;
+                  const accepted = await api.commands.executeCommand('ynx.debug.terminal.finish', terminalCapability, signalled ? undefined : message.exitCode);
+                  if (accepted !== true) throw Error('Python terminal exit acknowledgement is unconfirmed.');
                   if (disposed) return;
                   terminalResultPublished = true;
                 }
