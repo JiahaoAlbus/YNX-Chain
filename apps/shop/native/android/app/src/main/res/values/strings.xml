@@ -81,4 +81,8 @@
     <string name="native_history_pending">Original payment history is incomplete. Refresh only; do not resend.</string>
     <string name="native_reconcile_required">The original payment needs reconciliation.</string>
     <string name="product_details">Product details</string>
+    <string name="review_unsent_button">Review pending order action</string>
+    <string name="review_unsent_message">This action has not taken effect: it is unsent or was explicitly rejected because the order changed. Keep the original record and stop trying to send it, then open the order and review a new action. An action with an unknown outcome cannot use this option.</string>
+    <string name="review_unsent_confirm">Keep record and review again</string>
+    <string name="review_unsent_saved">Original action retained. Open the order to review again.</string>
 </resources>

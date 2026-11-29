@@ -206,6 +206,12 @@ func (s *Server) handleFunc(pattern string, handler http.HandlerFunc) {
 			decoder := json.NewDecoder(bytes.NewReader(capture.body.Bytes()))
 			decoder.UseNumber()
 			if decoder.Decode(&value) == nil {
+				if verified.principal.Role == "buyer" {
+					if err := attachBuyerReviewTokens(r.Method, pattern, value); err != nil {
+						failBusiness(w, err)
+						return
+					}
+				}
 				capture.body.Reset()
 				_ = json.NewEncoder(&capture.body).Encode(buyerWalletWire(value, verified))
 			}

@@ -255,6 +255,9 @@ func fail(w http.ResponseWriter, status int, err error) {
 	if errors.Is(err, ErrCartRevisionConflict) {
 		payload["code"] = "CART_REVISION_CONFLICT"
 	}
+	if errors.Is(err, ErrOrderReviewChanged) {
+		payload["code"] = "ORDER_REVIEW_CHANGED"
+	}
 	write(w, status, payload)
 }
 func status(err error) int {
@@ -632,7 +635,7 @@ func (s *Server) orderTransition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ship, res, review := in.parts()
-	v, err := s.store.transitionOriginalReturn(sess.Account, sess.Role, r.PathValue("id"), in.Action, ship, res, review, in.OriginalReturnID, in.IdempotencyKey)
+	v, err := s.store.transitionOriginalReturnReviewed(sess.Account, sess.Role, r.PathValue("id"), in.Action, ship, res, review, in.OriginalReturnID, in.ExpectedOrderToken, in.IdempotencyKey)
 	if err != nil {
 		fail(w, status(err), err)
 		return

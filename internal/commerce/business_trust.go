@@ -42,7 +42,7 @@ func (s *Server) trustDisputeEffect(target string, body []byte) (businessEffectP
 	plan := businessEffectPlan{kind: "trust.dispute", target: target, key: in.IdempotencyKey, status: 200}
 	plan.prepare = func(tx *Store, actor string) (json.RawMessage, error) {
 		ship, resolution, review := in.parts()
-		order, err := tx.transition(actor, "buyer", target, in.Action, ship, resolution, review, in.IdempotencyKey)
+		order, err := tx.transitionOriginalReturnReviewed(actor, "buyer", target, in.Action, ship, resolution, review, in.OriginalReturnID, in.ExpectedOrderToken, in.IdempotencyKey)
 		if err != nil {
 			return nil, err
 		}

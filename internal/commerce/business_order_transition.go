@@ -8,21 +8,28 @@ import (
 type orderTransitionInput struct {
 	Action, Carrier, TrackingNumber, Reason, Explanation, Body, IdempotencyKey string
 	OriginalReturnID                                                           string
+	ExpectedOrderToken                                                         string `json:",omitempty"`
 	Rating                                                                     int
 }
 
 // Preserve the exact legacy semantic request when no original return selector is
 // supplied. The optional selector only narrows the existing Seller transition.
 type orderTransitionRequest struct {
-	OrderID, Next    string
-	Shipment         *Shipment
-	Resolution       *Resolution
-	Review           *Review
-	OriginalReturnID string `json:",omitempty"`
+	OrderID, Next      string
+	Shipment           *Shipment
+	Resolution         *Resolution
+	Review             *Review
+	OriginalReturnID   string `json:",omitempty"`
+	ExpectedOrderToken string `json:",omitempty"`
 }
 
 func originalTransitionRequest(id, next string, ship *Shipment, res *Resolution, review *Review, returnID string) orderTransitionRequest {
-	return orderTransitionRequest{id, next, ship, res, review, returnID}
+	return orderTransitionRequest{OrderID: id, Next: next, Shipment: ship, Resolution: res, Review: review, OriginalReturnID: returnID}
+}
+func originalTransitionRequestReviewed(id, next string, ship *Shipment, res *Resolution, review *Review, returnID, token string) orderTransitionRequest {
+	out := originalTransitionRequest(id, next, ship, res, review, returnID)
+	out.ExpectedOrderToken = token
+	return out
 }
 
 func (in orderTransitionInput) parts() (*Shipment, *Resolution, *Review) {
@@ -66,7 +73,7 @@ func (s *Server) runBusinessOrderTransition(ctx context.Context, verified *verif
 		}
 		ship, res, review := in.parts()
 		var err error
-		result, err = tx.transitionOriginalReturn(actor, verified.principal.Role, target, in.Action, ship, res, review, in.OriginalReturnID, in.IdempotencyKey)
+		result, err = tx.transitionOriginalReturnReviewed(actor, verified.principal.Role, target, in.Action, ship, res, review, in.OriginalReturnID, in.ExpectedOrderToken, in.IdempotencyKey)
 		return err
 	})
 	return result, err

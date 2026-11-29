@@ -55,12 +55,7 @@ func (s *Store) lookupBuyerTransition(actor, target string, in orderTransitionIn
 	ship, res, review := in.parts()
 	// Match the existing transition's persisted semantic request exactly. Keeping
 	// its anonymous field names preserves the original hash and old records.
-	original := struct {
-		OrderID, Next string
-		Shipment      *Shipment
-		Resolution    *Resolution
-		Review        *Review
-	}{target, in.Action, ship, res, review}
+	original := originalTransitionRequestReviewed(target, in.Action, ship, res, review, in.OriginalReturnID, in.ExpectedOrderToken)
 	record, ok := s.s.Idempotency[idemMapKey(actor, route, in.IdempotencyKey)]
 	if !ok || record.Actor != actor || record.Route != route || record.Key != in.IdempotencyKey || record.ObjectID != target || record.RequestHash != requestHash(original) {
 		return Order{}, ErrConflict

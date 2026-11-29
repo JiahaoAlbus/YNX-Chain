@@ -757,6 +757,10 @@ func (s *Store) transition(actor, role, id, next string, shipment *Shipment, res
 }
 
 func (s *Store) transitionOriginalReturn(actor, role, id, next string, shipment *Shipment, res *Resolution, review *Review, originalReturnID string, idempotencyKeys ...string) (result Order, resultErr error) {
+	return s.transitionOriginalReturnReviewed(actor, role, id, next, shipment, res, review, originalReturnID, "", idempotencyKeys...)
+}
+
+func (s *Store) transitionOriginalReturnReviewed(actor, role, id, next string, shipment *Shipment, res *Resolution, review *Review, originalReturnID, expectedOrderToken string, idempotencyKeys ...string) (result Order, resultErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Enrich private copies only: retry hashes must keep representing the
@@ -828,7 +832,7 @@ func (s *Store) transitionOriginalReturn(actor, role, id, next string, shipment 
 			return Order{}, ErrConflict
 		}
 	}
-	request := originalTransitionRequest(id, next, shipment, res, review, originalReturnID)
+	request := originalTransitionRequestReviewed(id, next, shipment, res, review, originalReturnID, expectedOrderToken)
 	requestDigest := ""
 	if len(idempotencyKeys) > 0 {
 		var replay bool
@@ -842,6 +846,15 @@ func (s *Store) transitionOriginalReturn(actor, role, id, next string, shipment 
 				return Order{}, ErrConflict
 			}
 			return cloneOrder(o), nil
+		}
+	}
+	if expectedOrderToken != "" {
+		if !buyer || !validBuyerOrderReviewToken(expectedOrderToken) {
+			return Order{}, ErrConflict
+		}
+		currentToken, err := buyerOrderReviewToken(s.orderCancellationProjectionLocked(o))
+		if err != nil || currentToken != expectedOrderToken {
+			return Order{}, ErrOrderReviewChanged
 		}
 	}
 	allowed := false

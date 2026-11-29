@@ -49,4 +49,8 @@
     <string name="cart_import_account_not_empty">账户购物车不为空或存在未完成的更新，请先检查。</string>
     <string name="cart_import_guest_empty">访客购物车为空。</string>
     <string name="product_details">商品详情</string>
+    <string name="review_unsent_button">重新审核待处理的订单操作</string>
+    <string name="review_unsent_message">此操作尚未生效：它未发送，或因订单变化而被明确拒绝。保留原记录并停止发送后，请打开订单重新审核。结果未知的操作不能使用此选项。</string>
+    <string name="review_unsent_confirm">保留记录并重新审核</string>
+    <string name="review_unsent_saved">原操作已保留，请打开订单重新审核。</string>
 </resources>

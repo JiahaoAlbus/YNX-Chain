@@ -379,7 +379,7 @@ public final class MainActivity extends Activity {
         showDialog(dialog,()->{if(orderActionDialog==dialog)orderActionDialog=null;});dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(view!=viewRevision||!isCurrent(expected,generation)){dialog.dismiss();return;}
             try{BuyerOrderReadback.validate(order,expected);requireOrderActionAvailable(expected,order);JSONObject body=BuyerOrderActionInput.build(order.getString("Status"),action,review?(int)rating.getRating():0,resolution?reason.getText().toString():"",review||resolution?detail.getText().toString():"");body.put("IdempotencyKey",UUID.randomUUID().toString());
-                if(!isOnline()){queue.enqueueUnsentForSession(expected,generation,"POST","/orders/"+order.getString("ID")+"/transition",body,order);status.setText(getString(R.string.queued_offline));}
+                if(!isOnline()){String token=order.optString("ReviewToken");if(!token.matches("[a-f0-9]{64}"))throw new SecurityException("Original order review token unavailable");body.put("ExpectedOrderToken",token);queue.enqueueUnsentForSession(expected,generation,"POST","/orders/"+order.getString("ID")+"/transition",body,order);status.setText(getString(R.string.queued_offline));}
                 else api.request("POST","/orders/"+order.getString("ID")+"/transition",body,()->view==viewRevision&&isCurrent(expected,generation),(value,failure)->{status.setText(failure==null?getString(R.string.loading):message(failure));if(failure==null)showOrders();});
                 dialog.dismiss();
             }catch(IllegalArgumentException invalid){error.setText(R.string.order_input_required);}catch(IllegalStateException pending){error.setText(R.string.order_request_pending);}catch(Exception rejected){error.setText(R.string.security_error);}
@@ -391,9 +391,28 @@ public final class MainActivity extends Activity {
         content.addView(text(getString(R.string.settings_language),15,true));Spinner language=localeSpinner(LocaleController.current(this));language.setContentDescription(getString(R.string.accessibility_language));language.setOnItemSelectedListener(selection(tag->{if(!tag.equals(LocaleController.current(this))){LocaleController.save(this,tag);recreate();}}));content.addView(language);
         content.addView(text(getString(R.string.ai_language),15,true));Spinner ai=localeSpinner(LocaleController.aiLanguage(this));ai.setContentDescription(getString(R.string.accessibility_ai_language));ai.setOnItemSelectedListener(selection(tag->LocaleController.saveAI(this,tag)));content.addView(ai);
         content.addView(text(getString(R.string.text_size),15,true));content.addView(textSizeSpinner());
-        Button retry=button(getString(R.string.restore_pending));retry.setOnClickListener(v->restorePending(retry));content.addView(retry);
+        Button retry=button(getString(R.string.restore_pending));retry.setOnClickListener(v->restorePending(retry));content.addView(retry);renderPreparedOrderReviews();
         if(hasSession()){Button logout=button(getString(R.string.sign_out));logout.setOnClickListener(v->{pendingAfterOrderSignIn=null;pendingOrderSignInDispatched=false;try{wallet.signOut();}catch(Exception error){status.setText(getString(R.string.security_error));return;}reconcileSession();status.setText(getString(R.string.wallet_sign_in));});content.addView(logout);recipient=input(getString(R.string.recipient));address=input(getString(R.string.address));city=input(getString(R.string.city));country=input(getString(R.string.country));for(EditText f:List.of(recipient,address,city,country))content.addView(f);Button save=primary(getString(R.string.save_profile));save.setOnClickListener(v->saveProfile());content.addView(save);content.addView(text(getString(R.string.privacy_data_title),18,true));content.addView(text(getString(R.string.privacy_data_description),13,false));Button export=button(getString(R.string.privacy_export_button));export.setOnClickListener(v->exportPrivacyData());content.addView(export);renderPrivacyControls();}
     }
+
+    private void renderPreparedOrderReviews(){
+        try{
+            final ProductSession expected=api.session();if(expected==null||!expected.nativeV2)return;final long generation=PrivacyLifecycle.requireWritable(secure,expected.account),view=viewRevision;
+            JSONArray rows=queue.preparedForReview(expected,generation);
+            for(int i=0;i<rows.length();i++){
+                final JSONObject original=rows.getJSONObject(i);JSONObject body=original.getJSONObject("body");String path=original.getString("path"),orderID=path.substring("/orders/".length(),path.length()-"/transition".length());
+                String action=body.getString("Action"),detail=body.optString("Reason");if(!body.optString("Explanation").isEmpty())detail+="\n"+body.optString("Explanation");if(!body.optString("Body").isEmpty())detail+="\n"+body.optString("Body");if(action.equals("reviewed"))detail+="\n"+getString(R.string.order_rating)+": "+body.optInt("Rating",0);
+                final String message=getString(R.string.review_unsent_message)+"\n\n"+orderID+" · "+orderActionLabel(action)+(detail.isBlank()?"":"\n"+detail);
+                content.addView(action(getString(R.string.review_unsent_button)+" · "+orderID,()->{
+                    if(view!=viewRevision||!isCurrent(expected,generation))return;
+                    showDialog(new AlertDialog.Builder(this).setTitle(R.string.review_unsent_button).setMessage(message).setNegativeButton(R.string.cancel,null).setPositiveButton(R.string.review_unsent_confirm,(d,w)->{
+                        try{queue.retirePreparedForReview(expected,generation,original,()->view==viewRevision&&isCurrent(expected,generation));showOrders();status.setText(R.string.review_unsent_saved);}catch(Exception error){status.setText(R.string.security_error);}
+                    }).create());
+                }));
+            }
+        }catch(Exception error){status.setText(R.string.security_error);}
+    }
+    private String orderActionLabel(String action){switch(action){case "cancelled":return getString(R.string.cancel_order);case "delivered":return getString(R.string.confirm_delivery);case "reviewed":return getString(R.string.write_review);case "return_requested":return getString(R.string.return_request);case "refund_requested":return getString(R.string.refund_request);case "disputed":return getString(R.string.dispute);default:return action;}}
     private void saveProfile(){try{JSONObject body=new JSONObject().put("DisplayName","").put("Addresses",new JSONArray().put(new JSONObject().put("Recipient",recipient.getText()).put("Line1",address.getText()).put("City",city.getText()).put("Country",country.getText())));api.request("PUT","/profile",body,(v,e)->runOnUiThread(()->status.setText(e==null?getString(R.string.profile_saved):message(e))));}catch(Exception e){status.setText(message(e));}}
     private void exportPrivacyData(){
         try{
