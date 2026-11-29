@@ -9,6 +9,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/chain_query_detach_check.py"
+      - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
       - "scripts/ops/test_pq_state_capture_ci.py"
@@ -61,6 +63,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/chain_query_detach_check.py"
+      - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
       - "scripts/ops/test_pq_state_capture_ci.py"
@@ -137,6 +141,11 @@ jobs:
         run: python3 -B -m unittest scripts.ops.test_pq_state_capture_ci -v
       - name: Verify exact original state capture and proof authority controls
         run: python3 -B scripts/verify/pq-state-capture-check.py
+      - name: Verify isolated ledger query and transfer results
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest scripts.ops.test_chain_query_detach_ci -v
+          python3 -B scripts/verify/chain_query_detach_check.py
       - name: Verify signed PQ envelope decoding against original
         run: |
           set -euo pipefail
