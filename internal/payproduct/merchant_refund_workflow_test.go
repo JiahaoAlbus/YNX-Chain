@@ -3,12 +3,57 @@ package payproduct
 import (
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"math"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestMerchantAnalyticsOverflowRequiresReview(t *testing.T) {
+	s, m, invoice, payment := settlementClaimFixture(t)
+	if _, err := s.acceptSettlement(invoice, m, payment); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Update(func(data *Snapshot) error {
+		row := data.Invoices[invoice.ID]
+		row.Amount = math.MaxInt64
+		evidence := *row.Settlement
+		evidence.Amount = row.Amount
+		row.Settlement = &evidence
+		data.Invoices[invoice.ID] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if totals, err := s.Analytics(m.ID); err != nil || totals.GrossYNXT != math.MaxInt64 {
+		t.Fatalf("valid boundary: %+v %v", totals, err)
+	}
+	if err := s.store.Update(func(data *Snapshot) error {
+		row := data.Invoices[invoice.ID]
+		row.ID, row.CentralID, row.IntentID, row.Amount = "invoice-second", "central-second", "intent-second", 1
+		evidence := *row.Settlement
+		evidence.InvoiceID, evidence.CentralInvoiceID, evidence.IntentID, evidence.Amount = row.ID, row.CentralID, row.IntentID, row.Amount
+		row.Settlement = &evidence
+		data.Invoices[row.ID] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Analytics(m.ID); !errors.Is(err, errMerchantTotals) {
+		t.Fatalf("overflow error: %v", err)
+	}
+	verifier := &controlledMerchantVerifier{account: m.PayoutAddress, binding: strings.Repeat("c", 64), now: s.now, deadline: s.now().Add(time.Minute)}
+	verifier.active.Store(true)
+	server := newMerchantBusinessServer(s, verifier)
+	carrier := merchantQASession(t, server, m, "")
+	w := merchantQARequest(server, "GET", "/v1/merchant/analytics", "", carrier.Token, "")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_TOTALS_UNAVAILABLE"`) {
+		t.Fatalf("overflow HTTP: %d %s", w.Code, w.Body)
+	}
+}
 
 // Real original Merchant router/controller/Store/provider-wrapper flow with an
 // isolated authoritative-provider fixture. This does not assert chain funds.

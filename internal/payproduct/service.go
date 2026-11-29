@@ -1000,6 +1000,10 @@ func (s *Service) Analytics(merchantID string) (Analytics, error) {
 					if err != nil {
 						return err
 					}
+					max := int64(^uint64(0) >> 1)
+					if v.Amount <= 0 || out.GrossYNXT > max-v.Amount || financials.RefundedPrincipal < 0 || out.RefundedYNXT > max-financials.RefundedPrincipal {
+						return errMerchantTotals
+					}
 					out.CommittedCount++
 					out.GrossYNXT += v.Amount
 					out.RefundedYNXT += financials.RefundedPrincipal

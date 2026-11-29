@@ -4,6 +4,7 @@ import "errors"
 
 var errOriginalRefundEvidence = errors.New("original refund evidence requires reconciliation")
 var errOriginalPaymentEvidence = errors.New("original payment evidence requires reconciliation")
+var errMerchantTotals = errors.New("merchant totals require reconciliation")
 
 func validateOriginalPaymentEvidence(invoice Invoice) error {
 	settlement := invoice.Settlement
