@@ -5,6 +5,7 @@ import { readFile, realpath, lstat, chmod, unlink } from 'node:fs/promises';
 import { join, resolve, relative, dirname } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { StringDecoder } from 'node:string_decoder';
 import { loadSealedDebugPty } from './local-debug-session.mjs';
 import { assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 const exec = promisify(execFile), MAX_FRAME = 1024 * 1024;
@@ -14,6 +15,12 @@ export const JS_DEBUG_PINS = Object.freeze({
   'src/watchdog.js': 'c50e5a44dd4fde57fa2203c03cd29d550ed5e0d24895f23b936610bdf9759394',
 });
 const inside = (root,path) => path === root || path.startsWith(root+'/');
+export function writeJsDebugInput(entry, bytes) {
+  if(entry.consoleMode==='integratedTerminal') {
+    const text=(entry.inputDecoder ||= new StringDecoder('utf8')).write(bytes);
+    if(text)entry.child.write(text);
+  } else entry.child.stdin.write(bytes);
+}
 export function jsLaunchObservation(targetExit, failure) {
   return {kind:'ended',code:targetExit?.code??null,signal:targetExit?.signal??null,cancelled:!targetExit,...(failure?{error:'JavaScript process cleanup could not be verified'}:targetExit?.error?{error:'JavaScript target could not be started'}:{})};
 }
@@ -154,7 +161,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
         if(guard){if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};await retire(entry);return;}
         if(message.op==='stop'){await retire(entry);return;}
-        if(message.op==='input'){if(typeof message.data!=='string'||message.data.length>131072||!/^[A-Za-z0-9+/]*={0,2}$/.test(message.data))throw Error('Invalid JavaScript target input');const bytes=Buffer.from(message.data,'base64');if(entry.consoleMode==='integratedTerminal')entry.child.write(bytes.toString('utf8'));else entry.child.stdin.write(bytes);return;}
+        if(message.op==='input'){if(typeof message.data!=='string'||message.data.length>131072||!/^[A-Za-z0-9+/]*={0,2}$/.test(message.data))throw Error('Invalid JavaScript target input');writeJsDebugInput(entry,Buffer.from(message.data,'base64'));return;}
         if(message.op==='resize'){if(!Number.isInteger(message.columns)||!Number.isInteger(message.rows)||message.columns<1||message.columns>1000||message.rows<1||message.rows>1000)throw Error('Invalid JavaScript terminal size');if(entry.consoleMode==='integratedTerminal')entry.child.resize(message.columns,message.rows);return;}
         throw Error('Unsupported JavaScript debug request');
       }).catch(error=>{reply({kind:'error',message:error.message});socket.end();});}
