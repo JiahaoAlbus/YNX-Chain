@@ -56,6 +56,7 @@ internal sealed class WindowsTaskSupervisor
         public IWindowsTaskWorker? Worker;
         public WindowsTaskTranscript? Transcript;
         public bool TargetRecorded, ExitObserved, Ended, Unknown;
+        public TaskCompletionSource<bool>? Cancellation;
         public uint? ExitCode;
         public readonly ReplayBuffer Output = new(ReplayLimit);
     }
@@ -147,18 +148,40 @@ internal sealed class WindowsTaskSupervisor
     public async Task ControlAsync(string request, string frame)
     {
         if (Encoding.UTF8.GetByteCount(frame) > 128 * 1024) throw new ArgumentException("Original task control frame exceeds its limit.");
+        string? op;
         using (var document = JsonDocument.Parse(frame))
         {
-            var op = document.RootElement.GetProperty("op").GetString();
+            op = document.RootElement.GetProperty("op").GetString();
             if (op != "input" && op != "resize" && op != "cancel") throw new ArgumentException("Invalid original task control.");
             if (op == "input" && (document.RootElement.GetProperty("data").ValueKind != JsonValueKind.String || Encoding.UTF8.GetByteCount(document.RootElement.GetProperty("data").GetString() ?? "") > 65536)) throw new ArgumentException("Original task input exceeds its limit.");
             if (op == "resize" && (!document.RootElement.GetProperty("cols").TryGetInt32(out var cols) || cols < 1 || cols > 1000 || !document.RootElement.GetProperty("rows").TryGetInt32(out var rows) || rows < 1 || rows > 1000)) throw new ArgumentException("Original terminal dimensions are invalid.");
         }
         Operation state;
-        lock (gate) { state = operation ?? throw new IOException("Original task owner is unavailable."); if (state.Request != request) throw new IOException("Original task identity changed."); }
+        TaskCompletionSource<bool>? cancellation = null; var dispatchCancellation = false;
+        lock (gate)
+        {
+            state = operation ?? throw new IOException("Original task owner is unavailable.");
+            if (state.Request != request) throw new IOException("Original task identity changed.");
+            if (op == "cancel")
+            {
+                cancellation = state.Cancellation;
+                if (cancellation == null) { cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); state.Cancellation = cancellation; dispatchCancellation = true; }
+            }
+        }
+        if (cancellation != null && !dispatchCancellation) { await cancellation.Task.ConfigureAwait(false); return; }
         var dispatched = false;
-        try { await SendWorkerAsync(state, frame, () => dispatched = true).ConfigureAwait(false); }
-        catch { if (dispatched) lock (gate) state.Unknown = true; throw; }
+        try { await SendWorkerAsync(state, frame, () => dispatched = true).ConfigureAwait(false); cancellation?.TrySetResult(true); }
+        catch (Exception error)
+        {
+            lock (gate)
+            {
+                if (dispatched) state.Unknown = true;
+                else if (cancellation != null && ReferenceEquals(state.Cancellation, cancellation)) state.Cancellation = null;
+            }
+            if (cancellation == null) throw;
+            cancellation.TrySetException(error);
+            await cancellation.Task.ConfigureAwait(false);
+        }
     }
     async Task ReadWorkerAsync(Operation state)
     {

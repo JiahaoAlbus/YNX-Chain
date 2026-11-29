@@ -47,6 +47,37 @@ internal static class WindowsTaskControlRaceTests
             Console.WriteLine("A dispatched control failure retained the original unknown task.");
         } finally { faultWorker?.Dispose(); }
 
+        var cancelJournal = new FixtureJournal(); var cancelRequest = Guid.NewGuid().ToString("D"); FaultWorker? cancelWorker = null;
+        var cancelOwner = WindowsTaskSupervisor.WithWorker(cancelJournal, Environment.CurrentDirectory, _ => cancelWorker = FaultWorker.Start(node, false), allowNewTasks: true);
+        try {
+            cancelOwner.Prepare(cancelRequest);
+            var startFrame = JsonSerializer.Serialize(new { op = "start", request = cancelRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+            await cancelOwner.StartAsync(cancelRequest, startFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (cancelOwner.Inspect(cancelRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Original cancel fixture did not become ready."); await Task.Delay(10); }
+            var cancelFrame = JsonSerializer.Serialize(new { op = "cancel", request = cancelRequest });
+            var first = cancelOwner.ControlAsync(cancelRequest, cancelFrame);
+            await cancelWorker!.ControlEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var reconnect = cancelOwner.ControlAsync(cancelRequest, cancelFrame);
+            cancelWorker.ReleaseControl.TrySetResult(true);
+            await Task.WhenAll(first, reconnect);
+            await cancelOwner.ControlAsync(cancelRequest, cancelFrame);
+            if (cancelWorker.Writes != 2 || cancelOwner.Inspect(cancelRequest, 0).Ended || cancelOwner.Inspect(cancelRequest, 0).Unknown) throw new IOException("Repeated cancellation was redispatched or falsely proved completion.");
+            Console.WriteLine("Concurrent and reconnected cancellation shared the original dispatch.");
+        } finally { cancelWorker?.Dispose(); }
+
+        var failedCancelJournal = new FixtureJournal(); var failedCancelRequest = Guid.NewGuid().ToString("D"); FaultWorker? failedCancelWorker = null;
+        var failedCancelOwner = WindowsTaskSupervisor.WithWorker(failedCancelJournal, Environment.CurrentDirectory, _ => failedCancelWorker = FaultWorker.Start(node), allowNewTasks: true);
+        try {
+            failedCancelOwner.Prepare(failedCancelRequest);
+            var startFrame = JsonSerializer.Serialize(new { op = "start", request = failedCancelRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+            await failedCancelOwner.StartAsync(failedCancelRequest, startFrame); deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (failedCancelOwner.Inspect(failedCancelRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Original failed cancel fixture did not become ready."); await Task.Delay(10); }
+            var cancelFrame = JsonSerializer.Serialize(new { op = "cancel", request = failedCancelRequest });
+            for (var i = 0; i < 2; i++) { try { await failedCancelOwner.ControlAsync(failedCancelRequest, cancelFrame); throw new Exception("Failed cancellation was accepted."); } catch (IOException) { } }
+            if (failedCancelWorker?.Writes != 2 || !failedCancelOwner.Inspect(failedCancelRequest, 0).Unknown || failedCancelJournal.ActiveRequest() != failedCancelRequest) throw new IOException("A failed original cancellation was replayed or its unknown outcome lost.");
+            Console.WriteLine("A failed dispatched cancellation retained its original unknown outcome without replay.");
+        } finally { failedCancelWorker?.Dispose(); }
+
         var retireJournal = new FixtureJournal(); var retireRequest = Guid.NewGuid().ToString("D");
         var retireOwner = WindowsTaskSupervisor.WithWorker(retireJournal, Environment.CurrentDirectory, _ => DisposeFailureWorker.Start(node), allowNewTasks: true);
         retireOwner.Prepare(retireRequest);
@@ -109,13 +140,15 @@ internal static class WindowsTaskControlRaceTests
     sealed class FaultWorker : IWindowsTaskWorker
     {
         readonly Process process; readonly FaultWriter input;
-        FaultWorker(Process process) { this.process = process; input = new FaultWriter(process.StandardInput.BaseStream); }
+        FaultWorker(Process process, bool failControl) { this.process = process; input = new FaultWriter(process.StandardInput.BaseStream, failControl); }
         internal int Writes => input.Writes;
-        internal static FaultWorker Start(string node)
+        internal TaskCompletionSource<bool> ControlEntered => input.ControlEntered;
+        internal TaskCompletionSource<bool> ReleaseControl => input.ReleaseControl;
+        internal static FaultWorker Start(string node, bool failControl = true)
         {
             var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
             start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('READY').toString('base64')}));process.stdin.resume()});");
-            return new FaultWorker(Process.Start(start) ?? throw new IOException("Fixture worker did not start."));
+            return new FaultWorker(Process.Start(start) ?? throw new IOException("Fixture worker did not start."), failControl);
         }
         public StreamWriter StandardInput => input;
         public StreamReader StandardOutput => process.StandardOutput;
@@ -127,8 +160,15 @@ internal static class WindowsTaskControlRaceTests
     sealed class FaultWriter : StreamWriter
     {
         internal int Writes;
-        internal FaultWriter(Stream stream) : base(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { }
-        public override Task WriteLineAsync(string? value) => ++Writes == 1 ? base.WriteLineAsync(value) : Task.FromException(new IOException("Fixture control write failed."));
+        readonly bool failControl;
+        internal readonly TaskCompletionSource<bool> ControlEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<bool> ReleaseControl = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal FaultWriter(Stream stream, bool failControl) : base(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { this.failControl = failControl; }
+        public override async Task WriteLineAsync(string? value) {
+            if (++Writes == 1) { await base.WriteLineAsync(value); return; }
+            if (failControl) throw new IOException("Fixture control write failed.");
+            ControlEntered.TrySetResult(true); await ReleaseControl.Task; await base.WriteLineAsync(value);
+        }
     }
     sealed class DisposeFailureWorker : IWindowsTaskWorker
     {
