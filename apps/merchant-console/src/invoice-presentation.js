@@ -30,7 +30,7 @@ export function merchantCaseStatus(kind,result,invoices){
 }
 export function merchantInvoicePresentation(invoice,merchantId){
  if(!invoice||invoice.merchantId!==merchantId||typeof invoice.id!=='string'||!invoice.id||typeof invoice.centralInvoiceId!=='string'||!invoice.centralInvoiceId||!integer(invoice.amount,1)||!integer(invoice.fee)||invoice.asset!=='YNXT'||invoice.network!=='ynx_6423-1'||!Number.isInteger(invoice.version)||invoice.version<1||invoice.version>5||!Number.isFinite(Date.parse(invoice.expiresAt))||!Number.isFinite(Date.parse(invoice.createdAt)))throw reject();
- const tip=invoice.version>=3?invoice.tipAmount??0:0,base=invoice.version>=3?invoice.baseAmount:invoice.amount;
+ const tip=invoice.version>=3?(invoice.tipAmount===undefined?0:invoice.tipAmount):0,base=invoice.version>=3?invoice.baseAmount:invoice.amount;
  if(!integer(base,1)||!integer(tip)||!integer(base+tip,1)||base+tip!==invoice.amount)throw reject();
  return Object.freeze({id:invoice.id,centralInvoiceId:invoice.centralInvoiceId,merchantId:invoice.merchantId,merchantName:String(invoice.merchantName??''),description:String(invoice.description??''),baseAmount:base,tipAmount:tip,amount:invoice.amount,fee:invoice.fee,asset:invoice.asset,network:invoice.network,status:String(invoice.status??''),expiresAt:invoice.expiresAt,createdAt:invoice.createdAt,signature:String(invoice.signature??''),signingPublicKey:String(invoice.signingPublicKey??''),signatureAlgorithm:String(invoice.signatureAlgorithm??''),settlement:invoice.settlement?JSON.parse(JSON.stringify(invoice.settlement)):null});
 }
