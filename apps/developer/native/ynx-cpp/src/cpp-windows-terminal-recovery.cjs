@@ -62,7 +62,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (value.length && /[\uD800-\uDBFF]/.test(value[value.length - 1])) { pendingHigh = value.slice(-1); value = value.slice(0, -1); }
       for (let at = 0; at < value.length;) { let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--; if (!control({ op: 'input', request, data: value.slice(at, end) })) { pendingHigh = ''; break; } at = end; }
     },
-    setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && value.columns <= 1000 && Number.isInteger(value?.rows) && value.rows >= 1 && value.rows <= 1000) { if (ready) control({ op: 'resize', request, cols: value.columns, rows: value.rows }); else dimensions = value; } },
+    setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); else dimensions = size; } },
     close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);

@@ -56,7 +56,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
       } else if (!ended && inputUncertain) write('\r\n[Original task control is unknown; input was not sent.]\r\n');
       else if (!ended) unavailable();
     },
-    setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && value.columns <= 1000 && Number.isInteger(value?.rows) && value.rows >= 1 && value.rows <= 1000) { dimensions = value; if (attached) send({ op: 'resize', cols: value.columns, rows: value.rows }); } },
+    setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
       closed = true; pendingHigh = ''; clearTimeout(retry);
       if (attached && !ackRequested) send({ op: 'detach' }); socket?.end();
