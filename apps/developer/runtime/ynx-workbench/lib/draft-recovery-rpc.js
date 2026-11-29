@@ -14,7 +14,8 @@ function createDraftApi(store) {
     }
   };
   return Object.freeze({ list: () => store.list(), getBaseline: (uri, text) => invoke(() => store.getBaseline(uri, text)),
-    upsert: entry => invoke(() => store.upsert(entry)), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
+    upsert: () => Promise.reject(Error('This workbench cannot safely update the original drafts. Existing backups were kept.')),
+    upsertSnapshot: (entry, expected) => invoke(() => store.upsertSnapshot(entry, expected)), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
     removeSnapshot: (uri, expected) => invoke(() => store.remove(uri, expected)),
     relocate: (source, expected, copy, generation) => invoke(() => store.relocate(source, expected, copy, generation)) });
 }

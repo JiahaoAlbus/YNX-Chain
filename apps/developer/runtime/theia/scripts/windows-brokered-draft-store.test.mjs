@@ -36,6 +36,14 @@ test('brokered draft relocation uses one snapshot commit and preserves stale ori
  await assert.rejects(store.relocate(uri,{...expected,baseHash:'a'.repeat(64)},copy,1),{code:'RECOVERY_STALE'});assert.equal(f.commits,1);assert.deepEqual((await f.store().list()).entries,[expected]);
  await store.relocate(uri,expected,copy,1);assert.equal(f.commits,2);assert.deepEqual((await f.store().list()).entries,[copy]);assert.equal(f.files.get(uri).toString(),'before\r\n');
 });
+test('brokered conditional updates preserve another workbench’s newer draft',async()=>{
+ const f=fixture(),a=f.store(),b=f.store(),initial={uri,text:'original',baseHash:hash(f.files.get(uri))},receipt=await a.upsertSnapshot(initial,null);
+ await assert.rejects(a.upsertSnapshot({...initial,baseHash:'a'.repeat(64)},{entry:initial,generation:receipt.generation}),{code:'RECOVERY_STALE'});
+ await b.upsertSnapshot({...initial,text:'newer'},{entry:initial,generation:receipt.generation});
+ await assert.rejects(a.upsertSnapshot({...initial,text:'stale'},{entry:initial,generation:receipt.generation}),{code:'RECOVERY_STALE'});
+ await assert.rejects(a.upsertSnapshot({...initial,text:'unqualified'},null),{code:'RECOVERY_STALE'});
+ assert.equal((await b.list()).entries[0].text,'newer');assert.equal(f.commits,2);
+});
 test('brokered clean removal rejects a newer snapshot and an unqualified old client',async()=>{
  const f=fixture(),a=f.store(),b=f.store(),entry={uri,text:'draft',baseHash:hash(f.files.get(uri))};const first=await a.upsert(entry);await b.upsert(entry);
  await assert.rejects(a.remove(uri,{entry,generation:first.generation}),{code:'RECOVERY_STALE'});await assert.rejects(a.remove(uri),{code:'RECOVERY_STALE'});assert.equal(f.commits,2);assert.deepEqual((await b.list()).entries,[entry]);

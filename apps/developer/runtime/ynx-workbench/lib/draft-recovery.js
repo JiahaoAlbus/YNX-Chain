@@ -132,7 +132,7 @@ class DraftRecoveryContribution {
           }
           if (!document.dirty || document.getText() !== entry.text) throw Error('The recovered draft changed and needs review.');
           prewriteFailed = false;
-          try { const saved={ uri: copy.uri, text: entry.text, baseHash: null };this.remember(saved,await this.service.upsert(saved)); }
+          try { const saved={ uri: copy.uri, text: entry.text, baseHash: null };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(copy.uri) || null)); }
           catch (error) {
             if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
             throw error;
@@ -166,7 +166,7 @@ class DraftRecoveryContribution {
         if (predecessors.some(value => value.text !== text)) { prewriteFailed = true; throw Error('Earlier closed drafts differ and need review.'); }
         try { if (!matchesReopened()) throw Error('The reopened draft changed and needs review.'); }
         catch (error) { prewriteFailed = true; throw error; }
-        const saved={ uri, text, baseHash: original.hash };this.remember(saved,await this.service.upsert(saved));
+        const saved={ uri, text, baseHash: original.hash };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null));
         let unchanged = false;
         try { unchanged = matchesReopened(); } catch {}
         if (unchanged) { this.forgetDetached(uri, predecessors); entry.state = 'done'; }
@@ -222,7 +222,7 @@ class DraftRecoveryContribution {
       if (document.dirty && document.version === version) {
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
         if (predecessors.some(entry => entry.text !== text)) { baselineFailed = true; throw Error('An earlier closed draft differs and needs review.'); }
-        const saved={ uri, text, baseHash: baseline.hash };this.remember(saved,await this.service.upsert(saved));
+        const saved={ uri, text, baseHash: baseline.hash };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null));
         if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
       }
     }, () => baselineFailed);
@@ -391,7 +391,7 @@ class DraftRecoveryContribution {
           if (!receipt || receipt.status!=='saved' || receipt.generation!==generation+1) throw Error('Original draft relocation acknowledgement is unavailable. Existing backups were kept.');
           this.advanceGeneration(receipt);this.snapshots.delete(entry.uri);this.snapshots.set(recoveredEntry.uri,{entry:recoveredEntry,generation:receipt.generation});generation=receipt.generation;
         }
-        else { const copied=await this.service.upsert(recoveredEntry);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.removeSnapshot(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
+        else { const copied=await this.service.upsertSnapshot(recoveredEntry,null);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.removeSnapshot(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }

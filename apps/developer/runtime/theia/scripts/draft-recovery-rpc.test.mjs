@@ -16,8 +16,8 @@ const { DraftRecoveryContribution } = recoveryModule.exports;
 
 test('Theia RPC retains the confirmed prewrite capacity result and permits later cleanup', async () => {
  const failure = Object.assign(Error('draft capacity reached'), { code: 'RECOVERY_LIMIT' });
- const factory = new RpcProxyFactory(createDraftApi({ async upsert() { throw failure; } }));
- const wire = await factory.onRequest('upsert', {}).then(() => { throw Error('expected rejection'); }, error => error);
+ const factory = new RpcProxyFactory(createDraftApi({ async upsertSnapshot() { throw failure; } }));
+ const wire = await factory.onRequest('upsertSnapshot', {}).then(() => { throw Error('expected rejection'); }, error => error);
  const decoded = factory.deserializeError(Error('remote request'), defaultMsgPack.decode(defaultMsgPack.encode(wire)));
  assert.equal(isRetryableError(decoded), true); assert.equal(decoded.message, failure.message);
  const recovery = new DraftRecoveryContribution({}, {}, { warn() {} }, {}), actions = [];
@@ -27,15 +27,15 @@ test('Theia RPC retains the confirmed prewrite capacity result and permits later
 });
 
 test('Theia RPC never labels an uncertain write as a confirmed capacity limit', async () => {
- const factory = new RpcProxyFactory(createDraftApi({ async upsert() { throw Object.assign(Error('write unknown'), { code: 'PROJECT_WRITE_UNKNOWN' }); } }));
- const wire = await factory.onRequest('upsert', {}).then(() => { throw Error('expected rejection'); }, error => error);
+ const factory = new RpcProxyFactory(createDraftApi({ async upsertSnapshot() { throw Object.assign(Error('write unknown'), { code: 'PROJECT_WRITE_UNKNOWN' }); } }));
+ const wire = await factory.onRequest('upsertSnapshot', {}).then(() => { throw Error('expected rejection'); }, error => error);
  const decoded = factory.deserializeError(Error('remote request'), defaultMsgPack.decode(defaultMsgPack.encode(wire)));
  assert.equal(isRetryableError(decoded), false);
 });
 test('Theia RPC carries a confirmed prewrite lock conflict and permits a later checkpoint',async()=>{
  const failure=Object.assign(Error('draft in use'),{code:'RECOVERY_BUSY'});
- const factory=new RpcProxyFactory(createDraftApi({async upsert(){throw failure;}}));
- const wire=await factory.onRequest('upsert',{}).then(()=>{throw Error('expected rejection');},error=>error);
+ const factory=new RpcProxyFactory(createDraftApi({async upsertSnapshot(){throw failure;}}));
+ const wire=await factory.onRequest('upsertSnapshot',{}).then(()=>{throw Error('expected rejection');},error=>error);
  const decoded=factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(wire)));
  assert.equal(isRetryableError(decoded),true);
  const recovery=new DraftRecoveryContribution({}, {}, {warn(){}},{}),actions=[];

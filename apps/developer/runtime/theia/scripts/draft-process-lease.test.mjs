@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,15 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { withDraftProcessLease } = require('../../ynx-workbench/lib/draft-process-lease');
 const { DraftRecoveryStore } = require('../../ynx-workbench/lib/draft-store');
+test('independent backend cannot overwrite a newer draft using an old receipt',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-cas-process-'));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
+ const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const store=new DraftRecoveryStore({workspace,profile,processLease:(directory,task)=>withDraftProcessLease(directory,task,helper)}),entry={uri:'untitled:shared',text:'original',baseHash:null},receipt=await store.upsertSnapshot(entry,null);
+ const storeFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-store.js',import.meta.url)),leaseFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url));
+ const code="const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper]=process.argv.slice(3);new DraftRecoveryStore({workspace,profile,processLease:(d,t)=>withDraftProcessLease(d,t,helper)}).upsertSnapshot({uri:'untitled:shared',text:'newer',baseHash:null},{entry:{uri:'untitled:shared',text:'original',baseHash:null},generation:1}).catch(e=>{console.error(e);process.exitCode=1});";
+ const child=spawnSync(process.execPath,['-e',code,storeFile,leaseFile,workspace,profile,helper],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);
+ await assert.rejects(store.upsertSnapshot({...entry,text:'stale'},{entry,generation:receipt.generation}),{code:'RECOVERY_STALE'});assert.equal((await store.list()).entries[0].text,'newer');
+});
 test('another backend cannot retire a newer independently committed draft',{skip:process.platform!=='darwin',timeout:30000},async()=>{
  const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-remove-owner-')),workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
  const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
@@ -54,7 +63,7 @@ test('saved draft retries after a real independent backend releases its lease',{
  const {DraftRecoveryContribution}=frontend.exports;
  const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
  const widget={editor:{document},getResourceUri:()=>({toString:()=> 'untitled:Draft-Real-Lock'}),onDispose(){}};
- const service={list:store.list.bind(store),getBaseline:store.getBaseline.bind(store),upsert:store.upsert.bind(store),removeSnapshot:store.remove.bind(store)};
+ const service={list:store.list.bind(store),getBaseline:store.getBaseline.bind(store),upsertSnapshot:store.upsertSnapshot.bind(store),removeSnapshot:store.remove.bind(store)};
  const recovery=new DraftRecoveryContribution({all:[widget]},service,{warn(){}},{});recovery.track(widget);await recovery.flush();assert.equal((await store.list()).entries.length,1);
  const leasePath=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url)),dir=join(profile,'ynx-draft-recovery-v1');
  const code=`const {withDraftProcessLease}=require(process.argv[1]);withDraftProcessLease(process.argv[2],async()=>{process.send('locked');await new Promise(resolve=>process.once('message',resolve));},process.argv[3]).then(()=>process.disconnect(),e=>{console.error(e);process.exitCode=1;process.disconnect();});`;

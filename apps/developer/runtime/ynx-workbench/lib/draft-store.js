@@ -168,6 +168,17 @@ class DraftRecoveryStore {
       return this.persistOriginal([...state.entries.filter(item => item.uri !== entry.uri), { uri: entry.uri, text: entry.text, baseHash: entry.baseHash }], state);
     });
   }
+  upsertSnapshot(entry, expected) {
+    if(!this.supportsAtomicRelocation())return Promise.reject(fault('RECOVERY_UNAVAILABLE','Exclusive draft updates are unavailable on this host. Existing backups were kept.'));
+    return this.operation(async () => {
+      await this.validate(entry);await this.path(entry.uri,true);
+      const state=await this.load(),current=state.entries.find(item=>item.uri===entry.uri);
+      if(expected===null ? !!current : !expected || !Number.isSafeInteger(expected.generation) || expected.generation!==state.generation || !current || expected.entry?.uri!==entry.uri || expected.entry.text!==current.text || expected.entry.baseHash!==current.baseHash)
+        throw fault('RECOVERY_STALE','The original draft changed. Existing backups were kept.');
+      if(current && current.baseHash!==entry.baseHash)throw fault('RECOVERY_STALE','Another recovered draft must be reviewed before replacing it.');
+      return this.persistOriginal([...state.entries.filter(item=>item.uri!==entry.uri),{uri:entry.uri,text:entry.text,baseHash:entry.baseHash}],state);
+    });
+  }
   supportsAtomicRelocation() { return typeof this.processLease === 'function'; }
   relocate(source, expected, copy, generation) {
     if(!this.supportsAtomicRelocation())return Promise.reject(fault('RECOVERY_UNAVAILABLE','Atomic draft relocation is unavailable on this host. Original backups were kept.'));
