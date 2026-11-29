@@ -20,6 +20,21 @@ class DraftRecoveryContribution {
     this.restoration = this.state.reachedState('ready').then(() => this.restore());
     this.restoration.catch(error => this.warning('restore', error));
   }
+  retryRestoration() {
+    if (this.retryingRestoration) return this.retryingRestoration;
+    if (!this.retryableUnavailable || !this.restoration) return Promise.reject(Error('Original draft recovery cannot be retried safely.'));
+    const previous=this.restoration;
+    const attempt=previous.then(status=>{
+      if(status!=='unavailable' || !this.retryableUnavailable)throw Error('Original draft recovery cannot be retried safely.');
+      this.retryableUnavailable=false;return this.restore();
+    });
+    this.restoration=attempt;this.retryingRestoration=attempt;
+    void attempt.then(status=>{
+      if(status==='ready')for(const [uri,record] of this.tracked)if(record.document.dirty)this.checkpoint(uri,record);
+    }).catch(error=>this.warning('restore',error));
+    void attempt.finally(()=>{if(this.retryingRestoration===attempt)this.retryingRestoration=undefined;}).catch(()=>{});
+    return attempt;
+  }
   warning(uri, error) {
     if (this.warned.has(uri)) return;
     this.warned.add(uri);
@@ -46,11 +61,11 @@ class DraftRecoveryContribution {
     return task;
   }
   enqueue(uri, task, isPrewriteFailure = () => false) {
-    let executed = false;
+    let executed = false, restorationBlocked = false;
     this.serial = this.serial.then(async () => {
       // No background checkpoint may replace an original snapshot until the
       // initial restoration has finished reconciling every original draft.
-      if (this.restoration) await this.whenRestored();
+      if (this.restoration) try { await this.whenRestored(); } catch (error) { restorationBlocked=!!this.retryableUnavailable;throw error; }
       // A failed mutating request may already have persisted. Its original
       // result must be reconciled before any later write or removal for this
       // URI; another queued callback cannot turn UNKNOWN into success.
@@ -62,7 +77,7 @@ class DraftRecoveryContribution {
         const previous = this.errors.get(uri);
         if (this.errors.has(uri) && (previous?.code !== error?.code || previous?.message !== error?.message)) this.warned.delete(uri);
         this.errors.set(uri, error);
-        if (executed && isPrewriteFailure()) this.prewriteErrors.add(uri); else this.prewriteErrors.delete(uri);
+        if (restorationBlocked || executed && isPrewriteFailure()) this.prewriteErrors.add(uri); else this.prewriteErrors.delete(uri);
       }
       this.warning(uri, this.errors.get(uri));
     });
@@ -339,6 +354,14 @@ class DraftRecoveryContribution {
   }
   async restore() {
     const result = await this.service.list();
+    if(result?.status==='unavailable' && Array.isArray(result.entries) && result.entries.length===0) {
+      this.retryableUnavailable=true;
+      const action='Retry draft recovery';
+      try { Promise.resolve(this.messages.warn(result.warning || 'Original draft recovery is unavailable.',action))
+        .then(choice=>choice===action?this.retryRestoration():undefined).catch(error=>this.warning('restore',error)); } catch {}
+      return 'unavailable';
+    }
+    this.retryableUnavailable=false;
     let generation = result.generation; this.knownGeneration=generation;
     // A prior copy write may have succeeded even when its acknowledgement was
     // lost. Identical text is not proof that an untitled draft belongs to that
