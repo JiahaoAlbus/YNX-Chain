@@ -24,7 +24,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     let next = Math.max(from, state.first); const pieces = [];
     for (const chunk of state.output) {
       if (!chunk || chunk.offset !== next || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) return;
-      const bytes = Buffer.from(chunk.data, 'base64'); next += bytes.length;
+      const bytes = Buffer.from(chunk.data, 'base64'); if (bytes.toString('base64') !== chunk.data) return; next += bytes.length;
       if (!Number.isSafeInteger(next) || next > state.next) return;
       pieces.push(bytes);
     }

@@ -37,7 +37,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       let nextCursor = Math.max(cursor, state.first); const pieces = [];
       for (const chunk of state.output) {
         if (!chunk || chunk.offset !== nextCursor || typeof chunk.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) throw Error('Invalid original task output.');
-        const bytes = Buffer.from(chunk.data, 'base64'); nextCursor += bytes.length;
+        const bytes = Buffer.from(chunk.data, 'base64'); if (bytes.toString('base64') !== chunk.data) throw Error('Invalid original task output.'); nextCursor += bytes.length;
         if (!Number.isSafeInteger(nextCursor) || nextCursor > state.next) throw Error('Invalid original task output.');
         pieces.push(bytes);
       }

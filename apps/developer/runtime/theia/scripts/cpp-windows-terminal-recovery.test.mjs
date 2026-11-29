@@ -51,6 +51,18 @@ test('a bounded cold transcript displays retained output and warns that some out
  try{await waitFor(()=>view.ended);assert.match(viewUi.text(),/retained/);assert.match(viewUi.text(),/Some original task output is unavailable/);assert.equal(await view.acknowledge(),true);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);}
  finally{view.pty.close();}
 });
+test('the recovery terminal accepts a full-size original output snapshot',async()=>{
+ const request=randomUUID(),bytes=Buffer.alloc(1024*1024,0x61),calls=[],viewUi=ui();
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ const view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>view.ended);assert.ok(viewUi.text().startsWith('a'.repeat(bytes.length)));assert.equal(await view.acknowledge(),true);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);}finally{view.pty.close();}
+});
+test('the recovery terminal rejects noncanonical output without advancing its cursor',async()=>{
+ const request=randomUUID(),calls=[],viewUi=ui();let polls=0;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:1,output:[{offset:0,data:polls===1?'YR==':'YQ=='}],ended:true,code:0,unknown:false,outputUnavailable:false};}if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ const view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
+ try{await waitFor(()=>view.ended);assert.deepEqual(calls.filter(frame=>frame.op==='inspect').map(frame=>frame.cursor),[0,0]);assert.match(viewUi.text(),/recovery is unavailable/);assert.equal(await view.acknowledge(),true);}finally{view.pty.close();}
+});
 test('an incomplete snapshot cannot advance the original output cursor or display partial output',async()=>{
  const request=randomUUID(),calls=[],bytes=Buffer.from('ORIGINAL OUTPUT'),uiState=ui();let polls=0;
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){polls++;return{op:'snapshot',request,first:0,next:polls===1?bytes.length+1:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:polls>1,...(polls>1?{code:0}:{}),unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};

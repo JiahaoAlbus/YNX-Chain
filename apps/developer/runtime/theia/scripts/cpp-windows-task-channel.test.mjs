@@ -88,6 +88,16 @@ test('an incomplete task output snapshot is not partially displayed or acknowled
  const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:bytes.length+1,output:[{offset:0,data:bytes.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
  assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.doesNotMatch(text,/UNVERIFIED OUTPUT/);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);input.end();output.end();
 });
+test('the normal task terminal accepts a full-size original output snapshot',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[],bytes=Buffer.alloc(1024*1024,0x61);let size=0;output.on('data',chunk=>size+=chunk.length);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ try{assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),0);assert.equal(size,bytes.length);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);}finally{input.end();output.end();}
+});
+test('the normal task terminal rejects noncanonical output before display or acknowledgement',async()=>{
+ const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[];let text='';output.on('data',chunk=>text+=chunk.toString());
+ const channel={async call(frame){calls.push(frame);if(frame.op==='start')return{op:'admitted',request};if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:1,output:[{offset:0,data:'YR=='}],ended:true,code:0,unknown:false,outputUnavailable:false};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
+ try{assert.equal(await bridge({channel,request,command:'C:\\cc.exe',args:[],cwd:'C:\\project',env:{},input,output,intervalMs:0}),1);assert.doesNotMatch(text,/^a/);assert.equal(calls.filter(frame=>frame.op==='ack').length,0);}finally{input.end();output.end();}
+});
 test('a bounded cold snapshot shows its verified prefix and retains the original record',async()=>{
  const request=randomUUID(),input=new PassThrough(),output=new PassThrough(),calls=[],bytes=Buffer.from('original prefix');let text='';output.on('data',chunk=>text+=chunk.toString());
  const channel={async call(frame){calls.push(frame);if(frame.op==='start')throw Error('original reply lost');if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:bytes.length,output:[{offset:0,data:bytes.toString('base64')}],ended:true,code:7,unknown:false,outputUnavailable:true};if(frame.op==='ack')return{op:'acknowledged',request};throw Error('unexpected');}};
