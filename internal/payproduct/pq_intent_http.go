@@ -309,12 +309,38 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 			"assetId": view.Terms.AssetID, "unitVersion": view.Terms.UnitVersion,
 			"principalAtoms": view.Terms.AmountAtoms, "feeRule": view.Terms.FeeRule,
 			"maxFeeAtoms": view.Terms.MaxFeeAtoms, "expiresAtHeight": view.Terms.ExpiresAtHeight,
-			"termsNativeHash": view.TermsNativeHash,
+			"termsNativeHash": view.TermsNativeHash, "termsHash": view.SigningMessageHash,
 		}
 		for name, expected := range original {
 			if actual, ok := view.Invoice[name].(string); !ok || actual != expected {
 				return errors.New("private producer returned a different original invoice projection")
 			}
+		}
+		amounts := make(map[string]uint64, 3)
+		for _, name := range []string{"paidAtoms", "refundedAtoms", "netPaidAtoms"} {
+			value, ok := view.Invoice[name].(string)
+			n, err := strconv.ParseUint(value, 10, 64)
+			if !ok || err != nil || strconv.FormatUint(n, 10) != value {
+				return errors.New("private invoice financial projection invalid")
+			}
+			amounts[name] = n
+		}
+		paid, refunded, net := amounts["paidAtoms"], amounts["refundedAtoms"], amounts["netPaidAtoms"]
+		principal, err := strconv.ParseUint(view.Terms.AmountAtoms, 10, 64)
+		status, _ := view.Invoice["status"].(string)
+		refundStatus, _ := view.Invoice["refundStatus"].(string)
+		knownStatus := status == "awaiting_terms_finality" || status == "awaiting_wallet" || status == "unknown" || status == "confirmed_failed" || status == "committed_paid"
+		knownRefund := "none"
+		if refunded > 0 {
+			knownRefund = "partial_refund"
+			if refunded == paid {
+				knownRefund = "refunded"
+			}
+		}
+		if err != nil || !knownStatus || refunded > paid || net != paid-refunded ||
+			(status == "committed_paid" && (paid != principal || view.State != "ISSUED")) ||
+			(status != "committed_paid" && paid != 0) || (refundStatus != "unknown" && refundStatus != knownRefund) {
+			return errors.New("private invoice financial projection invalid")
 		}
 	}
 	// Reuse the original CORE codec for all terms, including IDs, fees and height.

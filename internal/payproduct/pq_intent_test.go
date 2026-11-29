@@ -110,7 +110,7 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 	if err != nil || restored.IntentID != view.IntentID || restored.TermsNativeHash == "" || restored.State != "PREPARED" || restored.Invoice["paidAtoms"] != "0" {
 		t.Fatal("cold normal bill lookup lost original hash or invented payment", err, restored)
 	}
-	for _, field := range []string{"genesis", "nativeChainId", "merchant", "invoiceId", "sessionId", "sourceOrder", "assetId", "unitVersion", "principalAtoms", "feeRule", "maxFeeAtoms", "expiresAtHeight", "termsNativeHash"} {
+	for _, field := range []string{"genesis", "nativeChainId", "merchant", "invoiceId", "sessionId", "sourceOrder", "assetId", "unitVersion", "principalAtoms", "feeRule", "maxFeeAtoms", "expiresAtHeight", "termsNativeHash", "termsHash", "paidAtoms", "refundedAtoms", "netPaidAtoms", "status", "refundStatus"} {
 		other := restored
 		other.Invoice = make(map[string]any, len(restored.Invoice))
 		for k, v := range restored.Invoice {
@@ -119,6 +119,17 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 		other.Invoice[field] = "different-original"
 		if err := validateNativeIntentReply(request, other); err == nil {
 			t.Fatalf("accepted mismatched nested invoice %s", field)
+		}
+	}
+	for field, value := range map[string]string{"paidAtoms": "100", "refundedAtoms": "1", "netPaidAtoms": "1", "status": "committed_paid", "refundStatus": "refunded"} {
+		other := restored
+		other.Invoice = make(map[string]any, len(restored.Invoice))
+		for k, v := range restored.Invoice {
+			other.Invoice[k] = v
+		}
+		other.Invoice[field] = value
+		if err := validateNativeIntentReply(request, other); err == nil {
+			t.Fatalf("accepted inconsistent %s=%s", field, value)
 		}
 	}
 	if _, err = client.CreateInvoiceIntent(ctx, request, current); err != nil || f.writes != 1 {
