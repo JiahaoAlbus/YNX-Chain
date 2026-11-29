@@ -290,6 +290,19 @@ test('actual applyTextTransaction preserves tracked native edits and shares Undo
     await f.model.redo(); assert.deepEqual(f.values(), after); assert.equal(f.handle.isActive, false); assert.deepEqual(f.warnings, []);
   } finally { f.dispose(); }
 });
+test('failed model fencing releases the real editor and snippet notification fences',async()=>{
+ const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),failure=Error('model fence unavailable'),original=f.caller._onDidChangeDecorations.beginDeferredEmit;
+ try{const before=f.values();f.caller._onDidChangeDecorations.beginDeferredEmit=()=>{throw failure;};await assert.rejects(adapter.applyTextTransaction(f.workspace,f.edits(),f.deps),error=>error===failure);assert.deepEqual(f.values(),before);assert.ok(f.histories().every(history=>history.past.length===0));
+  f.caller._onDidChangeDecorations.beginDeferredEmit=original;const release=adapter.deferWorkspaceSnippetEvents(f.editor,f.controller,()=>{});release();
+ }finally{f.caller._onDidChangeDecorations.beginDeferredEmit=original;f.dispose();}
+});
+test('failed undo fencing retains a live snippet and can be retried',async()=>{
+ const adapter=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),f=integrationFixture(),original=f.caller._onDidChangeDecorations.beginDeferredEmit;
+ try{const before=f.values();await adapter.applyTextTransaction(f.workspace,f.edits(),f.deps);const applied=f.values(),histories=f.histories();f.caller._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('undo fence unavailable');};
+  await f.model.undo();assert.deepEqual(f.values(),applied);assert.deepEqual(f.histories(),histories);assert.equal(f.handle.isActive,true);assert.match(f.warnings.at(-1),/event setup failed/);
+  f.caller._onDidChangeDecorations.beginDeferredEmit=original;const release=adapter.deferWorkspaceSnippetEvents(f.editor,f.controller,()=>{});release();await f.model.undo();assert.deepEqual(f.values(),before);assert.equal(f.handle.isActive,false);
+ }finally{f.caller._onDidChangeDecorations.beginDeferredEmit=original;f.dispose();}
+});
 
 test('actual guarded workspace Undo blocked by later caller typing preserves the live snippet', async () => {
   const { applyTextTransaction } = require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'), f = integrationFixture();

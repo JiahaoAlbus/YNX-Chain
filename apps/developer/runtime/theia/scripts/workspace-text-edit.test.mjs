@@ -42,6 +42,41 @@ test('real retained Monaco models and workspace undo stacks restore every text e
  await h.models.get(h.resources[3].toString()).redo();assert.deepEqual(h.values(),after);h.save();
  await h.models.get(h.resources[2].toString()).undo();assert.deepEqual(h.values(),before);assert.deepEqual(h.warnings,[]);
 });
+test('failed event fencing releases all previously opened Monaco model notifications',async t=>{
+ const h=fixture(t),first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),before=h.values(),failure=Error('decoration fence unavailable'),events=[];
+ first.onDidChangeContent(()=>events.push('first'));second.onDidChangeContent(()=>events.push('second'));const original=second._onDidChangeDecorations.beginDeferredEmit;
+ try{second._onDidChangeDecorations.beginDeferredEmit=()=>{throw failure;};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error===failure);assert.deepEqual(h.values(),before);assert.ok(h.resources.every(uri=>h.undoRedo.getElements(uri).past.length===0));}
+ finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
+ first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);
+});
+test('event fencing preserves setup and release failures while releasing other models',async t=>{
+ const h=fixture(t),first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),before=h.values(),setup=Error('fence setup failed'),release=Error('fence release failed'),events=[];
+ first.onDidChangeContent(()=>events.push('first'));second.onDidChangeContent(()=>events.push('second'));const firstEnd=first._eventEmitter.endDeferredEmit,secondBegin=second._onDidChangeDecorations.beginDeferredEmit;
+ try{first._eventEmitter.endDeferredEmit=function(){firstEnd.call(this);throw release;};second._onDidChangeDecorations.beginDeferredEmit=()=>{throw setup;};await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),error=>error instanceof AggregateError && error.cause===setup && error.errors[0]===setup && error.errors[1]===release);assert.deepEqual(h.values(),before);}
+ finally{first._eventEmitter.endDeferredEmit=firstEnd;second._onDidChangeDecorations.beginDeferredEmit=secondBegin;}
+ first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);
+});
+test('a failed undo event fence preserves all workspace history and leaves notifications usable',async t=>{
+ const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);
+ const first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),values=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),failure=Error('undo fence unavailable'),original=second._onDidChangeDecorations.beginDeferredEmit,events=[];
+ first.onDidChangeContent(()=>events.push('first'));second.onDidChangeContent(()=>events.push('second'));
+ try{second._onDidChangeDecorations.beginDeferredEmit=()=>{throw failure;};await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),values);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);}
+ finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
+ first.applyEdits([{range:new Range(1,1,1,1),text:'a'}]);second.applyEdits([{range:new Range(1,1,1,1),text:'b'}]);assert.deepEqual(events,['first','second']);
+});
+test('a failed redo event fence preserves the whole redo and can be retried',async t=>{
+ const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const after=h.values();await h.undoRedo.undo(h.resources[0]);
+ const before=h.values(),histories=h.resources.map(uri=>h.undoRedo.getElements(uri)),second=h.models.get(h.resources[1].toString()),original=second._onDidChangeDecorations.beginDeferredEmit;
+ try{second._onDidChangeDecorations.beginDeferredEmit=()=>{throw Error('redo fence unavailable');};await h.undoRedo.redo(h.resources[0]);assert.deepEqual(h.values(),before);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),histories);}
+ finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
+ await h.undoRedo.redo(h.resources[1]);assert.deepEqual(h.values(),after);
+});
+test('a reentrant edit prevents restoring an obsolete workspace history snapshot',async t=>{
+ const h=fixture(t,['twice','twice']),previous=errorHandler.getUnexpectedErrorHandler();setUnexpectedErrorHandler(()=>{});t.after(()=>setUnexpectedErrorHandler(previous));await applyTextTransaction(h.workspace,h.edits(),h.dependencies);
+ const first=h.models.get(h.resources[0].toString()),second=h.models.get(h.resources[1].toString()),original=second._onDidChangeDecorations.beginDeferredEmit;
+ try{second._onDidChangeDecorations.beginDeferredEmit=()=>{first.applyEdits([{range:new Range(1,1,1,1),text:'new '}]);throw Error('fence failed after another edit');};await h.undoRedo.undo(h.resources[0]);assert.equal(first.getValue(),'new doubleValue');assert.equal(second.getValue(),'doubleValue');assert.ok(h.resources.every(uri=>h.undoRedo.getElements(uri).past.length===0));assert.equal(h.warnings.some(value=>typeof value==='string'&&value.includes('No files or undo history were changed.')),false);}
+ finally{second._onDidChangeDecorations.beginDeferredEmit=original;}
+});
 test('later typing in another caller blocks whole-workspace undo without splitting or dropping any history',async t=>{
  const h=fixture(t);await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const after=h.values(),caller=h.models.get(h.resources[1].toString());
  caller.pushStackElement();caller.pushEditOperations([],[{range:new Range(1,12,1,12),text:' user'}],()=>[]);caller.pushStackElement();

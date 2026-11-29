@@ -1,13 +1,31 @@
 // Preserve one ordinary cross-file text edit as one Monaco workspace undo
 // element. Upstream Theia 1.76 applies each resource to a separate text stack.
 function deferModels(models, warn) {
-  for (const model of models) { model._eventEmitter.beginDeferredEmit(); model._onDidChangeDecorations.beginDeferredEmit(); }
-  return () => {
+  const opened=[];
+  try {
     for (const model of models) {
-      try { model._eventEmitter.endDeferredEmit(); } catch (error) { warn('Workspace text transaction completed, but a document listener failed: ' + error.message); }
-      try { model._onDidChangeDecorations.endDeferredEmit(); } catch (error) { warn('Workspace text transaction completed, but a decoration listener failed: ' + error.message); }
+      model._eventEmitter.beginDeferredEmit();opened.push(model._eventEmitter);
+      model._onDidChangeDecorations.beginDeferredEmit();opened.push(model._onDidChangeDecorations);
+    }
+  } catch(error) {
+    const failures=[];for(const emitter of opened.reverse())try{emitter.endDeferredEmit();}catch(failure){failures.push(failure);}
+    if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
+    throw error;
+  }
+  let released=false;
+  return () => {
+    if(released)return;released=true;
+    const report=message=>{try{warn(message);}catch{}};
+    for (const model of models) {
+      try { model._eventEmitter.endDeferredEmit(); } catch (error) { report('Workspace text transaction completed, but a document listener failed: ' + error?.message); }
+      try { model._onDidChangeDecorations.endDeferredEmit(); } catch (error) { report('Workspace text transaction completed, but a decoration listener failed: ' + error?.message); }
     }
   };
+}
+function failAfterReleasing(releases,error) {
+  const failures=[];for(const release of releases.reverse())try{release();}catch(failure){failures.push(failure);}
+  if(failures.length)throw new AggregateError([error,...failures],'Workspace event setup and rollback failed.',{cause:error});
+  throw error;
 }
 const fencedEditors = new WeakSet();
 function deferWorkspaceSnippetEvents(editor, controller, warn) {
@@ -82,6 +100,28 @@ function restoreHistory(service, snapshot) {
   }
   for (const [element, flags] of snapshot.flags) Object.assign(element, flags);
 }
+function unchangedFenceTransition(service,snapshot,element,direction) {
+  const affected=new Set(element.strResources),equal=(a,b)=>a.length===b.length&&a.every((value,index)=>value===b[index]);
+  for(const key of affected)if(!snapshot.stacks.has(key))return false;
+  const sameFlags=(actual,saved)=>{
+    if(!actual || !saved) return !actual && !saved;
+    if(actual.elements.size!==saved.elements.size)return false;
+    for(const [key,value] of saved.elements)if(!actual.elements.has(key)||actual.elements.get(key)!==value)return false;
+    return true;
+  };
+  for(const [entry,flags] of snapshot.flags)if(!sameFlags(entry.removedResources,flags.removedResources)||!sameFlags(entry.invalidatedResources,flags.invalidatedResources))return false;
+  for(const [key,saved] of snapshot.stacks) {
+    const stack=service._editStacks.get(key);
+    if(!saved) { if(stack) return false; continue; }
+    if(stack!==saved.stack || stack.locked) return false;
+    if(!affected.has(key)) { if(stack.versionId!==saved.versionId || !equal(stack._past,saved.past) || !equal(stack._future,saved.future)) return false; continue; }
+    const source=direction==='undo'?saved.past:saved.future;
+    if(source.at(-1)!==element || stack.versionId!==saved.versionId+1) return false;
+    const past=direction==='undo'?saved.past.slice(0,-1):[...saved.past,element],future=direction==='undo'?[...saved.future,element]:saved.future.slice(0,-1);
+    if(!equal(stack._past,past)||!equal(stack._future,future)) return false;
+  }
+  return true;
+}
 const transactionMarker = Symbol.for('ynx.workspace-text-transaction.v1');
 const installedMarker = Symbol.for('ynx.workspace-text-undo-service.v1');
 let notification;
@@ -136,9 +176,20 @@ function relocateResources(service, mappings) {
 }
 function installUndoGuards(service, warn) {
   if (service[installedMarker]) return;
-  for (const name of ['_undo', '_redo', '_checkWorkspaceUndo', '_checkWorkspaceRedo', '_tryToSplitAndUndo', '_tryToSplitAndRedo']) {
+  for (const name of ['_undo', '_redo', '_onError', '_checkWorkspaceUndo', '_checkWorkspaceRedo', '_tryToSplitAndUndo', '_tryToSplitAndRedo']) {
     if (typeof service[name] !== 'function') throw Error('Review the retained Monaco workspace undo contract before installing YNX transactions.');
   }
+  const originalError=service._onError;
+  service._onError=function(error,element) {
+    const transaction=element?.actual?.[transactionMarker], recovery=transaction?.fenceRecovery;
+    let safe=false;try { safe=!!(recovery && Object.hasOwn(recovery,'error') && recovery.error===error && transaction.records.every(row=>row.model && matches(row.model,row[recovery.direction==='undo'?'after':'before'])) && unchangedFenceTransition(this,recovery.history,element,recovery.direction)); } catch {}
+    if(safe) {
+      restoreHistory(this,recovery.history);
+      try { warn(`Cannot ${recovery.direction} the workspace edit: event setup failed. No files or undo history were changed.`); } catch {}
+      return;
+    }
+    return originalError.call(this,error,element);
+  };
   for (const direction of ['undo', 'redo']) {
     const entry = direction === 'undo' ? '_undo' : '_redo', original = service[entry];
     service[entry] = async function (resource, ...args) {
@@ -150,9 +201,10 @@ function installUndoGuards(service, warn) {
       try {
         references = await transaction.acquire(direction);
         transaction.assertReady(direction);
+        transaction.fenceRecovery={direction,history:snapshotHistory(this,historyResources(this,transaction.records.map(row=>row.resource)))};
         return await original.call(this, resource, ...args);
       } catch (error) { warn(`Cannot ${direction} the workspace edit: ${error.message} No files or undo history were changed.`); }
-      finally { for (const reference of references) reference.dispose(); transaction.busy = false; }
+      finally { transaction.fenceRecovery=undefined;for (const reference of references) reference.dispose(); transaction.busy = false; }
     };
     const check = direction === 'undo' ? '_checkWorkspaceUndo' : '_checkWorkspaceRedo', originalCheck = service[check];
     service[check] = function (resource, element, ...args) {
@@ -287,10 +339,13 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       element[direction] = () => {
         // Native workspace verification has admitted the complete operation by
         // the time its element runs. A blocked Undo keeps the live snippet.
-        const releaseEditors = [];
-        try { for (const row of prepared) if (row.snippet) releaseEditors.push(row.snippet.deferEvents()); }
-        catch (error) { for (const release of releaseEditors) release(); throw error; }
-        const publish = deferModels(records.map(row => row.model), warn);
+        const releaseEditors = [];let publish;
+        try {
+          try { for (const row of prepared) if (row.snippet) releaseEditors.push(row.snippet.deferEvents()); }
+          catch (error) { failAfterReleasing(releaseEditors,error); }
+          try { publish = deferModels(records.map(row => row.model), warn); }
+          catch(error) { failAfterReleasing(releaseEditors,error); }
+        } catch(error) { if(transaction.fenceRecovery)transaction.fenceRecovery.error=error;throw error; }
         try {
           if (direction === 'undo') for (const handle of snippetHandles) handle.onUndoDecision(true);
           return original();
@@ -299,8 +354,9 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     }
     const editorEvents = [];
     try { for (const row of prepared) if (row.snippet) editorEvents.push(row.snippet.deferEvents()); }
-    catch (error) { for (const release of editorEvents) release(); throw error; }
-    const restoreEvents = deferModels(prepared.map(row => row.model), warn);
+    catch (error) { failAfterReleasing(editorEvents,error); }
+    let restoreEvents;try { restoreEvents = deferModels(prepared.map(row => row.model), warn); }
+    catch(error) { failAfterReleasing(editorEvents,error); }
     const history = snapshotHistory(undoRedo, historyResources(undoRedo, records.map(row => row.resource)));
     try {
       for (let index = 0; index < prepared.length; index++) {
