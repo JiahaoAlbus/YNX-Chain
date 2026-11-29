@@ -9,6 +9,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/pq-selected-frame-safe-check.py"
+      - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
@@ -63,6 +65,8 @@ on:
     paths:
       - "scripts/verify/qualify_pq_private_synthetic_ci.py"
       - "scripts/verify/pq-state-capture-check.py"
+      - "scripts/verify/pq-selected-frame-safe-check.py"
+      - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
@@ -141,6 +145,10 @@ jobs:
         run: python3 -B -m unittest scripts.ops.test_pq_state_capture_ci -v
       - name: Verify exact original state capture and proof authority controls
         run: python3 -B scripts/verify/pq-state-capture-check.py
+      - name: Verify selected synthetic sender frame
+        run: |
+          python3 -B -m unittest discover -s scripts/verify -p test_pq_selected_frame_safe_ci.py -v
+          python3 -B scripts/verify/pq-selected-frame-safe-check.py
       - name: Verify isolated ledger query and transfer results
         run: |
           set -euo pipefail
@@ -748,6 +756,11 @@ jobs:
         # The original verify job still fails; these controls grant no runtime.
         if: ${{ !cancelled() }}
         run: python3 -B scripts/verify/pq-state-capture-check.py
+      - name: Verify selected synthetic sender frame
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B -m unittest discover -s scripts/verify -p test_pq_selected_frame_safe_ci.py -v
+          python3 -B scripts/verify/pq-selected-frame-safe-check.py
       - name: Verify actual ready-sender Commit phase observations
         run: >-
           go test -p 1 ./cmd/ynx-consensus-perf-client
