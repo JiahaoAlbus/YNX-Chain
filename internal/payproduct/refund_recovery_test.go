@@ -478,4 +478,17 @@ func TestRefundThirtyColdReadKeepsNetSeventy(t *testing.T) {
 	if err != nil || a.GrossYNXT != 100 || a.RefundedYNXT != 30 || a.NetYNXT != 70 {
 		t.Fatal("100/30/70 readback failed", err, a)
 	}
+	if err = s.store.Update(func(data *Snapshot) error {
+		r := data.Refunds[request.ID]
+		ev := *r.Evidence
+		ev.IntentID = "other-intent"
+		r.Evidence = &ev
+		data.Refunds[request.ID] = r
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Analytics(m.ID); err == nil {
+		t.Fatal("merchant totals counted refund for another intent")
+	}
 }

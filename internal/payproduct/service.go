@@ -940,8 +940,13 @@ func (s *Service) Analytics(merchantID string) (Analytics, error) {
 			if v.MerchantID == merchantID {
 				out.InvoiceCount++
 				if v.Status == "committed" && v.Settlement != nil {
+					financials, err := paymentFinancials(data, v)
+					if err != nil {
+						return err
+					}
 					out.CommittedCount++
 					out.GrossYNXT += v.Amount
+					out.RefundedYNXT += financials.RefundedPrincipal
 				}
 			}
 		}
@@ -949,7 +954,10 @@ func (s *Service) Analytics(merchantID string) (Analytics, error) {
 			if v.MerchantID == merchantID {
 				out.RefundRequestCount++
 				if v.Status == "refunded" && v.Evidence != nil {
-					out.RefundedYNXT += v.Amount
+					invoice, ok := data.Invoices[v.InvoiceID]
+					if !ok || invoice.MerchantID != merchantID || invoice.Status != "committed" || invoice.Settlement == nil {
+						return errors.New("original refund invoice requires reconciliation")
+					}
 				}
 			}
 		}
