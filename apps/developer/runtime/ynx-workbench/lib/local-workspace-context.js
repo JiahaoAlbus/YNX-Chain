@@ -45,18 +45,19 @@ class LocalWorkspaceContext {
       }
     }
     if (this.stopped) return;
-    if (context?.mode !== 'local' || typeof context.workspace !== 'string') return;
+    if (context?.mode !== 'local') return;
+    if (typeof context.workspace !== 'string') { this.reportVerificationFailure(); return; }
     // The backend, which knows its actual OS, converts the bound filesystem
     // path. A Windows drive or UNC path is not a POSIX absolute path and must
     // not be interpreted by the browser's platform-dependent path library.
     let boundRoot;
     if (context.workspaceUri !== undefined) {
-      if (typeof context.workspaceUri !== 'string') return;
-      let parsed; try { parsed = new URI(context.workspaceUri); } catch { return; }
-      if (parsed.scheme !== 'file' || parsed.query || parsed.fragment || !parsed.path.isAbsolute) return;
+      if (typeof context.workspaceUri !== 'string') { this.reportVerificationFailure(); return; }
+      let parsed; try { parsed = new URI(context.workspaceUri); } catch { this.reportVerificationFailure(); return; }
+      if (parsed.scheme !== 'file' || parsed.query || parsed.fragment || !parsed.path.isAbsolute) { this.reportVerificationFailure(); return; }
       boundRoot = parsed;
     } else {
-      if (!context.workspace.startsWith('/')) return;
+      if (!context.workspace.startsWith('/')) { this.reportVerificationFailure(); return; }
       boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
     }
     let checkSequence = 0;

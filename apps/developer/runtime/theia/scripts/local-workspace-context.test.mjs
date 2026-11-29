@@ -248,6 +248,18 @@ test('project context error offers an actionable retry that restores the origina
  f.messages.error=(message,action)=>{assert.match(message,/verify.*project/i);retry=action;return Promise.resolve(action);};
  await f.contribution.onStart();await settle();await settle();assert.equal(retry,'Retry');assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
 });
+test('invalid local project context offers retry and binds only the later valid project',async t=>{
+ for(const invalid of [
+  {mode:'local',workspace:42},
+  {mode:'local',workspace:boundPath,workspaceUri:'https://example.test/project'},
+  {mode:'local',workspace:'relative/project'},
+ ]) {
+  let calls=0;const f=fixture(t,{getContext:async()=>++calls===1?invalid:{mode:'local',workspace:boundPath}});let errors=0;
+  f.messages.error=(message,action)=>{errors++;assert.match(message,/verify.*project/i);assert.equal(action,'Retry');return Promise.resolve(action);};
+  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,2);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+  f.contribution.onStop();
+ }
+});
 test('project context retry choice after stop cannot reopen the binding',async t=>{
  let calls=0,choose;const f=fixture(t,{getContext:async()=>{calls++;throw Error('unavailable');}});
  f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();f.contribution.onStop();choose('Retry');await settle();assert.equal(calls,2);assert.equal(f.listeners,0);
