@@ -57,6 +57,18 @@ test('draft recovery refuses an identical archive at a different inode',async()=
  finally{io.open=oldOpen;}
  assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(target),before);
 });
+test('draft recovery retains a snapshot that disappears after directory listing',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),retained=target+'-original',before=await readFile(target),oldLstat=io.lstat;let raced=false;
+ try{io.lstat=async(file,...args)=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);}return oldLstat(file,...args);};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);}
+ finally{io.lstat=oldLstat;}
+ assert.deepEqual(await readFile(retained),before);
+});
+test('a vanished latest snapshot permits only read-only recovery of the older draft',async()=>{
+ const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'older'});await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'latest'});const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'b.json'),retained=target+'-original',before=await readFile(target),oldLstat=io.lstat;let raced=false;
+ try{io.lstat=async(file,...args)=>{if(file===target&&!raced){raced=true;await io.rename(target,retained);}return oldLstat(file,...args);};const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'read-only');assert.equal(result.entries[0].text,'older');}
+ finally{io.lstat=oldLstat;}
+ assert.deepEqual(await readFile(retained),before);
+});
 test('foreign profile, escaping/symlink target and oversized text fail without collateral writes', async () => {
   const f = await fixture(), foreign = join(f.other, 'foreign.js'); await writeFile(foreign, 'foreign saved');
   await symlink(f.other, join(f.workspace, 'alias'));

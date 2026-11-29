@@ -74,7 +74,7 @@ class DraftRecoveryStore {
   }
   async load() {
     const scope = await this.scope(), valid = [], damaged = [];
-    const pending = (await fs.readdir(scope.directory)).filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
+    const names = await fs.readdir(scope.directory), pending = names.filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
     if (pending.length > 8) throw fault('RECOVERY_DAMAGED', 'Interrupted draft backups were kept for review.');
     for (const name of ['a.json', 'b.json', ...pending]) {
       const path = join(scope.directory, name);
@@ -84,7 +84,7 @@ class DraftRecoveryStore {
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
         valid.push(data);
-      } catch (error) { if (error.code !== 'ENOENT') damaged.push(path); }
+      } catch (error) { if (error.code !== 'ENOENT' || names.includes(name)) damaged.push(path); }
     }
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');
