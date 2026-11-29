@@ -50,8 +50,10 @@ if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string d
 }
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string largeReadNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string largeReadChannel)
     await WindowsDraftBridgeTests.RunLargeReadAsync(largeReadNode, largeReadChannel);
-if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel)
+if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel) {
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
+    await WindowsProjectWatchBridgeTests.RunFailureRecoveryAsync(watchTestNode, watchTestChannel);
+}
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string transcriptTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string transcriptTestChannel)
 {
     var workbench = Path.GetDirectoryName(transcriptTestChannel)!;
