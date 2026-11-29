@@ -40,9 +40,12 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const maybeAcknowledge = () => { if (outputFlushed && !inputPending && outerAlive && !outputGap && !retirementUncertain && !controlUncertain) { outputFlushed = false; send({ op: 'ack' }); } };
   const inputFailed = () => { if (controlUncertain) return; controlUncertain = true; clearTimeout(inputTimer); inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input outcome is unknown; later input was not sent.]\r\n'); };
   const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputFailed(); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
+  const armReplayTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input was not sent; attachment or output replay was unavailable.]\r\n'); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const sendNextInput = () => {
-    if (!outerAlive || !attached || outputBlocked || replayGapPending || nextOutput < replayEnd || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
-    if (!inputReceipts) { while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
+    if (!outerAlive || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
+    if (outputBlocked) return;
+    if (!attached || replayGapPending || nextOutput < replayEnd) { armReplayTimeout(); return; }
+    if (!inputReceipts) { clearTimeout(inputTimer); inputTimer = undefined; while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
     const item = inputQueue.shift(); inputPending = { ...item, sequence: ++inputSequence, phase: 'accepted' };
     if (send({ op:'input', sequence:inputPending.sequence, data:item.data })) armInputTimeout(); else inputFailed();
   };
@@ -119,11 +122,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       if (!outputBlocked && Buffer.byteLength(pending) > 256 * 1024 || outputBlocked && Buffer.byteLength(pending) > 1024 * 1024) detach();
     }
     bridge.on('data', chunk => { pending += chunk; processFrames(); });
-    runtime.stdout.on('error', detach); runtime.stdin.on('error', detach); runtime.stdin.on('end', () => {
-      inputEnded = true;
-      if (!attached && inputQueue.length) { inputTimer = setTimeout(() => { if (!attached && outerAlive) { inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input was not sent; attachment was unavailable.]\r\n'); detach(); } }, 10000); inputTimer.unref?.(); }
-      finishInput();
-    });
+    runtime.stdout.on('error', detach); runtime.stdin.on('error', detach); runtime.stdin.on('end', () => { inputEnded = true; finishInput(); });
     if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
     const decoder = new StringDecoder('utf8');
     onInput = data => {

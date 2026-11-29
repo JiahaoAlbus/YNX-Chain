@@ -29,11 +29,11 @@ async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs}=
  module.require=function(name){if(name==='node:net')return fakeNet;if(name==='node:fs')return fakeFs;if(name==='./cpp-pty-owner.cjs')return {createPtyOwner:()=>owner};if(name==='/fixture/pty.cjs')return {};return originalRequire.call(this,name);};
  module._compile((await readFile(supervisor,'utf8'))+'\nmodule.exports.testReconnectable = superviseReconnectable;\n',supervisor);
  const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(slowOutput?{highWaterMark:1024}:undefined),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
- let outputBytes=0;if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;});
+ let outputBytes=0,outputText='';if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;outputText+=chunk.toString();});
  const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){}};
  await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
- return {bridge,runtime,getOutputBytes:()=>outputBytes,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
+ return {bridge,runtime,getOutputBytes:()=>outputBytes,getOutputText:()=>outputText,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
 }
 test('supervisor waits for terminal output backpressure before reading more or retiring',async()=>{
  const f=await reconnectableSupervisorFixture({slowOutput:true}),{bridge,runtime}=f;try{
@@ -102,6 +102,15 @@ test('normal terminal input waits for the original replay output',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdin.write('early');bridge.emit('data',JSON.stringify({op:'attached',first:0,next:3,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);
   bridge.emit('data',JSON.stringify({op:'output',offset:0,data:Buffer.from('a').toString('base64')})+'\n');assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);bridge.emit('data',JSON.stringify({op:'output',offset:1,data:Buffer.from('bc').toString('base64')})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['early']);
  }finally{f.close();}
+});
+test('input waiting for a stalled original replay is reported unsent and is never dispatched',async()=>{
+ const f=await reconnectableSupervisorFixture({inputTimeoutMs:20}),{bridge,runtime}=f;try{bridge.emit('data',JSON.stringify({op:'attached',first:0,next:3,inputReceipts:true})+'\n');runtime.stdin.write('original input');await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);assert.match(f.getOutputText(),/input was not sent/i);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);}finally{f.close();}
+});
+test('input waiting for a stalled original attachment is reported unsent',async()=>{
+ const f=await reconnectableSupervisorFixture({inputTimeoutMs:20}),{bridge,runtime}=f;try{runtime.stdin.write('original input');await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);assert.match(f.getOutputText(),/input was not sent/i);}finally{f.close();}
+});
+test('original replay progress renews the unsent-input deadline',async()=>{
+ const f=await reconnectableSupervisorFixture({inputTimeoutMs:100}),{bridge,runtime}=f;try{bridge.emit('data',JSON.stringify({op:'attached',first:0,next:3,inputReceipts:true})+'\n');runtime.stdin.write('original input');await new Promise(resolve=>setTimeout(resolve,60));bridge.emit('data',JSON.stringify({op:'output',offset:0,data:Buffer.from('a').toString('base64')})+'\n');await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,false);bridge.emit('data',JSON.stringify({op:'output',offset:1,data:Buffer.from('bc').toString('base64')})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['original input']);}finally{f.close();}
 });
 test('normal terminal input waits for the original replay gap warning',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{runtime.stdin.write('early');bridge.emit('data',JSON.stringify({op:'attached',first:3,next:3,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);bridge.emit('data',JSON.stringify({op:'gap',droppedBytes:3})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.ok(f.getOutputBytes()>0);assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['early']);
