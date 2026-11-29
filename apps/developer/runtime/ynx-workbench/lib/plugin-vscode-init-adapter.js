@@ -310,6 +310,8 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
     if (launches.get(id) !== record || !record.session || !record.ended || record.finishing) return;
     record.finishing = true;
     if (record.ended.error || record.ended.cancelled) notify('showErrorMessage', record.ended.error || 'JavaScript launch did not complete normally. Check Terminal and retry.');
+    else if (record.ended.signal) notify('showErrorMessage', 'JavaScript program terminated by signal ' + record.ended.signal);
+    else if (record.ended.code === null) notify('showErrorMessage', 'JavaScript program exit status is unknown. Check Terminal.');
     else if (record.ended.code) notify('showErrorMessage', 'JavaScript program exited with code ' + record.ended.code);
     const task = Promise.resolve().then(() => {
       if (launches.get(id) === record) return debug.stopDebugging(record.session);

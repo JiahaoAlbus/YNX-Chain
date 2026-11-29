@@ -1,4 +1,5 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {createServer} from 'node:net';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {randomUUID} from 'node:crypto';import {createRequire} from 'node:module';
+import test from 'node:test';import assert from 'node:assert/strict';import {createServer} from 'node:net';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {randomUUID} from 'node:crypto';import {createRequire} from 'node:module';import {spawn} from 'node:child_process';
+import {jsLaunchObservation} from '../../../desktop/local-js-debug-session.mjs';
 const {adaptLocalJsDebugging}=createRequire(import.meta.url)('../../ynx-workbench/lib/plugin-vscode-init-adapter');
 const until=async check=>{for(let i=0;i<100;i++){if(check())return;await new Promise(ok=>setTimeout(ok,5));}throw Error('Expected exact session lifecycle');};
 async function fixture(fn){const root=await mkdtemp(join(tmpdir(),'yl-')),path=join(root,'s'),sockets=new Set(),observed=new Map(),cancelled=[],stops=[],messages=[];let provider,onStart,onEnd;
@@ -18,3 +19,15 @@ test('cancel before late result cannot restart or stop another session; observer
  const b=await f.configure();f.onStart({id:'disconnected',configuration:b});f.observed.get(b.__ynxJsLaunch).destroy();await until(()=>f.stops.length===1);assert.deepEqual(f.stops,['disconnected']);assert.ok(f.messages.some(x=>x.includes('disconnected')));
 }));
 test('prepare expiry or failed start ends Running session and reports failure',()=>fixture(async f=>{const a=await f.configure();f.onStart({id:'not-started',configuration:a});f.observed.get(a.__ynxJsLaunch).end('{"kind":"ended","code":null,"cancelled":true}\n');await until(()=>f.stops.length===1);assert.deepEqual(f.stops,['not-started']);assert.ok(f.messages.some(x=>x.includes('did not complete')));}));
+test('signal termination and an unknown old-host exit are not presented as successful runs',()=>fixture(async f=>{
+ for(const [id,result,expected] of [['signal',{kind:'ended',code:null,signal:'SIGTERM',cancelled:false},'SIGTERM'],['unknown',{kind:'ended',code:null,cancelled:false},'unknown']]){
+  const a=await f.configure();f.onStart({id,configuration:a});f.observed.get(a.__ynxJsLaunch).end(JSON.stringify(result)+'\n');
+  await until(()=>f.stops.includes(id));assert.ok(f.messages.some(x=>x.includes(expected)),JSON.stringify(f.messages));
+ }
+}));
+test('supervisor observation preserves actual child signal and ordinary exit statuses',async()=>{
+ for(const [source,expected] of [['process.kill(process.pid,"SIGTERM")',{code:null,signal:'SIGTERM'}],['process.exit(0)',{code:0,signal:null}],['process.exit(17)',{code:17,signal:null}]]){
+  const child=spawn(process.execPath,['-e',source]);const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
+  assert.deepEqual(jsLaunchObservation(result),{kind:'ended',...expected,cancelled:false});
+ }
+});

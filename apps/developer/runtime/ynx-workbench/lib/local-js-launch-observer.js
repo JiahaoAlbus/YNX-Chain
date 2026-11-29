@@ -26,8 +26,8 @@ exports.observeLocalJsLaunch = function(environment, launchId, onEnd) {
         let value; try { value = JSON.parse(raw); } catch { return finish({ error: 'Invalid JavaScript observation response' }); }
         if (value.kind === 'observing' && !acknowledged) {
           acknowledged = true; clearTimeout(timer); resolve({ dispose });
-        } else if (value.kind === 'ended' && acknowledged && (value.code === null || Number.isInteger(value.code) && value.code >= 0 && value.code <= 255) && typeof value.cancelled === 'boolean') {
-          finish({ code: value.code, cancelled: value.cancelled, ...(value.error ? { error: value.error === 'JavaScript target could not be started' ? value.error : 'JavaScript process cleanup could not be verified' } : {}) });
+        } else if (value.kind === 'ended' && acknowledged && (value.code === null || Number.isInteger(value.code) && value.code >= 0 && value.code <= 255) && (value.signal == null || typeof value.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(value.signal)) && typeof value.cancelled === 'boolean') {
+          finish({ code: value.code, signal: value.signal ?? null, cancelled: value.cancelled, ...(value.error ? { error: value.error === 'JavaScript target could not be started' ? value.error : 'JavaScript process cleanup could not be verified' } : {}) });
         } else return finish({ error: 'JavaScript launch observation was refused' });
       }
     });

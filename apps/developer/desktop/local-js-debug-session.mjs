@@ -14,6 +14,9 @@ export const JS_DEBUG_PINS = Object.freeze({
   'src/watchdog.js': 'c50e5a44dd4fde57fa2203c03cd29d550ed5e0d24895f23b936610bdf9759394',
 });
 const inside = (root,path) => path === root || path.startsWith(root+'/');
+export function jsLaunchObservation(targetExit, failure) {
+  return {kind:'ended',code:targetExit?.code??null,signal:targetExit?.signal??null,cancelled:!targetExit,...(failure?{error:'JavaScript process cleanup could not be verified'}:targetExit?.error?{error:'JavaScript target could not be started'}:{})};
+}
 async function canonical(path,directory=false) {
   if (typeof path !== 'string' || resolve(path) !== path || await realpath(path) !== path) throw Error('JavaScript debug path must be canonical');
   const stat = await lstat(path);if(stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile())) throw Error('JavaScript debug path is not regular');return stat;
@@ -73,7 +76,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         }
       entry.data?.dispose();entry.exit?.dispose();
       launches.delete(entry.id);if(!failure)leased.delete(entry.port);
-      for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify({kind:'ended',code:entry.targetExit?.code??null,cancelled:!entry.targetExit,...(failure?{error:'JavaScript process cleanup could not be verified'}:entry.targetExit?.error?{error:'JavaScript target could not be started'}:{})})+'\n');}
+      for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
       if(failure){faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message);}
     })();return entry.stopping;
