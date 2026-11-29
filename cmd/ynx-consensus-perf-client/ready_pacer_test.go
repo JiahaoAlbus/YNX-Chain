@@ -134,6 +134,36 @@ func TestReadyPoolDirectCallRejectsCadenceAbovePlanBound(t *testing.T) {
 	}
 }
 
+func TestReadyPacingWaitRejectsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, target := range []time.Time{time.Now().Add(-time.Second), time.Now().Add(time.Hour)} {
+		if waitUntil(ctx, target) {
+			t.Fatal("cancelled context permitted a pacing target")
+		}
+	}
+}
+
+func TestReadyPacingWaitStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started, result := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		close(started)
+		result <- waitUntil(ctx, time.Now().Add(time.Hour))
+	}()
+	<-started
+	cancel()
+	select {
+	case allowed := <-result:
+		if allowed {
+			t.Fatal("cancelled wait permitted a pacing target")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pacing wait failed to retire after cancellation")
+	}
+}
+
 func TestReadyPacingOptionsRejectIncompatibleModes(t *testing.T) {
 	classic := options{manifest: "manifest", transactions: "transactions", output: "output",
 		senderMode: "ready-pool", pacingMode: "bounded-cadence", rounds: 2,
