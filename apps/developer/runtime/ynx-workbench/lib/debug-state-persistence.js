@@ -4,6 +4,7 @@
 const loads = new WeakMap();
 const installed = new WeakSet();
 const configurationSaves = new WeakSet();
+const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 function trackLoad(prototype) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
@@ -16,6 +17,38 @@ function trackLoad(prototype) {
     // observable by the close barrier without an unhandled rejection.
     record.promise.catch(() => {});
     return record.promise;
+  };
+}
+// The pinned manager applies its saved selection after asynchronous storage
+// returns. A choice made while that read is pending belongs to the user.
+function guardConfigurationRestore(prototype, options) {
+  if (configurationRestores.has(prototype)) return;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'current');
+  if (!descriptor?.get || !descriptor?.set || !descriptor.configurable || typeof prototype.load !== 'function' ||
+      typeof prototype.find !== 'function' || typeof prototype.resolveRecentDynamicOptionsFromData !== 'function')
+    throw Error('Review the retained debug configuration restore contract.');
+  configurationRestores.add(prototype);
+  Object.defineProperty(prototype, 'current', { ...descriptor, set(value) {
+    if (!restoringSelection.has(this)) selections.set(this, (selections.get(this) || 0) + 1);
+    return descriptor.set.call(this, value);
+  } });
+  prototype.load = async function () {
+    const token = {}; latestConfigurationLoad.set(this, token);
+    const priorSelection = selections.has(this), version = selections.get(this) || 0;
+    await this.initialized;
+    const data = await this.storage.getData('debug.configurations', {});
+    if (latestConfigurationLoad.get(this) !== token) return;
+    this.resolveRecentDynamicOptionsFromData(data.recentDynamicOptions);
+    if (priorSelection || (selections.get(this) || 0) !== version) return;
+    let selected;
+    if (options.isConfiguration(data.current)) {
+      data.current.name = data.current.name ?? data.current.configuration?.name;
+      selected = this.find(data.current.configuration, data.current.workspaceFolderUri, data.current.providerType);
+    } else if (options.isCompound(data.current)) {
+      selected = this.find(data.current.name, data.current.workspaceFolderUri);
+    } else return;
+    restoringSelection.add(this);
+    try { this.current = selected; } finally { restoringSelection.delete(this); }
   };
 }
 function trackConfigurationSave(prototype) {
@@ -47,6 +80,7 @@ function install() {
   trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);
   trackLoad(require('@theia/debug/lib/browser/debug-watch-manager').DebugWatchManager.prototype);
   const configuration = require('@theia/debug/lib/browser/debug-configuration-manager').DebugConfigurationManager.prototype;
+  guardConfigurationRestore(configuration, require('@theia/debug/lib/browser/debug-session-options').DebugSessionOptions);
   trackLoad(configuration); trackConfigurationSave(configuration);
 }
-module.exports = { trackLoad, trackConfigurationSave, persistDebugState, install };
+module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, persistDebugState, install };

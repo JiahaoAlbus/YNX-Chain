@@ -158,3 +158,34 @@ test('native close refuses a falsy local storage failure after its original writ
   assert.equal(messages.at(-1).accepted, false); assert.equal(shutdownCalls, 0); assert.equal(flushCalls, 0);
  }
 });
+function configurationRestoreFixture(){
+ const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-configuration-manager'),'utf8'),start=source.indexOf('    async load() {'),end=source.indexOf('    resolveRecentDynamicOptionsFromData(',start),options=require('@theia/debug/lib/browser/debug-session-options').DebugSessionOptions;
+ const body=source.slice(start,end);assert.ok(body.includes("this.storage.getData('debug.configurations'"));assert.ok(body.includes('this.resolveRecentDynamicOptionsFromData(data.recentDynamicOptions)'));
+ const original=vm.runInNewContext('({'+body+'})',{debug_session_options_1:{DebugSessionOptions:options}}).load;
+ class Configuration {constructor(){this.initialized=Promise.resolve();this._current=undefined;this.recentDynamicOptionsTracker=[];}get current(){return this._current;}set current(value){this._current=value;}find(configuration){return {configuration};}resolveRecentDynamicOptionsFromData(values){if(values&&!this.recentDynamicOptionsTracker.length)this.recentDynamicOptionsTracker=values;}}
+ Configuration.prototype.load=original;return {Configuration,options};
+}
+test('a pending saved configuration cannot replace a newer user selection or clear',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);
+ for(const selected of [{configuration:{name:'user-selected'}},undefined]){let release;const manager=new Configuration();manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const pending=manager.load();await new Promise(resolve=>setImmediate(resolve));manager.current=selected;release({current:{configuration:{name:'saved-before-open'}}});await pending;assert.equal(manager.current,selected);}
+});
+test('the latest configuration restore wins while an older read finishes late',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const replies=[],manager=new Configuration();manager.storage={getData:()=>new Promise(resolve=>replies.push(resolve))};
+ const first=manager.load(),second=manager.load();await new Promise(resolve=>setImmediate(resolve));replies[1]({current:{configuration:{name:'newest'}}});await second;replies[0]({current:{configuration:{name:'older'}}});await first;assert.equal(manager.current.configuration.name,'newest');
+});
+test('configuration restore still restores a normal saved selection and dynamic options',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const manager=new Configuration();manager.storage={async getData(){return {current:{configuration:{name:'saved'}},recentDynamicOptions:[{providerType:'python'}]};}};await manager.load();assert.equal(manager.current.configuration.name,'saved');assert.equal(manager.recentDynamicOptionsTracker[0].providerType,'python');
+});
+test('a user selection made before startup load is not replaced by a saved one',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const manager=new Configuration(),selected={configuration:{name:'before-start'}};manager.current=selected;manager.storage={async getData(){return {current:{configuration:{name:'old'}}};}};await manager.load();assert.equal(manager.current,selected);
+});
+test('configuration restore keeps the original compound resolution contract',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const manager=new Configuration(),seen=[];manager.find=(...args)=>{seen.push(args);return {compound:{name:args[0]},workspaceFolderUri:args[1]};};manager.storage={async getData(){return {current:{compound:{name:'both'},name:'both',workspaceFolderUri:'file:///project'}};}};await manager.load();assert.deepEqual(seen,[['both','file:///project']]);assert.equal(manager.current.compound.name,'both');
+});
+test('native close persists the user configuration chosen during a pending restore',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);
+ Configuration.prototype.save=function(){return this.storage.setData('debug.configurations',{current:this.current});};trackLoad(Configuration.prototype);trackConfigurationSave(Configuration.prototype);
+ let release;const saved=[],manager=new Configuration();manager.storage={getData:()=>new Promise(resolve=>{release=resolve;}),async setData(key,value){saved.push({key,value});}};
+ const loading=manager.load();await new Promise(resolve=>setImmediate(resolve));manager.current={configuration:{name:'chosen'}};const closing=persistDebugState([manager]);assert.equal(saved.length,0);
+ release({current:{configuration:{name:'stale'}}});await Promise.all([loading,closing]);assert.deepEqual(saved,[{key:'debug.configurations',value:{current:{configuration:{name:'chosen'}}}}]);
+});
