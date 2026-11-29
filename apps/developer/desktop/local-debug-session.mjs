@@ -10,6 +10,22 @@ import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assert
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), MAX_FRAME = 8 * 1024 * 1024;
+// A terminal exit can race already queued UI input/resize messages. Validate
+// their framing, but do not touch a PTY whose original exit is confirmed.
+export function forwardDebugTerminalControl(message, terminal, ended) {
+  if (!terminal) return false;
+  if (message.op === 'input') {
+    if (typeof message.data !== 'string' || message.data.length > 65536) throw Error('Invalid terminal input');
+    if (!ended) terminal.write(message.data);
+    return true;
+  }
+  if (message.op === 'resize') {
+    if (![message.columns, message.rows].every(n => Number.isInteger(n) && n > 0 && n <= 1000)) throw Error('Invalid terminal dimensions');
+    if (!ended) terminal.resize(message.columns, message.rows);
+    return true;
+  }
+  return false;
+}
 export const DEBUGPY_PINS = Object.freeze({
   'adapter/__main__.py': 'ce6d475e0a1e5dce3cc79b51c254561a8031041b31f1d11904a53dad4e5a095f',
   'adapter/clients.py': '92df10a72a3c013f55b856e56236649b2f9dfbc5d056735ce2e525fbaea2db7c',
@@ -272,8 +288,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
             terminal.onExit(exit => { terminalEnded = true; send({ kind: 'terminalExit', ...exit }); });
             child.stdin.write(encodeDap({ type: 'response', seq: 0, request_seq: reverse.seq, command: 'runInTerminal', success: true, body: { processId: terminal.pid } }));
             send({ kind: 'terminalReady', pid: terminal.pid });
-          } else if (message.op === 'input' && terminal) { if (typeof message.data !== 'string' || message.data.length > 65536) throw Error('Invalid terminal input'); terminal.write(message.data); }
-          else if (message.op === 'resize' && terminal) { if (![message.columns, message.rows].every(n => Number.isInteger(n) && n > 0 && n <= 1000)) throw Error('Invalid terminal dimensions'); terminal.resize(message.columns, message.rows); }
+          } else if (forwardDebugTerminalControl(message, terminal, terminalEnded)) { /* Already delivered or the original PTY has exited. */ }
           else if (message.op === 'stop') { socket.end(); await stop(); }
           else throw Error('Unknown debug session operation');
         };

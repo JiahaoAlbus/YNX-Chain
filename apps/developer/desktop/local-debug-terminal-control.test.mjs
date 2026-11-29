@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {forwardDebugTerminalControl} from './local-debug-session.mjs';
+const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+test('Python terminal controls validate dimensions and preserve live PTY errors',()=>{
+ const failure=Error('original PTY resize failure'),terminal={write(){},resize(){throw failure;}};
+ assert.throws(()=>forwardDebugTerminalControl({op:'resize',columns:0,rows:24},terminal,false),/Invalid terminal dimensions/);
+ assert.throws(()=>forwardDebugTerminalControl({op:'resize',columns:0,rows:24},terminal,true),/Invalid terminal dimensions/);
+ assert.throws(()=>forwardDebugTerminalControl({op:'input',data:null},terminal,true),/Invalid terminal input/);
+ assert.throws(()=>forwardDebugTerminalControl({op:'resize',columns:80,rows:24},terminal,false),error=>error===failure);
+ assert.equal(forwardDebugTerminalControl({op:'stop'},terminal,false),false);
+});
+test('late input and resize do not replace the real PTY exit outcome',{skip:process.platform!=='darwin',timeout:10000},async t=>{
+ const pty=require('node-pty'),terminal=pty.spawn(process.execPath,['-e',"process.stdin.once('data',d=>{process.stdout.write('CHILD_INPUT:'+d,()=>process.exit(7));});"],{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}});let closed=false,output='';t.after(()=>{if(!closed)terminal.kill();});terminal.onData(data=>{output+=data;});
+ const exited=new Promise(resolve=>terminal.onExit(result=>{closed=true;resolve(result);}));assert.equal(forwardDebugTerminalControl({op:'resize',columns:101,rows:37},terminal,false),true);assert.equal(forwardDebugTerminalControl({op:'input',data:'hello\n'},terminal,false),true);
+ const result=await exited;assert.equal(result.exitCode,7);assert.match(output,/CHILD_INPUT:hello/);assert.equal(forwardDebugTerminalControl({op:'input',data:'late\n'},terminal,true),true);assert.equal(forwardDebugTerminalControl({op:'resize',columns:80,rows:24},terminal,true),true);
+});
