@@ -121,6 +121,14 @@ test('brief prewrite contention retries once the original layout owner releases'
  let attempts=0;const store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{if(++attempts<3)throw Object.assign(Error('in use'),{code:'RECOVERY_BUSY'});return task();}});
  await store.setData('layout',{tabs:['main.cpp']});assert.equal(attempts,3);assert.deepEqual((await store.getData('layout')).value,{tabs:['main.cpp']});
 }));
+test('a layout reader waits for brief contention before opening the snapshot',async()=>fixture(async({env,store})=>{
+ await store.setData('layout',{tabs:['opened.cpp']});let attempts=0;const reader=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{if(++attempts<3)throw Object.assign(Error('in use'),{code:'RECOVERY_BUSY'});return task();}});
+ assert.deepEqual((await reader.getData('layout')).value,{tabs:['opened.cpp']});assert.equal(attempts,3);
+}));
+test('a layout read failure after entering its lease is not retried',async()=>fixture(async({env})=>{
+ let attempts=0,reads=0;const failure=Object.assign(Error('read failed'),{code:'RECOVERY_BUSY'}),reader=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{attempts++;return task();}});
+ reader.load=async()=>{reads++;throw failure;};await assert.rejects(reader.getData('layout'),error=>error===failure);assert.equal(attempts,1);assert.equal(reads,1);
+}));
 test('an error after entering a layout mutation is never replayed as lock contention',async()=>fixture(async({env})=>{
  let leases=0,loads=0;const failure=Object.assign(Error('mutation outcome'),{code:'RECOVERY_BUSY'}),store=new LocalWorkbenchStorageStore(env,{processLease:async(_directory,task)=>{leases++;return task();}});
  store.load=async()=>{loads++;throw failure;};await assert.rejects(store.setData('layout',{}),error=>error===failure);assert.equal(leases,1);assert.equal(loads,1);
@@ -131,6 +139,14 @@ test('layout save succeeds after a real competing backend releases its lock', {s
  const holder=spawn(process.execPath,['-e',code,leasePath,profile,helper],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));
  try{assert.equal(await new Promise((resolve,reject)=>{holder.once('message',resolve);holder.once('error',reject);}), 'locked');const {withDraftProcessLease}=require(leasePath),store=new LocalWorkbenchStorageStore(env,{processLease:(directory,task)=>withDraftProcessLease(directory,task,helper,'.ynx-ui-commit.lock')});
   const pending=store.setData('layout',{tabs:['after-release.cpp']});setTimeout(()=>holder.send('release'),100);await pending;assert.equal(await exited,0);assert.equal((await store.getData('layout')).value.tabs[0],'after-release.cpp');
+ }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGTERM');await exited;}}
+}));
+test('layout restore waits for a real writer and its pending file', {skip:process.platform!=='darwin',timeout:30000},async()=>fixture(async({env,root,profile,store})=>{
+ await store.setData('layout',{tabs:['restored.cpp']});const helper=join(root,'helper'),source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const leasePath=require.resolve('../../ynx-workbench/lib/draft-process-lease'),code="const fs=require('node:fs/promises'),path=require('node:path'),{withDraftProcessLease}=require(process.argv[1]);const profile=process.argv[2],pending=path.join(profile,'.ynx-ui-pending-controlled');withDraftProcessLease(profile,async()=>{await fs.writeFile(pending,'in progress');process.send('locked');await new Promise(r=>process.once('message',r));await fs.unlink(pending);},process.argv[3],'.ynx-ui-commit.lock').then(()=>process.disconnect(),e=>{console.error(e);process.exitCode=1;process.disconnect();});";
+ const holder=spawn(process.execPath,['-e',code,leasePath,profile,helper],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>holder.once('exit',resolve));
+ try{assert.equal(await new Promise((resolve,reject)=>{holder.once('message',resolve);holder.once('error',reject);}), 'locked');const {withDraftProcessLease}=require(leasePath),reader=new LocalWorkbenchStorageStore(env,{processLease:(directory,task)=>withDraftProcessLease(directory,task,helper,'.ynx-ui-commit.lock')});
+  const reading=reader.getData('layout');setTimeout(()=>holder.send('release'),100);assert.deepEqual((await reading).value,{tabs:['restored.cpp']});assert.equal(await exited,0);
  }finally{if(holder.exitCode===null&&holder.signalCode===null){holder.kill('SIGTERM');await exited;}}
 }));
 test('an unacknowledged layout rename blocks a second store from overwriting it',async()=>fixture(async({store,env,profile})=>{
