@@ -7,16 +7,19 @@ class NativeWindowClose {
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
-    return Promise.resolve().then(() => this.context.getContext()).then(value => {
+    return Promise.resolve().then(() => this.context.getContext()).catch(error => {
+      if (this.stopped) throw error;
+      return this.context.getContext();
+    }).then(value => {
       if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install(application);
     });
   }
   install(application, bridge) {
-    this.initialized = false;
+    this.initialized = this.layoutReady === true;
     this.canStoreLayout = this.layout?.shouldStoreLayout !== false;
     // Closing an editor during startup must not replace its saved layout with
     // the still-empty shell. The framework also stores layout on shutdown.
-    if (this.layout) this.layout.shouldStoreLayout = false;
+    if (this.layout && !this.initialized) this.layout.shouldStoreLayout = false;
     const { StopReason } = require('@theia/core/lib/common/frontend-application-state');
     this.close = async requestId => {
       if(this.stopped) return false;
@@ -97,6 +100,7 @@ class NativeWindowClose {
     if (manager.sessions.length) throw Error('A debug session started during shutdown');
   }
   onDidInitializeLayout() {
+    this.layoutReady = true;
     if (this.initialized === false) {
       this.initialized = true;
       if (this.layout) this.layout.shouldStoreLayout = this.canStoreLayout;

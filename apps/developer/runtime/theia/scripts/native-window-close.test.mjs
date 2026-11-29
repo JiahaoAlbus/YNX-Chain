@@ -66,6 +66,18 @@ test('Windows hosted page and a stopped context lookup cannot install a local cl
  const pending=second.onStart({});await new Promise(resolve=>setImmediate(resolve));second.onStop();reply({mode:'local',platform:'win32'});await pending;
  assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
 });
+test('Windows close saves the restored layout when initialization precedes the project-context reply',async()=>{
+ let resolveContext;const target={chrome:{webview:{}}},events=[],layout={shouldStoreLayout:true,async storeLayout(){events.push('layout');}},storage={async flush(){events.push('flush');}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>{events.push('veto');return true;}},target,layout,storage,undefined,undefined,5000,{getContext:()=>new Promise(resolve=>resolveContext=resolve)});
+ const starting=close.onStart({});await new Promise(resolve=>setImmediate(resolve));close.onDidInitializeLayout();resolveContext({mode:'local',platform:'win32'});await starting;
+ assert.equal(layout.shouldStoreLayout,true);assert.equal(await target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),true);assert.deepEqual(events,['layout','flush','veto','layout','flush']);close.onStop();
+});
+test('Windows close hook recovers a transient project-context failure without installing for hosted content',async()=>{
+ for(const next of [{mode:'local',platform:'win32'},{mode:'hosted'}]){
+  let calls=0;const target={chrome:{webview:{}}};const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){if(++calls===1)throw Error('temporary context failure');return next;}});
+  await close.onStart({});assert.equal(calls,2);assert.equal(typeof target.__ynxWindowsWorkbenchClose,next.mode==='local'?'function':'undefined');close.onStop();
+ }
+});
 test('native close waits for standard shutdown and rejects cancellation or failure',async()=>{
   const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
   let resolve,reason;const windows={isSafeToShutDown:value=>{reason=value;return new Promise(done=>resolve=done);}};
