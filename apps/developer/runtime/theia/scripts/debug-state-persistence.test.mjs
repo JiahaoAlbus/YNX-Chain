@@ -203,3 +203,13 @@ test('user debug selection during a delayed restore survives real RPC and projec
   assert.deepEqual((await new LocalWorkbenchStorageStore(env).getData('debug.configurations')).value,{current:{configuration:{name:'chosen'}}});
  }finally{await rm(root,{recursive:true,force:true});}
 });
+test('failed latest configuration restore retains its error and ignores a late older result',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);Configuration.prototype.save=function(){assert.fail('failed latest read cannot be saved');};trackLoad(Configuration.prototype);
+ const replies=[],manager=new Configuration(),failure=Error('latest restore unavailable');manager.storage={getData:()=>new Promise((resolve,reject)=>replies.push({resolve,reject}))};
+ const first=manager.load(),second=manager.load(),secondResult=second.then(()=>undefined,error=>error);await new Promise(resolve=>setImmediate(resolve));assert.equal(replies.length,2);replies[1].reject(failure);assert.equal(await secondResult,failure);
+ replies[0].resolve({current:{configuration:{name:'obsolete'}}});await first;assert.equal(manager.current,undefined);await assert.rejects(persistDebugState([manager]),error=>error===failure);
+});
+test('selection during pending debug initialization is preserved by later restore',async()=>{
+ const {Configuration,options}=configurationRestoreFixture(),guard=require('../ynx-workbench/lib/debug-state-persistence').guardConfigurationRestore;guard(Configuration.prototype,options);const manager=new Configuration();let initialized;manager.initialized=new Promise(resolve=>{initialized=resolve;});manager.storage={async getData(){return {current:{configuration:{name:'saved'}}};}};
+ const loading=manager.load(),chosen={configuration:{name:'chosen-during-initialization'}};manager.current=chosen;initialized();await loading;assert.equal(manager.current,chosen);
+});
