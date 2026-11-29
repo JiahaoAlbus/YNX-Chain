@@ -176,6 +176,32 @@ jobs:
           }
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus', children)
           PY
+      - name: Verify classic Ethereum trace ownership
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tests='^(TestClassicEthereumTraceBorrowDifferential|TestClassicEthereumTraceBorrowThreeLayouts|TestClassicEthereumTraceBorrowMixedSuccessor|TestClassicEthereumTraceBorrowConcurrentChecks|TestOriginalAdapterTraceBorrowDifferential|TestClassicEthereumTraceBorrowJournalUnknown|TestEthereumClassicMovedLotProvenanceSurvivesColdRestart)$'
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/consensus > "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl"; then
+            cat "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl"
+          python3 -B - "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/verify')
+          from chain_query_detach_check import validate
+          children = {
+              'TestClassicEthereumTraceBorrowDifferential': ('valid', 'access-list', 'dynamic-fee', 'valid-nil-trace', 'valid-empty-trace', 'self-transfer', 'fee-sender', 'nonce', 'balance', 'late-lot-failure', 'wrong-chain'),
+              'TestClassicEthereumTraceBorrowThreeLayouts': ('atomic-json', 'snapshot-journal', 'block-journal'),
+              'TestClassicEthereumTraceBorrowMixedSuccessor': (),
+              'TestClassicEthereumTraceBorrowConcurrentChecks': (),
+              'TestOriginalAdapterTraceBorrowDifferential': ('success', 'missing-policy', 'insufficient-balance'),
+              'TestClassicEthereumTraceBorrowJournalUnknown': ('snapshot-journal', 'block-journal'),
+              'TestEthereumClassicMovedLotProvenanceSurvivesColdRestart': ('ethereum_legacy_transfer', 'ethereum_access_list_transfer', 'ethereum_dynamic_fee_transfer'),
+          }
+          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus', children)
+          PY
       - name: Verify signed PQ envelope decoding against original
         run: |
           set -euo pipefail

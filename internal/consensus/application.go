@@ -1127,6 +1127,18 @@ func (a *Application) cloneTransactionState(state executionState) executionState
 	return state
 }
 
+// Classic Ethereum validation and account movement do not touch traceLots.
+// Borrow it only until applyAuthorizedEthereumValueTransfer makes its original
+// detached copy immediately before updating provenance. Other transaction
+// types retain the complete original clone and their own ownership rules.
+func (a *Application) cloneClassicEthereumState(state executionState) executionState {
+	trace := state.traceLots
+	state.traceLots = nil
+	state = a.cloneTransactionState(state)
+	state.traceLots = trace
+	return state
+}
+
 // Whole proof history is append-only. Borrow its private immutable base and
 // persistent candidate paths while retaining every other transaction isolation
 // copy. Other transaction kinds and committed snapshots materialize owned maps.
@@ -1206,7 +1218,7 @@ func (a *Application) applyTransactionAt(state executionState, payload []byte, h
 		return next, execution, nil
 	}
 	if kind == EthereumLegacyTransferType || kind == EthereumAccessListTransferType || kind == EthereumDynamicFeeTransferType {
-		return a.applyEthereumValueTransfer(a.cloneTransactionState(state), payload, height, blockTime)
+		return a.applyEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime)
 	}
 	tx, err := a.decodeVerifiedNativeTransaction(payload)
 	if err != nil {
