@@ -1058,3 +1058,8 @@ test('Go Test command carries the original task exit when a source changes durin
   const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,3);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.deepEqual(f.executions,['test']);assert.match(errors[0],/could not be verified/);
  }finally{await f.close();}
 });
+test('Go Test command preserves observed exit when project trust changes during execution',async()=>{
+ const f=await requestFixture();try{const errors=[];f.hooks.execute=async(task,execution,listeners)=>{f.api.workspace.isTrusted=false;setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:4});});return execution;};
+  const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)});const result=await commands.get('ynx.go.test')();assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,4);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.deepEqual(f.executions,['test']);assert.match(errors[0],/could not be verified/);
+ }finally{await f.close();}
+});
