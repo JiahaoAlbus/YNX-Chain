@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	cmttypes "github.com/cometbft/cometbft/types"
 )
 
 func TestReadyPacerRelativeRetainsPreviousSchedule(t *testing.T) {
@@ -161,6 +168,55 @@ func TestReadyPacingWaitStopsOnCancellation(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("pacing wait failed to retire after cancellation")
+	}
+}
+
+// Exercise the real ready-pool entry with a pre-cancelled context. No signed
+// envelope is prepared or submitted; the private journal retains its header.
+func TestReadyPacingPreCancelledPoolClosesQueues(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := &ephemeralSenderPool{root: t.TempDir(), pending: []cmttypes.Tx{nil}}
+	o := options{pacingMode: "bounded-cadence", rounds: 2, offeredRate: 1000,
+		concurrency: 1, observers: 1, reuseResultSlots: true}
+	var submitted, observed, terminal atomic.Int32
+	o.terminalSink = func(transactionResult) error { terminal.Add(1); return nil }
+	txs := make([]cmttypes.Tx, 1)
+	results := []transactionResult{{Index: 0, Status: "not_submitted"}}
+	submit := func(int) (time.Time, bool) { submitted.Add(1); return time.Time{}, false }
+	closed := make(chan struct{})
+	observe := func(_ int, queue <-chan acceptedObservation, _ func(int)) {
+		defer close(closed)
+		for range queue {
+			observed.Add(1)
+		}
+	}
+	stats, err := runReadySenderPool(ctx, o, p, txs, results, submit, observe)
+	if !errors.Is(err, context.Canceled) || stats.Offered != 0 || stats.Prepared != 0 || stats.Completed != 0 ||
+		stats.Supply.JournalAppendAttempts != 0 || stats.Supply.OfferDecodeAttempts != 0 ||
+		stats.Supply.SignAttempts != 0 || stats.Supply.EncodeAttempts != 0 || stats.Supply.DispatchAttempts != 0 ||
+		submitted.Load() != 0 || observed.Load() != 0 || terminal.Load() != 0 || !p.stopped {
+		t.Fatalf("pre-cancelled pool: stats=%+v err=%v", stats, err)
+	}
+	select {
+	case <-closed:
+	default:
+		t.Fatal("observation queue did not retire")
+	}
+	journalPath := filepath.Join(p.root, readySenderJournalName)
+	before, err := os.ReadFile(journalPath)
+	if err != nil || len(before) == 0 || bytes.Count(before, []byte{'\n'}) != 1 || before[len(before)-1] != '\n' {
+		t.Fatalf("original journal header missing: %v", err)
+	}
+	if _, err := runReadySenderPool(ctx, o, p, txs, results, submit, func(_ int, queue <-chan acceptedObservation, _ func(int)) {
+		for range queue {
+		}
+	}); err == nil {
+		t.Fatal("stopped pool was reused")
+	}
+	after, err := os.ReadFile(journalPath)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("stopped pool changed its journal: %v", err)
 	}
 }
 

@@ -103,10 +103,27 @@ jobs:
         env:
           GOMAXPROCS: "1"
           GOMEMLIMIT: "160MiB"
-        run: >-
-          go test -p 1 ./cmd/ynx-consensus-perf-client
-          -run '^(TestReadyPacer(RelativeRetainsPreviousSchedule|ShortJitterRetainsCadence|LongStallDiscardsMissedSlots|CatchupIsBounded|RejectsInvalidModeAndInterval)|TestReadyCadenceIntervalRateBoundaries|TestReadyPoolDirectCallRejectsCadenceAbovePlanBound|TestReadyPacing(WaitRejectsCancelledContext|WaitStopsOnCancellation|OptionsRejectIncompatibleModes))$'
-          -count=1 -timeout=45s -v
+        run: |
+          node --test scripts/loadtest/check-ready-pacing-events.test.mjs
+          go version
+          go env GOVERSION GOOS GOARCH CGO_ENABLED
+          set +e
+          go test -p 1 ./cmd/ynx-consensus-perf-client \
+            -run '^(TestReadyPacer(RelativeRetainsPreviousSchedule|ShortJitterRetainsCadence|LongStallDiscardsMissedSlots|CatchupIsBounded|RejectsInvalidModeAndInterval)|TestReadyCadenceIntervalRateBoundaries|TestReadyPoolDirectCallRejectsCadenceAbovePlanBound|TestReadyPacing(WaitRejectsCancelledContext|WaitStopsOnCancellation|OptionsRejectIncompatibleModes|PreCancelledPoolClosesQueues))$' \
+            -count=1 -timeout=45s -json > "$RUNNER_TEMP/ready-pacing-events.jsonl"
+          test_status=$?
+          cat "$RUNNER_TEMP/ready-pacing-events.jsonl"
+          cat_status=$?
+          set -e
+          if [ "$test_status" -ne 0 ]; then
+            echo "go test failed with exit $test_status (event display exit $cat_status)" >&2 || true
+            exit "$test_status"
+          fi
+          if [ "$cat_status" -ne 0 ]; then
+            echo "Go event display failed with exit $cat_status" >&2 || true
+            exit "$cat_status"
+          fi
+          node scripts/loadtest/check-ready-pacing-events.mjs "$RUNNER_TEMP/ready-pacing-events.jsonl" "$test_status"
       - run: node scripts/verify/integration-contract-check.mjs
       - run: node scripts/verify/chain-core-release-check.mjs
       - run: make no-placeholder-check
