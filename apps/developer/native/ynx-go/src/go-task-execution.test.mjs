@@ -230,6 +230,40 @@ test('closing a rejected Go task-list build cannot cancel a different active bui
   const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();assert.equal(await done,1);terminal.close();assert.equal(terminated,0);release();assert.equal((await original).exitCode,0);
  }finally{await f.close();}
 });
+test('Go task-list cancellation identifies the original controller and waits for its build end',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks(),[other]=await f.provider.provideTasks();let release,terminations=0;
+  f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};release=()=>{for(const listener of listeners)listener({execution,exitCode:143});};return execution;};
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let closed=false;done.then(()=>{closed=true;});terminal.open();while(!release)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.workflow.cancelMenu(other.definition.runId),false);assert.equal(terminations,0);
+  assert.equal(f.workflow.cancelMenu(task.definition.runId),true);assert.equal(f.workflow.cancelMenu(task.definition.runId),true);await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
+  release();assert.equal(await done,130);assert.equal(f.workflow.cancelMenu(task.definition.runId),false);
+ }finally{await f.close();}
+});
+test('Theia terminate task cancels only its original Go list build and waits for end',async()=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));
+ const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation');
+ const framework=await readFile(runtime.resolve('@theia/task/lib/browser/task-service'),'utf8');
+ const method=framework.match(/async terminateTask\(activeTaskInfo\)\s*\{[^}]+\}/)?.[0];assert.ok(method);
+ const terminate=vm.runInNewContext('({' + method + '}).terminateTask');
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();let release,terminations=0;
+  f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};release=()=>{for(const listener of listeners)listener({execution,exitCode:143});};return execution;};
+  const terminal=await task.execution.callback(task.definition),done=new Promise(resolve=>terminal.onDidClose(resolve));let closed=false;done.then(()=>{closed=true;});terminal.open();while(!release)await new Promise(resolve=>setImmediate(resolve));
+  const prototype={async kill(){throw Error('unexpected generic kill');}};installOn(prototype);const service=Object.create(prototype);
+  service.getRunningTasks=async()=>[{taskId:91,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:task.definition.runId}}];
+  service.commands={executeCommand:async(id,request)=>{assert.equal(id,'ynx.go.cancelMenu');return f.workflow.cancelMenu(request);}};
+  await terminate.call(service,{taskId:91});await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,1);assert.equal(closed,false);
+  release();assert.equal(await done,130);
+ }finally{await f.close();}
+});
+test('Go list cancellation rejects missing ownership and leaves ordinary task cancellation unchanged',async()=>{
+ const {installOn}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/go-menu-cancellation');let original=0,command=0;
+ const prototype={async kill(){original++;}};installOn(prototype);const service=Object.create(prototype);service.commands={async executeCommand(){command++;return false;}};
+ service.getRunningTasks=async()=>[{taskId:2,config:{type:'process'}}];await service.kill(2);assert.equal(original,1);assert.equal(command,0);
+ service.getRunningTasks=async()=>[{taskId:3,config:{type:'ynx-go-menu',_source:'YNX Go Build',runId:'11111111-2222-4333-8444-555555555555'}}];
+ await assert.rejects(service.kill(3),/unavailable/);assert.equal(original,1);assert.equal(command,1);
+});
 test('closing the Go task-list terminal before dispatch never cancels restored tasks',async()=>{
  const f=await requestFixture();try{
   await f.workflow.configure();const [task]=await f.provider.provideTasks();let queries=0;f.hooks.restoration=()=>{queries++;return 1;};
@@ -349,6 +383,11 @@ test('Go Project Build command reaches the build lifecycle and reports its failu
  const commands=new Map(),warnings=[];let builds=0;const module={exports:{}},api={commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};}},window:{showWarningMessage:async message=>warnings.push(message)}};
  vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({build:async()=>{builds++;return{exitCode:1};}})}:createRequire(import.meta.url)(name)});
  module.exports.activate({subscriptions:[]});assert.equal((await commands.get('ynx.go.build')()).exitCode,1);assert.equal(builds,1);assert.deepEqual(warnings,['Go build failed with code 1. See its task terminal output.']);
+});
+test('Go controller cancellation command preserves its exact request identity and result',async()=>{
+ const commands=new Map(),calls=[],module={exports:{}},api={commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};}},window:{}};
+ vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({cancelMenu:id=>{calls.push(id);return false;}})}:createRequire(import.meta.url)(name)});
+ module.exports.activate({subscriptions:[]});assert.equal(await commands.get('ynx.go.cancelMenu')('request-id'),false);assert.deepEqual(calls,['request-id']);
 });
 
 test('Go Test F1 verbose success and skip logs are not Problems while compiler errors and failed exit remain',{timeout:2000},async()=>{

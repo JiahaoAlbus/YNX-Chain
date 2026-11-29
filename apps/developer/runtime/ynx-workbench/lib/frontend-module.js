@@ -4,6 +4,7 @@ require('./native-startup-frame').install();
 require('./native-terminal-frame').install();
 require('./terminal-ui-trace').install();
 require('./task-terminal-attachment').install();
+require('./go-menu-cancellation').install();
 const taskRestoration = require('./task-restoration');
 taskRestoration.install();
 require('./tree-cycle-guard').install();

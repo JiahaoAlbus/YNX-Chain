@@ -5,7 +5,7 @@ const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
- const recoveredStops=new WeakMap();
+ const recoveredStops=new WeakMap(),menuControllers=new Map();
  async function verifyRestoration(owner,signal) {
   if(typeof api.commands?.executeCommand!=='function')throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   // The owned workbench command resolves only after the current task snapshot
@@ -344,7 +344,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id){const terminal=menuControllers.get(id);if(!terminal)return false;terminal.close();return true;},cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{recoveryCancellation?.cancelController.abort();if(active || configurationAbort)lifetime.cancel();}));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
@@ -354,11 +354,15 @@ function createGoTasks(api,context,environment,t=text=>text) {
   await tasks(binding,config,randomUUID(),false);
   const definition={type:'ynx-go-menu',target:config.target,runId:randomUUID()};
   const execution=new api.CustomExecution(async()=>{
+   if(menuControllers.has(definition.runId))throw Error('The original Go build controller is already active.');
    const owner={binding,configuration};
-   return createGoMenuTerminal(api,async()=>{
+   const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}
     catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:error?.message || 'Go build failed.'};}
    },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
+   menuControllers.set(definition.runId,terminal);
+   terminal.onDidClose(()=>{if(menuControllers.get(definition.runId)===terminal)menuControllers.delete(definition.runId);});
+   return terminal;
   });
   const task=new api.Task(definition,binding.folder,t('Build Go package'),'YNX Go Build',execution,[]);
   task.group=api.TaskGroup.Build;task.presentationOptions={reveal:api.TaskRevealKind.Always,panel:api.TaskPanelKind.Shared,clear:true};
