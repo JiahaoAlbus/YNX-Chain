@@ -363,6 +363,19 @@ test('a falsy rejected TypeScript save remains a failure and never starts compil
  }
  f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(f.calls.length,0);
 }));
+for(const kind of ['throw','reject'])test('TypeScript cancellation retains its task after termination '+kind, () => lifecycle(async f => {
+ const warnings=[],failure=Error('original termination not confirmed');f.api.window.showWarningMessage=value=>{warnings.push(value);};
+ const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message),task=await f.waitTask();let stops=0;
+ task.terminate=()=>{stops++;if(kind==='throw')throw failure;return Promise.reject(failure);};
+ assert.doesNotThrow(()=>f.runner.cancel());await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);assert.equal(await f.runner.start(),false);assert.match(warnings[0],/not confirmed/i);
+ f.emit('process',{execution:task,exitCode:1});assert.match(await result,/cancelled/);f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(stops,1);
+}));
+test('a late compile receipt after cancellation is terminated only once and remains owned', () => lifecycle(async f => {
+ let release,execution,stops=0;const gate=new Promise(resolve=>release=resolve),warnings=[];f.api.window.showWarningMessage=value=>warnings.push(value);
+ f.api.tasks.executeTask=async task=>{execution={task,terminate(){stops++;return Promise.reject(Error('termination unknown'));}};await gate;return execution;};
+ const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message);await waitUntil(()=>execution);f.runner.cancel();release();await waitUntil(()=>stops===1);await new Promise(resolve=>setImmediate(resolve));f.runner.cancel();
+ assert.equal(stops,1);assert.match(warnings[0],/not confirmed/i);assert.equal(await f.runner.start(),false);f.emit('process',{execution,exitCode:1});assert.match(await result,/cancelled/);
+}));
 test('late reply from a cancelled save cannot release or cancel a newer compile', () => lifecycle(async f => {
  let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const first=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>reply);f.runner.cancel();assert.match(await first,/cancelled/);
  f.document.save=async()=>true;const retry=f.runner.start();const observed=retry.then(()=> 'unexpected',error=>error.message);const task=await f.waitTask();reply(true);await new Promise(resolve=>setImmediate(resolve));

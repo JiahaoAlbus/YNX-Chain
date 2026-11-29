@@ -41,10 +41,19 @@ function createTsCurrentFile(api, context, environment = process.env) {
     })).then(() => undefined);
     stopped.catch(() => {}); return stopped;
   }
+  function terminate(job) {
+    if (!job?.execution || job.terminationRequested) return;
+    job.terminationRequested = true;
+    const failed = error => {
+      job.terminationError = error;
+      try { Promise.resolve(api.window.showWarningMessage?.('TypeScript task termination was not confirmed. Wait for the original task to end.')).catch(() => {}); } catch {}
+    };
+    try { Promise.resolve(job.execution.terminate()).catch(failed); } catch (error) { failed(error); }
+  }
   function cancel() {
     generation++;
     pending?.cancelSave?.();
-    if (pending?.execution) pending.execution.terminate();
+    terminate(pending);
     if (pending?.session) void stop(pending);
     if (unresolved?.unresolvedPhase === 'debug' && unresolved.session) void stop(unresolved);
   }
@@ -186,7 +195,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; }
         throw error;
       }
-      if (generation !== epoch || disposed) job.execution.terminate();
+      if (generation !== epoch || disposed) terminate(job);
       const exit = await completion; job.execution = undefined; validate();
       if (exit !== 0) throw Error('TypeScript compilation failed or was cancelled. Check the terminal and Problems, then retry.');
       const suffix = /\.mts$/i.test(document.uri.fsPath) ? '.mjs' : /\.cts$/i.test(document.uri.fsPath) ? '.cjs' : '.js';
