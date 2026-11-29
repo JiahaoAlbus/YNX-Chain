@@ -246,7 +246,11 @@ func (g *Gateway) handleAccountActivityBound(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "account history snapshot not supplied"})
 		return
 	}
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid activity continuation"})
+		return
+	}
 	for key, values := range q {
 		if len(values) != 1 || (key != "page" && key != "upper" && key != "source" && key != "head" && key != "member" && key != "outer" && key != "account" && key != "previous" && key != "total" && key != "view") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid activity continuation"})

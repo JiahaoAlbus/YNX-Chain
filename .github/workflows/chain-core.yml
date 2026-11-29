@@ -238,7 +238,7 @@ jobs:
               'TestGatewayAccountActivityRequiresSnapshot': (),
               'TestGatewayAccountActivityAdmissionBounded': (),
               'TestGatewayAccountActivityLoopbackHTTP': ('first_continuation', 'unknown_oversize', 'busy_cancel'),
-              'TestGatewayAccountActivityExactIntegers': ('all_original_fields_and_boundaries', 'loopback_negotiation_and_continuation'),
+              'TestGatewayAccountActivityExactIntegers': ('closed_original_schema', 'all_original_fields_and_boundaries', 'loopback_negotiation_and_continuation'),
               'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
               'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
               'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),

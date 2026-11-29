@@ -3,6 +3,8 @@
 `GET /accounts/{account}/activity?view=exact-v2` selects
 `ynx-account-activity-observation-v2`. Omitting `view` retains the original v1
 wire encoding. An unsupported, empty or repeated `view` is rejected.
+Malformed query strings are rejected for both views; they cannot silently
+discard a view selector and return the other format.
 
 The v2 page carries the same account, original transaction identities,
 configured-RPC observation, migration/source and upper-height anchors,

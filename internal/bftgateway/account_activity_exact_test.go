@@ -18,6 +18,45 @@ import (
 )
 
 func TestGatewayAccountActivityExactIntegers(t *testing.T) {
+	t.Run("closed_original_schema", func(t *testing.T) {
+		matches := func(typ reflect.Type, expected []string) bool {
+			var actual []string
+			for i := 0; i < typ.NumField(); i++ {
+				field := typ.Field(i)
+				actual = append(actual, field.Name+"|"+field.Type.String()+"|"+field.Tag.Get("json"))
+			}
+			return reflect.DeepEqual(actual, expected)
+		}
+		transaction := []string{
+			"Hash|string|hash", "Type|string|type", "From|string|from,omitempty", "To|string|to,omitempty",
+			"Amount|int64|amount,omitempty", "Fee|int64|fee", "Nonce|uint64|nonce", "BlockHash|string|blockHash,omitempty",
+			"BlockNum|uint64|blockNumber,omitempty", "Timestamp|time.Time|timestamp", "LotFlows|[]chain.LotFlow|lotFlows,omitempty",
+			"Logs|[]chain.EVMLog|logs,omitempty", "Memo|string|memo,omitempty", "Sponsor|string|sponsor,omitempty",
+			"SponsorPoolID|string|sponsorPoolId,omitempty", "ResourceSource|string|resourceSource,omitempty", "ResourceType|string|resourceType,omitempty",
+			"ResourceConsumed|int64|resourceConsumed,omitempty", "ActionReference|string|actionReference,omitempty",
+		}
+		lot := []string{"LotID|string|lotId", "Amount|int64|amount", "From|string|from", "To|string|to"}
+		log := []string{"Address|string|address", "Topics|[]string|topics", "Data|string|data", "BlockHash|string|blockHash", "BlockNumber|uint64|blockNumber", "TransactionHash|string|transactionHash", "TransactionIndex|uint64|transactionIndex", "LogIndex|uint64|logIndex", "Removed|bool|removed"}
+		for _, schema := range []struct {
+			typ      reflect.Type
+			expected []string
+		}{{reflect.TypeOf(chain.Transaction{}), transaction}, {reflect.TypeOf(chain.LotFlow{}), lot}, {reflect.TypeOf(chain.EVMLog{}), log}} {
+			if !matches(schema.typ, schema.expected) {
+				t.Fatalf("%s schema changed; explicitly review its exact-v2 representation", schema.typ)
+			}
+		}
+		base := reflect.TypeOf(chain.Transaction{})
+		fields := make([]reflect.StructField, base.NumField(), base.NumField()+1)
+		for i := range fields {
+			fields[i] = base.Field(i)
+		}
+		for _, extra := range []reflect.Type{reflect.TypeOf((*int64)(nil)), reflect.TypeOf(int(0)), reflect.TypeOf(uint(0)), reflect.TypeOf(struct{ Value uint64 }{}), reflect.TypeOf(map[string]uint64{})} {
+			modified := append(append([]reflect.StructField(nil), fields...), reflect.StructField{Name: "Future", Type: extra, Tag: `json:"future,omitempty"`})
+			if matches(reflect.StructOf(modified), transaction) {
+				t.Fatalf("schema guard accepted new field of type %s", extra)
+			}
+		}
+	})
 	t.Run("all_original_fields_and_boundaries", func(t *testing.T) {
 		check64 := func(typ reflect.Type, expected ...string) {
 			t.Helper()
@@ -194,10 +233,13 @@ func TestGatewayAccountActivityExactIntegers(t *testing.T) {
 		if status, body := get(oldNext.String()); status == 200 {
 			t.Fatal("v1 continuation silently changed format", string(body))
 		}
-		for _, suffix := range []string{"?view=", "?view=exact-v3", "?view=exact-v2&view=exact-v2"} {
+		for _, suffix := range []string{"?view=", "?view=exact-v3", "?view=exact-v2&view=exact-v2", "?view=exact-v2;foo=bar", "?view=exact-v2&bad;key=x", "?view=exact-v2&bad=%zz"} {
 			if status, body := get(base + suffix); status != 400 {
 				t.Fatal("invalid view accepted", status, string(body))
 			}
+		}
+		if status, body := get(base + "?view=exact%2Dv2"); status != 200 {
+			t.Fatal("valid percent encoding rejected", status, string(body))
 		}
 	})
 }

@@ -42,7 +42,7 @@ class ChainQueryDetachCIControls(unittest.TestCase):
             'TestGatewayAccountActivityRequiresSnapshot': (),
             'TestGatewayAccountActivityAdmissionBounded': (),
             'TestGatewayAccountActivityLoopbackHTTP': ('first_continuation', 'unknown_oversize', 'busy_cancel'),
-            'TestGatewayAccountActivityExactIntegers': ('all_original_fields_and_boundaries', 'loopback_negotiation_and_continuation'),
+            'TestGatewayAccountActivityExactIntegers': ('closed_original_schema', 'all_original_fields_and_boundaries', 'loopback_negotiation_and_continuation'),
             'TestGatewayAccountActivityUnknownOuterKeepsContinuation': (),
             'TestGatewayAccountActivityMixedWholeContinuation': ('missing_original_index', 'duplicate_original_index'),
             'TestGatewayAccountActivityRejectsReorderedRowsAndOversize': ('swap-current-next', 'swap-previous-current'),
@@ -67,8 +67,9 @@ class ChainQueryDetachCIControls(unittest.TestCase):
                 check.validate(stream(changed), package, expected)
         new_test = 'TestGatewayAccountActivityExactIntegers'
         missing = [row for row in rows if row.get('Test') != new_test and not row.get('Test', '').startswith(new_test + '/')]
+        missing_schema = [row for row in rows if row.get('Test') != new_test + '/closed_original_schema']
         skipped = rows[:-1] + [{'Action': 'skip', 'Package': package, 'Test': new_test + '/all_original_fields_and_boundaries'}] + rows[-1:]
-        for changed in (missing, skipped):
+        for changed in (missing, missing_schema, skipped):
             with self.assertRaises(ValueError):
                 check.validate(stream(changed), package, expected)
 
