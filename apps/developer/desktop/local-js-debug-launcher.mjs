@@ -46,7 +46,11 @@ function stop() {
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stop);
 const input = data => send({ op: 'input', data: data.toString('base64') });
-const resize = () => { if (process.stdout.isTTY) send({ op: 'resize', columns: process.stdout.columns, rows: process.stdout.rows }); };
+const resize = () => {
+  const { columns, rows } = process.stdout;
+  if (process.stdout.isTTY && Number.isInteger(columns) && columns > 0 && Number.isInteger(rows) && rows > 0)
+    send({ op: 'resize', columns: Math.min(columns, 1000), rows: Math.min(rows, 1000) });
+};
 function dispose() { clearTimeout(killTimer);process.stdin.off('data', input);process.stdout.off('resize', resize);process.stdin.pause(); }
 socket.once('connect', () => send({ op: 'start', credential: env.YNX_JS_DEBUG_CREDENTIAL, projectId: env.YNX_LOCAL_PROJECT_ID,
   launchId: env.YNX_JS_DEBUG_LAUNCH, args, cwd: process.cwd(), env: { ...env, NODE_OPTIONS: env.YNX_JS_ORIGINAL_NODE_OPTIONS || '' } }));
