@@ -77,6 +77,28 @@ test('a partial Unicode input is not replayed across recovery connections', { ti
  await waitFor(()=>text.includes('CONNECTION2'));view.pty.handleInput('\uDE00\n');await waitFor(()=>inputs.length>0);
  assert.deepEqual(inputs,['\uDE00\n']);
 });
+test('a lost original input receipt blocks later input after reconnect without replay', { timeout: 5000 }, async t => {
+ const base=await mkdtemp('/private/tmp/ynxpty-input-receipt-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0;const inputs=[];
+ const server=createServer(client=>{const number=++connections;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');else if(frame.op==='input'){inputs.push(frame.data);if(number===1)client.destroy();}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>connections===1);await new Promise(resolve=>setTimeout(resolve,30));view.pty.handleInput('first');await waitFor(()=>connections===2);view.pty.handleInput('second');await new Promise(resolve=>setTimeout(resolve,60));assert.deepEqual(inputs,['first']);assert.match(text,/unknown/i);
+});
+test('a legacy owner without input receipts does not permit new input after a disconnected write', { timeout: 5000 }, async t => {
+ const base=await mkdtemp('/private/tmp/ynxpty-legacy-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0;const inputs=[];
+ const server=createServer(client=>{const number=++connections;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n');else if(frame.op==='input'){inputs.push(frame.data);if(number===1)client.destroy();}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>connections===1);await new Promise(resolve=>setTimeout(resolve,30));view.pty.handleInput('first');await waitFor(()=>connections===2);view.pty.handleInput('second');await new Promise(resolve=>setTimeout(resolve,60));assert.deepEqual(inputs,['first']);assert.match(text,/unknown/i);
+});
+test('recovered input uses original owner receipts and preserves chunk order', {timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-receipt-live-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));let onExit;const inputs=[];
+ const child={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){inputs.push(value);},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>child},command:'fixture',args:[],cwd:base,env:{},request,token,socket});await owner.start();const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ try {await waitFor(()=>owner.attached);await new Promise(resolve=>setTimeout(resolve,30));const text='x'.repeat(4095)+'😀'+'y'.repeat(5000);view.pty.handleInput(text);view.pty.handleInput('next');await waitFor(()=>inputs.join('')===text+'next');assert.ok(inputs.every(value=>value.length<=4096));await new Promise(resolve=>setTimeout(resolve,30));}
+ finally {view.pty.close();onExit({exitCode:0});await owner.shutdown();}
+});
 test('recovered view reports an unknown original control and stops sending more input', {timeout:5000}, async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-control-view-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));
  let onExit,calls=0,text='',result;const child={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){calls++;throw Error('original write failed');},resize(){calls++;},kill(){}};

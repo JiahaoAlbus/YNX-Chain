@@ -9,16 +9,16 @@ const { timingSafeEqual } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
+  let child, controller, inputPending, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
   const replay = Buffer.allocUnsafe(maxBytes);
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
-    clients.add(connection); let input = '', authenticated = false;
+    clients.add(connection); let input = '', authenticated = false, inputSequence = 0;
     const send = value => { if (!connection.destroyed) connection.write(JSON.stringify(value) + '\n'); };
     const timer = setTimeout(() => { if (!authenticated) connection.destroy(); }, 5000); timer.unref();
     connection.setEncoding('utf8'); connection.on('error', () => {});
-    connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (controller === connection) controller = undefined; });
+    connection.on('close', () => { clearTimeout(timer); clients.delete(connection); if (inputPending?.connection === connection) { inputPending = undefined; failControl(Error('Original input receipt was not confirmed.')); } if (controller === connection) controller = undefined; });
     connection.on('data', bytes => {
       input += bytes;
       for (let end; (end = input.indexOf('\n')) >= 0;) {
@@ -30,7 +30,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
           const cursor = frame?.cursor === undefined ? 0 : frame.cursor;
           if (frame?.op !== 'attach' || frame.request !== request || !supplied || !timingSafeEqual(supplied, Buffer.from(token, 'hex')) || controller || !Number.isSafeInteger(cursor) || cursor < 0 || cursor > offset) { connection.destroy(); return; }
           authenticated = true; controller = connection;
-          send({ op: 'attached', first, next: offset, exited: !!exited });
+          send({ op: 'attached', first, next: offset, exited: !!exited, inputReceipts: true });
           if (controlFailure) send({ op:'error',message:controlFailure,controlUnknown:true });
           if (retirementFailure) send({ op:'error',message:retirementFailure,retirementUnknown:true });
           if (cursor < first) send({ op: 'gap', droppedBytes: first - cursor });
@@ -45,9 +45,11 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         if ((frame?.op === 'input' && !exited && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) ||
             (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000)) {
           if (controlFailure) { send({op:'error',message:controlFailure,controlUnknown:true});continue; }
-          try { if(frame.op==='input')child.write(frame.data);else child.resize(frame.cols,frame.rows); }
+          if (frame.op === 'input' && (inputPending || frame.sequence !== undefined && (!Number.isSafeInteger(frame.sequence) || frame.sequence !== inputSequence + 1))) { connection.destroy(); return; }
+          try { if(frame.op==='input') { if (frame.sequence !== undefined) { inputSequence = frame.sequence; inputPending = { connection, sequence: frame.sequence }; } child.write(frame.data); if (frame.sequence !== undefined) send({ op: 'input-accepted', sequence: frame.sequence }); } else child.resize(frame.cols,frame.rows); }
           catch(error) { failControl(error); }
         }
+        else if (frame?.op === 'input-observed' && inputPending?.connection === connection && frame.sequence === inputPending.sequence) { inputPending = undefined; send({ op: 'input-confirmed', sequence: frame.sequence }); }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
@@ -80,6 +82,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
   }
   function failControl(error) {
     if(controlFailure)return;
+    inputPending = undefined;
     controlFailure='Original terminal control outcome is unknown: '+(error?.message || 'control failed');
     if(controller&&!controller.destroyed)controller.write(JSON.stringify({op:'error',message:controlFailure,controlUnknown:true})+'\n');
   }
