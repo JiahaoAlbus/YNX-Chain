@@ -1092,10 +1092,42 @@ func LatestBlocksPage(db Database, limit int, after string) ([]chain.Block, stri
 	// the store read lock long enough to starve sync writes and, through RWMutex
 	// writer preference, health checks as well.
 	blocks := make([]chain.Block, 0, limit+1)
+	const maxConsecutiveMissingHeights = 256
+	missing := 0
 	for height := startHeight; ; height-- {
 		if block, found := db.Blocks[strconv.FormatUint(height, 10)]; found {
+			missing = 0
 			blocks = append(blocks, block)
 			if len(blocks) > limit {
+				break
+			}
+		} else {
+			missing++
+			if missing == maxConsecutiveMissingHeights {
+				// Source retention can extend below the first locally indexed
+				// block. Do not walk that potentially enormous empty interval
+				// while holding the Store read lock. Keep only the highest
+				// remaining canonical keys needed to complete this page.
+				remaining := limit + 1 - len(blocks)
+				heights := make([]uint64, 0, remaining)
+				for raw := range db.Blocks {
+					candidate, err := strconv.ParseUint(raw, 10, 64)
+					if err != nil || strconv.FormatUint(candidate, 10) != raw || candidate >= height || candidate < lowerBound {
+						continue
+					}
+					position := sort.Search(len(heights), func(i int) bool { return heights[i] < candidate })
+					if position >= remaining {
+						continue
+					}
+					if len(heights) < remaining {
+						heights = append(heights, 0)
+					}
+					copy(heights[position+1:], heights[position:])
+					heights[position] = candidate
+				}
+				for _, candidate := range heights {
+					blocks = append(blocks, db.Blocks[strconv.FormatUint(candidate, 10)])
+				}
 				break
 			}
 		}
