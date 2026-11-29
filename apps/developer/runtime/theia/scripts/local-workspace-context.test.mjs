@@ -104,6 +104,13 @@ test('a transient local project context failure does not permanently disable pro
 test('a stopped project context cannot register after a delayed context retry',async t=>{
  let calls=0,release;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return new Promise(resolve=>release=resolve);}}),starting=f.contribution.onStart();await settle();assert.equal(calls,2);f.contribution.onStop();release({mode:'local',workspace:boundPath});await starting;assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
 });
+test('an unavailable project context is reported without blocking startup or guessing a project',async t=>{
+ let calls=0,errors=0;const f=fixture(t,{getContext:async()=>{calls++;throw Error('context unavailable');}});f.messages.error=message=>{errors++;assert.match(message,/verify.*project/i);return new Promise(()=>{});};
+ await f.contribution.onStart();assert.equal(calls,2);assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
+});
+test('a stopped project context does not report a delayed context failure',async t=>{
+ let calls=0,rejectRetry,errors=0;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary');return new Promise((_,reject)=>{rejectRetry=reject;});}});f.messages.error=()=>{errors++;};const starting=f.contribution.onStart();await settle();f.contribution.onStop();rejectRetry(Error('late failure'));await starting;assert.equal(errors,0);assert.equal(f.listeners,0);
+});
 test('mismatch warnings deduplicate until the bound project is restored; stop cancels event listening', async t => {
   const f = fixture(t); await f.contribution.onStart();
   f.change([wrong]); await settle(); f.change([wrong]); await settle(); assert.equal(f.warnings.length, 1);

@@ -18,7 +18,11 @@ class LocalWorkspaceContext {
     catch {
       if(this.stopped) return;
       // A transient read failure must not permanently disable project binding.
-      try { context = await this.context.getContext(); } catch { return; }
+      try { context = await this.context.getContext(); }
+      catch {
+        if(!this.stopped) try { Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'))).catch(()=>{}); } catch {}
+        return;
+      }
     }
     if (this.stopped) return;
     if (context?.mode !== 'local' || typeof context.workspace !== 'string') return;
