@@ -59,6 +59,12 @@ try {
   goControls = [...go.matchAll(/^--- PASS: (TestSocialDirectory\S*)/gm)].map(row => row[1]);
   assert.ok(goControls.length > 0, 'actual Social Go controls must execute');
   assert.doesNotMatch(go, /^\s*--- (?:FAIL|SKIP):/m, 'no failed or skipped Social Go controls');
+  assert.equal(goControls.filter(name => name === 'TestSocialDirectoryTransferredFDCloseFailureRetainsOriginal').length, 1,
+    'original transferred-FD custody control must execute');
+  for (const name of ['close-result-unknown', 'revoked-after-rights', 'goexit-after-rights', 'goexit-during-close']) {
+    assert.equal([...go.matchAll(new RegExp(`^    --- PASS: TestSocialDirectoryTransferredFDCloseFailureRetainsOriginal/${name} `, 'gm'))].length, 1,
+      `original transferred-FD ${name} control must execute`);
+  }
   // The test owns bounded peers and their cleanup; do not kill it externally
   // and lose actual child exit or outstanding response-loan debt.
   const tap = await run('kernel-controls', process.execPath, ['--test', '--test-reporter=tap',

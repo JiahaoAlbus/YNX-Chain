@@ -55,10 +55,11 @@ func (p *socialDirectoryPeerConnection) current(ctx context.Context) error {
 }
 
 type SocialDirectoryForwarder struct {
-	cfg     SocialDirectoryForwarderConfig
-	mu      sync.Mutex
-	retired bool
-	seen    map[*http.Request]map[SocialDirectoryOperation]*socialDirectoryCall
+	cfg                SocialDirectoryForwarderConfig
+	mu                 sync.Mutex
+	retired            bool
+	seen               map[*http.Request]map[SocialDirectoryOperation]*socialDirectoryCall
+	closeTransferredFD func(*os.File) error // private per-instance fault seam; nil uses the original Close
 }
 type SocialDirectoryResponseLoan struct{ call *socialDirectoryCall }
 type socialDirectoryCall struct {
@@ -72,17 +73,91 @@ type socialDirectoryCall struct {
 	originals                                      SocialDirectoryOriginals
 	peer                                           *socialDirectoryPeerConnection
 	control                                        *net.UnixConn
+	nodeFD                                         *socialDirectoryNodeFD
 	controlDone, forwardDone, originalEnded        chan struct{}
 	first                                          error
 	unknown, retired, dispatch, complete           bool
 	wSelected, wWritten, ackReceived, remoteClosed bool
 	localClosing, localDone, bindingClosed         bool
 	localCloseUnknown                              bool
+	rightsAttempted                                bool
 	bindingRetired, closeSelected, finishRunning   bool
 	response                                       SocialDirectoryResponseDATA
 	requestSHA, responseSHA                        [32]byte
 	hashesKnown                                    bool
 	changed                                        chan struct{}
+}
+
+// A transferred control descriptor whose first physical Close is uncertain
+// remains strongly owned for the process lifetime. It is never closed again.
+var socialDirectoryFDCustody = struct {
+	sync.Mutex
+	live map[*socialDirectoryNodeFD]struct{}
+}{live: make(map[*socialDirectoryNodeFD]struct{})}
+
+// An uncertain remote transfer or local close keeps the original Source loan
+// and call reachable, even if the product drops its last reference.
+var socialDirectoryUnknownCustody = struct {
+	sync.Mutex
+	live map[*socialDirectoryCall]struct{}
+}{live: make(map[*socialDirectoryCall]struct{})}
+
+type socialDirectoryNodeFD struct {
+	mu       sync.Mutex
+	file     *os.File
+	closeFn  func(*os.File) error
+	selected bool
+	returned bool
+	err      error
+}
+
+func (n *socialDirectoryNodeFD) closeOnce() error {
+	n.mu.Lock()
+	if n.selected {
+		if !n.returned {
+			n.mu.Unlock()
+			return ErrSocialDirectoryUnknown
+		}
+		err := n.err
+		n.mu.Unlock()
+		return err
+	}
+	n.selected = true
+	socialDirectoryFDCustody.Lock()
+	socialDirectoryFDCustody.live[n] = struct{}{}
+	socialDirectoryFDCustody.Unlock()
+	n.mu.Unlock()
+	var err error
+	returned := false
+	func() {
+		defer func() {
+			if !returned {
+				_ = recover()
+				err = ErrSocialDirectoryUnknown
+			}
+		}()
+		if n.closeFn != nil {
+			err = n.closeFn(n.file)
+		} else {
+			err = n.file.Close()
+		}
+		returned = true
+	}()
+	n.mu.Lock()
+	n.returned, n.err = true, err
+	n.mu.Unlock()
+	if err == nil {
+		socialDirectoryFDCustody.Lock()
+		delete(socialDirectoryFDCustody.live, n)
+		socialDirectoryFDCustody.Unlock()
+	}
+	return err
+}
+
+func (n *socialDirectoryNodeFD) closed() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.selected && n.returned && n.err == nil
 }
 
 func NewSocialDirectoryForwarderForOriginalBootstrap(cfg SocialDirectoryForwarderConfig) (*SocialDirectoryForwarder, error) {
@@ -118,7 +193,7 @@ func (f *SocialDirectoryForwarder) reap(r *http.Request) {
 			return
 		}
 		call.mu.Lock()
-		closed := call.bindingClosed && call.localDone && (!call.dispatch || call.remoteClosed)
+		closed := call.bindingClosed && call.localDone && (!call.rightsAttempted || call.remoteClosed)
 		call.mu.Unlock()
 		if !closed {
 			return
@@ -136,6 +211,11 @@ func (s *socialDirectoryCall) remember(e error, unknown bool) error {
 		s.first = e
 	}
 	s.unknown = s.unknown || unknown
+	if unknown {
+		socialDirectoryUnknownCustody.Lock()
+		socialDirectoryUnknownCustody.live[s] = struct{}{}
+		socialDirectoryUnknownCustody.Unlock()
+	}
 	first := s.first
 	s.notifyLocked()
 	s.mu.Unlock()
@@ -389,10 +469,12 @@ func (f *SocialDirectoryForwarder) ForwardOriginal(ctx context.Context, r *http.
 			err = s.remember(fmt.Errorf("Social binding opener panic (%T)", value), true)
 		}
 		s.mu.Lock()
-		physicalUnknown := s.dispatch && (!s.complete || !s.hashesKnown)
+		physicalUnknown := (s.rightsAttempted && !s.dispatch) || (s.dispatch && (!s.complete || !s.hashesKnown))
 		s.mu.Unlock()
 		if err != nil {
 			err = s.remember(err, physicalUnknown)
+		} else if physicalUnknown {
+			s.remember(ErrSocialDirectoryUnknown, true)
 		}
 		close(s.forwardDone)
 		s.mu.Lock()
@@ -445,10 +527,25 @@ func (f *SocialDirectoryForwarder) ForwardOriginal(ctx context.Context, r *http.
 	if e != nil {
 		return loan, e
 	}
+	ownedNodeFD := &socialDirectoryNodeFD{file: nodeFD, closeFn: f.closeTransferredFD}
 	s.mu.Lock()
-	s.control = control
+	s.control, s.nodeFD = control, ownedNodeFD
 	s.mu.Unlock()
-	defer nodeFD.Close()
+	defer func() {
+		// Preserve the original operation failure before observing cleanup.
+		if err != nil {
+			s.remember(err, false)
+		}
+		if closeErr := ownedNodeFD.closeOnce(); closeErr != nil {
+			s.mu.Lock()
+			s.localCloseUnknown = true
+			s.mu.Unlock()
+			first := s.remember(closeErr, true)
+			if err == nil {
+				err = first
+			}
+		}
+	}()
 	deadline, _ := private.Deadline()
 	_ = data.SetDeadline(deadline)
 	_ = control.SetWriteDeadline(deadline)
@@ -456,6 +553,9 @@ func (f *SocialDirectoryForwarder) ForwardOriginal(ctx context.Context, r *http.
 		return loan, e
 	}
 	rights := unix.UnixRights(int(nodeFD.Fd()))
+	s.mu.Lock()
+	s.rightsAttempted = true
+	s.mu.Unlock()
 	n, on, e := data.WriteMsgUnix([]byte{'L'}, rights, nil)
 	if e != nil || n != 1 || on != len(rights) {
 		if e == nil {
@@ -463,7 +563,9 @@ func (f *SocialDirectoryForwarder) ForwardOriginal(ctx context.Context, r *http.
 		}
 		return loan, e
 	}
-	_ = nodeFD.Close()
+	if e = ownedNodeFD.closeOnce(); e != nil {
+		return loan, e
+	}
 	s.controlDone = make(chan struct{})
 	go s.controlLoop()
 	req, e := http.NewRequestWithContext(private, http.MethodGet, "http://"+f.cfg.Service+original.path, nil)
@@ -554,7 +656,7 @@ func (l *SocialDirectoryResponseLoan) Lifetime() SocialDirectoryTransportLifetim
 	s := l.call
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	closed := s.localDone && s.bindingClosed && (!s.dispatch || s.remoteClosed)
+	closed := s.localDone && s.bindingClosed && (!s.rightsAttempted || s.remoteClosed)
 	return SocialDirectoryTransportLifetime{s.retired, s.dispatch, s.complete, s.wWritten, s.ackReceived, s.remoteClosed, s.localDone, s.bindingClosed, closed, s.unknown || s.first != nil, closed && !s.retired && s.first == nil && !s.unknown}
 }
 func (l *SocialDirectoryResponseLoan) FirstCause() error {
@@ -579,7 +681,14 @@ func (s *socialDirectoryCall) finishLocal(ctx context.Context) (bool, error) {
 	}
 	selected := s.localClosing
 	s.localClosing = true
+	nodeFD := s.nodeFD
 	s.mu.Unlock()
+	if nodeFD != nil && !nodeFD.closed() {
+		s.mu.Lock()
+		s.localCloseUnknown = true
+		s.mu.Unlock()
+		s.remember(ErrSocialDirectoryUnknown, true)
+	}
 	if !selected {
 		s.cancel()
 		s.original.active.Store(false)
@@ -652,7 +761,7 @@ func (l *SocialDirectoryResponseLoan) Finish(ctx context.Context) (done bool, er
 			}
 		}
 		if s.bindingClosed && s.localDone {
-			done := !s.dispatch || s.remoteClosed
+			done := !s.rightsAttempted || s.remoteClosed
 			first := s.first
 			s.mu.Unlock()
 			return done, first
@@ -679,9 +788,12 @@ func (l *SocialDirectoryResponseLoan) Finish(ctx context.Context) (done bool, er
 		}
 	}()
 	s.mu.Lock()
-	dispatched, known, complete, alreadyClosed, unknown := s.dispatch, s.hashesKnown, s.complete, s.ackReceived && s.remoteClosed, s.unknown
+	dispatched, rightsAttempted, known, complete, alreadyClosed, unknown := s.dispatch, s.rightsAttempted, s.hashesKnown, s.complete, s.ackReceived && s.remoteClosed, s.unknown
 	s.mu.Unlock()
 	if unknown {
+		return false, s.remember(ErrSocialDirectoryUnknown, true)
+	}
+	if rightsAttempted && !dispatched && !alreadyClosed {
 		return false, s.remember(ErrSocialDirectoryUnknown, true)
 	}
 	if dispatched && !alreadyClosed {
