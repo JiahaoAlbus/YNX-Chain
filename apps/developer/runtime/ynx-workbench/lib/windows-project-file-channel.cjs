@@ -1,6 +1,7 @@
 'use strict';
 const { randomUUID, createHash } = require('node:crypto');
 const MAX_FRAME = 24 * 1024 * 1024;
+const MAX_FILE = 16 * 1024 * 1024;
 
 // The native host supplies an already-authorized duplex stream for one bound
 // project. This client never selects a path to an IPC endpoint or retries a
@@ -8,6 +9,12 @@ const MAX_FRAME = 24 * 1024 * 1024;
 function createProjectFileClient(stream) {
   let closed = false, buffer = '', queuedBytes = 0; const pending = new Map(), queue = [];
   const fail = message => Object.assign(Error(message), { code: 'PROJECT_CHANNEL_UNAVAILABLE' });
+  function decodeContent(value, message) {
+    if (typeof value !== 'string' || value.length % 4 !== 0 || value.length > Math.ceil(MAX_FILE / 3) * 4) throw fail(message);
+    const bytes = Buffer.from(value, 'base64');
+    if (bytes.length > MAX_FILE || bytes.toString('base64') !== value) throw fail(message);
+    return bytes;
+  }
   function close() {
     if (closed) return; closed = true; stream.destroy();
     for (const row of pending.values()) { clearTimeout(row.timer); row.reject(Object.assign(fail('Project response was lost; inspect the original file and save record.'), { sent: row.sent })); }
@@ -18,9 +25,9 @@ function createProjectFileClient(stream) {
   stream.setEncoding('utf8');
   stream.on('data', chunk => {
     if (closed) return; buffer += chunk;
-    if (Buffer.byteLength(buffer) > MAX_FRAME) return close();
     for (let at; (at = buffer.indexOf('\n')) >= 0;) {
       const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
+      if (Buffer.byteLength(line) > MAX_FRAME) return close();
       let response; try { response = JSON.parse(line); } catch { return close(); }
       const row = pending.get(response?.id);
       if (!row || typeof response.ok !== 'boolean' || (response.ok ? Object.keys(response).sort().join() !== 'id,ok,result' : Object.keys(response).sort().join() !== 'code,id,ok' || typeof response.code !== 'string')) return close();
@@ -34,6 +41,7 @@ function createProjectFileClient(stream) {
       // queued operation is admitted after an unresolved response.
       queueMicrotask(drain);
     }
+    if (Buffer.byteLength(buffer) > MAX_FRAME) return close();
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
   function drain() {
@@ -77,8 +85,8 @@ function createProjectFileClient(stream) {
     },
     async read(path) {
       const value = await request('read', { path });
-      if (!value || typeof value.content !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256 || '') || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.content)) throw fail('Invalid project read response.');
-      const content = Buffer.from(value.content, 'base64');
+      if (!value || !/^[a-f0-9]{64}$/.test(value.sha256 || '')) throw fail('Invalid project read response.');
+      const content = decodeContent(value.content, 'Invalid project read response.');
       if (createHash('sha256').update(content).digest('hex') !== value.sha256) { close(); throw fail('Original project read digest does not match its content.'); }
       return { content, sha256: value.sha256 };
     },
@@ -121,8 +129,8 @@ function createProjectFileClient(stream) {
     },
     async draftRead(name) {
       const row = await request('draft-read', { name });
-      if (!row || Object.keys(row).join() !== 'content' || typeof row.content !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.content)) throw fail('Invalid original draft record.');
-      const bytes = Buffer.from(row.content, 'base64'); if (bytes.length > 16 * 1024 * 1024) throw fail('Original draft record exceeds its limit.'); return bytes;
+      if (!row || Object.keys(row).join() !== 'content') throw fail('Invalid original draft record.');
+      return decodeContent(row.content, 'Invalid original draft record.');
     },
     async draftCheck(uri, target) { const row = await request('draft-check', { uri, target }); if (!row || Object.keys(row).join() !== 'valid' || row.valid !== true) throw fail('Original draft location is unavailable.'); },
     async draftBaseline(uri, text) {

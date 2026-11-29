@@ -55,6 +55,27 @@ test('a burst of project reads waits for bounded channel capacity rather than fa
  for(const frame of requests.slice(8))answer(frame);
  const values=await Promise.all(reads);assert.deepEqual(values.map(row=>row.content.toString()),Array.from({length:12},(_,i)=>'file'+i));channel.close();
 });
+test('two individually bounded draft replies can share one large stream chunk',async()=>{
+ const frames=[];let output;const {channel}=fixture((frame,stream)=>{frames.push(frame);output=stream;});
+ const reads=[channel.draftRead('a.json'),channel.draftRead('b.json')];
+ try {
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(frames.length,2);
+  const data=Buffer.alloc(9*1024*1024+128*1024,0x61),content=data.toString('base64');
+  const lines=frames.map(frame=>JSON.stringify({id:frame.id,ok:true,result:{content}})+'\n').join('');
+  assert.ok(Buffer.byteLength(lines)>24*1024*1024);output.write(lines);
+  const values=await Promise.all(reads);assert.deepEqual(values[0],data);assert.deepEqual(values[1],data);
+ } finally {channel.close();}
+});
+test('one oversized complete project reply still closes the channel',async()=>{
+ const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:{Found:true,Value:'x'.repeat(24*1024*1024)}})+'\n'));
+ try{await assert.rejects(channel.uiGet('layout'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});await assert.rejects(channel.uiFlush(),/unavailable/);}finally{channel.close();}
+});
+test('file and draft reads reject noncanonical base64 encodings',async()=>{
+ for(const value of ['YQ','YQ==\n','YR==','YQ-_']) for(const op of ['read','draft-read']) {
+  const {channel}=fixture((frame,output)=>output.write(JSON.stringify({id:frame.id,ok:true,result:op==='read'?{content:value,sha256:hash('a')}:{content:value}})+'\n'));
+  try{await assert.rejects(op==='read'?channel.read('a'):channel.draftRead('a.json'),/Invalid/);}finally{channel.close();}
+ }
+});
 test('channel loss rejects queued requests as unsent and never dispatches them',async()=>{
  const requests=[];const {channel,toClient}=fixture(frame=>requests.push(frame));
  const calls=Array.from({length:10},(_,i)=>channel.read('file'+i).then(()=>({ok:true}),error=>({error})));
