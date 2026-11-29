@@ -24,3 +24,26 @@ test('IDE debug maps use the original local source despite configured deployment
   assert.equal(run.status,1);assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);
  } finally {await fs.rm(root,{recursive:true,force:true});}
 });
+test('the IDE compiler retains the project emitBOM option in generated JavaScript',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-bom-')));
+ try {
+  const file=path.join(root,'main.ts'),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(file,'console.log("ready");\nthrow new Error("expected");\n');
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',emitBOM:true}}));
+  const result=compile(ts,root,file,output),bytes=await fs.readFile(result);
+  assert.deepEqual([...bytes.subarray(0,3)],[0xef,0xbb,0xbf]);
+  const run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});assert.equal(run.status,1);assert.equal(run.stdout.trim(),'ready');assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);
+ } finally {await fs.rm(root,{recursive:true,force:true});}
+});
+test('BOM-enabled JSON package imports preserve metadata and run',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-bom-json-')));
+ try {
+  const file=path.join(root,'main.ts'),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'original',version:'1.2.3'}));
+  await fs.writeFile(file,'import metadata from "./package.json"; console.log(metadata.version);\n');
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',emitBOM:true,resolveJsonModule:true,esModuleInterop:true}}));
+  const result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'1.2.3');
+  assert.equal(JSON.parse((await fs.readFile(path.join(output,'package.json'),'utf8')).replace(/^\uFEFF/,'')).name,'original');
+ } finally {await fs.rm(root,{recursive:true,force:true});}
+});

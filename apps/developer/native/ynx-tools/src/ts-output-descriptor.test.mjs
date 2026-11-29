@@ -52,7 +52,9 @@ test('descriptor writer works inside a workspace-only macOS write sandbox',{skip
 test('real TypeScript compiler uses the native descriptor writer for normal nested output',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-'));
  await fsp.mkdir(path.join(project,'nested'));await fsp.writeFile(path.join(project,'nested','value.ts'),'export const value=42;');const source=path.join(project,'main.ts');await fsp.writeFile(source,'import {value} from "./nested/value"; console.log(value);');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',emitBOM:true}}));
  const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ assert.deepEqual([...(await fsp.readFile(program)).subarray(0,3)],[0xef,0xbb,0xbf]);
 }));
 test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');

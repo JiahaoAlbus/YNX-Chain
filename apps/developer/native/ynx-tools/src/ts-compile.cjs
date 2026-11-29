@@ -62,11 +62,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
   compilerHost.directoryExists = host.directoryExists;
   compilerHost.realpath = name => permitted(name) ? ts.sys.realpath(name) : name;
   const runtimeSources = new Set(), outputs = new Map();
-  compilerHost.writeFile = (name, text, _bom, _error, sources) => {
+  compilerHost.writeFile = (name, text, bom, _error, sources) => {
     name = path.resolve(name);
     if (!inside(name, output)) throw Error('Compiler output escaped its run directory.');
     if (outputs.has(name)) throw Error('Compiler produced a duplicate output path.');
-    outputs.set(name, text);
+    outputs.set(name, bom ? '\uFEFF' + text : text);
     if (/\.(?:js|mjs|cjs)$/i.test(name)) for (const source of sources || []) {
       if (!source.isDeclarationFile) runtimeSources.add(source.fileName);
     }
@@ -101,7 +101,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const emittedType = emittedTypeFor(type);
     const manifest = path.join(target, 'package.json');
     if (outputs.has(manifest)) {
-      const metadataType = JSON.parse(outputs.get(manifest)).type === 'module' ? 'module' : 'commonjs';
+      const metadataType = JSON.parse(outputs.get(manifest).replace(/^\uFEFF/, '')).type === 'module' ? 'module' : 'commonjs';
       if (metadataType !== emittedType) throw Error('Imported package.json type conflicts with the emitted Node module format. Use the configured project runtime/build task.');
       continue;
     }
