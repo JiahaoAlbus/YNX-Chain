@@ -25,6 +25,21 @@ test('ConPTY-style delayed identity, unsigned exit and signal-free cancellation 
  const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request,token,socket,platform:'win32',onStarted:pid=>{started=pid;},onExit:value=>{ended=value;}});await owner.start();
  try{assert.equal(started,undefined);terminal.pid=12345;terminal.emit('ready_datapipe');assert.equal(started,12345);onData('READY');const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'cancel'});await waitFor(()=>killed);assert.deepEqual(killed,[]);onExit({exitCode:0xc000013a});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.deepEqual(ended,{code:0xc000013a,signal:null});session.socket.destroy();}finally{if(owner.exited)await owner.shutdown();}
 });
+test('repeated cancellation does not signal the same original PTY twice',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-cancel-once-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,kills=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){kills++;}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket});await owner.start();
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'cancel'});session.send({op:'cancel'});await waitFor(()=>kills>=1);await new Promise(resolve=>setTimeout(resolve,30));assert.equal(kills,1);session.socket.destroy();}
+ finally{onExit({exitCode:0});await owner.shutdown();}
+});
+test('an uncertain cancellation keeps the owner and is not repeated after reconnect',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-cancel-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,kills=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){kills++;throw Error('signal result unknown');}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket});await owner.start();
+ try{const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='attached'));first.send({op:'cancel'});await waitFor(()=>first.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));assert.equal(owner.exited,undefined);first.socket.destroy();await waitFor(()=>!owner.attached);
+  const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));second.send({op:'cancel'});await new Promise(resolve=>setTimeout(resolve,30));assert.equal(kills,1);assert.equal(owner.exited,undefined);second.socket.destroy();
+ }finally{onExit({exitCode:0});await owner.shutdown();}
+});
 test('an unobserved ConPTY identity cannot publish a completed task',{skip:process.platform==='win32'},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-windows-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit,completed=false;const terminal={pid:0,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
  const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),platform:'win32',onExit(){completed=true;}});await owner.start();onExit({exitCode:0});assert.equal(completed,false);assert.match(owner.exited.recoveryError,/identity was not observed/);await owner.shutdown();

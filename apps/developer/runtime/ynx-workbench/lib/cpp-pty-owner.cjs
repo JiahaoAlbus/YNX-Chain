@@ -9,7 +9,7 @@ const { timingSafeEqual } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, exited, identityError, controlFailure, identityRecorded = false, acknowledged = false, closed = false, chunks = [], retained = 0, offset = 0, first = 0;
+  let child, controller, exited, identityError, controlFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, chunks = [], retained = 0, offset = 0, first = 0;
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
@@ -98,7 +98,14 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     return { pid: child.pid };
   }
   function shutdown() { if (closed) return Promise.resolve(); if (child && !exited) throw Error('Cannot close an active original C/C++ terminal.'); closed = true; for (const client of clients) client.destroy(); return new Promise(resolve => server.close(resolve)); }
-  function cancel() { if (child && !exited) platform === 'win32' ? child.kill() : child.kill('SIGTERM'); }
+  function cancel() {
+    if (!child || exited || cancelAttempted) return;
+    // The original signal may have taken effect even if its call throws.
+    // Retain the owner and never dispatch a second cancellation for it.
+    cancelAttempted = true;
+    try { platform === 'win32' ? child.kill() : child.kill('SIGTERM'); }
+    catch (error) { failControl(error); }
+  }
   return { start, shutdown, cancel, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
 }
 module.exports = { createPtyOwner };
