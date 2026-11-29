@@ -14,11 +14,15 @@ func boundedTransactionPage(db Database, limit int, after string, account *strin
 	include := func(tx chain.Transaction) bool {
 		return account == nil || tx.From == *account || tx.To == *account || tx.Sponsor == *account
 	}
-	// A mismatched map key can hide duplicate hashes or change which cursor
-	// position the legacy sort finds. A monotonic time can make mixed-time
-	// ordering differ from wall-only ordering. Keep the original algorithm for
-	// all such in-memory inputs, which Store.Save also accepts.
+	// Only included rows participate in the original sort and cursor lookup.
+	// A mismatched included key can hide duplicate hashes; an included
+	// monotonic time can make mixed-time ordering differ from wall-only
+	// ordering. Keep the original algorithm for either case, which Store.Save
+	// accepts. The all-feed predicate includes every row.
 	for key, tx := range db.Transactions {
+		if !include(tx) {
+			continue
+		}
 		if key != tx.Hash || tx.Timestamp != tx.Timestamp.Round(0) {
 			return filteredTransactionsPage(db, limit, after, include)
 		}
