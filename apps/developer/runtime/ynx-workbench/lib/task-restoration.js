@@ -37,22 +37,34 @@ function createTaskRestoration() {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Set(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Map(), earlyTaskEnds: new Set(), rawProcessEnds: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
+      // The framework's plugin bridge strips the backend configuration from
+      // process-exit events. Capture it while still on the original watcher;
+      // only Go's backend-generated per-execution UUID can bind a late start.
+      const exitEvidence = host.taskWatcher?.onDidEndTaskProcess?.(event => {
+        if (!record.live || !Number.isSafeInteger(event?.taskId) || event.code === undefined) return;
+        let identity;
+        try {
+          const c = event.config;
+          if (c?.type === 'ynx-go' && c._source === 'YNX Go' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(c.__ynxGoExecution || '')) identity = stableJson(host.fromTaskConfiguration(c));
+        } catch {}
+        if (record.rawProcessEnds.has(event.taskId)) record.rawProcessEnds.set(event.taskId, null);
+        else record.rawProcessEnds.set(event.taskId, { code: event.code, identity });
+      });
       const fail = error => { if (!record.failed) { record.failed = true; record.error = error; } };
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
       record.retire = () => {
         record.live = false;
+        exitEvidence?.dispose();
         fail(Error('Task restoration session changed. Reload the window before retrying.'));
         retire(record.error);
       };
       const confirmIdentity = execution => {
-        // An exit contains only a numeric task ID. A restarted backend can
-        // reuse that ID, so a later configuration cannot prove it was the
-        // same process. Preserve the ambiguity instead of assigning its exit.
-        if(record.earlyProcessEnds.has(execution.id))throw Error('Original task process identity is unresolved. Reload the window before retrying.');
         const identity=stableJson(execution.task);
         if(typeof identity!=='string')throw Error('Original task identity is unavailable. Reload the window before retrying.');
+        const early=record.earlyProcessEnds.get(execution.id);
+        if(early && (!early.identity || early.identity!==identity))throw Error('Original task process identity is unresolved. Reload the window before retrying.');
         if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
         record.identities.set(execution.id,identity);
       };
@@ -60,13 +72,23 @@ function createTaskRestoration() {
         current();
         const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
         const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
-        if (key === '$onDidEndTask') { record.ended.add(id); record.earlyProcessEnds.delete(id); }
+        const raw = key === '$onDidEndTaskProcess' ? record.rawProcessEnds.get(id) : undefined;
+        if (key === '$onDidEndTaskProcess') record.rawProcessEnds.delete(id);
+        if (key === '$onDidEndTask') {
+          // A second bare numeric event cannot resolve the identity of a
+          // previously unidentified process exit. Keep both until the
+          // original task configuration can be matched.
+          if (!record.known.has(id) && record.earlyProcessEnds.has(id)) { record.earlyTaskEnds.add(id); return; }
+          record.ended.add(id); record.earlyProcessEnds.delete(id);
+        }
         // Keep ended identities for the original session so a delayed start
         // cannot recreate an execution which the backend already retired.
         if (execution && record.ended.has(id)) return;
         if (!execution && !record.known.has(id)) {
           if (key === '$onDidEndTaskProcess' && !record.ended.has(id)) {
-            record.earlyProcessEnds.add(id);
+            const previous=record.earlyProcessEnds.get(id);
+            if(previous)record.earlyProcessEnds.set(id,{values,identity:undefined});
+            else record.earlyProcessEnds.set(id,{values,identity:raw && raw.code===values[0] ? raw.identity : undefined});
           }
           return;
         }
@@ -82,6 +104,11 @@ function createTaskRestoration() {
         if (execution) record.known.add(id);
         if (seen) seen.set(id,signature);
         if (key === '$onDidEndTask') record.known.delete(id);
+        if (execution && record.earlyProcessEnds.has(id)) {
+          const early=record.earlyProcessEnds.get(id);record.earlyProcessEnds.delete(id);
+          await deliver('$onDidEndTaskProcess',early.values);
+          if(record.earlyTaskEnds.delete(id))await deliver('$onDidEndTask',[id]);
+        }
       };
       record.refresh = async () => {
         try {
@@ -96,7 +123,11 @@ function createTaskRestoration() {
             }
             if(additions.length){
               await Promise.race([proxy.$initLoadedTasks(additions),retired]);current();
-              for(const value of additions)record.known.add(value.id);
+              for(const value of additions){
+                record.known.add(value.id);
+                const early=record.earlyProcessEnds.get(value.id);
+                if(early){record.earlyProcessEnds.delete(value.id);await deliver('$onDidEndTaskProcess',early.values);if(record.earlyTaskEnds.delete(value.id))await deliver('$onDidEndTask',[value.id]);}
+              }
             }
           }).catch(error=>{fail(error);throw record.error;});
           record.liveTail=pending;void pending.catch(()=>{});await pending;

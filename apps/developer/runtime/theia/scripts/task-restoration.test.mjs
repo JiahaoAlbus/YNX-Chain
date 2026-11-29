@@ -184,6 +184,35 @@ test('a process exit observed before task identity cannot be assigned to a later
  await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,[]);
  await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
 });
+test('a Go exit with the same backend execution UUID is delivered after its late task start',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('matched Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'});
+ f.client.onDidEndTaskProcess({taskId:228,code:7,config:task});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
+ f.client.onTaskCreated({taskId:228,config:task,terminalId:2});assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['start:matched Go','exit:7']);
+ f.client.onDidStartTaskProcess({taskId:228,config:task,processId:459});await f.restoration.wait(generation);assert.deepEqual(f.trace,['start:matched Go','exit:7']);
+});
+test('a matched Go exit and task end arriving before start are delivered once in order',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('finished Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'});
+ f.client.onDidEndTaskProcess({taskId:233,code:7,config:task});f.client.onTaskExit({taskId:233});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
+ f.client.onTaskCreated({taskId:233,config:task,terminalId:2});assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['start:finished Go','exit:7','end:finished Go']);assert.equal(f.ext.taskExecutions.length,0);
+});
+test('a Go exit cannot be assigned to a different backend execution with the same task ID',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),old=config('old Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),next={...old,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'};
+ f.client.onDidEndTaskProcess({taskId:229,code:0,config:old});f.client.onTaskCreated({taskId:229,config:next,terminalId:2});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
+test('a refreshed Go task can receive only its matching previously observed exit',async t=>{
+ const task=config('snapshot Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'});let visible=false;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:230,config:task}]:[])});t.after(f.close);const generation=await f.restoration.wait();
+ f.client.onDidEndTaskProcess({taskId:230,code:5,config:task});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);visible=true;
+ assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['exit:5']);assert.deepEqual([...f.ext.executions.keys()],[230]);
+});
+test('reused Go execution UUID with different task configuration is not the same original task',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),old=config('old Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),next={...old,command:'/project/other'};
+ f.client.onDidEndTaskProcess({taskId:231,code:0,config:old});f.client.onTaskCreated({taskId:231,config:next,terminalId:2});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
+test('multiple early exits with one task ID remain ambiguous even when one has Go identity',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'});
+ f.client.onDidEndTaskProcess({taskId:232,code:0,config:task});f.client.onDidEndTaskProcess({taskId:232,code:0,config:task});f.client.onTaskCreated({taskId:232,config:task,terminalId:2});
+ await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
 test('a refreshed snapshot cannot assign an unidentified prior exit to a reused task ID',async t=>{
  let snapshot=[];const f=fixture({query:()=>Promise.resolve(snapshot)});t.after(f.close);const generation=await f.restoration.wait();
  f.client.onDidEndTaskProcess({taskId:224,code:3});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
@@ -193,7 +222,7 @@ test('an unidentified process exit keeps readiness unresolved while unrelated no
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait();
  f.client.onDidEndTaskProcess({taskId:225,code:4});f.client.onTaskCreated({taskId:226,config:config('independent'),terminalId:2});
  await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);assert.deepEqual(f.trace,['start:independent']);
- f.client.onTaskExit({taskId:225});assert.equal(await f.restoration.wait(generation),generation);
+ f.client.onTaskExit({taskId:225});await assert.rejects(f.restoration.wait(generation),/process identity is unresolved/);
 });
 
 test('late task-start after an observed task end cannot resurrect the stale task ID', async t => {
