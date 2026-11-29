@@ -771,7 +771,7 @@ func (s *Store) compactJournalIfNeededLocked() error {
 
 func (s *Store) resetJournalLocked() error {
 	if strings.TrimSpace(s.path) != "" {
-		if err := writeFileAtomic(s.journalPath, nil); err != nil {
+		if err := writeFileAtomicWithSync(s.journalPath, nil, s.syncChangedDirectoryLocked); err != nil {
 			return err
 		}
 	}
