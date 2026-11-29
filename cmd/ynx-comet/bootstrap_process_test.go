@@ -88,22 +88,32 @@ func startLoopbackCometProcess(t *testing.T, ctx context.Context, binary string,
 }
 
 func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
-	binary := os.Getenv("YNX_COMET_STARTUP_TEST_BINARY")
-	if binary == "" {
-		binary = filepath.Join(t.TempDir(), "ynx-comet")
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		build := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-p", "1", "-o", binary, ".")
-		if raw, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build normal ynx-comet: %v\n%s", err, raw)
-		}
-	}
-	t.Run("native", func(t *testing.T) { testBootstrapCometProcess(t, binary, false) })
-	t.Run("account-pq-whole", func(t *testing.T) { testBootstrapCometProcess(t, binary, true) })
+	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
+	t.Run("native", func(t *testing.T) { testBootstrapCometProcess(t, binary, "") })
+	t.Run("account-pq-whole", func(t *testing.T) {
+		txTool := buildLoopbackCometTestTool(t, "YNX_CONSENSUS_TX_STARTUP_TEST_BINARY", "ynx-consensus-tx", "../ynx-consensus-tx")
+		testBootstrapCometProcess(t, binary, txTool)
+	})
 }
 
-func testBootstrapCometProcess(t *testing.T, binary string, accountPQ bool) {
+func buildLoopbackCometTestTool(t *testing.T, env, name, target string) string {
 	t.Helper()
+	binary := os.Getenv(env)
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), name)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		build := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-p", "1", "-o", binary, target)
+		if raw, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build normal %s: %v\n%s", name, err, raw)
+		}
+	}
+	return binary
+}
+
+func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
+	t.Helper()
+	accountPQ := txTool != ""
 	f := newCometJournalFixtureWithAccountPQ(t, accountPQ)
 	if len(f.doc.Validators) != 1 {
 		t.Fatal("expected one isolated test validator")
@@ -145,10 +155,22 @@ func testBootstrapCometProcess(t *testing.T, binary string, accountPQ bool) {
 			t.Fatal("account PQ registration has not reached its activation height")
 		}
 		t.Logf("account PQ registration height=%d", registered.blockHeight)
-		payload, err = consensus.EncodePQTransaction(consensus.PQWholeType, wire)
-		if err != nil {
+		wirePath := filepath.Join(t.TempDir(), "signed-whole.wire")
+		if err := os.WriteFile(wirePath, wire, 0600); err != nil {
 			t.Fatal(err)
 		}
+		wrap := exec.CommandContext(ctx, txTool, "wrap-pq-whole", "-wire", wirePath)
+		var diagnostics bytes.Buffer
+		wrap.Stderr = &diagnostics
+		payload, err = wrap.Output()
+		if err != nil {
+			t.Fatalf("wrap original Whole with normal offline CLI: %v\n%s", err, diagnostics.String())
+		}
+		envelope, wrappedWire, err := consensus.DecodePQTransaction(payload)
+		if err != nil || envelope.Type != consensus.PQWholeType || !bytes.Equal(wrappedWire, wire) {
+			t.Fatalf("offline CLI changed the original Whole: %v", err)
+		}
+		t.Logf("offline Whole envelope batch=%s abci=%s", consensus.SignedTransactionHash(wire), consensus.SignedTransactionHash(payload))
 		wholeWire, firstHeight = wire, registered.blockHeight+1
 		wantNonce, wantBalance = 2, 991
 	}

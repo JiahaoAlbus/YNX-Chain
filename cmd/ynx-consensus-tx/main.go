@@ -23,6 +23,17 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "wrap-pq-whole" {
+		if err := runWrapPQWhole(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Use wrap-pq-whole -wire <signed file> [-format raw|json] to wrap an already signed PQ batch.")
+		flag.PrintDefaults()
+	}
 	keyPath := flag.String("key", "", "mode-0600 raw 32-byte secp256k1 private key file")
 	chainID := flag.Int64("chain-id", 6423, "numeric YNX chain ID")
 	to := flag.String("to", "", "recipient address in canonical 0x or checksummed ynx1 format")

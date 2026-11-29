@@ -175,7 +175,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           go build -mod=readonly -p 1 -o "$RUNNER_TEMP/ynx-comet" ./cmd/ynx-comet
+          go build -mod=readonly -p 1 -o "$RUNNER_TEMP/ynx-consensus-tx" ./cmd/ynx-consensus-tx
+          go test -mod=readonly -p 1 -count=1 -timeout=60s ./cmd/ynx-consensus-tx
           export YNX_COMET_STARTUP_TEST_BINARY="$RUNNER_TEMP/ynx-comet"
+          export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$RUNNER_TEMP/ynx-consensus-tx"
           events="$RUNNER_TEMP/ynx-comet-process-recovery.jsonl"
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessCommitsAndColdRestarts$' ./cmd/ynx-comet > "$events"; then
             cat "$events"
@@ -666,7 +669,7 @@ jobs:
             internal/bundler/server.go \
             internal/bftgateway/quant.go \
             internal/consensus/asset_authorization_action.go \
-            cmd/ynx-consensus-tx/main.go \
+            cmd/ynx-consensus-tx \
             cmd/ynx-consensus-lab/main.go \
             scripts/verify/consensus-quorum-check.sh \
             scripts/verify/consensus-eip1559-commit-check.sh \
