@@ -2,6 +2,7 @@ package payproduct
 
 import (
 	"context"
+	"errors"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"strings"
 	"testing"
@@ -145,6 +146,32 @@ func TestExpiredInvoiceReadDoesNotOverwriteConcurrentOriginal(t *testing.T) {
 				current := data.Invoices[invoice.ID]
 				if current.Status != "concurrent-review" || current.Settlement != nil {
 					t.Fatal("changed invoice overwritten")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCancelledInvoiceReadDoesNotExpireOrAcceptEvidence(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		t.Run(map[bool]string{false: "provider-unavailable", true: "provider-receipt"}[available], func(t *testing.T) {
+			s, _, invoice, evidence := settlementClaimFixture(t)
+			s.now = func() time.Time { return invoice.ExpiresAt.Add(time.Minute) }
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			provider := &paymentLossPay{fakePay: s.pay.(*fakePay), ready: available, during: cancel}
+			provider.settlement = evidence
+			s.pay = provider
+			if _, err := s.Invoice(ctx, invoice.ID); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled invoice returned a result: %v", err)
+			}
+			if err := s.store.View(func(data Snapshot) error {
+				current := data.Invoices[invoice.ID]
+				if hashJSON(current) != hashJSON(invoice) {
+					t.Fatal("cancelled read changed original invoice")
 				}
 				return nil
 			}); err != nil {

@@ -425,6 +425,9 @@ func (s *Service) createInvoice(ctx context.Context, merchant Merchant, input In
 var errInvoiceSnapshotChanged = errors.New("original invoice changed before settlement claim")
 
 func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
+	}
 	var invoice Invoice
 	var merchant Merchant
 	err := s.store.View(func(data Snapshot) error {
@@ -439,13 +442,22 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 	if err != nil {
 		return Invoice{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
+	}
 	if invoice.Status == "committed" || invoice.Status == "late_payment_review" {
 		return invoice, nil
 	}
 	settlement, evidenceErr := s.pay.Settlement(ctx, invoice.CentralID)
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
+	}
 	if evidenceErr == nil {
 		confirmed, err := s.acceptSettlement(invoice, merchant, settlement)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return Invoice{}, err
+			}
 			return confirmed, nil
 		}
 		if errors.Is(err, errInvoiceSnapshotChanged) || s.now().Before(invoice.ExpiresAt) {
@@ -455,9 +467,12 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 	if !s.now().Before(invoice.ExpiresAt) && invoice.Status != "expired" {
 		original := invoice
 		invoice.Status = "expired"
-		if err := s.saveInvoice(invoice, original, "invoice.expired"); err != nil {
+		if err := s.saveInvoice(ctx, invoice, original, "invoice.expired"); err != nil {
 			return Invoice{}, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
 	}
 	return invoice, nil
 }
@@ -555,8 +570,11 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	}
 	return invoice, nil
 }
-func (s *Service) saveInvoice(invoice, original Invoice, action string) error {
+func (s *Service) saveInvoice(ctx context.Context, invoice, original Invoice, action string) error {
 	return s.store.Update(func(data *Snapshot) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if current, ok := data.Invoices[invoice.ID]; !ok || hashJSON(current) != hashJSON(original) {
 			return errInvoiceSnapshotChanged
 		}
