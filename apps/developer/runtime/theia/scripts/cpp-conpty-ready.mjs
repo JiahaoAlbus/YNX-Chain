@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 export const WINDOWS_TERMINAL_PIN = 'd6bc0912ecfaf2857651965f887a37bfeb04c745c075e8d10b31cbf661d3aef3';
 export function transformConptyReady(source) {
   if (createHash('sha256').update(source).digest('hex') !== WINDOWS_TERMINAL_PIN) throw Error('The retained ConPTY terminal source changed.');
+  const socket = "        _this._socket = _this._agent.outSocket;";
+  if (source.split(socket).length !== 2) throw Error('The retained ConPTY input contract changed.');
+  source = source.replace(socket, socket + "\n        _this._agent.inSocket.on('error', function (err) { _this.emit('ynxWriteError', err); });");
   const start = "            // Run deferreds and set ready state once the first data event is received.\n            _this._socket.once('data', function () {";
   const end = "\n            });\n            // Shutdown if `error` event is emitted.";
   if (source.split(start).length !== 2 || source.split(end).length !== 2) throw Error('The retained ConPTY readiness contract changed.');

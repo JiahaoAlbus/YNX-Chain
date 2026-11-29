@@ -6,7 +6,7 @@ const path = require('node:path');
 // supervisor must durably claim the request before sending `start`; this
 // worker never accepts a second start, even after an ambiguous failure.
 function createConptyWorker({ pty, input, output, platform = process.platform }) {
-  let child, claimed = false, ended = false, identity = false, outputLost = false;
+  let child, claimed = false, ended = false, identity = false, outputLost = false, controlUnknown = false;
   const validText = value => typeof value === 'string' && !value.includes('\0');
   const absolute = value => validText(value) && (platform === 'win32' ? path.win32.isAbsolute(value) : path.isAbsolute(value));
   function loseOutput() { if (outputLost) return; outputLost = true; try { child?.pause(); } catch {} }
@@ -19,6 +19,11 @@ function createConptyWorker({ pty, input, output, platform = process.platform })
   }
   output.on('error', loseOutput); output.on('close', loseOutput);
   output.on('drain', () => { if (!outputLost && child && !ended) try { child.resume(); } catch { loseOutput(); } });
+  function loseControl() {
+    if (controlUnknown || ended) return;
+    controlUnknown = true;
+    send({ op: 'unknown', reason: 'The original task control result is unknown.' });
+  }
   function identify() {
     if (identity || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
     identity = true; send({ op: 'started', pid: child.pid });
@@ -38,7 +43,7 @@ function createConptyWorker({ pty, input, output, platform = process.platform })
     try {
       child = pty.spawn(frame.command, frame.args, { cwd: frame.cwd, env: frame.env, name: 'xterm-256color', cols: frame.cols, rows: frame.rows });
       identify();
-      if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', identify);
+      if (platform === 'win32' && typeof child.on === 'function') { child.on('ready_datapipe', identify); child.on('ynxWriteError', loseControl); }
       child.onData(data => { identify(); const bytes = Buffer.from(data, 'utf8'); for (let cursor = 0; cursor < bytes.length; cursor += 16384) send({ op: 'output', data: bytes.subarray(cursor, cursor + 16384).toString('base64') }); });
       child.onExit(event => {
         identify(); ended = true;
@@ -52,12 +57,13 @@ function createConptyWorker({ pty, input, output, platform = process.platform })
     let frame; try { frame = JSON.parse(line); } catch { return send({ op: 'error', message: 'Invalid control frame.' }); }
     if (frame?.op === 'start') return start(frame);
     if (!child || ended) return send({ op: 'error', message: 'The original task is unavailable.' });
+    if (controlUnknown) return;
     try {
       if (frame.op === 'input' && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 65536) child.write(frame.data);
       else if (frame.op === 'resize' && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000) child.resize(frame.cols, frame.rows);
       else if (frame.op === 'cancel') platform === 'win32' ? child.kill() : child.kill('SIGTERM');
       else send({ op: 'error', message: 'Invalid control frame.' });
-    } catch { send({ op: 'unknown', reason: 'The original task control result is unknown.' }); }
+    } catch { loseControl(); }
   }
   let pending = '';
   input.setEncoding('utf8'); input.on('data', value => {
