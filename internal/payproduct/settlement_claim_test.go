@@ -181,6 +181,34 @@ func TestCancelledInvoiceReadDoesNotExpireOrAcceptEvidence(t *testing.T) {
 	}
 }
 
+func TestCancelledSettlementClaimDoesNotCommitWhileStoreBusy(t *testing.T) {
+	s, merchant, invoice, evidence := settlementClaimFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	s.store.mu.Lock()
+	go func() {
+		close(started)
+		_, err := s.acceptSettlementContext(ctx, invoice, merchant, evidence)
+		done <- err
+	}()
+	<-started
+	cancel()
+	s.store.mu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled claim accepted: %v", err)
+	}
+	if err := s.store.View(func(data Snapshot) error {
+		if hashJSON(data.Invoices[invoice.ID]) != hashJSON(invoice) {
+			t.Fatal("cancelled claim changed original")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSettlementColdReplayPreservesWalletProofAndRejectsReplacement(t *testing.T) {
 	s, m, invoice, v := settlementClaimFixture(t)
 	if _, err := s.acceptSettlement(invoice, m, v); err != nil {

@@ -453,7 +453,7 @@ func (s *Service) Invoice(ctx context.Context, id string) (Invoice, error) {
 		return Invoice{}, err
 	}
 	if evidenceErr == nil {
-		confirmed, err := s.acceptSettlement(invoice, merchant, settlement)
+		confirmed, err := s.acceptSettlementContext(ctx, invoice, merchant, settlement)
 		if err == nil {
 			if err := ctx.Err(); err != nil {
 				return Invoice{}, err
@@ -503,9 +503,15 @@ func (s *Service) SubmitSettlement(ctx context.Context, id, payer, tx, key strin
 	}
 	var merchant Merchant
 	_ = s.store.View(func(data Snapshot) error { merchant = data.Merchants[invoice.MerchantID]; return nil })
-	return s.acceptSettlement(invoice, merchant, settlement)
+	return s.acceptSettlementContext(ctx, invoice, merchant, settlement)
 }
 func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.PaySettlement) (Invoice, error) {
+	return s.acceptSettlementContext(context.Background(), invoice, merchant, v)
+}
+func (s *Service) acceptSettlementContext(ctx context.Context, invoice Invoice, merchant Merchant, v chain.PaySettlement) (Invoice, error) {
+	if err := ctx.Err(); err != nil {
+		return Invoice{}, err
+	}
 	originalInvoiceHash := hashJSON(invoice)
 	_, payerErr := nativewallet.NormalizeNativeAddress(v.Payer)
 	if payerErr != nil || !identifierRE.MatchString(v.ID) || v.CreatedAt.IsZero() || !walletTxPattern.MatchString(v.TransactionHash) || !walletDigestPattern.MatchString(v.AuditHash) {
@@ -521,6 +527,9 @@ func (s *Service) acceptSettlement(invoice Invoice, merchant Merchant, v chain.P
 	auditID := "aud_" + hashString(invoice.MerchantID, "invoice.committed", invoice.ID, v.CreatedAt.Format(time.RFC3339Nano))[:20]
 	invoice.Settlement = &SettlementEvidence{ID: v.ID, ChainID: ChainID, TransactionHash: v.TransactionHash, BlockNumber: v.BlockNumber, Finality: "committed", Payer: v.Payer, Payee: v.PayoutAddress, PayoutAddress: v.PayoutAddress, Amount: v.Amount, Asset: v.Currency, InvoiceID: invoice.ID, CentralInvoiceID: v.InvoiceID, IntentID: v.IntentID, IdempotencyKey: v.IdempotencyKey, ReceiptID: v.ID, Status: "committed", AuditHash: v.AuditHash, AuditID: auditID, CommittedAt: v.CreatedAt, Source: "authoritative-central-pay-api", SourceAsOf: v.CreatedAt, SourceVersion: 1, Confidence: "authoritative"}
 	if err := s.store.Update(func(data *Snapshot) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		current, exists := data.Invoices[invoice.ID]
 		if !exists || (current.Settlement == nil && hashJSON(current) != originalInvoiceHash) {
 			return errInvoiceSnapshotChanged

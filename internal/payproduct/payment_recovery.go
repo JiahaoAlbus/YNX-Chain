@@ -150,7 +150,7 @@ func (s *Service) ReconcilePaymentOutcome(ctx context.Context, session WalletSes
 			if err = s.store.View(func(data Snapshot) error { merchant = data.Merchants[invoice.MerchantID]; return nil }); err != nil {
 				return PaymentOutcome{}, err
 			}
-			invoice, err = s.acceptSettlement(invoice, merchant, evidence)
+			invoice, err = s.acceptSettlementContext(ctx, invoice, merchant, evidence)
 			if err != nil {
 				return PaymentOutcome{}, err
 			}
