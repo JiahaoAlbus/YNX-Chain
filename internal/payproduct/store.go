@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type diskEnvelope struct {
@@ -242,6 +245,18 @@ func cloneSnapshot(in Snapshot) Snapshot {
 	return out
 }
 func strictJSON(raw []byte, out any) error {
+	if err := rejectAmbiguousJSON(raw); err != nil {
+		return err
+	}
+	var shape any
+	shapeDecoder := json.NewDecoder(bytes.NewReader(raw))
+	shapeDecoder.UseNumber()
+	if err := shapeDecoder.Decode(&shape); err != nil {
+		return err
+	}
+	if err := rejectStructFieldAliases(shape, reflect.TypeOf(out), 0); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
@@ -253,6 +268,165 @@ func strictJSON(raw []byte, out any) error {
 			return errors.New("multiple JSON values")
 		}
 		return err
+	}
+	return nil
+}
+
+// encoding/json matches struct fields case-insensitively. Two differently
+// spelled keys must not set the same DTO field; map keys remain case-sensitive.
+func rejectStructFieldAliases(value any, typ reflect.Type, depth int) error {
+	if typ == nil || depth > 64 {
+		return nil
+	}
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if reflect.PointerTo(typ).Implements(reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()) {
+		return nil
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		type field struct {
+			name  string
+			typ   reflect.Type
+			index string
+		}
+		fields := make([]field, 0, typ.NumField())
+		var collect func(reflect.Type, string, int)
+		collect = func(t reflect.Type, prefix string, level int) {
+			if level > 64 {
+				return
+			}
+			for i := 0; i < t.NumField(); i++ {
+				f := t.Field(i)
+				if f.PkgPath != "" {
+					continue
+				}
+				name := strings.Split(f.Tag.Get("json"), ",")[0]
+				if name == "-" {
+					continue
+				}
+				index := fmt.Sprintf("%s/%d", prefix, i)
+				embedded := f.Type
+				for embedded.Kind() == reflect.Pointer {
+					embedded = embedded.Elem()
+				}
+				if f.Anonymous && name == "" && embedded.Kind() == reflect.Struct && !reflect.PointerTo(embedded).Implements(reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()) {
+					collect(embedded, index, level+1)
+					continue
+				}
+				if name == "" {
+					name = f.Name
+				}
+				fields = append(fields, field{name, f.Type, index})
+			}
+		}
+		collect(typ, "", 0)
+		seen := map[string]bool{}
+		for name, child := range object {
+			selected := -1
+			for i, f := range fields {
+				if f.name == name {
+					selected = i
+					break
+				}
+			}
+			if selected < 0 {
+				for i, f := range fields {
+					if strings.EqualFold(f.name, name) {
+						selected = i
+						break
+					}
+				}
+			}
+			if selected < 0 {
+				continue
+			}
+			f := fields[selected]
+			if seen[f.index] {
+				return errors.New("multiple JSON fields address the same DTO field")
+			}
+			seen[f.index] = true
+			if err := rejectStructFieldAliases(child, f.typ, depth+1); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		if typ.Key().Kind() != reflect.String {
+			return nil
+		}
+		if object, ok := value.(map[string]any); ok {
+			for _, child := range object {
+				if err := rejectStructFieldAliases(child, typ.Elem(), depth+1); err != nil {
+					return err
+				}
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if array, ok := value.([]any); ok {
+			for _, child := range array {
+				if err := rejectStructFieldAliases(child, typ.Elem(), depth+1); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Reject duplicate decoded object names (including escaped aliases) before
+// typed decoding, which otherwise silently keeps the last occurrence.
+func rejectAmbiguousJSON(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return errors.New("invalid JSON UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var read func(int) error
+	read = func(depth int) error {
+		if depth > 64 {
+			return errors.New("JSON nesting exceeds bound")
+		}
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch token {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				key, err := dec.Token()
+				name, ok := key.(string)
+				if err != nil || !ok || seen[name] {
+					return errors.New("duplicate or invalid JSON field")
+				}
+				seen[name] = true
+				if err = read(depth + 1); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err = read(depth + 1); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	if err := read(0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("multiple JSON values")
 	}
 	return nil
 }
