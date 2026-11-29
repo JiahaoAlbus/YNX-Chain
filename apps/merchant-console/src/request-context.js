@@ -11,6 +11,8 @@ export function merchantFailureMessage(error, locale = 'en') {
   switch (error?.code) {
     case 'MERCHANT_REFUND_ORIGINAL_CHANGED':
       return localized('The original refund evidence does not match. Keep the original record and refresh it before continuing.', '原退款证据不匹配。请保留原记录并刷新后再继续。', '原退款證據不相符。請保留原紀錄並重新整理後再繼續。');
+    case 'MERCHANT_REFUND_OUTCOME_UNCONFIRMED':
+      return localized('A refund outcome is unconfirmed. Check the original refund before exporting reconciliation.', '退款结果尚未确认，请先查询原退款再导出对账单。', '退款結果尚未確認，請先查詢原退款再匯出對帳單。');
     case 'MERCHANT_MUTATION_UNRESOLVED':
       return localized('The original request outcome is unconfirmed. Keep its original inputs and check the same request.', '原请求结果尚未确认。请保留原始输入并查询同一请求。', '原請求結果尚未確認。請保留原始輸入並查詢同一請求。');
     case 'ORIGINAL_AUTHORITY_REQUIRED':

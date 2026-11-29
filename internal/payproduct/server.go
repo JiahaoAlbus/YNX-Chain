@@ -487,10 +487,10 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
 	for _, refund := range state.Refunds {
-		if refund.Status == "refunded" && refund.Evidence != nil {
+		if refund.Status == "unknown" || refund.Status == "submitted" || refund.Status == "refunded" {
 			invoice, ok := state.Invoices[refund.InvoiceID]
 			if !ok || invoice.Settlement == nil {
-				respond(w, 0, nil, errors.New("original refund invoice requires reconciliation"))
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
 				return
 			}
 		}
@@ -498,11 +498,15 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 	for _, invoice := range items {
 		value, err := paymentFinancials(state, invoice)
 		if err != nil {
+			if errors.Is(err, errOriginalRefundEvidence) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_ORIGINAL_CHANGED", "code": "MERCHANT_REFUND_ORIGINAL_CHANGED"})
+				return
+			}
 			respond(w, 0, nil, err)
 			return
 		}
 		if value.RefundStatus == "unknown" {
-			respond(w, 0, nil, errors.New("original refund outcome requires reconciliation"))
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "MERCHANT_REFUND_OUTCOME_UNCONFIRMED", "code": "MERCHANT_REFUND_OUTCOME_UNCONFIRMED"})
 			return
 		}
 	}

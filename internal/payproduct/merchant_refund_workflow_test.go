@@ -57,7 +57,7 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 	s.store = coldBefore
 	server = newMerchantBusinessServer(s, verifier)
 	w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
-	if w.Code == 200 || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_OUTCOME_UNCONFIRMED"`) || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
 		t.Fatal("unknown refund exported as final net", w.Code, w.Body)
 	}
 	w = merchantQARequest(server, "POST", "/v1/merchant/refunds/"+request.ID+"/refresh", `{}`, carrier.Token, "")
@@ -108,7 +108,7 @@ func TestMerchantHTTPPartialRefundUsesScopedProviderAndColdSeventyReadback(t *te
 		t.Fatal("cold mismatched refund returned success or resent", w.Code, w.Body, provider.createCalls)
 	}
 	w = merchantQARequest(server, "GET", "/v1/merchant/reconciliation.csv", "", carrier.Token, "")
-	if w.Code == 200 || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"MERCHANT_REFUND_ORIGINAL_CHANGED"`) || strings.Contains(w.Body.String(), "invoice_id,central_invoice_id") {
 		t.Fatal("wrong refund evidence exported as CSV", w.Code, w.Body)
 	}
 	verifier.active.Store(false)

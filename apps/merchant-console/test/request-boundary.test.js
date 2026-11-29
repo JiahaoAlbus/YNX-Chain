@@ -25,6 +25,8 @@ test('original lookup preserves bounded V4 and current refusal codes',async()=>{
 test('merchant refusal messages distinguish missing authority, invalid session and unknown original',()=>{
  assert.match(merchantFailureMessage({code:'MERCHANT_REFUND_ORIGINAL_CHANGED'}),/Keep the original record/);
  assert.match(merchantFailureMessage({code:'MERCHANT_REFUND_ORIGINAL_CHANGED'},'zh-Hans'),/保留原记录/);
+ assert.match(merchantFailureMessage({code:'MERCHANT_REFUND_OUTCOME_UNCONFIRMED'}),/Check the original refund/);
+ assert.match(merchantFailureMessage({code:'MERCHANT_REFUND_OUTCOME_UNCONFIRMED'},'zh-Hans'),/先查询原退款/);
  assert.match(merchantFailureMessage({code:'ORIGINAL_AUTHORITY_REQUIRED'}),/authorization is unavailable/);
  assert.match(merchantFailureMessage({code:'AUTHORITY_SNAPSHOT_REQUIRED'}),/original request/);
  assert.match(merchantFailureMessage({code:'INVALID_SESSION'}),/current merchant session/);
