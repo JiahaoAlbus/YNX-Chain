@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -36,5 +38,45 @@ func TestReadyPacingOfferPlanSpan(t *testing.T) {
 	}
 	if err := validateOfferPlan("ready-pool", 1025, 2, 2048, 2048, time.Second); err == nil || err.Error() != "planned offering span cannot fit the complete configured timeout" {
 		t.Fatalf("oversized plan span first cause: %v", err)
+	}
+	// A plan can fit the originally configured timeout yet no longer fit after
+	// setup. These contexts only exercise time budgeting, without any sender.
+	if err := validateOfferPlan("ready-pool", 2, 2, 2048, .6, 10*time.Second); err != nil {
+		t.Fatalf("configured timeout rejected a five-second plan: %v", err)
+	}
+	if err := validateReadyRemainingOfferSpan(2, 2, .6, time.Second); err == nil || err.Error() != "remaining timeout cannot fit ready-pool offering span" {
+		t.Fatalf("infeasible remaining budget accepted: %v", err)
+	}
+	if err := validateReadyRemainingOfferSpan(2, 2, .6, 5*time.Second-2*time.Nanosecond); err == nil {
+		t.Fatal("equal deadline accepted")
+	}
+	if err := validateReadyRemainingOfferSpan(2, 2, .6, 5*time.Second-time.Nanosecond); err != nil {
+		t.Fatalf("strictly earlier last offer rejected: %v", err)
+	}
+	if err := validateReadyRemainingOfferSpan(2, 2, .6, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("zero remaining time lost deadline cause: %v", err)
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShort()
+	if err := validateReadyRemainingOfferPlan(short, 2, 2, .15); err == nil || err.Error() != "remaining timeout cannot fit ready-pool offering span" {
+		t.Fatalf("context's remaining budget was ignored: %v", err)
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelLong()
+	if err := validateReadyRemainingOfferPlan(long, 2, 2, .15); err != nil {
+		t.Fatalf("sufficient remaining budget rejected: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := validateReadyRemainingOfferPlan(cancelled, 2, 2, .6); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context lost its first cause: %v", err)
+	}
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if err := validateReadyRemainingOfferPlan(expired, 2, 2, .6); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired context lost its first cause: %v", err)
+	}
+	if err := validateReadyRemainingOfferPlan(context.Background(), 2, 2, .6); err == nil || err.Error() != "ready-pool deadline missing" {
+		t.Fatalf("missing deadline accepted: %v", err)
 	}
 }

@@ -929,6 +929,11 @@ func execute(o options) error {
 		if err := validateOfferPlan(o.senderMode, len(txs), o.rounds, maxTransactions, o.offeredRate, o.timeout); err != nil {
 			return err
 		}
+		if o.senderMode == "ready-pool" {
+			if err := validateReadyRemainingOfferPlan(ctx, len(txs), o.rounds, o.offeredRate); err != nil {
+				return err
+			}
+		}
 		var pool *ephemeralSenderPool
 		if o.rounds > 1 {
 			pool, err = loadSenderPool(o.manifest, manifestRaw, m, migration, txs, o.rounds)
@@ -968,6 +973,11 @@ func execute(o options) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if o.senderMode == "ready-pool" {
+			if err := validateReadyRemainingOfferPlan(ctx, len(txs), o.rounds, o.offeredRate); err != nil {
+				return err
+			}
 		}
 		started := time.Now()
 		at := started.UTC()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"math"
 	"time"
@@ -18,6 +19,29 @@ func validateOfferPlan(mode string, senders, rounds, maxRecords int, rate float6
 	}
 	if oversized {
 		return errors.New("total round transactions exceed bounded input limit")
+	}
+	return nil
+}
+
+// The timeout starts before preparation. Recheck the ready-pool lower bound
+// against the time left, without treating that bound as a completion promise.
+func validateReadyRemainingOfferPlan(ctx context.Context, senders, rounds int, rate float64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("ready-pool deadline missing")
+	}
+	return validateReadyRemainingOfferSpan(senders, rounds, rate, time.Until(deadline))
+}
+
+func validateReadyRemainingOfferSpan(senders, rounds int, rate float64, remaining time.Duration) error {
+	if remaining <= 0 {
+		return context.DeadlineExceeded
+	}
+	if err := validateOfferPlanSpan("ready-pool", senders, rounds, rate, remaining); err != nil {
+		return errors.New("remaining timeout cannot fit ready-pool offering span")
 	}
 	return nil
 }
