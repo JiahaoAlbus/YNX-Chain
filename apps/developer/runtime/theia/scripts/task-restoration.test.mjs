@@ -2,6 +2,9 @@ import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { mkdtemp,realpath,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
@@ -394,6 +397,16 @@ test('a later barrier discovers an original running task when its start event wa
  let visible=false;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:111,config:config('lost start')}]:[])});t.after(f.close);
  const generation=await f.restoration.wait();assert.equal(f.ext.taskExecutions.length,0);visible=true;
  assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual([...f.ext.executions.keys()],[111]);assert.equal(f.ext.taskExecutions[0].task.name,'lost start');
+});
+test('the real Go workflow refuses duplicate dispatch when a refreshed snapshot reveals the original task',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-restoration-live-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const runId='11111111-2222-4333-8444-555555555555',task=config('original Go run',{_scope:'file://'+root,command:join(root,'.ynx-go/build/program-'+runId),options:{cwd:root}});let visible=false,dispatches=0;
+ const f=fixture({query:()=>Promise.resolve(visible?[{taskId:115,config:task}]:[])});t.after(f.close);await f.restoration.wait();
+ const folder={uri:{scheme:'file',fsPath:root}},document={uri:{scheme:'file',fsPath:join(root,'main.go')},isDirty:false,isClosed:false,version:1};
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[document]},window:{activeTextEditor:{document}},commands:{executeCommand:(_id,expected)=>f.restoration.wait(expected)},tasks:{get taskExecutions(){return f.ext.taskExecutions;},registerTaskProvider(){return{dispose(){}};},executeTask(){dispatches++;throw Error('unexpected duplicate');}}};
+ const {createGoTasks}=require('../../../native/ynx-go/src/go-tasks.cjs'),workflow=createGoTasks(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001'});t.after(()=>workflow.dispose());
+ visible=true;await assert.rejects(workflow.run(),/already running/);assert.equal(dispatches,0);assert.deepEqual([...f.ext.executions.keys()],[115]);
+ visible=false;f.client.onTaskExit({taskId:115});await f.restoration.wait();assert.equal(workflow.status().running,false);assert.equal(dispatches,0);
 });
 test('a stale refreshed snapshot cannot revive a task ended while the query was pending',async t=>{
  const pending=deferred();let calls=0;const f=fixture({query:()=>++calls<=2?Promise.resolve([]):pending.promise});t.after(f.close);
