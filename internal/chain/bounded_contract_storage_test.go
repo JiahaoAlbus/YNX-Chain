@@ -146,6 +146,16 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stack-grows-past-initial-capacity", func(t *testing.T) {
+		// Push 33 words, including the high bit at the bottom, then drain
+		// the other 32 words before returning the first value.
+		const pushes = 32
+		code := "0x7f" + topBit + strings.Repeat("6001", pushes) + strings.Repeat("50", pushes) + "60005260206000f3"
+		result, steps, err := CallBoundedContract(code, "0x00000000", nil)
+		if err != nil || result != "0x"+topBit || steps != 2*pushes+6 {
+			t.Fatalf("deep stack: got %q after %d steps (%v)", result, steps, err)
+		}
+	})
 	input := big.NewInt(5)
 	var vm evmSubsetVM
 	vm.push(input)
