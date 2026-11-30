@@ -6,6 +6,13 @@ import { runTypescriptLanguageRequest } from "../src/typescript-lsp.mjs";
 const server = await resolveExecutable(["typescript-language-server"]);
 const files = { "src/math.ts": "export function add(left: number, right: number) { return left + right; }\nconst total = ad\n" };
 
+test("TypeScript language server reports diagnostics for a Unicode path", { skip: !server }, async () => {
+  const activePath = "src/项目/主.ts";
+  const diagnostics = await runTypescriptLanguageRequest({ files: { [activePath]: 'const value: number = "wrong";\n' }, activePath, operation: "diagnostics" });
+  assert.ok(diagnostics.result.some(item => String(item.code) === "2322"), JSON.stringify(diagnostics.result));
+  assert.equal(diagnostics.sandbox.network, false);
+});
+
 test("TypeScript language server provides real completion, definitions and document symbols", { skip: !server }, async () => {
   const completion = await runTypescriptLanguageRequest({ files, activePath: "src/math.ts", operation: "completion", position: { line: 1, character: 16 } });
   const items = Array.isArray(completion.result) ? completion.result : completion.result?.items || [];
