@@ -2,6 +2,9 @@ const installed = new WeakSet();
 const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new WeakMap();
 const ownedCloses = new WeakMap();
 const uncertainStarts = new WeakMap();
+function logConnection(widget, level, message) {
+  try { void Promise.resolve(widget.logger?.[level]?.(message)).catch(() => {}); } catch (_) {}
+}
 function getUncertainTerminalStart(widget) { return uncertainStarts.get(widget); }
 function beginOwnedTerminalStart(widget) {
   const uncertain = uncertainStarts.get(widget);
@@ -131,12 +134,12 @@ function installOn(prototype, timeoutMs = 10000) {
             if (widget.onDidDispose) disposeListener = widget.onDidDispose(() => reject(Error('Terminal was closed before output connected')));
           })]);
           if (widget.isDisposed) throw Error('Terminal was closed before output connected');
-          try { widget.logger?.info?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=connected elapsedMs=${Date.now() - started}`); } catch (_) {}
+          logConnection(widget, 'info', `YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=connected elapsedMs=${Date.now() - started}`);
         } catch (error) {
           connectionFailed = true; firstFailure = error;
           failed = true;
           if (pending) failedConnections.add(pending);
-          try { widget.logger?.warn?.(`YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`); } catch (_) {}
+          logConnection(widget, 'warn', `YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`);
           try { if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Close this terminal and retry.'); } catch (_) {}
           // Dismissal must not hold up failure cleanup or a later retry.
           reportFailure(pending);

@@ -51,6 +51,13 @@ test('a logging failure cannot turn a connected original terminal into a failed 
  const f=fixture({kind:'user'});let closes=0;f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async()=>{closes++;};f.widget.logger={info(){throw Error('logger failed');}};
  await f.widget.start();assert.equal(closes,0);
 });
+test('asynchronous diagnostic failures do not escape terminal connection or its cleanup',async()=>{
+ const connected=fixture({kind:'user'});connected.widget.logger={info:()=>Promise.reject(Error('diagnostic failed'))};
+ await connected.widget.start(17);assert.equal(connected.records.size,0);
+ const failed=fixture({kind:'user',connect:false,timeout:10});let closes=0;failed.widget.createTerminal=async()=>17;failed.widget.shellTerminalServer.close=async()=>{closes++;};
+ failed.widget.logger={warn:()=>Promise.reject(Error('diagnostic failed'))};await assert.rejects(failed.widget.start(),/timed out/);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);
+});
 test('listener disposal failure still releases the original attachment and remains unresolved',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10}),failure=Error('listener disposal failed');let closes=0;
  f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async()=>{closes++;};f.widget.onDidDispose=()=>({dispose(){throw failure;}});
