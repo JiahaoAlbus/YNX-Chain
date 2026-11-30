@@ -85,6 +85,25 @@ test('the original owner records its child exit while the workspace is temporari
  } finally {await fs.rename(moved,f.workspace);}
  const result=f.journal.readRequest(id);assert.equal(result.state,'exited');assert.equal(result.end.code,9);assert.equal(result.outputState,'same');await fs.access(f.output);
 }));
+test('the separate original owner persists its real child exit while the workspace is moved',{skip:posixOnly,timeout:15000},()=>fixture(async f=>{
+ const id=randomUUID(),extension=path.join(f.base,'extension');await fs.mkdir(extension);f.journal.prepare(id,f.output,f.source);
+ for(const name of ['ts-operation-owner.cjs','ts-operation-journal.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(extension,name));
+ // TEST_ONLY compiler waits for a controlled gate, so the actual owner and
+ // child remain live while only the isolated project directory is moved.
+ await fs.writeFile(path.join(extension,'ts-compile.cjs'),"const fs=require('node:fs');fs.writeFileSync(process.env.YNX_TEST_READY,'ready');const timer=setInterval(()=>{if(fs.existsSync(process.env.YNX_TEST_RELEASE)){clearInterval(timer);process.exitCode=9;}},10);setTimeout(()=>process.exit(88),5000).unref();");
+ const ready=path.join(f.base,'ready'),release=path.join(f.base,'release'),moved=f.workspace+'-original',owner=spawn(process.execPath,[path.join(extension,'ts-operation-owner.cjs'),id],{env:{...process.env,...f.env,YNX_TEST_READY:ready,YNX_TEST_RELEASE:release},stdio:'ignore'});let movedWorkspace=false;
+ const exited=once(owner,'exit');
+ try {
+  let started=false;for(let i=0;i<500;i++){try{await fs.access(ready);started=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}
+  assert.equal(started,true);await fs.rename(f.workspace,moved);movedWorkspace=true;await fs.writeFile(release,'go');
+  const [code,signal]=await exited;assert.equal(code,9);assert.equal(signal,null);await fs.access(path.join(moved,path.basename(f.output)));
+  assert.throws(()=>f.journal.readRequest(id),/ENOENT/);await fs.rename(moved,f.workspace);movedWorkspace=false;
+  const result=f.journal.readRequest(id);assert.equal(result.state,'exited');assert.equal(result.end.code,9);assert.equal(result.outputState,'same');
+ } finally {
+  await fs.writeFile(release,'go').catch(()=>{});if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}
+  if(movedWorkspace)await fs.rename(moved,f.workspace);
+ }
+}));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
  const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);
