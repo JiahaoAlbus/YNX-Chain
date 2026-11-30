@@ -56,6 +56,23 @@ test('unchanged multi-file replacement applies and saves its original matches',a
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:2,removed:2});assert.deepEqual(f.errors,[]);
 });
+test('replace all with one matching file confirms and uses the verified save path',async()=>{
+ const f=fixture(['a']);let confirms=0;f.widget.confirmReplaceAll=async()=>{confirms++;return true;};
+ const pending=replaceBatch(f.widget,undefined,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(confirms,1);assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:1,removed:1});assert.deepEqual(f.errors,[]);
+});
+test('replace all with one matching file keeps its result when persistence is unconfirmed',async()=>{
+ const f=fixture(['a']);f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=replaceBatch(f.widget,undefined,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);
+ for(const document of f.documents.values())document.setDirty(false);
+});
+test('explicit file and result actions retain their existing editor behavior',async()=>{
+ for(const select of [f=>f.rows[0],f=>f.rows[0].parent]){
+  const f=fixture(['a']),node=select(f);let received;f.deps.original=function(value){received=[this,value];return 'original';};
+  assert.equal(await replaceBatch(f.widget,node,f.deps),'original');assert.deepEqual(received,[f.widget,node]);assert.equal(f.counts().applies,0);
+ }
+});
 test('a newer search result tree survives the older replacement save',async()=>{
  const f=fixture();let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
  f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;for(const document of f.documents.values())document.dirty=false;};

@@ -86,7 +86,9 @@ async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
   const rows = collectMatches(nodes, dependencies.isFile, dependencies.isLine);
-  if (new Set(rows.map(row => row.fileUri)).size < 2) return dependencies.original.call(widget, node);
+  // Explicit file/row actions keep Theia's editor-opening and position-update
+  // behavior. Replace-all uses the verified save path even for one file.
+  if (!rows.length || node && (dependencies.isFile(node) || dependencies.isLine(node))) return dependencies.original.call(widget, node);
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;

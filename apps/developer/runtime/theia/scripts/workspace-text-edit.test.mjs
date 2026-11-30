@@ -78,6 +78,14 @@ test('multiline match resolution refuses changed previews, positions, lengths an
  assert.deepEqual(resolve(document(0),row,'(?<=before )A\nB\n',{multiline:true,useRegExp:true}),new Range(1,8,3,1));
  assert.equal(resolve(document(0),row,'(?<=other )A\nB\n',{multiline:true,useRegExp:true}),undefined);
 });
+test('replace all handles a single real Monaco file with a trimmed multiline preview',async t=>{
+ const {replaceBatch,resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['prefix A\nB\nsuffix']),uri=h.resources[0],errors=[];
+ const row={fileUri:uri.toString(),line:1,character:8,length:4,lineText:'prefix A\nB'},root={folderUri:'project',children:[]},file={parent:root,children:[row]};row.parent=file;root.children.push(file);
+ const document={textEditorModel:h.models.get(uri.toString()),dirty:false};
+ const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'A\nB\n',searchOptions:{useRegExp:false,multiline:true},_replaceTerm:'X',confirmReplaceAll:async()=>true,ynxSearchWorkspace:{textModelService:{async createModelReference(){return {object:document,dispose(){}};}},async applyBulkEdit(edits){await applyTextTransaction(h.workspace,edits,h.dependencies);return {isApplied:true};},async saveAll(){}},ynxSearchMessages:{error:message=>errors.push(message)},removeNode(){}};
+ const dependencies={isFile:()=>false,isLine:node=>!!node.fileUri,uri:value=>URI.parse(value),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version}),resolveMultilineMatch:(doc,match,query,options)=>resolveMultilineMatch(doc,match,query,options,'')};
+ await replaceBatch(widget,undefined,dependencies);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['prefix Xsuffix']);await h.undoRedo.undo(uri);assert.deepEqual(h.values(),['prefix A\nB\nsuffix']);
+});
 test('real retained Monaco models and workspace undo stacks restore every text edit, EOL and UTF-16 span from any caller',async t=>{
  const h=fixture(t),before=h.values();const changes=h.edits();changes[0].textEdit.eol=0;
  assert.deepEqual(await applyTextTransaction(h.workspace,changes,h.dependencies),{totalEdits:4,totalFiles:4});
