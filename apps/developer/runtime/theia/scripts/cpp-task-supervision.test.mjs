@@ -510,6 +510,14 @@ test('a restarted client reconnects to the original real PTY after Theia backend
   if(!success){f.retain();retainIpc=true;view?.pty.close();}
  }
 });
+test('a published original PTY spawn failure retains its first cause without replay',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'35792468-'));t.after(()=>rm(ipc,{recursive:true,force:true}));f.env.TMPDIR=ipc;
+ const calls=join(f.workspace,'spawn-attempts'),fake=join(f.workspace,'failing-pty.cjs');await writeFile(fake,`const fs=require('node:fs');exports.spawn=()=>{fs.appendFileSync(${JSON.stringify(calls)},'x');throw Error('original PTY spawn failure');};`);
+ const liveness=await require('../../ynx-workbench/lib/cpp-task-liveness.js').createBackendLiveness(f.journal,ipc),{request,wrapped}=wrap(f,process.execPath,[],{},{liveness,ptyEntry:fake}),run=launch(wrapped);
+ try{const result=await run.done;assert.equal(result.code,1);assert.match(result.err,/original PTY spawn failure/);assert.equal(await readFile(calls,'utf8'),'x');
+  const failure=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','backend-failures',request+'.json'),'utf8'));assert.match(failure.message,/original PTY spawn failure/);assert.throws(()=>f.journal.assertClear(),/unresolved/);assert.equal(f.journal.listTerminals().filter(item=>item.request===request).length,1);
+ }finally{if(run.child.exitCode===null&&run.child.signalCode===null){run.child.kill('SIGKILL');await run.done;}liveness.close();}
+});
 test('local PTY gap retains the original terminal until recovery review',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'24681357-'));t.after(()=>rm(ipc,{recursive:true,force:true}));f.env.TMPDIR=ipc;
  const fake=join(f.workspace,'fake-pty.cjs');await writeFile(fake,"exports.spawn=()=>({pid:process.pid,on(){},onData(fn){fn('x'.repeat(1100000));},onExit(fn){fn({exitCode:0});},write(){},resize(){},kill(){}});");
