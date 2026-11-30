@@ -78,13 +78,14 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
    while(!data.includes('YNX_CPP_DEVICE_INPUT')&&Date.now()<end){try{const result=await input.read(bytes,0,bytes.length,null);data+=bytes.subarray(0,result.bytesRead).toString();}catch(error){if(error.code!=='EAGAIN')throw error;}if(!data.includes('YNX_CPP_DEVICE_INPUT'))await new Promise(resolve=>setTimeout(resolve,10));}
    assert.match(data,/YNX_CPP_DEVICE_INPUT/);
   }finally{await input.close();}
-  const h=setup(),terminate=createCppTerminalTerminator(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let left,right;
+  const h=setup();let left,right;
   const writer=other=>{const buffer=new Uint8ArrayWriteBuffer();buffer.onCommit(bytes=>other().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return buffer;};
   left=new ForwardingChannel('backend',()=>{},()=>writer(()=>right));right=new ForwardingChannel('frontend',()=>{},()=>writer(()=>left));
-  const backend=new RpcProxyFactory({getContext:async()=>({mode:'local',workspace,projectId}),getCppTerminalDevice:api,terminateCppTerminal:terminate}),frontend=new RpcProxyFactory();backend.listen(left);frontend.listen(right);const proxy=frontend.createProxy();
+  const {createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context'),backendApi=createLocalProjectApi(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROJECT_ID:projectId},'darwin');
+  const backend=new RpcProxyFactory(backendApi),frontend=new RpcProxyFactory();backend.listen(left);frontend.listen(right);const proxy=frontend.createProxy();
   h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);h.terminal.start=async function(){this.terminalId=terminal.id;};
   assert.equal((await h.contribution.prepare(id,workspace)).device,result.device);await h.contribution.release(id,true);await exited;stopped=true;
-  assert.equal(h.counts().close,0);await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);assert.deepEqual(await terminate(terminal.id,id,workspace),{exited:true,request:id});
+  assert.equal(h.counts().close,0);await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);assert.deepEqual(await proxy.terminateCppTerminal(terminal.id,id,workspace),{exited:true,request:id});
  }finally{if(!stopped){terminal.kill();await exited;}terminal.outputStream.destroy();terminal.inputStream.destroy();}
 });
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
