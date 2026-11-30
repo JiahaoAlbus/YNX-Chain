@@ -1,6 +1,7 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
+const { readProjectContext } = require('./bounded-project-context');
 const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
@@ -17,7 +18,7 @@ function belongsToProject(session, workspace) {
 class PythonTerminalLifecycle {
   constructor(context, terminals, watcher, sessions) {
     this.context = context; this.terminals = terminals; this.watcher = watcher; this.sessions = sessions;
-    this.entries = new Map(); this.threadLifecycles = new Map(); this.stopped = false; this.disposables = [];
+    this.entries = new Map(); this.threadLifecycles = new Map(); this.stopped = false; this.disposables = []; this.contextTimeoutMs = 1000;
   }
   registerCommands(registry) {
     for (const [operation, id] of Object.entries(COMMANDS)) this.disposables.push(registry.registerCommand({ id }, { execute: (...args) => this[operation](...args) }));
@@ -35,8 +36,9 @@ class PythonTerminalLifecycle {
   async prepare(sessionId) {
     if (this.stopped) throw Error('Python terminal lifecycle has stopped.');
     this.initialize();
-    const context = await this.context.getContext();
     const session = this.sessions.getSession(sessionId);
+    const context = await readProjectContext(this.context, this.contextTimeoutMs);
+    if (this.sessions.getSession(sessionId) !== session) throw Error('Python terminal original session is no longer current.');
     if (this.stopped || context?.mode !== 'local' || typeof context.workspace !== 'string' || !context.workspace.startsWith('/') ||
         !session || !['python','debugpy'].includes(session.configuration?.type) || session.configuration.request !== 'launch' ||
         !belongsToProject(session, context.workspace)) throw Error('Python terminal needs the current local project launch.');
@@ -112,7 +114,7 @@ class PythonTerminalLifecycle {
           widget.ownedPythonCreation !== capability) throw Error('Python terminal does not match its exact creation.');
     };
     validate();
-    const context = await this.context.getContext();
+    const context = await readProjectContext(this.context, this.contextTimeoutMs);
     validate();
     if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
@@ -125,7 +127,7 @@ class PythonTerminalLifecycle {
       if (this.stopped || this.entries.get(capability) !== entry || entry?.phase !== 'bound' || !widget || widget.isDisposed ||
           this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability) throw Error('Python terminal activation is stale.');
     };
-    validate(); const context = await this.context.getContext(); validate();
+    validate(); const context = await readProjectContext(this.context, this.contextTimeoutMs); validate();
     if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
     entry.phase = 'running'; return true;

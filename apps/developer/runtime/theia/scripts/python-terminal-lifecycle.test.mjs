@@ -70,6 +70,19 @@ function fixture(mode = 'local') {
  };
  return {lifecycle,registry,create,watcher,sessions,widgets};
 }
+test('Python terminal preparation cannot adopt a replacement debug session while context is pending',async()=>{
+ const f=fixture();let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
+ const pending=f.lifecycle.prepare('one');const old=f.sessions.get('one');f.sessions.set('one',{...old});release({mode:'local',workspace:'/private/tmp/project'});
+ await assert.rejects(pending,/session/i);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
+});
+test('stalled Python context queries expire without admitting late preparation or advancing a bound terminal',async()=>{
+ const f=fixture();f.lifecycle.contextTimeoutMs=20;let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
+ await assert.rejects(f.lifecycle.prepare('one'),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.size,0);
+ f.lifecycle.context.getContext=async()=>({mode:'local',workspace:'/private/tmp/project'});const cap=await f.lifecycle.prepare('one'),widget=f.create(cap);
+ f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);await assert.rejects(f.lifecycle.bind(cap,widget.id),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
+ f.lifecycle.context.getContext=async()=>({mode:'local',workspace:'/private/tmp/project'});await f.lifecycle.bind(cap,widget.id);
+ f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);await assert.rejects(f.lifecycle.activate(cap),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.get(cap).phase,'bound');f.lifecycle.abandon(cap);f.lifecycle.onStop();
+});
 test('real native watcher and widget close retain actual Process exit0 and exit17 without repeated kill',async()=>{
  for(const code of [0,17]) {const f=fixture(),cap=await f.registry.executeCommand(COMMANDS.prepare,'one'),widget=f.create(cap);let close;
   widget.onTerminalDidClose(value=>close=value.exitStatus);
