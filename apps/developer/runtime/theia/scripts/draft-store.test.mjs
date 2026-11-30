@@ -54,6 +54,18 @@ test('draft recovery refuses a replaced project binding even when its bytes matc
   await assert.rejects(store.scope(),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.deepEqual(await readFile(retained),original);assert.deepEqual(await readFile(binding),original);assert.deepEqual(await readFile(archive),before);
  }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
 });
+test('a fresh backend process respects the original project binding before restoring drafts',async()=>{
+ const f=await fixture(),projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json');
+ try{
+  await writeFile(binding,JSON.stringify({schemaVersion:1,projectId,workspace:f.workspace,profile:f.profile}),{mode:0o600});
+  const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId,processLease:async(_dir,task)=>task()});await store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original 草稿'});
+  const archive=join(f.archive,'a.json'),before=await readFile(archive),original=await readFile(binding),script="const {DraftRecoveryStore}=require(process.argv[1]);const input=JSON.parse(process.argv[2]);new DraftRecoveryStore(input).list().then(result=>process.stdout.write(JSON.stringify(result)),error=>{console.error(error);process.exitCode=1});";
+  const storePath=createRequire(import.meta.url).resolve('../../ynx-workbench/lib/draft-store'),reopen=()=>JSON.parse(execFileSync(process.execPath,['-e',script,storePath,JSON.stringify({workspace:f.workspace,profile:f.profile,localProjectId:projectId})],{encoding:'utf8',timeout:5000}));
+  assert.equal(reopen().entries[0].text,'original 草稿');const damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);await writeFile(binding,damaged);
+  const blocked=reopen();assert.equal(blocked.status,'unavailable');assert.deepEqual(blocked.entries,[]);assert.deepEqual(await readFile(archive),before);assert.deepEqual(await readFile(binding),damaged);
+  await writeFile(binding,original);assert.equal(reopen().entries[0].text,'original 草稿');assert.deepEqual(await readFile(archive),before);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 test('new store instance recovers latest fsynced draft without touching saved Unicode file', async () => {
   const f = await fixture();
   await f.store.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'draft one' });
