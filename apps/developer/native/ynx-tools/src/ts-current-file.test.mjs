@@ -373,11 +373,21 @@ test('a newly opened dirty project dependency prevents launching a stale TypeScr
  f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:2,isDirty:true});f.emit('process',{execution:task,exitCode:0});
  await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
 }));
+for(const dirtyAtOpen of [false,true])test(`a newly opened dependency ${dirtyAtOpen?'already dirty':'edited'} then saved during compilation prevents stale launch`, () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
+ let opened;f.api.workspace.onDidOpenTextDocument=listener=>{opened=listener;return{dispose(){opened=undefined;}};};f.api.workspace.textDocuments=[f.document];
+ const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);
+ const model={uri:{scheme:'file',fsPath:dependency},version:1,isDirty:dirtyAtOpen};f.api.workspace.textDocuments.push(model);opened?.(model);
+ if(!dirtyAtOpen)model.version++;model.isDirty=false;await fs.writeFile(dependency,'export const value = 99;');f.emit('process',{execution:task,exitCode:0});
+ await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);assert.equal(opened,undefined);
+}));
 test('new clean project inputs and dirty unrelated documents do not block a TypeScript run', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
+ let opened;f.api.workspace.onDidOpenTextDocument=listener=>{opened=listener;return{dispose(){opened=undefined;}};};
  f.api.workspace.textDocuments=[f.document];const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);
  f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false},{uri:{scheme:'file',fsPath:path.join(root,'notes.md')},isDirty:true},{uri:{scheme:'file',fsPath:path.join(root,'..','other.ts')},isDirty:true});
- f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);assert.equal(f.calls.length,2);f.emit('debugEnd',f.debugSessions[0]);
+ for(const model of f.api.workspace.textDocuments.slice(1))opened(model);
+ f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);assert.equal(f.calls.length,2);assert.equal(opened,undefined);f.emit('debugEnd',f.debugSessions[0]);
 }));
 test('cancel retires a pending TypeScript save before its reply and allows retry without late revival', () => lifecycle(async f => {
  let reply,result;const save=()=>new Promise(resolve=>reply=resolve);f.document.save=save;f.api.workspace.saveAll=save;

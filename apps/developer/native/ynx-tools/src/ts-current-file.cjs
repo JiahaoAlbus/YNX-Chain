@@ -156,7 +156,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const epoch = ++generation;
     const document = api.window.activeTextEditor?.document;
     const folder = document && api.workspace.getWorkspaceFolder(document.uri);
-    let version, job, failure, savedInputsReady = false;
+    let version, job, failure, openedListener, savedInputsReady = false, trackingOpens = false;
     const request = { epoch }, savedDocuments = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
     const within = (file, root) => {
@@ -168,7 +168,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const validate = () => {
       if (disposed || generation !== epoch) throw Error('TypeScript run was cancelled.');
       if (environment.YNX_LOCAL_WORKSPACE !== workspacePath || folder?.uri?.fsPath !== folderPath || document?.uri?.fsPath !== originalFile) throw Error('The active project or file changed. Run the intended TypeScript file again.');
-      for (const saved of savedDocuments) if (saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version || saved.document.uri.scheme !== 'file' || saved.document.uri.fsPath !== saved.path) throw Error('The TypeScript file changed after saving. Run it again.');
+      for (const saved of savedDocuments) if (saved.dirtyAtOpen || saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version || saved.document.uri.scheme !== 'file' || saved.document.uri.fsPath !== saved.path) throw Error('The TypeScript file changed after saving. Run it again.');
       if (savedInputsReady) for (const candidate of api.workspace.textDocuments || []) {
         const file = candidate?.uri?.fsPath;
         if (candidate?.uri?.scheme === 'file' && candidate.isDirty && isInput(file) && (within(file, folderPath) || within(file, workspacePath)))
@@ -212,6 +212,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
       }
       savedInputsReady = true;
+      trackingOpens = true;
+      openedListener = api.workspace.onDidOpenTextDocument?.(candidate => {
+        if (!trackingOpens) return;
+        const file = candidate?.uri?.fsPath;
+        if (candidate?.uri?.scheme === 'file' && isInput(file) && (within(file, folderPath) || within(file, workspacePath)))
+          savedDocuments.push({ document: candidate, path: file, version: candidate.version, dirtyAtOpen: candidate.isDirty });
+      });
       version = document.version; validate();
       const compiler = path.resolve(__dirname, '../runtime/typescript/lib/typescript.js');
       await fs.access(compiler);
@@ -289,6 +296,8 @@ function createTsCurrentFile(api, context, environment = process.env) {
         ? Error('The packaged TypeScript compiler or selected source is unavailable. Repair the IDE installation and retry.') : error;
       throw failure;
     } finally {
+      trackingOpens = false;
+      try { openedListener?.dispose(); } catch (_) {}
       try {
         if (job && job !== unresolved && (!sessions.has(job.token) || job.ended) && !job.execution) await remove(job);
       } catch (cleanupError) {
