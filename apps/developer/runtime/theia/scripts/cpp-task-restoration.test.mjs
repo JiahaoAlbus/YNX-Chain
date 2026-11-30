@@ -24,13 +24,24 @@ test('a stalled foreign task path cannot hang or authorize C++ dispatch',async()
  try{
   const result=await Promise.race([guard.verify().then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),120))]);assert.notEqual(result,'stalled');assert.match(result?.message||'',/unavailable/);assert.throws(()=>guard.assertCurrent(),/changed/);
   await assert.rejects(guard.verify(),/unavailable/);const other=createCppRestorationGuard(f.vscode,'/project',new Set(),options);await assert.rejects(other.verify(),/unavailable/);assert.equal(calls,2);
-  releases[0]('/other');await new Promise(resolve=>setImmediate(resolve));await guard.verify();guard.assertCurrent();assert.equal(calls,3);releases[1]('/project');await new Promise(resolve=>setImmediate(resolve));guard.assertCurrent();
+  releases[0]('/other');await new Promise(resolve=>setImmediate(resolve));await guard.verify();guard.assertCurrent();assert.equal(calls,4);releases[1]('/project');await new Promise(resolve=>setImmediate(resolve));guard.assertCurrent();
  }finally{for(const release of releases)release('/other');}
 });
 test('blocks same-project and ambiguous ownership while leaving unrelated project tasks alone',async()=>{
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});
  f.set([marked('old','/other')]);await guard.verify();f.set([marked('old','/project')]);await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);
  f.set([marked('old')]);await assert.rejects(guard.verify(),/project is unknown/);
+});
+test('blocks restored tasks in ancestor or descendant projects while allowing disjoint paths',async()=>{
+ const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project/work',new Set(),{realpath:async path=>path});
+ for(const scope of ['/project','/project/work/sub']){f.set([marked('old',scope)]);await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);}
+ f.set([marked('old','/project/work-other')]);await guard.verify();guard.assertCurrent();
+});
+test('a foreign scope changed across the restoration barrier invalidates the snapshot',async()=>{
+ const f=fixture();f.set([marked('old','/alias')]);let target='/other',calls=0;
+ f.vscode.commands.executeCommand=async()=>{if(++calls===2)target='/project';return 1;};
+ const guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async()=>target});
+ await assert.rejects(guard.verify(),/task state changed/);assert.throws(()=>guard.assertCurrent(),/changed/);
 });
 test('ignores only the exact current operation markers and unmarked tasks',async()=>{
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(['ours']),{realpath:async path=>path});

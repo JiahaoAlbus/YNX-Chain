@@ -1,7 +1,8 @@
 'use strict';
 const { realpath } = require('node:fs/promises');
-const { isAbsolute } = require('node:path');
+const { isAbsolute, relative, sep } = require('node:path');
 const pendingBarriers = new WeakMap(), pendingScopeResolutions = new WeakMap();
+const containsPath = (parent,child) => { const part=relative(parent,child);return part==='' || part!=='..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
 // The original Theia task handles and their request markers are the only
 // authority for restored tasks. Never stop a task merely because it looks like
 // a build, and never turn an empty, uninitialized snapshot into readiness.
@@ -60,7 +61,7 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
       const tasks = vscode.tasks?.taskExecutions;
       if (!Array.isArray(tasks)) throw unavailable();
       const observed = tasks.map(observe);
-      const seenOwned = new Set();
+      const seenOwned = new Set(), scopeProofs = [];
       for (const item of observed) {
         const [, , , marked, request, owned, source, name, , , scheme, path] = item;
         const legacyOwned = source === 'YNX C/C++' || /^YNX: (?:Build|Run) active C(?:\+\+)?$/.test(name || '');
@@ -71,11 +72,15 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
         }
         if (scheme === 'file' && typeof path === 'string' && isAbsolute(path)) {
           let actual; try { actual = await resolveScope(path); } catch { throw unavailable(); }
-          if (actual !== root) continue;
+          if (!containsPath(root,actual) && !containsPath(actual,root)) { scopeProofs.push([path,actual]);continue; }
         }
         throw Error(messages.previous);
       }
       await barrier();
+      for (const [path,original] of scopeProofs) {
+        let actual;try { actual=await resolveScope(path); } catch { throw unavailable(); }
+        if (actual!==original) throw Error(messages.changed);
+      }
       const current = vscode.tasks?.taskExecutions;
       if (!Array.isArray(current)) throw unavailable();
       if (same(observed,current)) { checkedSnapshot = observed; return; }

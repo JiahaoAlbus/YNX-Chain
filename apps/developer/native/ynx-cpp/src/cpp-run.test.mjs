@@ -2,7 +2,7 @@ import test, { after } from 'node:test';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, mkdir, rm, rename, symlink, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -500,6 +500,25 @@ test('C++ normal run waits for restored-task acknowledgement and blocks on the s
  const f=await fixture(join(tmpdir(),'ynx-cpp-restored-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let saves=0;
  f.document.save=async()=>{saves++;return true;};f.vscode.tasks.taskExecutions=[{task:{definition:{__ynxExecutionRequest:randomUUID()},scope:f.folder}}];
  await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/previous C\/C\+\+ task/);
+});
+test('C++ normal run preserves restored tasks in overlapping project directories',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-overlap-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ const child=join(f.root,'nested');await mkdir(child);let saves=0;f.document.save=async()=>{saves++;return false;};
+ for(const scope of [dirname(f.root),child]){
+  f.vscode.tasks.taskExecutions=[{task:{definition:{__ynxExecutionRequest:randomUUID()},scope:{uri:{scheme:'file',fsPath:scope}}}}];
+  await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.match(f.errors.at(-1),/previous C\/C\+\+ task/);
+ }
+ const sibling=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-disjoint-')));t.after(()=>rm(sibling,{recursive:true,force:true}));
+ f.vscode.tasks.taskExecutions=[{task:{definition:{__ynxExecutionRequest:randomUUID()},scope:{uri:{scheme:'file',fsPath:sibling}}}}];
+ await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);
+});
+test('C++ run rejects a restored task scope retargeted during the restoration barrier',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-retarget-')),outside=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-retarget-other-')));
+ t.after(()=>Promise.all([rm(f.root,{recursive:true,force:true}),rm(outside,{recursive:true,force:true})]));await writeFile(f.path,'int main(){}');
+ const other=join(outside,'other'),alias=join(outside,'alias');await mkdir(other);await symlink(other,alias);let barriers=0,saves=0;
+ f.vscode.tasks.taskExecutions=[{task:{definition:{__ynxExecutionRequest:randomUUID()},scope:{uri:{scheme:'file',fsPath:alias}}}}];
+ f.vscode.commands.executeCommand=async id=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');if(++barriers===2){await rm(alias);await symlink(f.root,alias);}return 1;};
+ f.document.save=async()=>{saves++;return false;};await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.match(f.errors.at(-1),/previous C\/C\+\+ task|task state changed/i);
 });
 test('C++ run holds project ownership while restoration acknowledgement is pending',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-ready-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let release,entered,saves=0;
