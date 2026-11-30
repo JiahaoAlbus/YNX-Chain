@@ -19,19 +19,20 @@ func main() {
 	migrationPath := flag.String("migration-state", "", "validated unbound YNX migration state")
 	localFixture := flag.Bool("local-fixture", false, "create a local-only four-validator migration fixture")
 	fixtureBalance := flag.Int64("fixture-balance", 1000, "local-only fixture signer YNXT balance; used only with -local-fixture")
+	fixtureAccountPQ := flag.Bool("fixture-account-pq", false, "include a disposable source-registered PQ account; requires -local-fixture")
 	consensusMaxGas := flag.Int64("consensus-max-gas", 0, "optional positive CometBFT block max_gas for local evidence; zero keeps the default unlimited profile")
 	ephemeral := flag.Bool("ephemeral", false, "required acknowledgement that generated keys are local-only and disposable")
 	baseP2P := flag.Int("base-p2p-port", 27656, "first local P2P port")
 	baseRPC := flag.Int("base-rpc-port", 27757, "first local RPC port")
 	baseABCI := flag.Int("base-abci-port", 27858, "first local ABCI port")
 	flag.Parse()
-	if err := run(*output, *migrationPath, *localFixture, *ephemeral, *fixtureBalance, *consensusMaxGas, *baseP2P, *baseRPC, *baseABCI); err != nil {
+	if err := run(*output, *migrationPath, *localFixture, *ephemeral, *fixtureAccountPQ, *fixtureBalance, *consensusMaxGas, *baseP2P, *baseRPC, *baseABCI); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(output, migrationPath string, localFixture, ephemeral bool, fixtureBalance, consensusMaxGas int64, baseP2P, baseRPC, baseABCI int) error {
+func run(output, migrationPath string, localFixture, ephemeral, fixtureAccountPQ bool, fixtureBalance, consensusMaxGas int64, baseP2P, baseRPC, baseABCI int) error {
 	if !ephemeral {
 		return errors.New("-ephemeral acknowledgement is required; generated keys must never be used for remote testnet or custody")
 	}
@@ -40,6 +41,9 @@ func run(output, migrationPath string, localFixture, ephemeral bool, fixtureBala
 	}
 	if localFixture == (strings.TrimSpace(migrationPath) != "") {
 		return errors.New("choose exactly one of -local-fixture or -migration-state")
+	}
+	if fixtureAccountPQ && !localFixture {
+		return errors.New("-fixture-account-pq requires -local-fixture")
 	}
 	if consensusMaxGas < 0 {
 		return errors.New("-consensus-max-gas must be zero or positive")
@@ -51,7 +55,10 @@ func run(output, migrationPath string, localFixture, ephemeral bool, fixtureBala
 		if fixtureBalance <= 0 {
 			return errors.New("-fixture-balance must be positive")
 		}
-		migration, fixtureSigner, err = localMigrationFixture(fixtureBalance)
+		migration, fixtureSigner, err = localMigrationFixture(fixtureBalance, fixtureAccountPQ)
+		if fixtureSigner != nil {
+			defer fixtureSigner.Zero()
+		}
 	} else {
 		payload, readErr := os.ReadFile(migrationPath)
 		if readErr != nil {
@@ -99,7 +106,7 @@ func run(output, migrationPath string, localFixture, ephemeral bool, fixtureBala
 	return nil
 }
 
-func localMigrationFixture(fixtureBalance int64) (chain.ConsensusMigrationState, *secp256k1.PrivateKey, error) {
+func localMigrationFixture(fixtureBalance int64, accountPQ bool) (chain.ConsensusMigrationState, *secp256k1.PrivateKey, error) {
 	if fixtureBalance <= 0 {
 		return chain.ConsensusMigrationState{}, nil, errors.New("local fixture balance must be positive")
 	}
@@ -116,12 +123,17 @@ func localMigrationFixture(fixtureBalance int64) (chain.ConsensusMigrationState,
 	}
 	fixtureAddress, err := consensus.NativeAddress(fixtureSigner.PubKey().SerializeCompressed())
 	if err != nil {
-		return chain.ConsensusMigrationState{}, nil, err
+		return chain.ConsensusMigrationState{}, fixtureSigner, err
 	}
 	if _, err := devnet.Faucet(fixtureAddress, fixtureBalance); err != nil {
-		return chain.ConsensusMigrationState{}, nil, err
+		return chain.ConsensusMigrationState{}, fixtureSigner, err
 	}
-	devnet.ProduceBlock()
+	funded := devnet.ProduceBlock()
+	if accountPQ {
+		if err := registerLocalFixtureAccountPQ(devnet, fixtureSigner, fixtureAddress, funded.Height+1); err != nil {
+			return chain.ConsensusMigrationState{}, fixtureSigner, err
+		}
+	}
 	migration, err := devnet.ExportConsensusMigrationState()
 	return migration, fixtureSigner, err
 }

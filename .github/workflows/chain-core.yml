@@ -213,6 +213,8 @@ jobs:
               'TestPQWalletPolicyProjectionNativeCodecUsesActualHTTPBytes': (),
           })
           PY
+      - name: Verify the disposable four-validator PQ account migration fixture
+        run: go test -mod=readonly -p 1 -count=1 -timeout=90s ./cmd/ynx-consensus-lab
       - name: Verify normal Comet single-node commit and cold restart
         run: |
           set -euo pipefail
