@@ -172,6 +172,59 @@ test('package aliases preserve resolved JSON bytes and CommonJS cache identity',
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('require.resolve uses the CommonJS condition of a JSON package alias',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-conditional-json-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": "require" }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#config':{import:'./import.json',require:'./require.json'}}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',resolveJsonModule:true}}));
+  await fs.writeFile(path.join(root,'import.json'),'{"value":"import"}');await fs.writeFile(path.join(root,'require.json'),bytes);
+  await fs.writeFile(file,`declare const require: any; const value=require('#config'), resolved=require.resolve('#config'); console.log(value.value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved]?.exports===value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'require true true');await assert.rejects(fs.access(path.join(output,'import.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('require.resolve does not copy a JSON fallback shadowed by emitted JavaScript',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-shadowed-json-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(path.join(root,'settings.ts'),'export const value = 42;\n');await fs.writeFile(path.join(root,'settings.json'),'{"private":"not used"}');
+  await fs.writeFile(file,`import {value} from './settings'; declare const require: any; console.log(value, require.resolve('./settings').endsWith('settings.js'));\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a shadowed JSON symlink is not read when emitted JavaScript is selected',async()=>{
+ const base=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-shadowed-link-'))),root=path.join(base,'project');await fs.mkdir(root);
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(path.join(root,'settings.ts'),'export const value=42;\n');await fs.writeFile(path.join(base,'outside.json'),'{"private":true}');await fs.symlink(path.join(base,'outside.json'),path.join(root,'settings.json'));
+  await fs.writeFile(file,`import {value} from './settings'; declare const require: any; console.log(value,require.resolve('./settings').endsWith('settings.js'));\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});assert.equal(await fs.readFile(path.join(base,'outside.json'),'utf8'),'{"private":true}');
+ }finally{await fs.rm(base,{recursive:true,force:true});}
+});
+test('JavaScript dependencies do not copy a JSON fallback shadowed by emitted JavaScript',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-resolve-shadowed-json-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(path.join(root,'settings.ts'),'export const value=42;\n');await fs.writeFile(path.join(root,'settings.json'),'{"private":"unused"}');
+  await fs.writeFile(path.join(root,'helper.js'),`module.exports = require.resolve('./settings').endsWith('settings.js');\n`);
+  await fs.writeFile(file,`import {value} from './settings'; declare const require: any; console.log(value,require('./helper.js'));\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('an explicit JSON resolution is retained even when an extensionless reference resolves to JavaScript',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-explicit-json-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 7 }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.ts'),'export const value = 42;\n');await fs.writeFile(path.join(root,'settings.json'),bytes);
+  await fs.writeFile(file,`import {value} from './settings'; declare const require: any; const js=require.resolve('./settings'), json=require.resolve('./settings.json'); console.log(value,js.endsWith('settings.js'),require('node:fs').readFileSync(json).toString('hex')===${JSON.stringify(bytes.toString('hex'))});\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('JavaScript dependencies preserve resolved package-alias JSON bytes',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-resolve-alias-json-')));
  try{

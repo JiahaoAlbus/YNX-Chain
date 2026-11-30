@@ -263,7 +263,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
     if(resolvedJsData.has(original))return;
     resolvedJsData.set(original,readProjectBytes(original));
   }
-  function registerJsonData(original) {if(!resolvedJsonData.has(original))resolvedJsonData.set(original,readProjectBytes(original));}
+  function registerJsonData(original, fallbackBase) {
+    let entry=resolvedJsonData.get(original);
+    if(!entry){entry={bytes:readProjectBytes(original),direct:false,bases:new Set()};resolvedJsonData.set(original,entry);}
+    if(fallbackBase)entry.bases.add(fallbackBase);else entry.direct=true;
+  }
   for (const source of program.getSourceFiles()) {
     if (ts.isJsonSourceFile(source)) { registerPackageData(source.fileName);continue; }
     if (!inside(path.resolve(source.fileName),root) || source.isDeclarationFile) continue;
@@ -272,7 +276,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const scan = node => {
       const isReference=moduleReference(node),resolveOnly=isReference && ts.isCallExpression(node.parent) && isNodeResolveCall(node.parent);
       const jsData=resolveOnly?resolveJsData(node.text,source.fileName):undefined;if(jsData)registerJsData(jsData);
-      const jsonData=resolveOnly?resolveNodeData(node.text,source.fileName):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData);
+      const jsonData=resolveOnly?resolveNodeData(node.text,source.fileName):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData,node.text.endsWith('.json')?undefined:jsonData.slice(0,-5));
       if(isReference && !jsData && (node.text.startsWith('./') || node.text.startsWith('../')))runtimeReferences.push({from:source.fileName,name:node.text,require:ts.isCallExpression(node.parent) && isNodeRequireCall(node.parent)});
       if(moduleReference(node) && ts.isCallExpression(node.parent) && isNodeRequireCall(node.parent) &&
           (node.text.startsWith('./') || node.text.startsWith('../')) && !node.text.endsWith('/') && !node.text.endsWith('.json')) {
@@ -364,7 +368,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
               const parent=node.parent,call=ts.isCallExpression(parent)&&parent.arguments[0]===node;
               const ownedRequire=call&&isNodeRequireCall(parent,checker);
               const jsData=call&&isNodeResolveCall(parent,checker)?resolveJsData(node.text,candidate):undefined;
-              const jsonData=call&&isNodeResolveCall(parent,checker)?resolveNodeData(node.text,candidate):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData);
+              const jsonData=call&&isNodeResolveCall(parent,checker)?resolveNodeData(node.text,candidate):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData,node.text.endsWith('.json')?undefined:jsonData.slice(0,-5));
               if(jsData)registerJsData(jsData);
               else if(ownedRequire || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent))runtimeReferences.push({from:candidate,name:node.text,require:ownedRequire,fromJs:true,span:{start:node.getStart(js),end:node.end}});
             }
@@ -579,7 +583,9 @@ function compile(ts, root, file, output, writerOptions = {}) {
     }
     outputs.set(manifest, JSON.stringify({ ...scope, type: emittedType }));
   }
-  for(const [original,bytes] of resolvedJsonData) {
+  for(const [original,entry] of resolvedJsonData) {
+    if(!entry.direct && [...entry.bases].every(base=>{const emitted=path.join(output,path.relative(root,base));return outputs.has(emitted)||outputs.has(emitted+'.js');}))continue;
+    const bytes=entry.bytes;
     const alias=packageDataAliases.get(original),target=path.join(output,path.relative(root,alias||original));
     if(path.basename(original)==='package.json' && !alias && outputs.has(target)) {
       const raw=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,'')),scope=JSON.parse(outputs.get(target).replace(/^\uFEFF/,''));

@@ -112,6 +112,13 @@ test('native descriptor output preserves resolved JSON bytes and cache identity'
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');assert.deepEqual(await fsp.readFile(resource),bytes);
 }));
+test('native descriptor output omits an unused JSON fallback shadowed by emitted JavaScript',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');
+ await fsp.writeFile(path.join(project,'settings.ts'),'export const value=42;\n');await fsp.writeFile(path.join(project,'settings.json'),'{"private":"unused"}');
+ await fsp.writeFile(source,`import {value} from './settings'; declare const require: any; console.log(value,require.resolve('./settings').endsWith('settings.js'));\n`);
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true');await assert.rejects(fsp.access(path.join(output,'settings.json')),{code:'ENOENT'});assert.equal(await fsp.readFile(path.join(project,'settings.json'),'utf8'),'{"private":"unused"}');
+}));
 test('native descriptor output preserves resolved JavaScript bytes and Node cache identity',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),asset=path.join(project,'asset.js'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('module.exports = 42;\r\n')]);
  await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(asset,bytes);
