@@ -132,6 +132,14 @@ function environment(base, extra = {}) {
   result.PYTHONDONTWRITEBYTECODE = '1';
   return result;
 }
+export function normalizePythonLaunchEnvironment(extra = {}) {
+  // Validate the same contract as the supervisor environment, but keep null
+  // values: debugpy uses them to remove inherited variables from the target.
+  environment({}, extra);
+  const result = Object.fromEntries(Object.entries(extra).filter(([key]) => !key.startsWith('YNX_DEBUG_')));
+  result.PYTHONDONTWRITEBYTECODE = '1';
+  return result;
+}
 export function debugSessionPolicy(base, ports, bootstrap) {
   if (!Array.isArray(ports) || ports.length !== 3 || new Set(ports).size !== 3 || ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)) throw Error('Invalid debug endpoint allocation');
   if (!exact(bootstrap)) throw Error('Invalid debug bootstrap');
@@ -305,7 +313,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
                 // the normal VS Code provider does. Never rewrite launch.json.
                 args.program = p;
               }
-              environment(data.env, args.env); launch = args;
+              args.env = normalizePythonLaunchEnvironment(args.env); launch = args;
             }
             if (terminated || stopped || socket.destroyed) throw Error('The original debug session ended before forwarding the request');
             if (!child.stdin.write(encodeDap(dap)) && child.stdin.writableLength > MAX_FRAME) throw Error('Debug adapter input exceeded buffer bound');

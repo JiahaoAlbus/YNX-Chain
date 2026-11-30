@@ -26,6 +26,14 @@ test('debug RPC messages remain ordered during asynchronous admission',async()=>
  const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>assert.fail(error));
  const first=enqueue('{"op":"start"}');await waiting;const second=enqueue('{"op":"dap"}');assert.deepEqual(received,['start']);release();await Promise.all([first,second]);assert.deepEqual(received,['start','dap']);
 });
+test('Python launch forwards safe environment overrides and preserves explicit removals',()=>{
+ const overrides=Object.freeze({APP_MODE:'debug',UNSET_THIS:null,YNX_DEBUG_CREDENTIAL:'forged',PYTHONDONTWRITEBYTECODE:'0'});
+ const forwarded=supervisor.normalizePythonLaunchEnvironment(overrides);
+ assert.deepEqual(forwarded,{APP_MODE:'debug',UNSET_THIS:null,PYTHONDONTWRITEBYTECODE:'1'});
+ assert.deepEqual(supervisor.normalizePythonLaunchEnvironment(undefined),{PYTHONDONTWRITEBYTECODE:'1'});
+ assert.throws(()=>supervisor.normalizePythonLaunchEnvironment({'bad-name':'value'}),/environment/i);
+ assert.throws(()=>supervisor.normalizePythonLaunchEnvironment({VALID:'bad\0value'}),/environment/i);
+});
 test('a real socket with an invalid frame followed by start closes without dispatch',async()=>{
  let starts=0,failures=0;const server=createServer(socket=>{
   let buffer='',failed=false;const enqueue=supervisor.createDebugRpcQueue(async message=>{if(message.op==='start')starts++;},()=>failed||socket.destroyed||socket.writableEnded,()=>{failed=true;failures++;socket.end();});
