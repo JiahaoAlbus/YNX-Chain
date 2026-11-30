@@ -195,10 +195,10 @@ test('EVM product stop reaches only its real backend task and observes child exi
 test('real Theia task server witnesses its original child start and exit',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createTsTaskWitness(env),request=randomUUID();
- const serverProto=Object.create(TaskServerImpl.prototype);require('../../ynx-workbench/lib/cpp-task-end-reconciliation').install(serverProto,{env});install(serverProto,witness);Object.setPrototypeOf(server,serverProto);server.logger=logger;server.taskManager=manager;let child,finish;const ended=new Promise(resolve=>finish=resolve);
+ const serverProto=Object.create(TaskServerImpl.prototype),managerProto=Object.create(TaskManager.prototype);require('../../ynx-workbench/lib/cpp-task-end-reconciliation').install(serverProto,{env});install(serverProto,witness);installManager(managerProto,witness,'ynx-typescript');Object.setPrototypeOf(server,serverProto);Object.setPrototypeOf(manager,managerProto);server.logger=logger;server.taskManager=manager;let child,owned,finish;const ended=new Promise(resolve=>finish=resolve);
  server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
- server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:73,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'compile'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
- try{const info=await server.run({...config(request),executionType:'process',command:process.execPath,args:[],label:'compile'},'test');assert.deepEqual(witness.query(request),{request,status:'running',taskId:info.taskId});child.kill('SIGTERM');await ended;assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.equal(child.signalCode,'SIGTERM');}
+ server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:73,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'compile'});owned=task;child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
+ try{const info=await server.run({...config(request),executionType:'process',command:process.execPath,args:[],label:'compile'},'test');assert.deepEqual(witness.query(request),{request,status:'running',taskId:info.taskId});manager.tasks.set(info.taskId,{id:info.taskId});assert.deepEqual(witness.query(request),{request,status:'unknown'});manager.tasks.set(info.taskId,owned);child.kill('SIGTERM');await ended;assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.equal(child.signalCode,'SIGTERM');}
  finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();}
 });
 test('a real early TypeScript child exit is witnessed and forwarded once after creation',async()=>{
@@ -217,6 +217,14 @@ test('TypeScript early exit stays unknown if its original process or manager ide
   witness.bindManagerTask(manager,task,7);listener({taskId:7,code:0});assert.equal(witness.query(request).status,'unknown');
   if(changed==='process')task.process={pid:3211,id:45};else manager.current={id:7};
   witness.afterRun({taskManager:manager,fireTaskExitedEvent(){forwarded++;}},request,{taskId:7});assert.equal(witness.query(request).status,'unknown');assert.equal(deletions,0);assert.equal(forwarded,0);
+ }
+});
+test('a running TypeScript witness becomes unknown if its bound task identity changes',()=>{
+ for(const changed of ['manager','process','pid','terminal','config']){
+  const witness=createTsTaskWitness(env),request=randomUUID(),admitted=witness.admit(config(request)),process={pid:3210,id:44},task={id:7,options:{config:admitted},process,onExit(){return{dispose(){}};}},manager={current:task,get(){return this.current;}};
+  witness.bindManagerTask(manager,task,7);assert.deepEqual(witness.query(request),{request,status:'running',taskId:7});
+  if(changed==='manager')manager.current={id:7};else if(changed==='process')task.process={pid:3210,id:44};else if(changed==='pid')process.pid++;else if(changed==='terminal')process.id++;else task.options.config={...admitted};
+  assert.deepEqual(witness.query(request),{request,status:'unknown'},changed);
  }
 });
 test('production backend attaches the TypeScript witness at task manager registration',async()=>{

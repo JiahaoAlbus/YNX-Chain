@@ -42,7 +42,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     if(!uuid(request)) throw Error(`Invalid ${label} task identity.`);
     const entry=entries.get(request);
     if(!entry || entry.state==='pending' || entry.state==='ended' && entry.managerBound && (!entry.runSettled || !sameProcess(entry,entry.task))) return {request,status:'unknown'};
-    if(exclusive && entry.state==='running') {
+    if(entry.state==='running' && (exclusive || entry.managerBound)) {
       try {
         const task=entry.task,config=entry.config;
         if(!entry.managerBound || entry.manager?.get?.(entry.taskId)!==task || task?.id!==entry.taskId || !sameProcess(entry,task) || task?.options?.config!==config || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[requestKey]!==request || config[markerKey]!==entry.marker) return {request,status:'unknown'};
