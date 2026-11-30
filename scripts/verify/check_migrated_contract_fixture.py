@@ -41,9 +41,12 @@ def check_fixture(root):
     info = read_json(root / build_path, 16 << 20)
     if info["id"] != build_id:
         raise ValueError(f"{build_path} does not match the artifact buildInfoId")
-    optimizer = info["input"]["settings"]["optimizer"]
+    settings = info["input"]["settings"]
+    optimizer = settings["optimizer"]
     if info["solcVersion"] != "0.8.24" or optimizer["enabled"] is not True or optimizer["runs"] != 200:
         raise ValueError(f"{build_path} differs from the pinned compiler settings")
+    if settings.get("evmVersion") != "shanghai":
+        raise ValueError(f"{build_path} must target the Shanghai EVM")
     sources = info["input"]["sources"]
     plain = sources.get(SOURCE, {}).get("content", "")
     prefixed = sources.get(f"project/{SOURCE}", {}).get("content", "")

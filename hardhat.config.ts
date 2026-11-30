@@ -11,7 +11,7 @@ export default defineConfig({
       {version: "0.8.28", settings: {optimizer: {enabled: true, runs: 200}}}
     ],
     overrides: {
-      "contracts/devtools/SampleEVMWriteCounter.sol": {version: "0.8.24", settings: {optimizer: {enabled: true, runs: 200}}},
+      "contracts/devtools/SampleEVMWriteCounter.sol": {version: "0.8.24", settings: {evmVersion: "shanghai", optimizer: {enabled: true, runs: 200}}},
       "contracts/resource-market/YnxResourceMarketEscrow.sol": {version: "0.8.24", settings: {optimizer: {enabled: true, runs: 200}}},
       "contracts/tokens/SampleYNXTCompatibleERC20.sol": {version: "0.8.24", settings: {optimizer: {enabled: true, runs: 200}}},
       "contracts/tokens/SampleYNXTCompatibleERC721.sol": {version: "0.8.24", settings: {optimizer: {enabled: true, runs: 200}}},

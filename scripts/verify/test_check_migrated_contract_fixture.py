@@ -34,7 +34,7 @@ class MigratedContractFixture(unittest.TestCase):
             "solcVersion": "0.8.24",
             "input": {
                 "sources": {f"project/{SOURCE}": {"content": self.content}},
-                "settings": {"optimizer": {"enabled": True, "runs": 200}},
+                "settings": {"evmVersion": "shanghai", "optimizer": {"enabled": True, "runs": 200}},
             },
         }
         self.compiled = {
@@ -69,6 +69,15 @@ class MigratedContractFixture(unittest.TestCase):
     def test_accepts_pinned_compiler_and_original_source(self):
         self.write(self.build_path, json.dumps(self.info))
         self.assertEqual(check_fixture(self.root), self.build_path)
+
+    def test_requires_shanghai_target(self):
+        settings = self.info["input"]["settings"]
+        for target in ("paris", None):
+            with self.subTest(target=target):
+                settings["evmVersion"] = target
+                self.write(self.build_path, json.dumps(self.info))
+                with self.assertRaisesRegex(ValueError, "must target the Shanghai EVM"):
+                    check_fixture(self.root)
 
     def test_requires_matching_compiler_output(self):
         self.write(self.build_path, json.dumps(self.info))
