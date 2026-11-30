@@ -182,6 +182,7 @@ test("language handlers receive the authenticated owner context and remote targe
           {
             protocolVersion: "ynx-code/v1",
             result: [],
+            workspaceRootUri: "file:///workspace",
             sandbox: { kind: "test", network: false },
           }
         ),
@@ -209,6 +210,7 @@ test("language handlers receive the authenticated owner context and remote targe
       }),
     });
   assert.equal(response.status, 200);
+  assert.equal((await response.json()).workspaceRootUri, "file:///workspace");
   assert.equal(seen[0].body.runtimeId, "0123456789abcdef01234567");
   assert.match(seen[0].context.owner, /^[a-f0-9]{64}$/);
 });

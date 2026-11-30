@@ -15,3 +15,17 @@ export function languageResourcePath(uri: unknown, rootUri: unknown, files: Reco
     return;
   }
 }
+
+// Resolve every document before returning any edit, so an unknown target can
+// never turn a multi-file rename into a partially applied rename.
+export function languageRenameTargets(value: any, rootUri: unknown, files: Record<string, string>): { path: string; edits: any[] }[] {
+  const targets: { path: string; edits: any[] }[] = [];
+  const add = (uri: unknown, edits: unknown) => {
+    const path = languageResourcePath(uri, rootUri, files);
+    if (!path || !Array.isArray(edits)) throw new Error("Rename target is outside the current project or invalid.");
+    targets.push({ path, edits });
+  };
+  for (const [uri, edits] of Object.entries(value?.changes || {})) add(uri, edits);
+  for (const change of value?.documentChanges || []) add(change?.textDocument?.uri, change?.edits);
+  return targets;
+}
