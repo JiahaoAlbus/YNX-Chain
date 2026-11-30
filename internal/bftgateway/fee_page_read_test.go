@@ -34,10 +34,13 @@ func TestGatewayFeeListPreservesReplyContract(t *testing.T) {
 		{"empty-body", "", "", 0, "", http.StatusBadGateway, unavailable, "", 0},
 		{"incomplete-json", `{"events":[`, "", 0, "", http.StatusBadGateway, unavailable, "", 0},
 		{"extra-json-value", page + " null", "", 0, "", http.StatusBadGateway, unavailable, "", 0},
+		{"non-json-trailing-space", page + "\u00a0", "", 0, "", http.StatusBadGateway, unavailable, "", 0},
+		{"wrong-type-and-extra-value", "123 null", "", 0, "", http.StatusBadGateway, unavailable, "", 0},
 		{"wrong-page-type", "123", "", 0, "", http.StatusBadGateway, invalidPage, "", 0},
 		{"unknown-page-field", strings.TrimSuffix(page, "}") + `,"unexpected":false}`, "", 0, "", http.StatusBadGateway, invalidPage, "", 0},
 		{"unknown-legacy-event-field", `[{"id":"` + cursor + `","unexpected":false}]`, "", 0, "", http.StatusBadGateway, invalidPage, "", 0},
 		{"missing-cursor", "null", "&before=" + cursor, 1, consensus.ErrFeeHistoryCursor.Error(), http.StatusBadRequest, consensus.ErrFeeHistoryCursor.Error(), "", 0},
+		{"missing-legacy-cursor", legacy, "&before=fee_000000000000000000000002", 0, "", http.StatusBadRequest, consensus.ErrFeeHistoryCursor.Error(), "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

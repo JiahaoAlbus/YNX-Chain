@@ -35,9 +35,7 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	query := consensus.FeeHistoryQuery{Payer: payer, Limit: limit, Before: before, Cursor: true}
 	data, _ := json.Marshal(query)
 	raw, err := g.queryABCIValue(r.Context(), "/economics/fees", data)
-	// Keep transport/syntax failures distinct from a structurally invalid page
-	// without buffering the whole value in a RawMessage.
-	if err != nil || !json.Valid(raw) {
+	if err != nil {
 		var queryErr *abciQueryError
 		if before != "" && errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == consensus.ErrFeeHistoryCursor.Error() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": queryErr.log, "failure": true})
@@ -46,7 +44,11 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "fee history lookup unavailable", "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
-	page, err := decodeFeeHistory(bytes.TrimSpace(raw), query)
+	page, err := decodeFeeHistory(raw, query)
+	if errors.Is(err, errFeeHistorySyntax) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "fee history lookup unavailable", "source": "ynx-consensus-abci", "failure": true})
+		return
+	}
 	if errors.Is(err, consensus.ErrFeeHistoryCursor) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "failure": true})
 		return
@@ -62,20 +64,34 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-func decodeFeeHistory(raw json.RawMessage, query consensus.FeeHistoryQuery) (consensus.FeeHistoryPage, error) {
+var errFeeHistorySyntax = errors.New("malformed fee history JSON")
+
+func decodeFeeHistory(raw []byte, query consensus.FeeHistoryQuery) (consensus.FeeHistoryPage, error) {
+	const jsonSpace = " \t\r\n"
+	raw = bytes.Trim(raw, jsonSpace)
 	var page consensus.FeeHistoryPage
+	var records *[]consensus.BFTFeeEvent
+	var target any = &page
+	// Older nodes ignore the request data and return a bare array or null.
+	if len(raw) != 0 && (raw[0] == '[' || bytes.Equal(raw, []byte("null"))) {
+		records = new([]consensus.BFTFeeEvent)
+		target = records
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	// Older nodes ignore the request data and return a bare array or null.
-	if len(raw) != 0 && (raw[0] == '[' || string(raw) == "null") {
-		var records []consensus.BFTFeeEvent
-		if err := decoder.Decode(&records); err != nil {
-			return page, err
+	if err := decoder.Decode(target); err != nil {
+		// Only failures need a syntax-only scan to keep transport and
+		// structurally invalid pages in their original HTTP error categories.
+		if !json.Valid(raw) {
+			return page, errFeeHistorySyntax
 		}
-		return consensus.FeeHistory(records, query)
-	}
-	if err := decoder.Decode(&page); err != nil {
 		return page, err
+	}
+	if len(bytes.Trim(raw[decoder.InputOffset():], jsonSpace)) != 0 {
+		return page, errFeeHistorySyntax
+	}
+	if records != nil {
+		return consensus.FeeHistory(*records, query)
 	}
 	if page.Before != query.Before || page.Events == nil || page.Matched < 0 || page.Total < page.Matched ||
 		len(page.Events) != min(page.Matched, query.Limit) ||
