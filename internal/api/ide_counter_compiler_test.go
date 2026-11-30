@@ -570,6 +570,26 @@ func TestIDEDevnetReadCompiledCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkUnavailable(t, artifact.Address, "local runtime bytecode does not match the deployed artifact")
+		const mismatch = "local runtime bytecode does not match the deployed artifact"
+		t.Run("named-preview", func(t *testing.T) {
+			var preview map[string]any
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+				"address": artifact.Address, "function": "observedTime",
+			}, http.StatusBadRequest, &preview)
+			if preview["error"] != mismatch || preview["encodedResult"] != nil {
+				t.Fatalf("unexpected preview of rebuilt bytecode: %v", preview)
+			}
+		})
+		t.Run("eth-call", func(t *testing.T) {
+			var response map[string]any
+			doRPC(t, server.URL, "eth_call", []any{map[string]string{
+				"to": artifact.Address, "data": "0x" + methods["observedTime()"],
+			}, "latest"}, &response)
+			rpcErr, ok := response["error"].(map[string]any)
+			if _, result := response["result"]; result || !ok || rpcErr["message"] != mismatch {
+				t.Fatalf("unexpected eth_call of rebuilt bytecode: %v", response)
+			}
+		})
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
@@ -578,6 +598,9 @@ func TestIDEDevnetReadCompiledCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertRPCResultValue(t, server.URL, "eth_getCode", []any{artifact.Address, "latest"}, fixture.DeployedBytecode)
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + methods["observedTime()"],
+		}, "latest"}, fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()))
 	})
 }
 

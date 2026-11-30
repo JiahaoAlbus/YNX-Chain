@@ -2883,13 +2883,14 @@ func (d *Devnet) IDEContractCode(address string) (string, error) {
 	}
 
 	compiled := artifact.CompilerArtifact
-	code, ok := hardhatDeployedBytecode(compiled.ArtifactPath)
+	runtime, ok := readHardhatRuntimeArtifact(compiled.ArtifactPath)
 	if !ok {
 		return "", errors.New("local deployed bytecode artifact is unavailable")
 	}
-	if hashParts("solc-deployed-bytecode", code) != compiled.DeployedBytecodeHash {
-		return "", errors.New("local runtime bytecode does not match the deployed artifact")
+	if !runtime.matchesDeployedBytecode(compiled) {
+		return "", errIDEDeployedBytecodeMismatch
 	}
+	code := runtime.bytecode
 	canonical := normalizeHex(code)
 	if !strings.HasPrefix(code, "0x") || len(code) <= 2 || len(code)%2 != 0 || len(canonical) != len(code) {
 		return "", errors.New("local deployed bytecode is not valid hexadecimal data")
@@ -3000,12 +3001,17 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 				// Compiled string metadata does not distinguish literals from expressions.
 				requiresRuntime := caller != nil || callSelector != "" || len(candidate.Outputs) != 1 ||
 					candidate.Outputs[0] == "string" || candidate.ReturnValue == ""
+				compiled := artifact.CompilerArtifact
 				artifactPath := ""
-				if artifact.CompilerArtifact != nil {
-					artifactPath = artifact.CompilerArtifact.ArtifactPath
+				if compiled != nil {
+					artifactPath = compiled.ArtifactPath
 				}
 				var runtimeErr error
 				if runtime, ok := readHardhatRuntimeArtifact(artifactPath); ok {
+					// Older local records can lack a compiler digest.
+					if compiled.DeployedBytecodeHash != "" && !runtime.matchesDeployedBytecode(compiled) {
+						return ContractCallResult{}, errIDEDeployedBytecodeMismatch
+					}
 					callData := candidate.Selector
 					if callSelector != "" {
 						callData = calldataHex

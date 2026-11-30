@@ -373,6 +373,12 @@ type hardhatRuntimeArtifact struct {
 	payload  []byte
 }
 
+var errIDEDeployedBytecodeMismatch = errors.New("local runtime bytecode does not match the deployed artifact")
+
+func (artifact hardhatRuntimeArtifact) matchesDeployedBytecode(compiled *ContractCompilerArtifact) bool {
+	return hashParts("solc-deployed-bytecode", artifact.bytecode) == compiled.DeployedBytecodeHash
+}
+
 func hardhatDeployedBytecode(artifactPath string) (string, bool) {
 	artifact, ok := readHardhatRuntimeArtifact(artifactPath)
 	return artifact.bytecode, ok
