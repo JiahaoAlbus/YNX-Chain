@@ -134,6 +134,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.pushArithmetic(new(big.Int).Add(a, b))
+		case op == 0x02 && vm.allowIDEOpcodes: // MUL
+			a, b, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			vm.pushArithmetic(new(big.Int).Mul(a, b))
 		case op == 0x03: // SUB
 			a, b, err := vm.pop2()
 			if err != nil {
