@@ -330,8 +330,9 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           const failures = adapterLost ? [Error('Original Python debug adapter exited before cleanup was requested')] : [];
           try {
             try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
-            for (const pid of [terminal?.pid, child?.pid].filter(Boolean)) {
-              try { await exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [String(pid), '--force'], { timeout: cleanupTimeoutMs }); }
+            for (const [pid, snapshot] of [[terminal?.pid, false], [child?.pid, true]]) {
+              if (!pid) continue;
+              try { const result = await exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [String(pid), snapshot ? '--force-snapshot' : '--force'], { timeout: cleanupTimeoutMs }); if (snapshot && result.stdout !== 'YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n') throw Error('Original Python adapter snapshot was not confirmed'); }
               catch (error) { failures.push(new Error('Debug descendant cleanup could not be verified', { cause: error })); }
             }
             try { if (terminal && !terminalEnded) terminal.kill(); } catch (error) { failures.push(error); }
