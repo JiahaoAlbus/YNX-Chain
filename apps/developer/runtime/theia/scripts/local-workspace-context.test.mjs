@@ -157,6 +157,14 @@ test('repeated return to the original project shares its pending workspace open'
  const first=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();const second=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();
  assert.equal(opens,1);release();assert.deepEqual(await Promise.all([first,second]),['original receipt','original receipt']);
 });
+test('actual Theia void open remains unconfirmed and is never dispatched twice',async t=>{
+ const source=readFileSync(require.resolve('@theia/workspace/lib/browser/workspace-service'),'utf8'),method=source.match(/\n    open\(uri, options\) \{[\s\S]*?\n    \}/)?.[0];assert.ok(method);
+ const actualOpen=new Function(`return class WorkspaceService {${method}\n}`)().prototype.open;const f=fixture(t);await f.contribution.onStart();let release,opens=0,finished=false;const waiting=new Promise(resolve=>release=resolve);
+ f.workspace.open=actualOpen;f.workspace.doOpen=async(uri,options)=>{opens++;assert.equal(uri.toString(),bound.toString());assert.deepEqual(options,{preserveWindow:true});await waiting;finished=true;};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);assert.equal(opens,1);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(opens,1);assert.equal(finished,false);
+ release();await settle();assert.equal(finished,true);assert.equal(opens,1);
+});
 test('return to project does not open after its context verification resolves after stop',async t=>{
  let release,reads=0;const f=fixture(t,{getContext:async()=>{if(++reads>2)return new Promise(resolve=>release=resolve);return {mode:'local',workspace:boundPath,projectId:'original'};}});
  await f.contribution.onStart();const returning=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();f.contribution.onStop();release({mode:'local',workspace:boundPath,projectId:'original'});

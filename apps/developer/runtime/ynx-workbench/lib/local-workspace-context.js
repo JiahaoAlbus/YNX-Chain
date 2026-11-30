@@ -61,10 +61,16 @@ class LocalWorkspaceContext {
         if(this.stopped || !root || !binding) throw Error('The original project window is unavailable.');
         const current = await this.waitForResult(()=>readProjectContext(this.context,this.contextTimeoutMs),this.contextTimeoutMs,'Original project verification timed out.');
         if(this.stopped || this.boundRoot !== root || this.projectBinding !== binding || !current || Object.keys(binding).some(key=>current[key]!==binding[key])) throw Error('The original project changed or is unavailable.');
+        if (this.returnOpenUnconfirmed) throw Error('The original project return has no confirmation. The request was not repeated.');
         if (this.returnOpen) return this.returnOpen;
         const pending = Promise.resolve().then(() => {
           if (this.stopped || this.boundRoot !== root || this.projectBinding !== binding) throw Error('The original project changed or is unavailable.');
-          return this.workspace.open(root, { preserveWindow: true });
+          const receipt = this.workspace.open(root, { preserveWindow: true });
+          // Theia's WorkspaceService.open currently returns void while it
+          // starts an asynchronous open. Do not mistake dispatch for a receipt
+          // or repeat a request whose original outcome is not observable.
+          if (receipt === undefined) { this.returnOpenUnconfirmed = true; throw Error('The original project return has no confirmation.'); }
+          return receipt;
         });
         this.returnOpen = pending;
         try { return await pending; }
