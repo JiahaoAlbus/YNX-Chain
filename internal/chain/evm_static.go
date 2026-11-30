@@ -49,6 +49,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 }
 
 var errEVMIDEInvalidOpcode = errors.New("local IDE execution halted on INVALID opcode")
+var errEVMStepLimit = errors.New("local EVM subset exceeded step limit")
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMIDEActiveMemoryLimit = errors.New("MSIZE exceeds local IDE memory limit")
 var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
@@ -202,7 +203,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 	for vm.pc < len(code) {
 		vm.steps++
 		if vm.steps > maxEVMSubsetSteps {
-			return evmStaticResult{}, errors.New("local EVM subset exceeded step limit")
+			return evmStaticResult{}, errEVMStepLimit
 		}
 		op := code[vm.pc]
 		vm.pc++

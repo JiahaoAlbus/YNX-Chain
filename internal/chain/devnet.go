@@ -3063,7 +3063,7 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 						errors.Is(err, errEVMIDEExternalCodeCopyLimit) || errors.Is(err, errEVMStaticBlockTimeUnavailable) {
 						return ContractCallResult{}, err
 					}
-					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||
+					if callSelector == "" && (errors.Is(err, errEVMStepLimit) || errors.Is(err, errEVMStaticAddressUnavailable) ||
 						errors.Is(err, errEVMStaticCallerUnavailable) || errors.Is(err, errEVMStaticChainIDUnavailable)) {
 						return ContractCallResult{}, err
 					}

@@ -938,6 +938,51 @@ func TestIDEDevnetReadTransientStorage(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadStepBudget(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-step-budget.json", "PreviewStepBudget")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+	const budget = "local EVM subset exceeded step limit"
+	selector := methods["longPreview()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for longPreview()")
+	}
+
+	t.Run("within-budget", func(t *testing.T) {
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "shortPreview",
+		}, http.StatusOK, &preview)
+		if preview.EncodedResult != fmt.Sprintf("0x%064x", 7) || preview.OpcodeStepCount == 0 ||
+			preview.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected short preview: %+v", preview)
+		}
+	})
+	t.Run("named-preview", func(t *testing.T) {
+		var response map[string]any
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "longPreview",
+		}, http.StatusBadRequest, &response)
+		if len(response) != 1 || response["error"] != budget {
+			t.Fatalf("unexpected named budget response: %v", response)
+		}
+	})
+	t.Run("rpc", func(t *testing.T) {
+		var response map[string]any
+		doRPC(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + selector,
+		}, "latest"}, &response)
+		assertRPCErrorCode(t, response, -32603)
+		rpcErr := response["error"].(map[string]any)
+		_, hasResult := response["result"]
+		_, hasData := rpcErr["data"]
+		const rpcMessage = "artifact-backed local EVM subset does not support this calldata/staticcall path: " + budget
+		if hasResult || hasData || rpcErr["message"] != rpcMessage {
+			t.Fatalf("unexpected RPC budget response: %v", response)
+		}
+	})
+}
+
 func TestIDEDevnetReadInvalidOpcode(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-invalid.json", "PreviewInvalid")
 	server := httptest.NewServer(NewServer(d))
