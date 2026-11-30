@@ -40,9 +40,20 @@ export function forwardDebugTerminalControl(message, terminal, ended) {
   return false;
 }
 export function createDebugRpcQueue(receive, isClosed, fail) {
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), pending = 0, bytes = 0, failed = false;
+  const abort = error => { if (!failed) { failed = true; fail(error); } };
   return line => {
-    queue = queue.then(async () => { if (!isClosed()) await receive(JSON.parse(line)); }).catch(fail);
+    if (failed || isClosed()) return Promise.resolve();
+    const size = Buffer.byteLength(line, 'utf8');
+    if (pending >= 1024 || size > MAX_FRAME || bytes + size > MAX_FRAME) {
+      abort(Error('Debug RPC queue exceeded its bound'));
+      return Promise.resolve();
+    }
+    pending++; bytes += size;
+    queue = queue.then(async () => {
+      try { if (!failed && !isClosed()) await receive(JSON.parse(line)); }
+      finally { pending--; bytes -= size; }
+    }).catch(abort);
     return queue;
   };
 }

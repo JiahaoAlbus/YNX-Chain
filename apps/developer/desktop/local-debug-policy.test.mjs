@@ -26,6 +26,19 @@ test('debug RPC messages remain ordered during asynchronous admission',async()=>
  const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>assert.fail(error));
  const first=enqueue('{"op":"start"}');await waiting;const second=enqueue('{"op":"dap"}');assert.deepEqual(received,['start']);release();await Promise.all([first,second]);assert.deepEqual(received,['start','dap']);
 });
+test('debug RPC rejects a backlog without dispatching queued messages after admission stalls',async()=>{
+ let entered,release;const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),received=[],errors=[];
+ const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>errors.push(error));
+ const first=enqueue('{"op":"start"}');await waiting;const pending=[];for(let i=0;i<1100;i++)pending.push(enqueue('{"op":"dap"}'));
+ assert.equal(errors.length,1);assert.match(errors[0].message,/queue.*bound/i);release();await Promise.all([first,...pending]);assert.deepEqual(received,['start']);
+});
+test('debug RPC bounds accumulated UTF-8 bytes independently of message count',async()=>{
+ let entered,release;const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),received=[],errors=[];
+ const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>errors.push(error));
+ const first=enqueue('{"op":"start"}');await waiting;
+ const large=JSON.stringify({op:'input',data:'中'.repeat(1400000)}),pending=enqueue(large);await enqueue(large);
+ assert.equal(errors.length,1);assert.match(errors[0].message,/queue.*bound/i);release();await Promise.all([first,pending]);assert.deepEqual(received,['start']);
+});
 test('debug shutdown waits for the original in-flight preparation to settle',async()=>{
  const tracker=supervisor.createDebugPreparationTracker();let release;const pending=new Promise(resolve=>release=resolve);tracker.track(pending);
  let settled=false;const shutdown=tracker.wait(1000).then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
