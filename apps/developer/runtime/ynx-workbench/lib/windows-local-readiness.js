@@ -2,7 +2,14 @@
 // recovery is reachable. A hosted page never receives this native readiness hook.
 const { readProjectContext } = require('./bounded-project-context');
 class WindowsLocalReadiness {
-  constructor(context, drafts, state, target = window, recovery, options = {}) { Object.assign(this, { context, drafts, state, target, recovery }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
+  constructor(context, drafts, state, target = window, recovery, options = {}) { Object.assign(this, { context, drafts, state, target, recovery }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.readinessTimeoutMs = options.readinessTimeoutMs ?? 15000; }
+  bounded(wait) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(Error('Original draft readiness timed out; the existing recovery remains unconfirmed.'), { code: 'READINESS_TIMEOUT' })), this.readinessTimeoutMs);
+      let result; try { result = wait(); } catch (error) { clearTimeout(timer); reject(error); return; }
+      Promise.resolve(result).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+    });
+  }
   async onStart() {
     if (!this.target.chrome?.webview) return;
     let binding;
@@ -20,23 +27,35 @@ class WindowsLocalReadiness {
     if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || typeof binding.workspace !== 'string' || !binding.workspace) return;
     const workspace = binding.workspace;
     this.check = async () => {
-      await this.state.reachedState('ready');
-      await this.recovery?.whenRestored();
-      if (this.stopped) return false;
-      const current = await readProjectContext(this.context, this.contextTimeoutMs);
-      if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
-      const drafts = await this.drafts.list();
-      if (this.stopped) return false;
-      const confirmed = await readProjectContext(this.context, this.contextTimeoutMs);
-      if (this.stopped || confirmed?.mode !== 'local' || confirmed.platform !== 'win32' || confirmed.workspace !== workspace) return false;
-      if (drafts?.status !== 'ready' || !Array.isArray(drafts.entries)) throw Error('Original draft recovery is unavailable.');
-      return !this.stopped;
+      try {
+        await this.bounded(() => this.state.reachedState('ready'));
+        await this.bounded(() => this.recovery?.whenRestored());
+        if (this.stopped) return false;
+        const current = await readProjectContext(this.context, this.contextTimeoutMs);
+        if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
+        const drafts = await this.bounded(() => this.drafts.list());
+        if (this.stopped) return false;
+        const confirmed = await readProjectContext(this.context, this.contextTimeoutMs);
+        if (this.stopped || confirmed?.mode !== 'local' || confirmed.platform !== 'win32' || confirmed.workspace !== workspace) return false;
+        if (drafts?.status !== 'ready' || !Array.isArray(drafts.entries)) throw Error('Original draft recovery is unavailable.');
+        this.needsReadinessRecheck = false;
+        return !this.stopped;
+      } catch (error) { this.needsReadinessRecheck = error?.code === 'READINESS_TIMEOUT'; throw error; }
     };
     this.retry = async () => {
       if (this.stopped || typeof this.recovery?.retryRestoration !== 'function') return false;
       const current = await readProjectContext(this.context, this.contextTimeoutMs);
       if (this.stopped || current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
-      if (await this.recovery.retryRestoration() !== 'ready') return false;
+      // A timed-out readiness check may still own an original restoration.
+      // Check that operation again without dispatching another restoration.
+      if (this.needsReadinessRecheck) return this.check();
+      // A retry may itself have performed writes before its reply is lost.
+      // Keep the same promise through timeouts instead of dispatching again.
+      const original = this.pendingRecoveryRetry || Promise.resolve().then(() => this.recovery.retryRestoration());
+      this.pendingRecoveryRetry = original;
+      const status = await this.bounded(() => original);
+      if (this.pendingRecoveryRetry === original) this.pendingRecoveryRetry = undefined;
+      if (status !== 'ready') return false;
       return this.check();
     };
     this.target.__ynxWindowsWorkbenchReady = this.check;

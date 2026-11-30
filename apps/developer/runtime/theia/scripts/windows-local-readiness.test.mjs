@@ -97,3 +97,40 @@ test('Windows readiness retries the actual workbench recovery contribution',asyn
  let available=false,lists=0;const service={async list(){lists++;return available?{status:'ready',entries:[],generation:0}:{status:'unavailable',entries:[],warning:'Profile unavailable'};}},recovery=new DraftRecoveryContribution({all:[],onCreated(){}},service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();await assert.rejects(recovery.whenRestored(),/unavailable/);
  const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'},readiness=new WindowsLocalReadiness({getContext:async()=>binding},service,{reachedState:async()=>{}},target,recovery);await readiness.onStart();available=true;assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.ok(lists>=3);readiness.onStop();
 });
+test('a stalled draft inventory releases the startup shield without accepting its late result',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let release,calls=0;
+ const pending=new Promise(ok=>release=ok),drafts={list(){return ++calls===1?pending:Promise.resolve({status:'ready',entries:[]});}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},drafts,{reachedState:async()=>{}},target,{async whenRestored(){},async retryRestoration(){throw Error('must not restart recovery');}},{readinessTimeoutMs:10});
+ await contribution.onStart();const first=target.__ynxWindowsWorkbenchReady();await assert.rejects(first,/timed out/);release({status:'ready',entries:[]});await new Promise(ok=>setImmediate(ok));
+ assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(calls,2);contribution.onStop();
+});
+test('a stalled restoration is not restarted and can be rechecked after it settles',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let release,retries=0,lists=0;
+ const pending=new Promise(ok=>release=ok),recovery={whenRestored:()=>pending,async retryRestoration(){retries++;throw Error('must not restart pending recovery');}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{async list(){lists++;return{status:'ready',entries:[]};}},{reachedState:async()=>{}},target,recovery,{readinessTimeoutMs:10});
+ await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchReady(),/timed out/);await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),/timed out/);assert.equal(retries,0);assert.equal(lists,0);
+ release();assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(retries,0);assert.equal(lists,1);contribution.onStop();
+});
+test('a stalled explicit restoration retry keeps its original operation and releases the UI',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};let release,retries=0,restored=false;
+ const pending=new Promise(ok=>release=ok),recovery={async whenRestored(){if(!restored)throw Error('unavailable');},retryRestoration(){retries++;return pending;}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{async list(){return{status:'ready',entries:[]};}},{reachedState:async()=>{}},target,recovery,{readinessTimeoutMs:10});
+ await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchReady(),/unavailable/);
+ await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),/timed out/);await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),/timed out/);assert.equal(retries,1);
+ restored=true;release('ready');await new Promise(ok=>setImmediate(ok));assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(retries,1);contribution.onStop();
+});
+test('a failed restoration retry remains the original unknown operation',async()=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'},failure=Error('retry receipt lost');let retries=0;
+ const recovery={async whenRestored(){throw Error('unavailable');},async retryRestoration(){retries++;throw failure;}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{async list(){return{status:'ready',entries:[]};}},{reachedState:async()=>{}},target,recovery,{readinessTimeoutMs:10});
+ await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),error=>error===failure);await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),error=>error===failure);assert.equal(retries,1);contribution.onStop();
+});
+test('the real draft recovery retries the same delayed inventory only once',async()=>{
+ const vm=await import('node:vm'),{readFile}=await import('node:fs/promises'),source=await readFile(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),module={exports:{}};
+ const resolve=name=>name==='./draft-recovery-rpc'?{isRetryableError:()=>false,isConflictError:()=>false}:require(name);vm.runInNewContext(source,{module,require:resolve,setTimeout,clearTimeout,Date});
+ let release,calls=0;const pending=new Promise(ok=>release=ok),service={list(){calls++;return calls===1?Promise.resolve({status:'unavailable',entries:[]}):calls===2?pending:Promise.resolve({status:'ready',entries:[],generation:0});}};
+ const recovery=new module.exports.DraftRecoveryContribution({all:[],onCreated(){}},service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();await assert.rejects(recovery.whenRestored(),/unavailable/);
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'},contribution=new WindowsLocalReadiness({getContext:async()=>binding},service,{reachedState:async()=>{}},target,recovery,{readinessTimeoutMs:10});
+ await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),/timed out/);await assert.rejects(target.__ynxWindowsWorkbenchRetryDraft(),/timed out/);assert.equal(calls,2);
+ release({status:'ready',entries:[],generation:0});await new Promise(ok=>setImmediate(ok));assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(calls,3);contribution.onStop();
+});
