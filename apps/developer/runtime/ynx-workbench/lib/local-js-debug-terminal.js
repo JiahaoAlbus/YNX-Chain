@@ -44,6 +44,7 @@ class LocalJsDebugTerminalContribution {
     const owner = this, record = { descriptor, wrapper: undefined, ended: false, terminals: new Set() };
     record.endPromise = new Promise(resolve => { record.signalEnd = resolve; });
     const wrapper = async function(request) {
+      const requestedProjectId = env.YNX_LOCAL_PROJECT_ID;
       const context = await readProjectContext(owner.context, owner.contextTimeoutMs);
       if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
       if (context?.mode !== 'local' || typeof context.workspace !== 'string' ||
@@ -53,11 +54,13 @@ class LocalJsDebugTerminalContribution {
         return original.call(this, request);
       }
       record.bound = true;
+      const workspace = context.workspace, projectId = context.projectId;
+      if (projectId !== requestedProjectId || env.YNX_LOCAL_PROJECT_ID !== requestedProjectId) throw Error('The original JavaScript debug project changed or its identity is unavailable.');
       const ensureProject = async () => {
         const current = await readProjectContext(owner.context, owner.contextTimeoutMs);
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-        if (current?.mode !== 'local' || current.workspace !== context.workspace ||
-            session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString())
+        if (current?.mode !== 'local' || current.workspace !== workspace || current.projectId !== projectId || env.YNX_LOCAL_PROJECT_ID !== projectId ||
+            session.options?.workspaceFolderUri !== new URI(workspace).withScheme('file').toString())
           throw Error('The original JavaScript debug project changed.');
       };
       // Serialize owned requests until their input outcome is known. Otherwise

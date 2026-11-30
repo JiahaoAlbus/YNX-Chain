@@ -4,12 +4,28 @@ const hook=registerHooks({load(url,context,next){return url.endsWith('.css')?{fo
 const r=createRequire(import.meta.url),{DebugSession}=r('@theia/debug/lib/browser/debug-session'),{DebugSessionManager}=r('@theia/debug/lib/browser/debug-session-manager');hook.deregister();
 const {LocalJsDebugTerminalContribution}=r('../../ynx-workbench/lib/local-js-debug-terminal');
 const config=()=>({type:'pwa-node',request:'launch',console:'integratedTerminal',runtimeExecutable:'/trusted/runtime/local-js-debug-launcher.sh',__ynxJsLaunch:'6b059717-80f9-4d94-83e7-af6cd017a063',env:{YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063',YNX_WORKSPACE_MODE:'local',YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_CREDENTIAL:'f'.repeat(64)}});
+const projectId=config().env.YNX_LOCAL_PROJECT_ID;
+test('same-path project replacement during JavaScript terminal creation cannot start the original command',async()=>{
+ const {manager,contribution}=fixture(),value=session(),context={mode:'local',workspace:'/project',projectId:config().env.YNX_LOCAL_PROJECT_ID};let release,entered,starts=0,commands=0,disposed=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);contribution.context.getContext=async()=>context;
+ value.terminalServer={async newTerminal(){entered();await gate;return{dispose(){disposed++;},async start(){starts++;},async executeCommand(){commands++;}};},async open(){}};
+ manager.onDidCreateDebugSessionEmitter.fire(value);const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});
+ await started;context.projectId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';release();await assert.rejects(pending,/project.*changed/i);
+ assert.equal(starts,0);assert.equal(commands,0);assert.equal(disposed,1);contribution.onStop();
+});
+for(const currentId of [undefined,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'])test(`local JavaScript terminal refuses ${currentId?'different':'missing'} project identity`,async()=>{
+ const {manager,contribution}=fixture(),value=session();let created=0,fallbacks=0;
+ contribution.context.getContext=async()=>({mode:'local',workspace:'/project',projectId:currentId});value.runInTerminal=async()=>fallbacks++;
+ value.terminalServer={async newTerminal(){created++;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),/project.*identity|project.*changed/i);
+ assert.equal(created,0);assert.equal(fallbacks,0);contribution.onStop();
+});
 function session(configuration=config(),folder='file:///project'){const value=new DebugSession();value.data={id:'session',options:{configuration,workspaceFolderUri:folder}};return value;}
-function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project'})},manager);contribution.initialize();return{manager,contribution};}
+function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project',projectId})},manager);contribution.initialize();return{manager,contribution};}
 test('stalled project context cannot hold or later start an owned JavaScript terminal',async()=>{
  for(const stallAt of [1,3,4]){
   const {manager,contribution}=fixture(),value=session();contribution.contextTimeoutMs=20;let reads=0,release,created=0,started=0,commands=0,disposed=0,closed=0;
-  contribution.context.getContext=()=>++reads===stallAt?new Promise(resolve=>release=resolve):Promise.resolve({mode:'local',workspace:'/project'});
+  contribution.context.getContext=()=>++reads===stallAt?new Promise(resolve=>release=resolve):Promise.resolve({mode:'local',workspace:'/project',projectId});
   value.terminalServer={async newTerminal(){created++;return{terminalId:456,shellTerminalServer:{async close(){closed++;}},dispose(){disposed++;},async start(){started++;},async executeCommand(){commands++;}};},async open(){}};
   manager.onDidCreateDebugSessionEmitter.fire(value);const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});
   const outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),100))]);
@@ -176,7 +192,7 @@ test('lost original shell creation reply blocks another debug launch in the same
 test('project switch during terminal creation prevents starting the old project command',async()=>{
  const {manager,contribution}=fixture(),value=session();let workspace='/project',release,entered,starts=0,commands=0,disposed=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
- contribution.context.getContext=async()=>({mode:'local',workspace});
+ contribution.context.getContext=async()=>({mode:'local',workspace,projectId});
  value.terminalServer={async newTerminal(){entered();await gate;return{dispose(){disposed++;},async start(){starts++;},async executeCommand(){commands++;}};},async open(){}};
  manager.onDidCreateDebugSessionEmitter.fire(value);const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});
  await started;workspace='/other';release();await assert.rejects(pending,/project.*changed/i);assert.equal(starts,0);assert.equal(commands,0);assert.equal(disposed,1);contribution.onStop();
@@ -184,7 +200,7 @@ test('project switch during terminal creation prevents starting the old project 
 test('project switch during Theia process lookup prevents the original terminal write',async()=>{
  const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();
  const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');let workspace='/project',release,entered,writes=0,closes=0;
- const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);contribution.context.getContext=async()=>({mode:'local',workspace});
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);contribution.context.getContext=async()=>({mode:'local',workspace,projectId});
  class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};Widget.prototype.executeCommand=TerminalWidgetImpl.prototype.executeCommand;installOn(Widget.prototype);
  const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),shellCommandBuilder:{buildCommand:()=> 'original'},resetCommandOutputMarker(){},start:async()=>{},
   waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
@@ -193,7 +209,7 @@ test('project switch during Theia process lookup prevents the original terminal 
  await assert.rejects(pending,/project.*changed/i);assert.equal(writes,0);assert.equal(closes,1);contribution.onStop();
 });
 test('a bound local debug session never falls back to native execution after its project changes',async()=>{
- const {manager,contribution}=fixture(),value=session();let workspace='/project',fallbacks=0;contribution.context.getContext=async()=>({mode:'local',workspace});
+ const {manager,contribution}=fixture(),value=session();let workspace='/project',fallbacks=0;contribution.context.getContext=async()=>({mode:'local',workspace,projectId});
  value.runInTerminal=async()=>{fallbacks++;};value.terminalServer={async newTerminal(){return{async start(){},async executeCommand(){},processId:Promise.resolve(123)};},async open(){}};
  manager.onDidCreateDebugSessionEmitter.fire(value);const request={arguments:{kind:'integrated',args:[],env:{}}};assert.deepEqual(await value.runInTerminal(request),{shellProcessId:123});
  workspace='/other';await assert.rejects(value.runInTerminal(request),/project.*changed/i);assert.equal(fallbacks,0);contribution.onStop();
