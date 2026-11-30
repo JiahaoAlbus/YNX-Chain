@@ -9,6 +9,28 @@ const require=createRequire(import.meta.url);
 const ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
 const {compile}=require('./ts-compile.cjs');
 
+test('NodeNext project package imports resolve from the generated runtime scope',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-imports-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'module',imports:{'#helper':'./src/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext'},include:['src']}));
+  await fs.writeFile(file,'import { value } from "#helper"; console.log(value);\n');await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.deepEqual(JSON.parse(await fs.readFile(path.join(output,'package.json'),'utf8')).imports,{'#helper':'./src/helper.js'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('NodeNext self-references work without copying project lifecycle scripts',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-self-reference-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'ynx-test-local-package',type:'module',exports:'./src/helper.js',scripts:{postinstall:'do-not-run'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext'},include:['src']}));
+  await fs.writeFile(file,'import { value } from "ynx-test-local-package"; console.log(value);\n');await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 43;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'}),metadata=JSON.parse(await fs.readFile(path.join(output,'package.json'),'utf8'));
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'43');assert.equal(metadata.name,'ynx-test-local-package');assert.equal(metadata.exports,'./src/helper.js');assert.equal(Object.hasOwn(metadata,'scripts'),false);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('IDE debug maps use the original local source despite configured deployment paths',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-map-')));
  try {

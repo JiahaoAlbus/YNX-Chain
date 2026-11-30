@@ -157,27 +157,34 @@ function compile(ts, root, file, output, writerOptions = {}) {
   const suffix = /\.mts$/i.test(file) ? '.mjs' : /\.cts$/i.test(file) ? '.cjs' : '.js';
   const result = path.join(output, path.relative(root, file).replace(/\.(?:tsx?|mts|cts)$/i, suffix));
   if (!outputs.has(result)) throw Error('The compiler did not emit the selected file.');
-  const scopes = new Map([[root, 'commonjs']]);
+  const scopes = new Map([[root, { type: 'commonjs' }]]);
   // Type declarations are compiler inputs, not output runtime packages. Only
   // sources that actually produced JS need mirrored package scopes.
   for (const sourceName of runtimeSources) {
     if (!inside(sourceName, root)) continue;
     for (let directory = path.dirname(sourceName); inside(directory, root); directory = path.dirname(directory)) {
       const manifest = path.join(directory, 'package.json');
-      if (host.fileExists(manifest)) scopes.set(directory, JSON.parse(host.readFile(manifest)).type === 'module' ? 'module' : 'commonjs');
+      if (host.fileExists(manifest)) {
+        const metadata = JSON.parse(host.readFile(manifest)), scope = { type: metadata.type === 'module' ? 'module' : 'commonjs' };
+        // Node resolves package imports and self-references from the nearest
+        // package scope. Preserve only the metadata needed for that resolution;
+        // never copy scripts or execute project package lifecycle hooks.
+        for (const key of ['name','imports','exports']) if (Object.hasOwn(metadata,key)) scope[key]=metadata[key];
+        scopes.set(directory,scope);
+      }
       if (directory === root) break;
     }
   }
-  for (const [directory, type] of scopes) {
+  for (const [directory, scope] of scopes) {
     const target = path.join(output, path.relative(root, directory));
-    const emittedType = emittedTypeFor(type);
+    const emittedType = emittedTypeFor(scope.type);
     const manifest = path.join(target, 'package.json');
     if (outputs.has(manifest)) {
       const metadataType = JSON.parse(outputs.get(manifest).replace(/^\uFEFF/, '')).type === 'module' ? 'module' : 'commonjs';
       if (metadataType !== emittedType) throw Error('Imported package.json type conflicts with the emitted Node module format. Use the configured project runtime/build task.');
       continue;
     }
-    outputs.set(manifest, JSON.stringify({ type: emittedType }));
+    outputs.set(manifest, JSON.stringify({ ...scope, type: emittedType }));
   }
   if (outputFd !== undefined) {
     function invoke(mode, name, text) {
