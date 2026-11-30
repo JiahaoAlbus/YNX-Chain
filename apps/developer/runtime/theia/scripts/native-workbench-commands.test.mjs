@@ -51,6 +51,13 @@ test('Windows local window receives only admitted native commands and returns th
  const rejected=await target.__ynxWindowsWorkbenchCommand('arbitrary.shell',requestId);assert.equal(rejected.accepted,false);
  contribution.onStop();assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
 });
+test('a retained native command callback cannot dispatch after its window stops',async()=>{
+ const commands=new CommandRegistry({getContributions:()=>[]});let executions=0;
+ commands.registerCommand({id:'terminal:new'},{execute:()=>{executions++;}});
+ const target={chrome:{webview:{}}},contribution=new NativeWorkbenchCommands(commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});
+ await contribution.onStart();const original=target.__ynxWindowsWorkbenchCommand;contribution.onStop();
+ const result=await original('terminal:new',requestId);assert.notEqual(result?.accepted,true);assert.equal(executions,0);
+});
 test('Windows hosted window does not expose local native commands',async()=>{
  const target={chrome:{webview:{}}},contribution=new NativeWorkbenchCommands({},target,'en',{getContext:async()=>({mode:'hosted'})});
  await contribution.onStart();assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);

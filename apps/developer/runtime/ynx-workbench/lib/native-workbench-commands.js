@@ -49,6 +49,7 @@ class NativeWorkbenchCommands {
   install(bridge) {
     this.dispatch = async (commandId, requestId) => {
       if (typeof requestId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestId)) return;
+      if (this.stopped) return { action: 'command-result', requestId, accepted: false, error: 'This workbench window is no longer available.' };
       let result;
       try {
         if (!NATIVE_COMMANDS.has(commandId)) throw Error('This menu command is not supported.');
