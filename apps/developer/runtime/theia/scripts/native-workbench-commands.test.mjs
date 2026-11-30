@@ -7,6 +7,17 @@ const { NativeWorkbenchCommands } = require('../../ynx-workbench/lib/native-work
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 const { readProjectContext } = require('../../ynx-workbench/lib/bounded-project-context');
 const requestId = 'fbcf6585-a642-40b7-bc06-57d8f7aff876';
+test('concurrent context queries reserve capacity before they time out',async()=>{
+ let calls=0;const pending=[],api={getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}};
+ const originals=Array.from({length:16},()=>readProjectContext(api,1000));
+ try {
+  let limit;try{await readProjectContext(api,5);}catch(error){limit=error;}
+  assert.equal(limit?.code,'PROJECT_CONTEXT_PENDING_LIMIT');assert.equal(calls,16);
+  pending[0]({mode:'local',workspace:'/original'});await originals[0];await limit.whenAvailable;
+  const fresh=readProjectContext(api,1000);assert.equal(calls,17);pending.at(-1)({mode:'local',workspace:'/current'});
+  assert.equal((await fresh).workspace,'/current');
+ } finally {for(const resolve of pending)resolve({mode:'local'});await Promise.allSettled(originals);}
+});
 test('timed-out context queries stay bounded and a settled original permits a fresh query',async()=>{
  let calls=0;const pending=[],api={getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}};
  for(let index=0;index<16;index++)await assert.rejects(readProjectContext(api,1),/timed out/);
