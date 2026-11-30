@@ -213,25 +213,42 @@ function createTaskRestoration(options = {}) {
     if (current.some(record => record.earlyProcessEnds.size)) throw Error('Original task process identity is unresolved. Wait for its original task to end.');
     return version;
   }
+  function settleWaiter(waiter, failed, value) {
+    if (waiter.done) return;
+    waiter.done = true; clearTimeout(waiter.timer);
+    waiter.entry?.waiters.delete(waiter); waiter.entry?.queued.delete(waiter);
+    failed ? waiter.reject(value) : waiter.resolve(value);
+  }
+  function startWait(version, waiters) {
+    const entry = { version, waiters: new Set(waiters), queued: new Set() }; pendingWait = entry;
+    for (const waiter of waiters) waiter.entry = entry;
+    const finish = (failed, value) => {
+      const current = pendingWait === entry;
+      if (current) pendingWait = undefined;
+      for (const waiter of [...entry.waiters]) settleWaiter(waiter, failed, value);
+      const queued = [...entry.queued]; entry.queued.clear();
+      if (!queued.length) return;
+      if (failed) { for (const waiter of queued) settleWaiter(waiter, true, value); return; }
+      if (!current || generation !== version || !records.size) {
+        const error = Error('Task restoration session changed. Reload the window before retrying.');
+        for (const waiter of queued) settleWaiter(waiter, true, error);
+        return;
+      }
+      // A queued caller needs a snapshot started after its own request.
+      startWait(version, queued);
+    };
+    void waitOriginal(version).then(value => finish(false, value), error => finish(true, error));
+  }
   function wait(expected) {
     const version = generation;
     if (!records.size || expected !== undefined && expected !== version) return Promise.reject(Error('Task restoration session changed. Reload the window before retrying.'));
-    // A timeout is not evidence that the original query or acknowledgement
-    // stopped. A later caller must not accept an earlier snapshot as fresh.
-    if (pendingWait?.version === version) return Promise.reject(Object.assign(Error('Original task restoration is unconfirmed. Wait for its original state before retrying.'), { code: 'TASK_RESTORATION_UNCONFIRMED' }));
-    if (!pendingWait || pendingWait.version !== version) {
-      const entry = { version, operation: waitOriginal(expected), waiters: new Set() }; pendingWait = entry;
-      const finish = (failed, value) => {
-        if (pendingWait === entry) pendingWait = undefined;
-        for (const waiter of entry.waiters) { clearTimeout(waiter.timer); failed ? waiter.reject(value) : waiter.resolve(value); }
-        entry.waiters.clear();
-      };
-      void entry.operation.then(value => finish(false, value), error => finish(true, error));
-    }
-    const entry = pendingWait;
     return new Promise((resolve, reject) => {
-      const waiter = { resolve, reject, timer: undefined }; entry.waiters.add(waiter);
-      waiter.timer = setTimeout(() => { entry.waiters.delete(waiter); reject(Object.assign(Error('Original task restoration is unconfirmed. Wait for its original state before retrying.'), { code: 'TASK_RESTORATION_UNCONFIRMED' })); }, waitTimeoutMs);
+      const waiter = { resolve, reject, timer: undefined, entry: undefined, done: false };
+      waiter.timer = setTimeout(() => settleWaiter(waiter, true, Object.assign(Error('Original task restoration is unconfirmed. Wait for its original state before retrying.'), { code: 'TASK_RESTORATION_UNCONFIRMED' })), waitTimeoutMs);
+      // Do not replay a timed-out operation, or accept its older snapshot for
+      // a later caller. Queue a fresh check only after the original settles.
+      if (pendingWait?.version === version) { waiter.entry = pendingWait; pendingWait.queued.add(waiter); }
+      else startWait(version, [waiter]);
     });
   }
   return { installOn, wait, registerCommands(registry) { registry.registerCommand({ id: COMMAND }, { execute: expected => wait(expected) }); } };

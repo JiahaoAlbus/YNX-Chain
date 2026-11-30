@@ -155,8 +155,23 @@ test('a later task check cannot accept a snapshot taken before its request',asyn
  const pending=deferred(),task=config('new original'),restoration=createTaskRestoration({waitTimeoutMs:1000});let calls=0,visible=false;
  const f=fixture({query:()=>{calls++;return calls===3?pending.promise:Promise.resolve(visible?[{taskId:117,config:task}]:[]);}},restoration);t.after(f.close);
  const generation=await f.restoration.wait(),earlier=f.restoration.wait(generation);await tick();assert.equal(calls,3);visible=true;
- await assert.rejects(f.restoration.wait(generation),/unconfirmed/i);pending.resolve([]);await earlier;
- assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual([...f.ext.executions.keys()],[117]);
+ const later=observe(f.restoration.wait(generation)),another=observe(f.restoration.wait(generation));await tick();assert.equal(later.settled,false);assert.equal(another.settled,false);pending.resolve([]);await earlier;
+ assert.equal(await later.promise,generation);assert.equal(await another.promise,generation);assert.equal(calls,4);assert.deepEqual([...f.ext.executions.keys()],[117]);
+});
+test('timed-out queued task checks do not launch a later background snapshot',async t=>{
+ const pending=deferred(),restoration=createTaskRestoration({waitTimeoutMs:20});let calls=0;
+ const f=fixture({query:()=>++calls===1?Promise.resolve([]):pending.promise},restoration);t.after(f.close);
+ const first=f.restoration.wait().then(()=>null,error=>error),later=f.restoration.wait().then(()=>null,error=>error);assert.match((await first).message,/unconfirmed/i);assert.match((await later).message,/unconfirmed/i);assert.equal(calls,2);
+ pending.resolve([]);await new Promise(ok=>setTimeout(ok,15));assert.equal(calls,2);
+});
+test('a queued task check retains an original falsy query failure',async t=>{
+ const query=deferred(),restoration=createTaskRestoration({waitTimeoutMs:1000}),f=fixture({query:()=>query.promise},restoration);t.after(f.close);
+ const first=f.restoration.wait().then(()=>({failed:false}),error=>({failed:true,error})),later=f.restoration.wait().then(()=>({failed:false}),error=>({failed:true,error}));
+ query.reject(undefined);assert.deepEqual(await first,{failed:true,error:undefined});assert.deepEqual(await later,{failed:true,error:undefined});assert.equal(f.queries,1);
+});
+test('a queued task check cannot survive retirement of its original session',async t=>{
+ const query=deferred(),restoration=createTaskRestoration({waitTimeoutMs:1000}),f=fixture({query:()=>query.promise},restoration);t.after(f.close);
+ const first=f.restoration.wait(),later=f.restoration.wait();f.mainRpc.dispose();await assert.rejects(first,/session changed/i);await assert.rejects(later,/session changed/i);query.resolve([{taskId:118,config:config('retired')}]);await tick();assert.equal(f.ext.taskExecutions.length,0);
 });
 test('retiring the original session after a timeout cannot revive its late task snapshot',async t=>{
  const query=deferred(),restoration=createTaskRestoration({waitTimeoutMs:20}),f=fixture({query:()=>query.promise},restoration);t.after(f.close);
