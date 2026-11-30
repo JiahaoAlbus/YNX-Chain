@@ -34,12 +34,18 @@ class CppDebugTerminalContribution {
       if (!current()) throw Error('C/C++ terminal request ended');
       const context = await this.context.getContext();
       if (!current()) throw Error('C/C++ terminal request ended');
-      if (context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
+      if (context?.mode !== 'local' || context.workspace !== workspace || context.projectId !== record.projectId) throw Error('C/C++ terminal project changed');
+    };
+    const ensureTerminal = () => {
+      const bound = record.terminalIdentity;
+      if (!bound || record.terminal?.terminalId !== bound.id || record.terminal?.shellTerminalServer !== bound.server)
+        throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
     };
     let preparationFailed = false, preparationError;
     try {
       const context = await this.context.getContext();
       if (!current() || context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
+      record.projectId = context.projectId;
       record.terminal = await this.terminals.newTerminal({ title: 'C/C++ Debug', cwd: new this.URI(workspace).withScheme('file'), shellPath: '/usr/bin/tail', shellArgs: ['-f', '/dev/null'], env: { YNX_CPP_DEBUG_TERMINAL: id }, kind: 'debug', useServerTitle: false });
       this.retainOutput(record.terminal);
       record.closeListener = record.terminal.onTerminalDidClose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
@@ -47,12 +53,13 @@ class CppDebugTerminalContribution {
       await ensureProject();
       beginOwnedTerminalStart(record.terminal);
       await record.terminal.start();
-      await ensureProject();
-      const info = await this.context.getCppTerminalDevice(record.terminal.terminalId, id, workspace);
+      record.terminalIdentity = { id: record.terminal.terminalId, server: record.terminal.shellTerminalServer };
+      await ensureProject(); ensureTerminal();
+      const info = await this.context.getCppTerminalDevice(record.terminalIdentity.id, id, workspace);
       if (!current() || !/^\/dev\/ttys[0-9]+$/.test(info?.device || '')) throw Error('C/C++ terminal request ended');
-      await ensureProject();
+      await ensureProject(); ensureTerminal();
       await this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } });
-      await ensureProject();
+      await ensureProject(); ensureTerminal();
       return info;
     } catch (error) { record.ended = true; preparationFailed = true; preparationError = error; throw error; }
     finally {
@@ -105,6 +112,8 @@ class CppDebugTerminalContribution {
       let stopError, closeError, stopFailed = false, closeFailed = false;
       try { await this.stopSession(record); } catch (error) { stopFailed = true; stopError = error; }
       try {
+        if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
+          throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
           { record.terminalClosePromise ||= closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, record.terminal.terminalId); await record.terminalClosePromise; record.terminalClosed = true; }
         else if (!record.terminalClosed) { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal?.dispose()); await record.terminalClosePromise; record.terminalClosed = true; }

@@ -59,6 +59,18 @@ test('project switch during C++ PTY startup or device lookup closes the original
   await assert.rejects(pending,/project changed/);assert.deepEqual(h.counts(),{close:1,opens:0});
  }
 });
+test('same-path project replacement during C++ PTY startup rejects the old debug request',async()=>{
+ const h=setup();let release,entered,projectId='original';const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ h.context.getContext=async()=>({mode:'local',workspace:'/project',projectId});h.terminal.start=async function(){this.terminalId=2;entered();await gate;};
+ const pending=h.contribution.prepare(id,'/project');await started;projectId='replacement';release();
+ await assert.rejects(pending,/project changed/);assert.deepEqual(h.counts(),{close:1,opens:0});
+});
+test('a replaced C++ PTY during device lookup is neither used nor closed',async()=>{
+ const h=setup();let release,entered,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ h.terminal.shellTerminalServer.close=async()=>{closes++;};h.context.getCppTerminalDevice=async()=>{entered();await gate;return{device:'/dev/ttys001'};};
+ const pending=h.contribution.prepare(id,'/project');await started;h.terminal.terminalId=99;release();
+ await assert.rejects(pending,error=>error instanceof AggregateError&&/identity.*changed/i.test(error.cause.message));h.terminal.terminalId=2;await assert.rejects(h.contribution.release(id),/identity.*changed/i);assert.equal(closes,0);assert.equal(h.counts().opens,0);
+});
 test('cancellation during PTY start closes its eventual backend process exactly once', async () => {
   const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminal.start = () => new Promise(r => {resolve=()=>{ h.terminal.terminalId=2;r(); };entered();});
   const preparing = h.contribution.prepare(id,'/project'); await started;
