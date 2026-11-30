@@ -63,7 +63,7 @@ internal sealed class WindowsTaskSupervisorServer
             else if (op == "ack") { owner.Acknowledge(request); response = new { op = "acknowledged", request }; }
             else throw new ArgumentException("Invalid task control.");
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException or IOException or KeyNotFoundException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException or IOException or UnauthorizedAccessException or KeyNotFoundException)
         { response = new { op = "error", message = "Original task control was not accepted; the original record was retained." }; }
         var output = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response) + "\n");
         await stream.WriteAsync(output, cancellationToken).ConfigureAwait(false); await stream.FlushAsync(cancellationToken).ConfigureAwait(false);

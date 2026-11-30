@@ -49,6 +49,14 @@ if (args.Length == 1 && args[0] == "--portable-journal-failure") {
     await (Task)method.Invoke(server, new object[] { stream, requestBytes, CancellationToken.None })!;
     using var frame = JsonDocument.Parse(stream.ToArray());
     Check(frame.RootElement.GetProperty("firstFailure").GetString() == "original failure" && frame.RootElement.GetProperty("unknown").GetBoolean(), "Original failure was lost in the owner response.");
+    journal.DenyAccess = true; using var denied = new MemoryStream();
+    await (Task)method.Invoke(server, new object[] { denied, requestBytes, CancellationToken.None })!;
+    using var rejected = JsonDocument.Parse(denied.ToArray());
+    Check(rejected.RootElement.GetProperty("op").GetString() == "error", "Permission failure did not return a retained-record error.");
+    journal.DenyAccess = false; using var retried = new MemoryStream();
+    await (Task)method.Invoke(server, new object[] { retried, requestBytes, CancellationToken.None })!;
+    using var recovered = JsonDocument.Parse(retried.ToArray());
+    Check(recovered.RootElement.GetProperty("firstFailure").GetString() == "original failure" && recovered.RootElement.GetProperty("unknown").GetBoolean(), "Original task was not recoverable after permissions returned.");
     Console.WriteLine("Portable original task journal, supervisor and response contract passed."); return;
 }
 {
@@ -786,7 +794,8 @@ else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal 
 sealed class FixtureJournal : IWindowsTaskJournal
 {
     string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); readonly Dictionary<string, string> sealedTranscripts = new(); readonly Dictionary<string, MemoryStream> transcripts = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
-    public string? ActiveRequest() => active;
+    public bool DenyAccess;
+    public string? ActiveRequest() => DenyAccess ? throw new UnauthorizedAccessException("Fixture journal denied access.") : active;
     public void Prepare(string request) { if (active != null) throw new IOException(); active = request; Starts++; }
     public void Claim(string request, int ownerPid) { if (active != request || ownerPid <= 1) throw new IOException(); }
     public void RecordTarget(string request, int targetPid) { if (active != request || targetPid <= 1) throw new IOException(); Targets++; }
