@@ -27,6 +27,10 @@ func walletAccountQuery(t *testing.T, a *Application, owner string) PQWalletAcco
 	if err := ValidatePQWalletAccountView(v, owner); err != nil {
 		t.Fatal(err)
 	}
+	encoded, err := json.Marshal(v)
+	if err != nil || !bytes.Equal(encoded, r.Value) {
+		t.Fatalf("Wallet authorization query bytes differ from the original encoder: %v", err)
+	}
 	return v
 }
 

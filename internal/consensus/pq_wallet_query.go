@@ -493,18 +493,24 @@ func queryPQWallet(response *abcitypes.ResponseQuery, req *abcitypes.RequestQuer
 		fail(errors.New("PQ Wallet query supports current committed height only, without proof or data"))
 		return true
 	}
-	var value any
 	var err error
 	if account {
-		value, err = pqWalletAccountView(s, migration, strings.TrimPrefix(req.Path, PQWalletAuthorizationPath))
+		view, viewErr := pqWalletAccountView(s, migration, strings.TrimPrefix(req.Path, PQWalletAuthorizationPath))
+		if viewErr != nil {
+			fail(viewErr)
+			return true
+		}
+		// MarshalJSON already uses the standard encoder. Use its complete
+		// wire bytes directly instead of compacting and copying them again.
+		response.Value, err = view.MarshalJSON()
 	} else {
-		value, err = pqWalletHistoryView(s, migration, strings.TrimPrefix(req.Path, PQWalletHistoryPath))
+		view, viewErr := pqWalletHistoryView(s, migration, strings.TrimPrefix(req.Path, PQWalletHistoryPath))
+		if viewErr != nil {
+			fail(viewErr)
+			return true
+		}
+		response.Value, err = json.Marshal(view)
 	}
-	if err != nil {
-		fail(err)
-		return true
-	}
-	response.Value, err = json.Marshal(value)
 	if err != nil || len(response.Value) > MaxPQWalletQueryBytes {
 		fail(errors.New("PQ Wallet response exceeds bounded complete query"))
 	}

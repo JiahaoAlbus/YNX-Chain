@@ -198,7 +198,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           events="$RUNNER_TEMP/ynx-wallet-owner-policy-query.jsonl"
-          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestPQWalletOwnerProjectionRecordBound|TestPQWalletQueryCommittedMigrationRotationRevocationAndRestart|TestPQWalletQuerySourceImportAndDisabledPolicy)$' ./internal/consensus | tee "$events"
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestPQWalletOwnerProjectionRecordBound|TestPQWalletQueryCommittedMigrationRotationRevocationAndRestart|TestPQWalletQuerySourceImportAndDisabledPolicy|TestPQWalletPolicyProjectionNativeCodecUsesActualHTTPBytes)$' ./internal/consensus | tee "$events"
           python3 -B - "$events" <<'PY'
           import sys
           from pathlib import Path
@@ -210,6 +210,7 @@ jobs:
                   'next-status', 'next-signing', 'committed-status', 'committed-signing',
               ),
               'TestPQWalletQuerySourceImportAndDisabledPolicy': (),
+              'TestPQWalletPolicyProjectionNativeCodecUsesActualHTTPBytes': (),
           })
           PY
       - name: Verify normal Comet single-node commit and cold restart
