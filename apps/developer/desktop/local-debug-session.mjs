@@ -194,18 +194,22 @@ export function dapDecoder(receive) {
   };
 }
 const encodeDap = message => { const body = JSON.stringify(message); return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`; };
-export async function allocateDebugEndpoints(leased) {
+async function closeDebugEndpointServers(servers) {
+  const results = await Promise.allSettled(servers.map(s => new Promise((ok, fail) => s.close(error => error ? fail(error) : ok()))));
+  const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (failures.length) {
+    const unknown = new AggregateError(failures, 'Debug endpoint release is unconfirmed.');
+    unknown.code = 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN'; throw unknown;
+  }
+}
+export async function allocateDebugEndpoints(leased, makeServer = createServer) {
   const servers = [], ports = [];
-  const close = async () => {
-    const results = await Promise.allSettled(servers.map(s => new Promise((ok, fail) => s.close(error => error ? fail(error) : ok()))));
-    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
-    if (failures.length) throw new AggregateError(failures, 'Debug endpoint release is unconfirmed.');
-  };
+  const close = () => closeDebugEndpointServers(servers);
   try {
     while (ports.length < 3) {
-      const server = createServer(); await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
+      const server = makeServer(); await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
       const port = server.address().port;
-      if (leased.has(port)) { await new Promise(ok => server.close(ok)); continue; }
+      if (leased.has(port)) { await closeDebugEndpointServers([server]); continue; }
       leased.add(port); servers.push(server); ports.push(port);
     }
     let releasing; return { ports, release: () => releasing ||= close() };

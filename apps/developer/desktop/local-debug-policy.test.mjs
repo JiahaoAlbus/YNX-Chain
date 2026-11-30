@@ -42,6 +42,20 @@ test('real debug endpoints release once and can be rebound only after the releas
  finally{await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
  assert.equal(leased.size,3);
 });
+test('debug endpoint release drains all real servers but preserves an unconfirmed close',async()=>{
+ const leased=new Set(),failure=Error('simulated close receipt failure');let created=0,closed=0;
+ const factory=()=>{const server=createServer(),close=server.close;const fail=created++===0;server.close=function(callback){return close.call(this,error=>{closed++;callback(fail?failure:error);});};return server;};
+ const allocation=await supervisor.allocateDebugEndpoints(leased,factory);await assert.rejects(allocation.release(),error=>error instanceof AggregateError&&error.errors.includes(failure));
+ assert.equal(closed,3);assert.equal(leased.size,3);
+});
+test('a duplicate leased port with an unconfirmed close refuses further allocation',async()=>{
+ const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
+ const leased=new Set([port]),failure=Error('duplicate close receipt failed');let created=0;
+ const factory=()=>{created++;const server=createServer(),listen=server.listen,close=server.close;server.listen=function(_port,host,callback){return listen.call(this,port,host,callback);};server.close=function(callback){return close.call(this,()=>callback(failure));};return server;};
+ let error,allocation;try{allocation=await supervisor.allocateDebugEndpoints(leased,factory);await allocation.release();}catch(caught){error=caught;}
+ assert.equal(error?.code,'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN');assert.ok(error.errors.includes(failure));
+ assert.equal(created,1);assert.deepEqual([...leased],[port]);
+});
 test('Python launch forwards safe environment overrides and preserves explicit removals',()=>{
  const overrides=Object.freeze({APP_MODE:'debug',UNSET_THIS:null,YNX_DEBUG_CREDENTIAL:'forged',PYTHONDONTWRITEBYTECODE:'0'});
  const forwarded=supervisor.normalizePythonLaunchEnvironment(overrides);
