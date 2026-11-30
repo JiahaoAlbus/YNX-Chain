@@ -130,11 +130,21 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid IDE contract list query"})
 		return
 	}
-	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") || params.Has("deployer") {
+	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
 		rawAfter := params.Get("after")
 		query := consensus.IDEContractPageQuery{
 			Limit: 50,
 			After: strings.ToLower(strings.TrimSpace(rawAfter)),
+		}
+		if params.Has("includeDeployer") {
+			switch params.Get("includeDeployer") {
+			case "true":
+				query.IncludeDeployer = true
+			case "false":
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "includeDeployer must be true or false"})
+				return
+			}
 		}
 		if params.Has("deployer") {
 			query.Deployer = strings.ToLower(strings.TrimSpace(params.Get("deployer")))
@@ -198,10 +208,13 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	previous := query.After
+	includeDeployer := query.IncludeDeployer || query.Deployer != ""
 	for _, contract := range page.Contracts {
 		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous ||
 			(query.Name != "" && contract.Name != query.Name) || !strings.HasPrefix(contract.Address, query.Prefix) ||
-			contract.Deployer != query.Deployer {
+			(query.Deployer != "" && contract.Deployer != query.Deployer) ||
+			(includeDeployer && !consensus.IsNativeAddress(contract.Deployer)) ||
+			(!includeDeployer && contract.Deployer != "") {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
 			return
 		}
@@ -222,6 +235,9 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		}
 		if query.Deployer != "" {
 			next.Set("deployer", query.Deployer)
+		}
+		if query.IncludeDeployer {
+			next.Set("includeDeployer", "true")
 		}
 		w.Header().Set("Link", `</ide/contracts?`+next.Encode()+`>; rel="next"`)
 	}

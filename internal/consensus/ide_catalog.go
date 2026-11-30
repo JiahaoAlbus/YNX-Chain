@@ -15,11 +15,12 @@ const (
 )
 
 type IDEContractPageQuery struct {
-	Limit    int    `json:"limit"`
-	After    string `json:"after,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Prefix   string `json:"prefix,omitempty"`
-	Deployer string `json:"deployer,omitempty"`
+	Limit           int    `json:"limit"`
+	After           string `json:"after,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	Deployer        string `json:"deployer,omitempty"`
+	IncludeDeployer bool   `json:"includeDeployer,omitempty"`
 }
 
 type IDEContractSummary struct {
@@ -69,7 +70,7 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 			break
 		}
 		summary := IDEContractSummary{Address: contract.Address, Name: contract.Name}
-		if query.Deployer != "" {
+		if query.IncludeDeployer || query.Deployer != "" {
 			summary.Deployer = contract.Deployer
 		}
 		page.Contracts = append(page.Contracts, summary)

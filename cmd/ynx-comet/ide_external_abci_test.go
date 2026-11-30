@@ -340,6 +340,46 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	secondPageBody = request(http.MethodGet, secondPagePath, "", http.StatusOK)
 	prefixBody = request(http.MethodGet, prefixPath, "", http.StatusOK)
 
+	projectionPath := catalog + "?limit=2&includeDeployer=true"
+	projectionBody, projectionHeaders := requestWithHeaders(http.MethodGet, projectionPath, "", http.StatusOK)
+	var projection struct {
+		Contracts []consensus.IDEContractSummary
+		NextAfter string
+	}
+	deployers := map[string]string{firstAddress: owner, lastAddress: owner, third.ContractAddress: otherOwner}
+	if err := json.Unmarshal(projectionBody, &projection); err != nil || len(projection.Contracts) != 2 ||
+		projection.NextAfter != projection.Contracts[1].Address {
+		t.Fatalf("invalid projected page: %s (%v)", projectionBody, err)
+	}
+	for _, row := range projection.Contracts {
+		if row.Name != name || row.Deployer == "" || deployers[row.Address] != row.Deployer {
+			t.Fatalf("wrong summary for %s: %+v", row.Address, row)
+		}
+		delete(deployers, row.Address)
+	}
+	projectionNext := catalog + "?after=" + projection.NextAfter + "&includeDeployer=true&limit=2"
+	projectionLink := projectionHeaders.Get("Link")
+	if projectionLink != "<"+projectionNext+nextSuffix {
+		t.Fatalf("deployer projection continuation = %q, want %q", projectionLink, projectionNext)
+	}
+	projectedLast, projectedLastHeaders := requestWithHeaders(http.MethodGet, projectionLink[1:len(projectionLink)-len(nextSuffix)], "", http.StatusOK)
+	var lastProjection struct {
+		Contracts []consensus.IDEContractSummary
+		NextAfter string
+	}
+	if err := json.Unmarshal(projectedLast, &lastProjection); err != nil || len(lastProjection.Contracts) != 1 ||
+		lastProjection.NextAfter != "" || projectedLastHeaders.Get("Link") != "" {
+		t.Fatalf("invalid final projected page: %s (%v)", projectedLast, err)
+	}
+	lastRow := lastProjection.Contracts[0]
+	if lastRow.Name != name || lastRow.Deployer == "" || deployers[lastRow.Address] != lastRow.Deployer {
+		t.Fatalf("wrong final projected contract: %+v", lastRow)
+	}
+	if body := request(http.MethodGet, firstPagePath+"&includeDeployer=false", "", http.StatusOK); !bytes.Equal(body, firstPageBody) {
+		t.Fatal("false deployer projection changed the default page")
+	}
+	request(http.MethodGet, catalog+"?includeDeployer=yes", "", http.StatusBadRequest)
+
 	deployerPath := firstNamedPath + "&deployer=0x" + strings.ToUpper(owner[2:])
 	firstOwned, ownedHeaders := requestWithHeaders(http.MethodGet, deployerPath, "", http.StatusOK)
 	ownedPath := catalog + "?after=" + firstAddress + "&deployer=" + owner + "&limit=1&name=" + name
@@ -381,6 +421,12 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
+	}
+	coldProjected, coldProjectedHeaders := requestWithHeaders(http.MethodGet, projectionPath, "", http.StatusOK)
+	coldProjectedLast, coldProjectedLastHeaders := requestWithHeaders(http.MethodGet, projectionNext, "", http.StatusOK)
+	if !bytes.Equal(coldProjected, projectionBody) || coldProjectedHeaders.Get("Link") != projectionLink ||
+		!bytes.Equal(coldProjectedLast, projectedLast) || coldProjectedLastHeaders.Get("Link") != "" {
+		t.Fatal("cold restart changed the projected deployer pages")
 	}
 	coldOwned, coldOwnedHeaders := requestWithHeaders(http.MethodGet, deployerPath, "", http.StatusOK)
 	coldLastOwned, coldLastOwnedHeaders := requestWithHeaders(http.MethodGet, ownedPath, "", http.StatusOK)
