@@ -3,6 +3,7 @@ package chain
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -329,8 +330,9 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 	for _, function := range []string{"fails", "fails()", "0x" + selector} {
 		t.Run(function, func(t *testing.T) {
 			got, err := devnet.CallContract(address, function)
-			if err == nil || !strings.Contains(err.Error(), "execution reverted") || got.EncodedResult != "" || got.ExecutionStatus != "" {
-				t.Fatalf("compiled revert returned %+v (%v), want execution reverted", got, err)
+			if err == nil || !strings.Contains(err.Error(), `execution reverted: "preview stopped"`) ||
+				got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Fatalf("compiled revert returned %+v (%v), want the Solidity reason", got, err)
 			}
 		})
 	}
@@ -351,6 +353,49 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 			t.Fatalf("unsupported instruction returned %+v (%v), want original preview", got, err)
 		}
 	})
+}
+
+func TestIDERevertReasonFallback(t *testing.T) {
+	reason := func(value string) []byte {
+		t.Helper()
+		data, err := hex.DecodeString("08c379a0" + encodeABIDynamicBytes([]byte(value))[2:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"empty", nil, ""},
+		{"empty-string", reason(""), ""},
+		{"unknown-selector", []byte{0x4e, 0x48, 0x7b, 0x71}, ""},
+		{"truncated", reason("preview stopped")[:68], ""},
+		{"invalid-utf8", reason("\xff"), ""},
+		{"quoted-unicode", reason("检查\n失败"), strconv.Quote("检查\n失败")},
+		{"ends-outside-limit", reason("preview stopped"), ""},
+		{"oversized", reason(strings.Repeat("x", 4096)), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offset := int64(0)
+			if tc.name == "ends-outside-limit" {
+				offset = maxIDEMemory - 4
+			}
+			vm := evmSubsetVM{
+				memory: tc.data,
+				stack:  []*big.Int{big.NewInt(int64(len(tc.data))), big.NewInt(offset)},
+			}
+			want := errEVMExecutionReverted.Error()
+			if tc.want != "" {
+				want += ": " + tc.want
+			}
+			if err := vm.ideRevertError(); !errors.Is(err, errEVMExecutionReverted) || err.Error() != want {
+				t.Fatalf("REVERT error = %v, want %q", err, want)
+			}
+		})
+	}
 }
 
 func TestIDECompiledCodeSize(t *testing.T) {

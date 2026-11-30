@@ -1,13 +1,16 @@
 package chain
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type evmStaticResult struct {
@@ -522,12 +525,34 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			return evmStaticResult{EncodedResult: vm.encodeMemoryRange(offset, intFromBig(size)), StepCount: vm.steps}, nil
 		case op == 0xfd:
+			if vm.allowIDEOpcodes {
+				return evmStaticResult{}, vm.ideRevertError()
+			}
 			return evmStaticResult{}, errEVMExecutionReverted
 		default:
 			return evmStaticResult{}, fmt.Errorf("unsupported opcode 0x%02x in local EVM subset", op)
 		}
 	}
 	return evmStaticResult{}, errors.New("local EVM subset reached end of bytecode without RETURN")
+}
+
+func (vm *evmSubsetVM) ideRevertError() error {
+	const maxRevertData = 4 << 10
+	offset, size, err := vm.pop2()
+	if err != nil || !offset.IsUint64() || offset.Uint64() >= maxIDEMemory ||
+		!size.IsUint64() || size.Uint64() < 4 || size.Uint64() > maxRevertData ||
+		size.Uint64() > maxIDEMemory-offset.Uint64() {
+		return errEVMExecutionReverted
+	}
+	data := vm.memSlice(offset, int(size.Uint64()), nil)
+	if !bytes.HasPrefix(data, []byte{0x08, 0xc3, 0x79, 0xa0}) { // Error(string)
+		return errEVMExecutionReverted
+	}
+	reason, ok := decodeABIDynamicBytes(data[4:])
+	if !ok || len(reason) == 0 || !utf8.Valid(reason) {
+		return errEVMExecutionReverted
+	}
+	return fmt.Errorf("%w: %s", errEVMExecutionReverted, strconv.Quote(string(reason)))
 }
 
 func copyRuntimeStorage(storage map[string]string) map[string]string {
