@@ -513,15 +513,19 @@ func storageKey(slot *big.Int) string {
 }
 
 func hexWord(value *big.Int) string {
+	var encoded [66]byte
+	encodeHexWord(&encoded, value)
+	return string(encoded[:])
+}
+
+func encodeHexWord(encoded *[66]byte, value *big.Int) {
 	if value.Sign() < 0 || value.BitLen() > 256 {
 		value = u256(value)
 	}
 	var raw [32]byte
 	value.FillBytes(raw[:])
-	var encoded [66]byte
 	encoded[0], encoded[1] = '0', 'x'
 	hex.Encode(encoded[2:], raw[:])
-	return string(encoded[:])
 }
 
 // storageValue returns a new word decoded from at most 32 bytes of the stored value.
@@ -529,11 +533,18 @@ func storageValue(storage map[string]string, slot *big.Int) *big.Int {
 	if storage == nil {
 		return big.NewInt(0)
 	}
-	return storageValueAtKey(storage, slot, storageKey(slot))
+	var key [66]byte
+	encodeHexWord(&key, slot)
+	raw, ok := storage[string(key[:])]
+	return decodeStorageValue(storage, slot, raw, ok)
 }
 
 func storageValueAtKey(storage map[string]string, slot *big.Int, key string) *big.Int {
 	raw, ok := storage[key]
+	return decodeStorageValue(storage, slot, raw, ok)
+}
+
+func decodeStorageValue(storage map[string]string, slot *big.Int, raw string, ok bool) *big.Int {
 	if !ok {
 		raw, ok = storage[slot.Text(10)]
 	}
