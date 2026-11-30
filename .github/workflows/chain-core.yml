@@ -617,7 +617,7 @@ jobs:
               ),
           })
           validate(Path(sys.argv[3]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
-              'TestBootstrapCometProcessMigratedContractColdRead': (),
+              'TestBootstrapCometProcessMigratedContractColdRead': ('classic', 'account-pq'),
           })
           PY
       - name: Verify signed IDE fee projection and original transaction readback

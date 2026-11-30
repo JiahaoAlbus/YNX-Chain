@@ -445,6 +445,9 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	if queryLegacyContracts(response, req.Path, a.committed) {
 		return response, nil
 	}
+	if queryPQContractExecutionState(response, req, a.committed, a.migration) {
+		return response, nil
+	}
 	if queryLegacyPaySource(response, req.Path, a.committed.LegacyPaySource, a.committed) {
 		return response, nil
 	}
