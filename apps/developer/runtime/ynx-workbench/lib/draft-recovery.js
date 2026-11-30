@@ -78,15 +78,17 @@ class DraftRecoveryContribution {
         .then(choice => {
           if (choice !== action || !action) return;
           if (conflict) return this.recoverOpenConflict(uri);
-          // The warning can outlive its original editor or be superseded by
-          // an unknown write. Only retry the exact confirmed prewrite failure.
-          if (this.errors.get(uri) !== error || !isRetryableError(error)) return;
-          if (record) {
-            if (this.tracked.get(uri) !== record || !record.document.dirty) return;
+          // A notification may outlive the editor. An unknown write or a
+          // different editor must never inherit its permission to retry.
+          const currentError = this.errors.get(uri);
+          if (!isRetryableError(currentError)) return;
+          if (record && this.tracked.get(uri) === record) {
+            if (currentError !== error || !record.document.dirty) return;
             this.warned.delete(uri); this.checkpoint(uri, record);
           } else {
             const current = [...(this.detachedCheckpoints.get(uri) || [])];
-            if (this.tracked.has(uri) || current.length !== detached.length || current.some((entry,index) => entry !== detached[index] || entry.state !== 'retry' || entry.text !== detached[0].text)) return;
+            if (this.tracked.has(uri) || !current.length || current.some(entry => entry.state !== 'retry' || entry.text !== current[0].text)) return;
+            if (record ? current.some(entry => entry.record !== record) : currentError !== error || current.length !== detached.length || current.some((entry,index) => entry !== detached[index])) return;
             this.warned.delete(uri); this.checkpointDetached(uri, current[current.length - 1]);
           }
         })

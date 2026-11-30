@@ -41,6 +41,24 @@ test('a closed dirty editor can retry its confirmed prewrite busy backup',async(
  choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
  assert.deepEqual(written,['closed edit']);assert.equal(attempts,2);assert.equal(contribution.detachedCheckpoints.has(uri),false);
 });
+test('an open-editor retry remains usable after that editor closes',async()=>{
+ const uri='untitled:close-after-warning',written=[];let dispose,choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'preserved edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){dispose=fn;}};
+ const service={async getBaseline(){return{hash:null};},async upsertSnapshot(entry){attempts++;if(attempts<=2)throw Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'});written.push(entry.text);return{status:'saved',generation:1};}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{ });
+ contribution.track(widget);contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;assert.equal(offered,'Retry draft backup');
+ dispose();await contribution.serial;assert.equal(attempts,2);choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.deepEqual(written,['preserved edit']);assert.equal(attempts,3);assert.equal(contribution.detachedCheckpoints.has(uri),false);
+});
+test('an old editor retry cannot replay an unknown write after the editor closes',async()=>{
+ const uri='untitled:close-unknown',unknown=Error('original write outcome unknown');let dispose,choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'preserved edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){dispose=fn;}};
+ const service={async getBaseline(){return{hash:null};},async upsertSnapshot(){attempts++;if(attempts===1)throw Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'});throw unknown;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(_message,action){if(action){offered=action;return new Promise(resolve=>choose=resolve);}}},{ });
+ contribution.track(widget);contribution.checkpoint(uri,contribution.tracked.get(uri));await contribution.serial;dispose();await contribution.serial;
+ assert.equal(contribution.errors.get(uri),unknown);choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.equal(attempts,2);assert.equal(contribution.errors.get(uri),unknown);assert.equal(contribution.detachedCheckpoints.get(uri).size,1);
+});
 test('a delayed closed-editor retry cannot overwrite a newer detached capture',async()=>{
  const uri='untitled:closed-newer',busy=Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'});let dispose,choose,offered,attempts=0;
  const document={dirty:true,version:1,getText:()=> 'old edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){dispose=fn;}};
