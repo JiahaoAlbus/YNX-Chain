@@ -15,7 +15,7 @@ import { languageRequest } from "../runtime/client";
 import type { InstalledExtension } from "../runtime/client";
 import { registerDesktopEditor } from "./native-edit";
 import { requestCurrentDiagnostics, sameDiagnosticText } from "./diagnostics-request";
-import { captureLanguageWorkspace, languageRenameTargets, languageResourcePath } from "./language-resource";
+import { captureLanguageWorkspace, languageRenameTargets, languageResourcePath, requireObservedRenameTargets } from "./language-resource";
 
 self.MonacoEnvironment = {
   getWorker(_: string, label: string) {
@@ -115,7 +115,7 @@ export default function CodeEditor({
     diagnosticsCallbackRef = useRef(onDiagnostics),
     changeCallbackRef = useRef(onChange),
     contentRef = useRef(activeContent),
-    workspaceRef = useRef({ files, projectId, runtimeId }),
+    workspaceRef = useRef({ files, projectId, runtimeId, activePath, splitPath, diffBase }),
     decorations = useRef<monaco.editor.IEditorDecorationsCollection | null>(
       null,
     );
@@ -124,7 +124,7 @@ export default function CodeEditor({
   diagnosticsCallbackRef.current = onDiagnostics;
   changeCallbackRef.current = onChange;
   contentRef.current = activeContent;
-  workspaceRef.current = { files, projectId, runtimeId };
+  workspaceRef.current = { files, projectId, runtimeId, activePath, splitPath, diffBase };
   useEffect(() => {
     const disposables: monaco.IDisposable[] = [], context={projectId,runtimeId};
     for(const editorLanguage of ["cpp","typescript","javascript","python","go","rust","java","solidity"]){
@@ -132,7 +132,7 @@ export default function CodeEditor({
       disposables.push(monaco.languages.registerCompletionItemProvider(editorLanguage,{triggerCharacters:[".",">",":","/"],provideCompletionItems:async(model,position)=>{const path=modelPath(model.uri,files);if(!path)return{suggestions:[]};try{const value=await languageRequest(serverLanguage,files,path,"completion",lspPosition(position),undefined,context),items=Array.isArray(value.result)?value.result:value.result?.items||[];return{suggestions:items.slice(0,200).map((item:any)=>completionItem(item,position))}}catch{return{suggestions:[]}}}}));
       disposables.push(monaco.languages.registerDefinitionProvider(editorLanguage,{provideDefinition:async(model,position)=>{const path=modelPath(model.uri,files);if(!path)return[];try{const response=await languageRequest(serverLanguage,files,path,"definition",lspPosition(position),undefined,context);return locations(response.result,files,response.workspaceRootUri)}catch{return[]}}}));
       disposables.push(monaco.languages.registerReferenceProvider(editorLanguage,{provideReferences:async(model,position)=>{const path=modelPath(model.uri,files);if(!path)return[];try{const response=await languageRequest(serverLanguage,files,path,"references",lspPosition(position),undefined,context);return locations(response.result,files,response.workspaceRootUri)}catch{return[]}}}));
-      disposables.push(monaco.languages.registerRenameProvider(editorLanguage,{provideRenameEdits:async(model,position,newName)=>{const path=modelPath(model.uri,files);if(!path)return{edits:[]};try{const snapshot=captureLanguageWorkspace(files,path=>monaco.editor.getModel(monaco.Uri.parse(`file:///${path}`)));if(!snapshot.current(workspaceRef.current.files))throw new Error("Project changed; retry rename.");const response=await languageRequest(serverLanguage,files,path,"rename",lspPosition(position),newName,context),current=workspaceRef.current;if(current.projectId!==projectId||current.runtimeId!==runtimeId||!snapshot.current(current.files))throw new Error("Project changed; retry rename.");return workspaceEdit(response.result,files,response.workspaceRootUri,snapshot.version)}catch(error){return{edits:[],rejectReason:error instanceof Error?error.message:"Rename failed."}}}}));
+      disposables.push(monaco.languages.registerRenameProvider(editorLanguage,{provideRenameEdits:async(model,position,newName)=>{const path=modelPath(model.uri,files);if(!path)return{edits:[]};try{const snapshot=captureLanguageWorkspace(files,path=>monaco.editor.getModel(monaco.Uri.parse(`file:///${path}`)));if(!snapshot.current(workspaceRef.current.files))throw new Error("Project changed; retry rename.");const response=await languageRequest(serverLanguage,files,path,"rename",lspPosition(position),newName,context),current=workspaceRef.current;if(current.projectId!==projectId||current.runtimeId!==runtimeId||!snapshot.current(current.files))throw new Error("Project changed; retry rename.");const observed=new Set([current.activePath,...(current.diffBase===undefined&&current.splitPath?[current.splitPath]:[])]);return workspaceEdit(response.result,files,response.workspaceRootUri,snapshot.version,observed)}catch(error){return{edits:[],rejectReason:error instanceof Error?error.message:"Rename failed."}}}}));
       disposables.push(monaco.languages.registerDocumentFormattingEditProvider(editorLanguage,{provideDocumentFormattingEdits:async model=>{const path=modelPath(model.uri,files);if(!path)return[];try{return textEdits((await languageRequest(serverLanguage,files,path,"format",undefined,undefined,context)).result)}catch{return[]}}}));
     }
     return()=>disposables.forEach(value=>value.dispose());
@@ -397,5 +397,5 @@ function modelPath(uri:monaco.Uri,files:Record<string,string>){const path=uri.pa
 function resource(uri:unknown,files:Record<string,string>,rootUri:unknown){const path=languageResourcePath(uri,rootUri,files);return path?monaco.Uri.parse(`file:///${path}`):undefined}
 function locations(value:any,files:Record<string,string>,rootUri:unknown):monaco.languages.Location[]{const list=Array.isArray(value)?value:value?[value]:[];return list.map(item=>{const uri=item.uri||item.targetUri,range=item.range||item.targetSelectionRange||item.targetRange,target=resource(uri,files,rootUri);return target&&range?{uri:target,range:lspRange(range)}:null}).filter(Boolean) as monaco.languages.Location[]}
 function textEdits(value:any):monaco.languages.TextEdit[]{return(Array.isArray(value)?value:[]).filter(item=>item?.range&&typeof item.newText==="string").map(item=>({range:lspRange(item.range),text:item.newText}))}
-function workspaceEdit(value:any,files:Record<string,string>,rootUri:unknown,version:(path:string)=>number|undefined):monaco.languages.WorkspaceEdit{const edits:monaco.languages.IWorkspaceTextEdit[]=[];for(const target of languageRenameTargets(value,rootUri,files))for(const item of target.edits)edits.push({resource:monaco.Uri.parse(`file:///${target.path}`),textEdit:{range:lspRange(item.range),text:item.newText},versionId:version(target.path)});return{edits}}
+function workspaceEdit(value:any,files:Record<string,string>,rootUri:unknown,version:(path:string)=>number|undefined,observed:ReadonlySet<string>):monaco.languages.WorkspaceEdit{const edits:monaco.languages.IWorkspaceTextEdit[]=[],targets=languageRenameTargets(value,rootUri,files);requireObservedRenameTargets(targets,observed,version);for(const target of targets)for(const item of target.edits)edits.push({resource:monaco.Uri.parse(`file:///${target.path}`),textEdit:{range:lspRange(item.range),text:item.newText},versionId:version(target.path)});return{edits}}
 function completionItem(item:any,position:monaco.Position):monaco.languages.CompletionItem{return{label:String(item.label).trim(),kind:Math.max(0,Math.min(27,Number(item.kind||1)-1)),insertText:item.textEdit?.newText||item.insertText||String(item.label).trim(),detail:item.detail,documentation:typeof item.documentation==="string"?item.documentation:item.documentation?.value,sortText:item.sortText,filterText:item.filterText,range:item.textEdit?.range?lspRange(item.textEdit.range):new monaco.Range(position.lineNumber,position.column,position.lineNumber,position.column)}}

@@ -30,6 +30,14 @@ export function languageRenameTargets(value: any, rootUri: unknown, files: Recor
   return targets;
 }
 
+export function requireObservedRenameTargets(targets: { path: string }[], observed: ReadonlySet<string>, version: (path: string) => number | undefined) {
+  for (const target of targets) {
+    if (!observed.has(target.path) || version(target.path) === undefined) {
+      throw new Error("Rename currently supports only files visible in the editor or split view. Other files were not changed.");
+    }
+  }
+}
+
 type SnapshotModel = { getVersionId(): number; getValue(): string };
 export function captureLanguageWorkspace(files: Record<string, string>, getModel: (path: string) => SnapshotModel | null) {
   const entries = Object.entries(files), models = new Map(entries.map(([path]) => {
