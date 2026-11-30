@@ -19,6 +19,7 @@ test('portable Windows original-task failure contract runs on the configured SDK
  const build=await run(dotnet,['build',project,'--configuration','Release','-p:BaseOutputPath='+join(root,'bin')+sep,'-p:BaseIntermediateOutputPath='+join(root,'obj')+sep,'-clp:ErrorsOnly'],env,process.cwd());assert.equal(build.code,0,build.output);
  const dll=join(root,'bin','Release','net8.0','TaskPipe.Tests.dll');
  const result=await run(dotnet,[dll,'--portable-journal-failure'],env,process.cwd());assert.equal(result.code,0,result.output);assert.match(result.output,/Portable original task journal, supervisor and response contract passed/);
+ const failure=await run(dotnet,[dll,'--portable-control-failure',process.execPath],env,process.cwd());assert.equal(failure.code,0,failure.output);assert.match(failure.output,/Original dispatched control failure and cold identity retained/);
  const request=randomUUID(),child=spawn(dotnet,[dll,'--portable-failure-bridge-retry',request],{env,stdio:['pipe','pipe','pipe']});
  let errors='';child.stderr.on('data',data=>errors+=data);const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
  const relay=createTaskRelayClient(Duplex.from({writable:child.stdin,readable:child.stdout}));const calls=[];const channel={call(frame){calls.push(frame);return relay.call(frame);}};

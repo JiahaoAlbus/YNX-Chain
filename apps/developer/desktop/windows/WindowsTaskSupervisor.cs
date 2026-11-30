@@ -175,7 +175,7 @@ internal sealed class WindowsTaskSupervisor
         {
             lock (gate)
             {
-                if (dispatched) state.Unknown = true;
+                if (dispatched) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } }
                 else if (cancellation != null && ReferenceEquals(state.Cancellation, cancellation)) state.Cancellation = null;
             }
             if (cancellation == null) throw;

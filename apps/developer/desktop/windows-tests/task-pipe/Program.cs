@@ -15,6 +15,10 @@ if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
     Console.WriteLine("lease-ready"); Console.Out.Flush(); Console.ReadLine(); return;
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+if (args.Length == 2 && args[0] == "--portable-control-failure") {
+    await WindowsTaskControlRaceTests.RunPortableFailureAsync(args[1]);
+    Console.WriteLine("Original dispatched control failure and cold identity retained."); return;
+}
 if (args.Length == 2 && (args[0] == "--portable-failure-bridge" || args[0] == "--portable-failure-bridge-retry")) {
     var task = Guid.ParseExact(args[1], "D").ToString("D"); var journal = new FixtureJournal();
     journal.Prepare(task); journal.RecordFailure(task, "original portable bridge failure"); journal.DenyAccess = args[0] == "--portable-failure-bridge-retry";

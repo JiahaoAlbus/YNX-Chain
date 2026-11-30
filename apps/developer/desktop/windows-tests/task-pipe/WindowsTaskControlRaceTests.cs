@@ -6,6 +6,25 @@ using YNXDeveloper;
 
 internal static class WindowsTaskControlRaceTests
 {
+    internal static async Task RunPortableFailureAsync(string node)
+    {
+      foreach (var control in new[] { "input", "cancel" }) {
+        var journal = new FixtureJournal(); var request = Guid.NewGuid().ToString("D"); FaultWorker? worker = null;
+        var owner = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => worker = FaultWorker.Start(node), allowNewTasks: true);
+        try {
+            owner.Prepare(request);
+            var start = JsonSerializer.Serialize(new { op = "start", request, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+            await owner.StartAsync(request, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (owner.Inspect(request, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Fixture did not become ready."); await Task.Delay(10); }
+            var command = control == "input" ? JsonSerializer.Serialize(new { op = control, request, data = "unresolved" }) : JsonSerializer.Serialize(new { op = control, request });
+            try { await owner.ControlAsync(request, command); throw new Exception("Failed control was accepted."); } catch (IOException) { }
+            var result = owner.Inspect(request, 0);
+            if (!result.Unknown || result.FirstFailure != "Fixture control write failed." || worker?.Writes != 2 || journal.ActiveRequest() != request) throw new IOException("Control failure or original identity was not retained.");
+            var cold = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => throw new IOException("Must not start another worker."));
+            if (!cold.Inspect(request, 0).Unknown || cold.Inspect(request, 0).FirstFailure != "Fixture control write failed.") throw new IOException("Cold inspection lost the original failure.");
+        } finally { worker?.Dispose(); }
+      }
+    }
     internal static async Task RunAsync(string node)
     {
         var ring = new WindowsTaskSupervisor.ReplayBuffer(5);
