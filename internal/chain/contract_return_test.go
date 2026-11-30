@@ -141,7 +141,7 @@ func TestContractABIAddressReturn(t *testing.T) {
 		}
 	})
 	t.Run("fallback", func(t *testing.T) {
-		for _, expr := range []string{"compute()", "address(0)", "0x123", address + "00", address[:len(address)-1] + "g"} {
+		for _, expr := range []string{"compute()", "address(variable)", "0x123", address + "00", address[:len(address)-1] + "g"} {
 			if got, want := encodeContractReturn(expr, outputs), evmHexData(expr); got != want {
 				t.Errorf("encode %q = %q, want original fallback %q", expr, got, want)
 			}
@@ -198,6 +198,49 @@ func TestContractABIAddressReturn(t *testing.T) {
 		if err != nil || got.ReturnValue != address || got.EncodedResult != word ||
 			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
 			t.Fatalf("unexpected local address return: %+v (%v)", got, err)
+		}
+	})
+}
+
+func TestContractSourceAddressCasts(t *testing.T) {
+	const source = `pragma solidity ^0.8.24;
+		contract AddressPreview {
+			function zero() external pure returns (address) { return address(0); }
+			function hexSmall() external pure returns (address) { return address ( 0x12_ab ); }
+			function decimalSmall() external pure returns (address) { return address(1_234); }
+			function top() external pure returns (address) { return address(1461501637330902918203684832716283019655932542975); }
+			function zeroPayable() external pure returns (address payable) { return payable(0); }
+		}`
+	const fixtureAddress = "0x0000000000000000000000000000000000000001"
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	artifact := AnalyzeContractSource("AddressPreview", source)
+	artifact.Address = fixtureAddress
+	devnet.contracts[fixtureAddress] = artifact
+	for _, tc := range []struct{ function, expression, digits string }{
+		{"zero", "address(0)", "0"},
+		{"hexSmall", "address ( 0x12_ab )", "12ab"},
+		{"decimalSmall", "address(1_234)", "4d2"},
+		{"top", "address(1461501637330902918203684832716283019655932542975)", strings.Repeat("f", 40)},
+		{"zeroPayable", "payable(0)", "0"},
+	} {
+		t.Run(tc.function, func(t *testing.T) {
+			want := "0x" + strings.Repeat("0", 64-len(tc.digits)) + tc.digits
+			got, err := devnet.CallContract(fixtureAddress, tc.function)
+			if err != nil || got.ReturnValue != tc.expression || got.EncodedResult != want ||
+				got.ExecutionStatus != "source_analyzer_literal_return" {
+				t.Fatalf("source call returned %+v (%v), want ABI word %s", got, err, want)
+			}
+		})
+	}
+	t.Run("fallback", func(t *testing.T) {
+		for _, expr := range []string{
+			"address()", "address(1) + 1", "address(1 + 1)", "address(uint160(1))", "address(-1)",
+			"address(12__34)", "address(0xg)", "address(1461501637330902918203684832716283019655932542976)",
+			"payable(1)", "unpayable(0)",
+		} {
+			if got, want := encodeContractReturn(expr, []string{"address"}), evmHexData(expr); got != want {
+				t.Errorf("encode unsupported expression %q = %q, want original fallback %q", expr, got, want)
+			}
 		}
 	})
 }

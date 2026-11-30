@@ -5034,10 +5034,10 @@ func appendSolidityHexLiterals(data []byte, value string, limit int) ([]byte, bo
 const (
 	abiAddressBytes   = 20
 	abiAddressPadding = 32 - abiAddressBytes
+	abiZeroWord       = "0x0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 func encodeContractReturn(value string, outputs []string) string {
-	const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	if len(outputs) == 0 {
 		return "0x"
 	}
@@ -5045,7 +5045,7 @@ func encodeContractReturn(value string, outputs []string) string {
 		if strings.EqualFold(value, "true") {
 			return "0x" + strings.Repeat("0", 63) + "1"
 		}
-		return zeroWord
+		return abiZeroWord
 	}
 	if len(outputs) == 1 && outputs[0] == "bytes" {
 		if data, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
@@ -5059,6 +5059,9 @@ func encodeContractReturn(value string, outputs []string) string {
 			if _, err := hex.Decode(word[abiAddressPadding:], []byte(digits)); err == nil {
 				return "0x" + hex.EncodeToString(word[:])
 			}
+		}
+		if word, ok := encodeAddressCastABIWord(value); ok {
+			return word
 		}
 		return evmHexData(value)
 	}
@@ -5080,21 +5083,50 @@ func encodeContractReturn(value string, outputs []string) string {
 	}
 	digits, base := solidityIntegerLiteralDigits(value)
 	if digits == "" {
-		return zeroWord
+		return abiZeroWord
 	}
 	if width <= 64 {
 		word, err := strconv.ParseUint(digits, base, width)
 		if err != nil {
-			return zeroWord
+			return abiZeroWord
 		}
 		return fmt.Sprintf("0x%064x", word)
 	}
 
 	word, ok := new(big.Int).SetString(digits, base)
 	if !ok || word.BitLen() > width {
-		return zeroWord
+		return abiZeroWord
 	}
 	return fmt.Sprintf("0x%064x", word)
+}
+
+func encodeAddressCastABIWord(value string) (string, bool) {
+	cast, argument, ok := strings.Cut(value, "(")
+	if !ok {
+		return "", false
+	}
+	argument, ok = strings.CutSuffix(argument, ")")
+	if !ok {
+		return "", false
+	}
+	argument = strings.TrimSpace(argument)
+	switch strings.TrimSpace(cast) {
+	case "payable":
+		// Solidity allows the zero literal without an intermediate address cast.
+		if argument == "0" {
+			return abiZeroWord, true
+		}
+	case "address":
+		digits, base := solidityIntegerLiteralDigits(argument)
+		if digits == "" {
+			return "", false
+		}
+		word, valid := new(big.Int).SetString(digits, base)
+		if valid && word.BitLen() <= 8*abiAddressBytes {
+			return hexWord(word), true
+		}
+	}
+	return "", false
 }
 
 func encodeSignedABIWord(value string, width int) (string, bool) {
