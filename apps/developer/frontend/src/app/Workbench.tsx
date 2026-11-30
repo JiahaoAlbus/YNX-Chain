@@ -3,7 +3,7 @@ import { applyPackageMetadata, persistTerminalWorkspace, terminalCommonBase, mer
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { applyEditorContent, savedWorkspaceIsCurrent } from "../editor/editor-content";
+import { acknowledgeEditorContent, applyEditorContent, mergePendingEditorContent, savedWorkspaceIsCurrent, stageEditorContent } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -206,9 +206,11 @@ export function Workbench() {
   const workspaceProjectRef = useRef(project.id);
   workspaceProjectRef.current = project.id;
   const projectSourceRef = useRef(project); projectSourceRef.current = project;
+  const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
   const taskGeneration = useRef({ projectId:project.id, value:0 });
   if (taskGeneration.current.projectId !== project.id) { taskGeneration.current.projectId=project.id; taskGeneration.current.value++; }
   useLayoutEffect(() => { setRunning(false); },[project.id]);
+  useLayoutEffect(() => { acknowledgeEditorContent(project, pendingEditorContent.current); }, [project]);
   useEffect(() => () => { taskGeneration.current.value++; },[]);
   const languageOf = useCallback(
     (path: string) => {
@@ -223,7 +225,7 @@ export function Workbench() {
   }, [project]);
   useLayoutEffect(() => {
     if (!window.ynxDesktopWorkspace) return;
-    return installWorkspaceFlush(window, () => projectSourceRef.current);
+    return installWorkspaceFlush(window, () => mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current));
   }, []);
   useEffect(() => {
     const key = `ynx-code-runtime:${project.id}`;
@@ -406,14 +408,17 @@ export function Workbench() {
   const updateFile = (path: string, value: string | undefined) => {
     if (collaborationReadOnly || packageBusy || projectSourceRef.current.id !== project.id || !Object.hasOwn(projectSourceRef.current.files, path)) return;
     const content = value ?? "";
+    stageEditorContent(pendingEditorContent.current, project.id, path, content);
     setProject((current) => applyEditorContent(current, project.id, path, content));
     setDirty((current) => new Set(current).add(path));
   };
   const update = (value: string | undefined) => updateFile(project.active, value);
   const save = async () => {
+    const hasPendingEdits = () => pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size > 0;
+    if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
     try { await saveProject(project); }
     catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
-    if (!savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
+    if (hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(new Set());
     if (hydrated && !terminalActive && !packageBusy && !collaborationSession && workspaceKey !== lastSynced.current) {
@@ -423,7 +428,7 @@ export function Workbench() {
         lastSynced.current = workspaceKey;
         setWorkspaceAdmitted(true);
         setProject((current) => current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
-        const unchanged = savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current);
+        const unchanged = !hasPendingEdits() && savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current);
         if (unchanged) clearSavedDirty();
         return { saved: unchanged, localSaved: true, remoteSaved: true };
       } catch (error) { setRuntime((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable"); return { saved: false, localSaved: true, remoteSaved: false }; }

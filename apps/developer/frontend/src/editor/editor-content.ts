@@ -8,3 +8,19 @@ export function applyEditorContent<T extends EditableProject>(project: T, projec
 export function savedWorkspaceIsCurrent(savedProjectId: string, savedKey: string, currentProjectId: string, currentKey: string): boolean {
   return savedProjectId === currentProjectId && savedKey === currentKey;
 }
+
+export type PendingEditorContent = { projectId: string; files: Map<string, string> };
+export function stageEditorContent(pending: PendingEditorContent, projectId: string, path: string, content: string): void {
+  if (pending.projectId !== projectId) { pending.projectId = projectId; pending.files.clear(); }
+  pending.files.set(path, content);
+}
+export function mergePendingEditorContent<T extends EditableProject>(project: T, pending: PendingEditorContent): T {
+  if (pending.projectId !== project.id) return project;
+  let result = project;
+  for (const [path, content] of pending.files) result = applyEditorContent(result, project.id, path, content);
+  return result;
+}
+export function acknowledgeEditorContent(project: EditableProject, pending: PendingEditorContent): void {
+  if (pending.projectId !== project.id) { pending.files.clear(); pending.projectId = project.id; return; }
+  for (const [path, content] of pending.files) if (!Object.hasOwn(project.files, path) || project.files[path] === content) pending.files.delete(path);
+}
