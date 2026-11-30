@@ -215,6 +215,11 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			{"multiple", "pragma solidity ^0.8.24; " + multi, "", "", []string{ambiguous}},
 			{"multiple-and-missing-pragma", multi, "", "", []string{noPragma, ambiguous}},
 			{"multiple-explicit", "pragma solidity ^0.8.24; " + multi, "Other", "Other", nil},
+			{"stale-explicit", "pragma solidity ^0.8.24; /* contract OldName {} */ contract " + body, "OldName", "OldName", []string{"source does not declare the requested name OldName"}},
+			{"string-mentions-stale-name", "pragma solidity ^0.8.24; contract Demo { string constant Example = 'contract OldName {}'; }", "OldName", "OldName", []string{"source does not declare the requested name OldName"}},
+			{"case-sensitive-name", "pragma solidity ^0.8.24; contract " + body, "spacingdemo", "spacingdemo", []string{"source does not declare the requested name spacingdemo"}},
+			{"explicit-interface", "pragma solidity ^0.8.24; interface Example { function get() external view returns (uint256); } contract " + body, "Example", "Example", nil},
+			{"explicit-library", "pragma solidity ^0.8.24; contract " + body + " library Example {}", "Example", "Example", nil},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				var result compileResult

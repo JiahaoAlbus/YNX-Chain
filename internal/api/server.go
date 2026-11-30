@@ -2291,25 +2291,32 @@ type compileResult struct {
 	TruthfulNote                     string                          `json:"truthfulNote"`
 }
 
-func solidityPreflightDeclarations(source string, findUniqueName bool) (firstContract string, hasPragma, multipleContracts bool) {
+type solidityDeclarations struct {
+	firstContract     string
+	hasPragma         bool
+	multipleContracts bool
+	hasRequestedName  bool
+}
+
+func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
-			return firstContract, hasPragma, multipleContracts
+			return declarations
 		}
 		switch {
 		case strings.HasPrefix(source, "//"):
 			end := strings.IndexAny(source, "\r\n")
 			if end < 0 {
-				return firstContract, hasPragma, multipleContracts
+				return declarations
 			}
 			source = source[end:]
 			continue
 		case strings.HasPrefix(source, "/*"):
 			_, rest, found := strings.Cut(source[2:], "*/")
 			if !found {
-				return firstContract, hasPragma, multipleContracts
+				return declarations
 			}
 			source = rest
 			continue
@@ -2329,15 +2336,22 @@ func solidityPreflightDeclarations(source string, findUniqueName bool) (firstCon
 		}
 		word := source[:end]
 		if previous == "contract" && (word[0] < '0' || word[0] > '9') {
-			if firstContract == "" {
-				firstContract = word
+			if declarations.firstContract == "" {
+				declarations.firstContract = word
 			} else {
-				multipleContracts = true
+				declarations.multipleContracts = true
 			}
 		}
-		hasPragma = hasPragma || previous == "pragma" && word == "solidity"
-		if firstContract != "" && hasPragma && (!findUniqueName || multipleContracts) {
-			return firstContract, hasPragma, multipleContracts
+		if checkTarget && word == requestedName && (word[0] < '0' || word[0] > '9') {
+			switch previous {
+			case "contract", "interface", "library":
+				declarations.hasRequestedName = true
+			}
+		}
+		declarations.hasPragma = declarations.hasPragma || previous == "pragma" && word == "solidity"
+		targetResolved := !checkTarget || declarations.hasRequestedName || requestedName == "" && declarations.multipleContracts
+		if declarations.firstContract != "" && declarations.hasPragma && targetResolved {
+			return declarations
 		}
 		previous, source = word, source[end:]
 	}
@@ -2360,27 +2374,27 @@ func skipSolidityPreflightString(source string) string {
 	return ""
 }
 
-func preflightContract(name, source string, inferName bool) compileResult {
+func preflightContract(name, source string, checkTarget bool) compileResult {
 	result := compileResult{Name: name, Compiler: chain.SolidityCompilerConfig(), TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
 	trimmed := strings.TrimSpace(source)
 	if trimmed == "" {
 		result.Errors = append(result.Errors, "source is required")
 		return result
 	}
-	findUniqueName := inferName && name == ""
-	firstContract, hasPragma, multipleContracts := solidityPreflightDeclarations(trimmed, findUniqueName)
-	if firstContract == "" {
+	findUniqueName := checkTarget && name == ""
+	declarations := solidityPreflightDeclarations(trimmed, name, checkTarget)
+	if declarations.firstContract == "" {
 		result.Errors = append(result.Errors, "source must contain a Solidity contract declaration")
 		return result
 	}
-	if !hasPragma {
+	if !declarations.hasPragma {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
 	if findUniqueName {
-		if multipleContracts {
+		if declarations.multipleContracts {
 			result.Warnings = append(result.Warnings, "source declares multiple contracts. Provide a contract name for a targeted artifact lookup.")
 		} else {
-			name, result.Name = firstContract, firstContract
+			name, result.Name = declarations.firstContract, declarations.firstContract
 		}
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)
@@ -2396,6 +2410,8 @@ func preflightContract(name, source string, inferName bool) compileResult {
 	result.CompilerArtifact = artifact.CompilerArtifact
 	if result.CompilerArtifact != nil {
 		result.TruthfulNote = "Local devnet source preflight matched bytecode from an existing pinned Solidity compiler artifact."
+	} else if checkTarget && !findUniqueName && !declarations.hasRequestedName {
+		result.Warnings = append(result.Warnings, "source does not declare the requested name "+name)
 	}
 	result.CompilerExecutionStatus = artifact.CompilerExecutionStatus
 	result.RuntimeMode = artifact.RuntimeMode
