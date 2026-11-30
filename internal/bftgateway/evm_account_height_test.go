@@ -14,7 +14,7 @@ import (
 func TestEVMAccountReadRejectsSnapshotHeightMismatch(t *testing.T) {
 	const owner = "0x1111111111111111111111111111111111111111"
 	var accountHeight = "10"
-	var missing bool
+	var absenceCode uint32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
@@ -30,8 +30,8 @@ func TestEVMAccountReadRejectsSnapshotHeightMismatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			response := map[string]any{"height": accountHeight, "code": 0, "value": base64.StdEncoding.EncodeToString(account)}
-			if missing {
-				response = map[string]any{"height": accountHeight, "code": 1, "log": "YNX account not found"}
+			if absenceCode != 0 {
+				response = map[string]any{"height": accountHeight, "code": absenceCode, "log": "YNX account not found"}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"response": response}})
 		default:
@@ -53,12 +53,13 @@ func TestEVMAccountReadRejectsSnapshotHeightMismatch(t *testing.T) {
 			assertRPCError(t, server.URL+"/evm", request, -32602)
 		}
 		accountHeight = "11"
-		missing = true
+		absenceCode = 1
 		assertRPCError(t, server.URL+"/evm", request, -32602)
 		accountHeight = "10"
-		missing = true
 		assertRPCResult(t, server.URL+"/evm", request, "0x0")
-		missing = false
+		absenceCode = 2
+		assertRPCError(t, server.URL+"/evm", request, -32602)
+		absenceCode = 0
 		if strings.HasSuffix(method, "Balance") {
 			assertRPCResult(t, server.URL+"/evm", request, "0x6124fee993bc0000")
 		} else {

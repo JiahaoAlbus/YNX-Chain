@@ -271,6 +271,14 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		if err != nil || old.Response.Code == 0 || len(old.Response.Value) != 0 {
 			t.Fatalf("native account query accepted a stale height: %+v %v", old, err)
 		}
+		const absentAccount = "0xffffffffffffffffffffffffffffffffffffffff"
+		absent, err := client.ABCIQueryWithOptions(ctx, "/accounts/"+absentAccount, nil,
+			rpcclient.ABCIQueryOptions{Height: checkpoint.applicationHeight})
+		if err != nil || absent.Response.Height != checkpoint.applicationHeight ||
+			absent.Response.Code != 1 || absent.Response.Log != "YNX account not found" || len(absent.Response.Value) != 0 {
+			t.Fatalf("unexpected committed account absence response: %+v %v", absent, err)
+		}
+		t.Logf("normal Comet returned account absence code=1 at committed height=%d", absent.Response.Height)
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
 		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)

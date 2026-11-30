@@ -42,10 +42,10 @@ func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height
 		return account, false, errors.New("account snapshot height differs from requested committed block")
 	}
 	if response.Code != 0 {
-		if response.Log == "YNX account not found" && response.Value == "" {
+		if response.Code == 1 && response.Log == "YNX account not found" && response.Value == "" {
 			return account, false, nil
 		}
-		return account, false, errors.New("ABCI account query rejected")
+		return account, false, fmt.Errorf("ABCI account query rejected with code %d", response.Code)
 	}
 	payload, err := base64.StdEncoding.DecodeString(response.Value)
 	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxPQWalletQueryBytes || base64.StdEncoding.EncodeToString(payload) != response.Value {
