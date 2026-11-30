@@ -25,7 +25,8 @@ function install(prototype, options = {}) {
       const subscription = taskProcess.onClose(() => { closed = true; finish(); });
       function finish(error) {
         if (settled || (!error && (!closed || !helperDone))) return;
-        settled = true; clearTimeout(timer); subscription.dispose();
+        settled = true; clearTimeout(timer);
+        try { subscription.dispose(); } catch (cleanup) { error = error ? new AggregateError([error, cleanup], 'Task cancellation and listener cleanup failed.', { cause: error }) : cleanup; }
         if (error) reject(error); else resolve();
       }
       // No await between checking the live task and starting the helper. Never
@@ -48,7 +49,7 @@ function install(prototype, options = {}) {
     pending.set(this, operation);
     operation.then(() => pending.delete(this), error => {
       if (failedBeforeSpawn) pending.delete(this);
-      this.logger?.error?.('Task cancellation failed; process exit is not confirmed.', error);
+      try { void Promise.resolve(this.logger?.error?.('Task cancellation failed; process exit is not confirmed.', error)).catch(() => {}); } catch (_) {}
     });
     return operation;
   };

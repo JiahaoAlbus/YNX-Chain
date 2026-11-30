@@ -97,6 +97,28 @@ test('a cancellation with an unconfirmed exit never dispatches the original help
   const first=task.kill();await assert.rejects(first,pattern);const second=task.kill();assert.equal(second,first);await assert.rejects(second,pattern);assert.equal(readFileSync(calls,'utf8'),'x');
  }
 });
+for(const kind of ['throw','reject'])test(`a diagnostic ${kind} cannot revive an unconfirmed original task cancellation`,async()=>{
+ const app=join(root,`diagnostic-${kind}`),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit 1\n`,{mode:0o755});
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1500,helperTimeoutMs:1000});
+ const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(){return{dispose(){}};}};task.logger={error(){if(kind==='throw')throw Error('diagnostic failed');return Promise.reject(Error('diagnostic failed'));}};
+ const first=task.kill();await assert.rejects(first,/cleanup failed/);await new Promise(resolve=>setImmediate(resolve));const second=task.kill();assert.equal(second,first);await assert.rejects(second,/cleanup failed/);assert.equal(readFileSync(calls,'utf8'),'x');
+});
+test('listener cleanup failure preserves the original cancellation failure and never repeats the helper',async()=>{
+ const app=join(root,'listener-cleanup-failure'),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit 1\n`,{mode:0o755});const cleanup=Error('listener cleanup failed');
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1500,helperTimeoutMs:1000});
+ const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(){return{dispose(){throw cleanup;}};}};task.logger={error(){}};
+ const first=task.kill();await assert.rejects(first,error=>error instanceof AggregateError&&/cleanup failed/.test(error.errors[0].message)&&error.errors[1]===cleanup&&error.cause===error.errors[0]);
+ const second=task.kill();assert.equal(second,first);await assert.rejects(second);assert.equal(readFileSync(calls,'utf8'),'x');
+});
+test('listener cleanup failure never reports a confirmed cancellation or repeats the helper',async()=>{
+ const app=join(root,'listener-cleanup-after-exit'),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit 0\n`,{mode:0o755});const cleanup=Error('listener cleanup failed');
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1500,helperTimeoutMs:1000});
+ const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(callback){queueMicrotask(callback);return{dispose(){throw cleanup;}};}};task.logger={error(){}};
+ const first=task.kill();await assert.rejects(first,error=>error===cleanup);const second=task.kill();assert.equal(second,first);await assert.rejects(second,error=>error===cleanup);assert.equal(readFileSync(calls,'utf8'),'x');
+});
 
 test('helper timeout and missing close retain their original unresolved cancellation', { skip: process.platform !== 'darwin' }, async () => {
   for (const [name, script, pattern] of [['hang', '#!/bin/sh\nexec /bin/sleep 10\n', /cleanup failed/], ['no-close', '#!/bin/sh\nexit 0\n', /exit was not confirmed/]]) {
