@@ -54,6 +54,7 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 	vm := evmSubsetVM{
 		storage:  storage,
 		memory:   make([]byte, 0, 256),
+		stack:    make([]*big.Int, 0, 8),
 		caller:   caller,
 		readOnly: true,
 	}
@@ -77,6 +78,7 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 	vm := evmSubsetVM{
 		storage:  storage,
 		memory:   make([]byte, 0, 256),
+		stack:    make([]*big.Int, 0, 8),
 		caller:   evmAddressInt(caller),
 		readOnly: false,
 	}
