@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, rm, readFile, readdir, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, readdir, realpath, rename } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -74,6 +74,22 @@ test('a partially written terminal input confirmation remains unknown',async t=>
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,id+'.json');await writeFile(path,(await readFile(path,'utf8'))+'\nconf');
  assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/confirmation is incomplete/i);assert.throws(()=>journal.assertClear(),/unresolved/i);
+});
+for(const afterConfirmation of [false,true])test('replaced terminal input record cannot be '+(afterConfirmation?'retired':'confirmed'),async t=>{
+ const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);if(afterConfirmation)journal.terminalInputRecord(request,id,true);
+ const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,id+'.json'),original=join(env.YNX_LOCAL_PROFILE,'original-input'),bytes=await readFile(path);await rename(path,original);await writeFile(path,bytes,{mode:0o600});
+ if(!afterConfirmation)assert.throws(()=>journal.terminalInputRecord(request,id,true),/file identity changed/i);
+ assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/file identity changed/i);assert.deepEqual(await readFile(path),bytes);assert.deepEqual(await readFile(original),bytes);
+});
+test('version two terminal input records remain readable after upgrade',async t=>{
+ const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);journal.terminalInputRecord(request,id,true);
+ const marker=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input-journals',request+'.json'),value=JSON.parse(await readFile(marker,'utf8'));value.inputJournalVersion=2;await writeFile(marker,JSON.stringify(value));
+ createCppTaskIntent(env).terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+});
+test('a published terminal cannot downgrade its input journal version',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
+ const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),marker=join(root,'terminal-input-journals',request+'.json'),value=JSON.parse(await readFile(marker,'utf8'));await mkdir(join(root,'terminals'),{mode:0o700});await writeFile(join(root,'terminals',request+'.json'),JSON.stringify({version:1,projectId:env.YNX_LOCAL_PROJECT_ID,workspace:env.YNX_LOCAL_WORKSPACE,request,inputJournalVersion:3}),{mode:0o600});
+ value.inputJournalVersion=2;await writeFile(marker,JSON.stringify(value));assert.throws(()=>journal.terminalAcknowledged(request),/journal version changed/i);
 });
 test('version one terminal input records remain readable after upgrade',async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);

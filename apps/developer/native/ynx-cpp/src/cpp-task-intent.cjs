@@ -196,7 +196,7 @@ function createCppTaskIntent(env) {
     const socket = terminalLocation(ipc, socketName), stat = fs.lstatSync(socket);
     if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw retained('Original C/C++ terminal socket is unsafe.');
     initializeTerminalInputJournal(request);
-    archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token, inputJournalVersion: 2 });
+    archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token, inputJournalVersion: 3 });
   }
   function terminalAcknowledged(request) {
     if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
@@ -223,24 +223,25 @@ function createCppTaskIntent(env) {
     const names = fs.readdirSync(inputs);
     if (names.length > MAX_TERMINAL_INPUT_RECORDS || names.some(name => !name.endsWith('.json') || !UUID.test(name.slice(0, -5)))) throw retained('Terminal input history is invalid or exceeds the recovery limit.');
     terminalInputIds.set(request, new Set(names.map(name => name.slice(0, -5))));
-    archive('terminal-input-journals', request + '.json', { version: 1, projectId, workspace, request, inputJournalVersion: 2 });
+    archive('terminal-input-journals', request + '.json', { version: 1, projectId, workspace, request, inputJournalVersion: 3 });
   }
-  function readTerminalInput(path, request, id) {
-    const stat = fs.lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > 16384) throw retained('Unsafe terminal input record.');
+  function readTerminalInput(path, request, id, version) {
+    const stat = fs.lstatSync(path, { bigint: true });
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== BigInt(process.getuid()) || (stat.mode & 0o077n) || stat.nlink !== 1n || stat.size > 16384n) throw retained('Unsafe terminal input record.');
     const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     let bytes;
-    try { const live = fs.fstatSync(fd); if (live.dev !== stat.dev || live.ino !== stat.ino || live.size !== stat.size) throw retained('Original terminal input changed.'); bytes = fs.readFileSync(fd, 'utf8'); const after = fs.fstatSync(fd); if (after.size !== live.size || after.mtimeMs !== live.mtimeMs || after.ctimeMs !== live.ctimeMs) throw retained('Original terminal input changed.'); } finally { fs.closeSync(fd); }
+    try { const live = fs.fstatSync(fd, { bigint: true }); if (live.dev !== stat.dev || live.ino !== stat.ino || live.size !== stat.size) throw retained('Original terminal input changed.'); bytes = fs.readFileSync(fd, 'utf8'); const after = fs.fstatSync(fd, { bigint: true }); if (after.size !== live.size || after.mtimeNs !== live.mtimeNs || after.ctimeNs !== live.ctimeNs) throw retained('Original terminal input changed.'); } finally { fs.closeSync(fd); }
     const parts = bytes.split('\n');
     if (parts.length > 2 || parts.length === 2 && parts[1] !== 'confirmed') throw retained('Original terminal input confirmation is incomplete.');
     let value; try { value = JSON.parse(parts[0]); } catch { throw retained('Original terminal input is damaged.'); }
     if (!matches(value, request) || value.inputId !== id) throw retained('Original terminal input identity changed.');
+    if (version === 3 && (value.device !== String(stat.dev) || value.inode !== String(stat.ino))) throw retained('Original terminal input file identity changed.');
     return { stat, confirmed: parts.length === 2 };
   }
   function terminalInputRecord(request, id, confirmed) {
     if (!UUID.test(id || '')) throw retained('Invalid original C/C++ terminal input identity.');
     const dir = terminalInputOwner(request), marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json'));
-    if (!matches(marker, request) || marker.inputJournalVersion !== 2) throw retained('Original terminal input journal is unavailable.');
+    if (!matches(marker, request) || marker.inputJournalVersion !== 3) throw retained('Original terminal input journal is unavailable.');
     privateDirectory(join(dir, 'terminal-input')); privateDirectory(join(dir, 'terminal-input', request));
     const ids = terminalInputIds.get(request);
     if (!ids) throw retained('Original terminal input journal was not initialized by this supervisor.');
@@ -248,29 +249,30 @@ function createCppTaskIntent(env) {
     if (!confirmed && ids.size >= MAX_TERMINAL_INPUT_RECORDS) throw Object.assign(retained('Terminal input history is full; the input was not sent.'), { code: 'YNX_TERMINAL_INPUT_LIMIT' });
     const value = { version: 1, projectId, workspace, request, inputId: id };
     if (confirmed) {
-      const path = join(dir, 'terminal-input', request, `${id}.json`), original = readTerminalInput(path, request, id);
+      const path = join(dir, 'terminal-input', request, `${id}.json`), original = readTerminalInput(path, request, id, 3);
       if (original.confirmed) throw retained('Original terminal input was already confirmed.');
       const fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
-      try { const live = fs.fstatSync(fd); if (['dev','ino','size','mode','uid','nlink','mtimeMs','ctimeMs'].some(key => live[key] !== original.stat[key])) throw retained('Original terminal input changed.'); fs.writeFileSync(fd, '\nconfirmed'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { const live = fs.fstatSync(fd, { bigint: true }); if (['dev','ino','size','mode','uid','nlink','mtimeNs','ctimeNs'].some(key => live[key] !== original.stat[key])) throw retained('Original terminal input changed.'); fs.writeFileSync(fd, '\nconfirmed'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       return;
     }
-    const folder = confirmed ? 'terminal-input-confirmed' : 'terminal-input', root = join(dir, folder);
-    try { fs.mkdirSync(root, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
-    privateDirectory(root);
-    archive(`${folder}/${request}`, `${id}.json`, value);
-    if (!confirmed) ids.add(id);
+    const inputs = join(dir, 'terminal-input', request), path = join(inputs, `${id}.json`);
+    const fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try { const stat = fs.fstatSync(fd, { bigint: true }); fs.writeFileSync(fd, JSON.stringify({ ...value, device: String(stat.dev), inode: String(stat.ino) })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDirectory(inputs); ids.add(id);
   }
   function assertTerminalInputSettled(request) {
     if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
     const dir = directory(), root = join(dir, 'terminal-input'), inputs = join(root, request); let names, marker;
     try { privateDirectory(join(dir, 'terminal-input-journals')); marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json')); privateDirectory(root); privateDirectory(inputs); names = fs.readdirSync(inputs); }
     catch (error) { if (error.code === 'ENOENT') throw retained('Original terminal input journal is unavailable.'); throw error; }
-    if (!matches(marker, request) || ![1, 2].includes(marker.inputJournalVersion)) throw retained('Original terminal input journal is unavailable.');
+    if (!matches(marker, request) || ![1, 2, 3].includes(marker.inputJournalVersion)) throw retained('Original terminal input journal is unavailable.');
+    let published; try { published = readPrivate(join(dir, 'terminals', request + '.json')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (published && (!matches(published, request) || published.inputJournalVersion !== marker.inputJournalVersion)) throw retained('Original terminal input journal version changed.');
     if (names.length > MAX_TERMINAL_INPUT_RECORDS) throw retained('Terminal input history exceeds the recovery limit.');
     for (const name of names) {
       const id = name.slice(0, -5);
       if (!name.endsWith('.json') || !UUID.test(id)) throw retained('Original terminal input history is invalid.');
-      if (marker.inputJournalVersion === 2) { if (!readTerminalInput(join(inputs, name), request, id).confirmed) throw retained('Original terminal input outcome is unknown.'); continue; }
+      if (marker.inputJournalVersion >= 2) { if (!readTerminalInput(join(inputs, name), request, id, marker.inputJournalVersion).confirmed) throw retained('Original terminal input outcome is unknown.'); continue; }
       const original = readPrivate(join(inputs, name));
       if (!matches(original, request) || original.inputId !== id) throw retained('Original terminal input identity changed.');
       let confirmed;
