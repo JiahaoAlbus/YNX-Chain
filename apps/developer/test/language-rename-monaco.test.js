@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { captureLanguageWorkspace } from '../frontend/src/editor/language-resource.ts';
+import { captureLanguageWorkspace, failRename } from '../frontend/src/editor/language-resource.ts';
 
 globalThis.window = { addEventListener() {}, removeEventListener() {}, location: { href: 'http://localhost/' }, document: {} };
 globalThis.document = window.document;
+globalThis.HTMLElement = class HTMLElement {};
+globalThis.customElements = { define() {}, get() {} };
 registerHooks({ load(url, context, next) { return url.endsWith('.css') ? { format: 'module', source: 'export {};', shortCircuit: true } : next(url, context); } });
 const imp = path => import(new URL(`../node_modules/monaco-editor/esm/vs/${path}`, import.meta.url));
 const [{ ModelService }, { UndoRedoService }, { Event }, { EDITOR_MODEL_DEFAULTS }, { URI }] = await Promise.all([
@@ -27,4 +29,15 @@ test('real Monaco model changes invalidate a pending rename snapshot', () => {
     model.setValue('original');
     assert.equal(snapshot.current(files), false, 'restoring text does not restore the original model version');
   } finally { model.dispose(); models.dispose(); }
+});
+
+test('a failed rename does not fall back to another Monaco provider', async () => {
+  const { rawRename } = await imp('editor/contrib/rename/browser/rename.js');
+  const failure = new Error('Project changed; retry rename.'); let fallbackCalls = 0;
+  const registry = { ordered: () => [
+    { provideRenameEdits: async () => failRename(failure) },
+    { provideRenameEdits: async () => { fallbackCalls++; return { edits: [] }; } },
+  ] };
+  await assert.rejects(rawRename(registry, {}, { lineNumber: 1, column: 1 }, 'next'), error => error === failure);
+  assert.equal(fallbackCalls, 0);
 });

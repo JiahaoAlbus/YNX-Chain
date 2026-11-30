@@ -63,6 +63,12 @@ export function requireObservedRenameTargets(targets: { path: string }[], observ
   }
 }
 
+// Monaco tries another provider when one returns rejectReason. Throwing makes
+// the failure terminal for this operation and prevents a less-aware fallback.
+export function failRename(error: unknown): never {
+  throw error instanceof Error ? error : new Error("Rename failed.");
+}
+
 type SnapshotModel = { getVersionId(): number; getValue(): string };
 export function captureLanguageWorkspace(files: Record<string, string>, getModel: (path: string) => SnapshotModel | null) {
   const entries = Object.entries(files), models = new Map(entries.map(([path]) => {
