@@ -54,6 +54,26 @@ test('draft recovery refuses a replaced project binding even when its bytes matc
   await assert.rejects(store.scope(),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.deepEqual(await readFile(retained),original);assert.deepEqual(await readFile(binding),original);assert.deepEqual(await readFile(archive),before);
  }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
 });
+test('draft recovery rejects a project binding replaced after the original file was opened',async()=>{
+ const f=await fixture(),projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json'),retained=binding+'-original',io=createRequire(import.meta.url)('node:fs/promises'),open=io.open;let raced=false;
+ try{
+  await writeFile(binding,JSON.stringify({schemaVersion:1,projectId,workspace:f.workspace,profile:f.profile}),{mode:0o600});
+  const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId,processLease:async(_dir,task)=>task()});await store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
+  const original=await readFile(binding),archive=join(f.archive,'a.json'),before=await readFile(archive);
+  io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===binding&&!raced){raced=true;await rename(binding,retained);await writeFile(binding,original,{mode:0o600});}return handle;};
+  await assert.rejects(store.scope(),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.deepEqual(await readFile(retained),original);assert.deepEqual(await readFile(binding),original);assert.deepEqual(await readFile(archive),before);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
+test('draft recovery refuses a project binding replaced immediately after its descriptor read',async()=>{
+ const f=await fixture(),projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json'),retained=binding+'-original';let raced=false;
+ try{
+  await writeFile(binding,JSON.stringify({schemaVersion:1,projectId,workspace:f.workspace,profile:f.profile}),{mode:0o600});
+  const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId,processLease:async(_dir,task)=>task()});await store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
+  const original=await readFile(binding),archive=join(f.archive,'a.json'),before=await readFile(archive),read=store.readArchive.bind(store);
+  store.readArchive=async(file,...args)=>{const value=await read(file,...args);if(file===binding&&!raced){raced=true;await rename(binding,retained);await writeFile(binding,original,{mode:0o600});}return value;};
+  await assert.rejects(store.scope(),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.deepEqual(await readFile(retained),original);assert.deepEqual(await readFile(binding),original);assert.deepEqual(await readFile(archive),before);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 test('a fresh backend process respects the original project binding before restoring drafts',async()=>{
  const f=await fixture(),projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json');
  try{

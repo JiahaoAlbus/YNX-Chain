@@ -65,6 +65,8 @@ class DraftRecoveryStore {
       const stat = await fs.lstat(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384 || await fs.realpath(file) !== file) throw Error('Invalid project binding file.');
       const value = JSON.parse(await this.readArchive(file, stat));
+      const after = await fs.lstat(file);
+      if (!after.isFile() || after.isSymbolicLink() || ['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].some(key => after[key] !== stat[key]) || await fs.realpath(file) !== file) throw Error('Original project binding changed during reading.');
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid project binding data.');
       return value;
     } catch (error) { throw Object.assign(fault(code, 'Local project binding is unavailable or changed. Existing backups were kept.'), { cause: error }); }
