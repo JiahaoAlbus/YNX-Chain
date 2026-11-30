@@ -16,6 +16,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
 	abci "github.com/cometbft/cometbft/abci/types"
+	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
 	cmtjson "github.com/cometbft/cometbft/libs/json"
 	rpctypes "github.com/cometbft/cometbft/rpc/core/types"
 	cmttypes "github.com/cometbft/cometbft/types"
@@ -36,6 +37,8 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 		{"rejected", "checktx_rejected", 17, 1},
 		{"lost-response", "unknown", 0, 1},
 		{"different-hash", "unknown", 0, 1},
+		{"missing-code", "unknown", 0, 1},
+		{"null-code", "unknown", 0, 1},
 		{"different-genesis", "", 0, 0},
 		{"directory-unavailable", "", 0, 0},
 		{"outcome-conflict", "unknown", 0, 1},
@@ -122,6 +125,16 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 						hash = bytes.Repeat([]byte{0x18}, 32)
 					}
 					result = rpctypes.ResultBroadcastTx{Hash: hash, Code: tc.code, Log: "fixture CheckTx"}
+					if tc.name == "missing-code" || tc.name == "null-code" {
+						incomplete := struct {
+							Hash cmtbytes.HexBytes `json:"hash"`
+							Code json.RawMessage   `json:"code,omitempty"`
+						}{Hash: hash}
+						if tc.name == "null-code" {
+							incomplete.Code = json.RawMessage("null")
+						}
+						result = incomplete
+					}
 				default:
 					t.Errorf("unexpected RPC method %q", request.Method)
 					http.Error(w, "unexpected RPC method", http.StatusBadRequest)
@@ -172,6 +185,12 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 			if err := json.Unmarshal(output.Bytes(), &saved); err != nil || saved.Status != tc.status ||
 				saved.ABCITransactionHash != original.ABCITransactionHash || saved.BatchHash != original.BatchHash {
 				t.Fatalf("unexpected saved CheckTx outcome: %+v %v", saved, err)
+			}
+			if tc.status == "unknown" && (saved.CheckTxCode != nil || saved.CheckTxLog != "" || saved.Error == "") {
+				t.Fatalf("UNKNOWN contains CheckTx outcome or lacks its cause: %+v", saved)
+			}
+			if (tc.name == "missing-code" || tc.name == "null-code") && saved.Error != "CheckTx response did not include a code" {
+				t.Fatalf("UNKNOWN lost the missing CheckTx status cause: %+v", saved)
 			}
 			var recovered, repeated bytes.Buffer
 			if err := runReadPQWholeAttempt([]string{"-wire", wirePath, "-attempt-dir", dir}, &recovered, io.Discard); err != nil {

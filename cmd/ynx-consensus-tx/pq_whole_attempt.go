@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
+	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
+	jsonrpcclient "github.com/cometbft/cometbft/rpc/jsonrpc/client"
 	cmttypes "github.com/cometbft/cometbft/types"
 )
 
@@ -70,7 +73,15 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 		}
 		return writeSubmissionResult(output, saved)
 	}
-	client, err := newWholeRPCClient(endpoint)
+	httpClient, err := newWholeHTTPClient(endpoint)
+	if err != nil {
+		return err
+	}
+	client, err := rpchttp.NewWithClient(endpoint, "/websocket", httpClient)
+	if err != nil {
+		return err
+	}
+	broadcastClient, err := jsonrpcclient.NewWithHTTPClient(endpoint, httpClient)
 	if err != nil {
 		return err
 	}
@@ -98,16 +109,25 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 		return fmt.Errorf("retain original Whole attempt before submission: %w", err)
 	}
 
-	result, err := client.BroadcastTxSync(ctx, payload)
+	// Comet's standard result type decodes an absent code as zero.
+	var result struct {
+		Code *uint32           `json:"code"`
+		Hash cmtbytes.HexBytes `json:"hash"`
+		Log  string            `json:"log"`
+	}
+	tx := cmttypes.Tx(payload)
+	_, err = broadcastClient.Call(ctx, "broadcast_tx_sync", map[string]any{"tx": tx}, &result)
 	switch {
 	case err != nil:
 		attempt.Error = boundedWholeAttemptText(fmt.Sprintf("CheckTx response unavailable: %v", err))
-	case !bytes.Equal(result.Hash, cmttypes.Tx(payload).Hash()):
+	case !bytes.Equal(result.Hash, tx.Hash()):
 		attempt.Error = "CheckTx response hash differs from the original ABCI transaction"
+	case result.Code == nil:
+		attempt.Error = "CheckTx response did not include a code"
 	default:
-		attempt.Status, attempt.CheckTxCode, attempt.CheckTxLog = "checktx_accepted", &result.Code, boundedWholeAttemptText(result.Log)
+		attempt.Status, attempt.CheckTxCode, attempt.CheckTxLog = "checktx_accepted", result.Code, boundedWholeAttemptText(result.Log)
 		attempt.Error = ""
-		if result.Code != 0 {
+		if *result.Code != 0 {
 			attempt.Status = "checktx_rejected"
 		}
 	}

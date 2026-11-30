@@ -88,13 +88,13 @@ func parseWholeRPCURL(raw string) (string, error) {
 	return endpoint.String(), nil
 }
 
-func newWholeRPCClient(endpoint string) (*rpchttp.HTTP, error) {
+func newWholeHTTPClient(endpoint string) (*http.Client, error) {
 	client, err := jsonrpcclient.DefaultHTTPClient(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("open Comet RPC client: %w", err)
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return rpchttp.NewWithClient(endpoint, "/websocket", client)
+	return client, nil
 }
 
 func readWholeRPCIdentity(ctx context.Context, client *rpchttp.HTTP, nativeGenesis string) (consensus.PQWalletIdentityView, error) {
@@ -123,7 +123,11 @@ func readWholeRPCIdentity(ctx context.Context, client *rpchttp.HTTP, nativeGenes
 }
 
 func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAccountSnapshot, error) {
-	client, err := newWholeRPCClient(endpoint)
+	httpClient, err := newWholeHTTPClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	client, err := rpchttp.NewWithClient(endpoint, "/websocket", httpClient)
 	if err != nil {
 		return nil, err
 	}
