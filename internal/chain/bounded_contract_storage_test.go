@@ -137,6 +137,32 @@ func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
 			t.Fatalf("stored word %q returned %s, want %s", tc.raw, got, tc.want)
 		}
 	}
+	t.Run("storage-load-from-the-contract-entrypoint", func(t *testing.T) {
+		// Load slot ten and return its 32-byte representation.
+		const bytecode = "0x600a5460005260206000f3"
+		const selector = "0x00000000"
+		full := "ff" + strings.Repeat("ab", 31)
+		short := strings.Repeat("0", 60) + "cafe"
+		for _, tc := range []struct {
+			name, want string
+			storage    map[string]string
+		}{
+			{"full-hex-word", full, map[string]string{canonical: "0x" + full, "10": "0x01"}},
+			{"legacy-decimal-key", short, map[string]string{"10": "CAFE", "0xa": "0x01"}},
+			{"legacy-short-hex-key", short, map[string]string{"0xa": "0xcafe"}},
+			{"long-word", full, map[string]string{canonical: "0x" + full + "AB"}},
+			{"missing-slot", strings.Repeat("0", 64), map[string]string{"0xb": "0xcafe"}},
+			{"zero-short-word", strings.Repeat("0", 64), map[string]string{canonical: "00"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, steps, err := CallBoundedContract(bytecode, selector, tc.storage)
+				if err != nil || got != "0x"+tc.want || steps != 7 {
+					t.Fatalf("load returned %q in %d steps (%v), want %q in 7", got, steps, err, "0x"+tc.want)
+				}
+			})
+		}
+	})
+
 }
 
 func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {

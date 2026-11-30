@@ -472,15 +472,6 @@ func compareSignedWords(a, b *big.Int) int {
 	return a.Cmp(b)
 }
 
-func bytes32ToInt(value []byte) *big.Int {
-	if len(value) < 32 {
-		padded := make([]byte, 32)
-		copy(padded[32-len(value):], value)
-		value = padded
-	}
-	return new(big.Int).SetBytes(value[:32])
-}
-
 func intToBytes32(value *big.Int) []byte {
 	out := make([]byte, 32)
 	raw := u256(value).Bytes()
@@ -523,11 +514,24 @@ func storageValueAtKey(storage map[string]string, slot *big.Int, key string) *bi
 	if !ok {
 		raw, ok = storage[fmt.Sprintf("0x%064x", slot)]
 	}
-	decoded, err := hex.DecodeString(strings.TrimPrefix(raw, "0x"))
-	if !ok || err != nil {
-		return big.NewInt(0)
+	if !ok {
+		return new(big.Int)
 	}
-	return bytes32ToInt(decoded)
+	digits := strings.TrimPrefix(raw, "0x")
+	var word [32]byte
+	if len(digits) <= hex.EncodedLen(len(word)) {
+		n, err := hex.Decode(word[:], []byte(digits))
+		if err != nil {
+			return new(big.Int)
+		}
+		return new(big.Int).SetBytes(word[:n])
+	}
+	// Historical overlong values are validated in full before truncation.
+	decoded, err := hex.DecodeString(digits)
+	if err != nil {
+		return new(big.Int)
+	}
+	return new(big.Int).SetBytes(decoded[:len(word)])
 }
 
 func evmAddressInt(value string) *big.Int {
