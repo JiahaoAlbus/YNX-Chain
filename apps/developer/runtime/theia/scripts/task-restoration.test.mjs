@@ -304,6 +304,17 @@ for(const field of ['processId','terminalId','code','config'])test(`unmatched or
  const second={...first,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:first[field]+1};f.client.onDidEndTaskProcess(first);f.client.onTaskExit(second);
  await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);assert.equal(f.ext.taskExecutions.length,0);
 });
+for(const field of ['processId','terminalId','code','config'])test(`a later start cannot resolve a mismatched prior Go task exit ${field}`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('original with mismatched end',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),first={taskId:249,code:7,processId:123,terminalId:123,config:task};
+ const other={...first,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:first[field]+1};
+ f.client.onDidEndTaskProcess(first);f.client.onTaskExit(other);f.client.onTaskCreated({taskId:249,config:task,terminalId:123});
+ await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
+test('a later matching Go task end cannot overwrite conflicting earlier end evidence',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('conflicting Go ends',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),first={taskId:250,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(first);f.client.onTaskExit({...first,processId:124});await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);
+ f.client.onTaskExit(first);f.client.onTaskCreated({taskId:250,config:task,terminalId:123});await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
 test('the real Go caller receives a matched exit before its launch acknowledgement',async t=>{
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),configDto=config('fast Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:237,code:7,processId:123,terminalId:123,config:configDto};
  const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');

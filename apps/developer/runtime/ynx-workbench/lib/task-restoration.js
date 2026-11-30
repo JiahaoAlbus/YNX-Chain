@@ -68,6 +68,8 @@ function createTaskRestoration(options = {}) {
         if(typeof identity!=='string')throw Error('Original task identity is unavailable. Reload the window before retrying.');
         const early=record.earlyProcessEnds.get(execution.id);
         if(early && (!early.identity || early.identity!==identity))throw Error('Original task process identity is unresolved. Reload the window before retrying.');
+        if(early && record.earlyTaskEvidence.has(execution.id) && !matchingExit(early,record.earlyTaskEvidence.get(execution.id)))
+          throw Error('Original task process identity is unresolved. Reload the window before retrying.');
         if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
         record.identities.set(execution.id,identity);
       };
@@ -101,7 +103,15 @@ function createTaskRestoration(options = {}) {
           // original task configuration can be matched.
           if (!record.known.has(id) && record.earlyProcessEnds.has(id)) {
             const early=record.earlyProcessEnds.get(id);
-            if (!matchingExit(early,taskExit)) { record.earlyTaskEnds.add(id); return; }
+            if (record.earlyTaskEnds.has(id)) { record.earlyTaskEvidence.set(id,{ ambiguous:true }); return; }
+            if (!matchingExit(early,taskExit)) {
+              record.earlyTaskEnds.add(id);
+              // A bare task-end notification may be reconciled by a later
+              // identified start. Contradictory details must never be erased
+              // by that start or by a second end with the same numeric ID.
+              if (taskExit) record.earlyTaskEvidence.set(id,taskExit);
+              return;
+            }
             // The plugin host validates any existing handle and delivers both
             // original events in one RPC, so ID reuse cannot target another task.
             await deliverObservedExit(id,early);return;
