@@ -42,16 +42,20 @@ class NativeWindowClose {
     // the still-empty shell. The framework also stores layout on shutdown.
     if (this.layout && !this.initialized) this.layout.shouldStoreLayout = false;
     const { StopReason } = require('@theia/core/lib/common/frontend-application-state');
-    this.close = async requestId => {
+    this.close = async (requestId, nativeGate = false) => {
       if(this.stopped) return false;
       if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) return;
+      if (bridge && nativeGate === true && this.pendingClose && this.pendingClose.requestId !== requestId) {
+        bridge.postMessage({ action: 'close-result', requestId, accepted: false }); return false;
+      }
       if (!this.pendingClose) {
-        const entry = { expired: false, previousAllowVetoes: this.windows.allowVetoes };
+        const entry = { expired: false, previousAllowVetoes: this.windows.allowVetoes, requestId, guarded: !!bridge && nativeGate === true };
         let expire;
         const deadline = new Promise(resolve => { expire = resolve; });
         entry.expire = () => {
           if (entry.expired) return;
           entry.expired = true; clearTimeout(entry.timer);
+          if (entry.phaseResolve) { const reply = entry.phaseResolve; entry.phaseResolve = undefined; reply(false); }
           if (typeof entry.previousAllowVetoes === 'boolean') this.windows.allowVetoes = entry.previousAllowVetoes;
           expire(false);
         };
@@ -63,12 +67,23 @@ class NativeWindowClose {
           const current=()=>{if(this.stopped || entry.expired)throw Error('The original window close is no longer active.');};
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
           if (this.initialized) { await this.layout?.storeLayout(application); current(); } await this.storage?.flush?.(); current();
+          // A guarded host pauses its own deadline before acknowledging this
+          // phase. Without that acknowledgement, never open a late prompt.
+          if (entry.guarded) {
+            const permit = new Promise(resolve => { entry.phaseResolve = resolve; });
+            bridge.postMessage({ action: 'close-phase', requestId: entry.requestId, phase: 'interactive' });
+            if (!await permit) throw Error('Native close confirmation was not acknowledged.');
+            current();
+          }
           // The shutdown service may be waiting for a person's save/discard
           // decision. Timing out cannot cancel that interactive decision.
           entry.pause();
           let safe;
           try { safe = await this.windows.isSafeToShutDown(StopReason.Close); }
-          finally { if (!entry.expired && !this.stopped) entry.arm(); }
+          finally {
+            try { if (entry.guarded && !this.stopped) bridge.postMessage({ action: 'close-phase', requestId: entry.requestId, phase: 'background' }); }
+            finally { if (!entry.expired && !this.stopped) entry.arm(); }
+          }
           current();
           if (!safe) return false;
           await this.persistDebugState?.(); current();
@@ -96,7 +111,15 @@ class NativeWindowClose {
       if (bridge) bridge.postMessage({ action: 'close-result', requestId, accepted: accepted === true });
       return accepted === true;
     };
-    if (bridge) this.target.__ynxLocalWorkbenchClose = this.close;
+    if (bridge) {
+      this.phaseAck = requestId => {
+        const entry = this.pendingClose;
+        if (!entry || !entry.guarded || entry.expired || entry.requestId !== requestId || !entry.phaseResolve) return false;
+        const reply = entry.phaseResolve; entry.phaseResolve = undefined; reply(true); return true;
+      };
+      this.target.__ynxLocalCloseGateAck = this.phaseAck;
+      this.target.__ynxLocalWorkbenchClose = this.close;
+    }
     else this.target.__ynxWindowsWorkbenchClose = this.close;
   }
   async stopDebugSessions(current = () => {}) {
@@ -148,6 +171,6 @@ class NativeWindowClose {
       if (this.layout) this.layout.shouldStoreLayout = this.canStoreLayout;
     }
   }
-  onStop() { this.stopped = true; this.pendingClose?.expire(); if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
+  onStop() { this.stopped = true; this.pendingClose?.expire(); if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalCloseGateAck === this.phaseAck) delete this.target.__ynxLocalCloseGateAck; if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
 }
 module.exports = { NativeWindowClose };

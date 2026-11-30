@@ -39,6 +39,30 @@ test('macOS close timeout replies false once and never sends a late acceptance',
  const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,undefined,5000,undefined,()=>gate,1000,1000,20);t.after(()=>{release();close.onStop();});close.onStart({});
  assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(messages.length,1);assert.equal(messages[0].accepted,false);release();await new Promise(ok=>setTimeout(ok,10));assert.equal(messages.length,1);
 });
+test('guarded macOS close waits for the native interactive permit and resumes its deadline',async t=>{
+ let decisions=0,release;const gate=new Promise(ok=>release=ok),messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}},windows={async isSafeToShutDown(){decisions++;await gate;return false;}};
+ const close=new NativeWindowClose(windows,target,undefined,undefined,undefined,undefined,5000,undefined,undefined,1000,1000,20);t.after(()=>{release();close.onStop();});close.onStart({});
+ const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',pending=target.__ynxLocalWorkbenchClose(id,true);await new Promise(ok=>setImmediate(ok));assert.equal(decisions,0);assert.equal(messages[0].phase,'interactive');
+ assert.equal(target.__ynxLocalCloseGateAck('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),false);assert.equal(decisions,0);assert.equal(target.__ynxLocalCloseGateAck(id),true);await new Promise(ok=>setTimeout(ok,35));assert.equal(decisions,1);
+ release();assert.equal(await pending,false);assert.deepEqual(messages.map(row=>row.action),['close-phase','close-phase','close-result']);assert.equal(messages[1].phase,'background');assert.equal(messages[2].accepted,false);
+});
+test('a missing native close permit never starts the interactive decision',async t=>{
+ let decisions=0;const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}},close=new NativeWindowClose({async isSafeToShutDown(){decisions++;return true;}},target,undefined,undefined,undefined,undefined,5000,undefined,undefined,1000,1000,20);t.after(()=>close.onStop());close.onStart({});
+ const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';assert.equal(await target.__ynxLocalWorkbenchClose(id,true),false);assert.equal(decisions,0);assert.equal(target.__ynxLocalCloseGateAck(id),false);assert.equal(messages.at(-1).accepted,false);
+});
+test('a different guarded close cannot join the pending original request',async t=>{
+ let decisions=0;const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}},close=new NativeWindowClose({async isSafeToShutDown(){decisions++;return false;}},target,undefined,undefined,undefined,undefined,5000,undefined,undefined,1000,1000,1000);t.after(()=>close.onStop());close.onStart({});
+ const first='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',second='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',pending=target.__ynxLocalWorkbenchClose(first,true);await new Promise(ok=>setImmediate(ok));
+ assert.equal(await target.__ynxLocalWorkbenchClose(second,true),false);assert.equal(decisions,0);assert.equal(messages.at(-1).requestId,second);assert.equal(messages.at(-1).accepted,false);
+ assert.equal(target.__ynxLocalCloseGateAck(second),false);assert.equal(target.__ynxLocalCloseGateAck(first),true);assert.equal(await pending,false);assert.equal(decisions,1);assert.equal(messages.at(-1).requestId,first);
+});
+test('a guarded close resumes its deadline after the interactive decision',async t=>{
+ let release,stops=0;const gate=new Promise(ok=>release=ok),messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
+ const manager={sessions:[{isStopping:false,configuration:{request:'launch'},sendRequest(){stops++;}}],onDidDestroyDebugSession(){return{dispose(){}};},debug:{terminateDebugSession(){stops++;}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,()=>gate,()=>manager,5000,undefined,undefined,1000,1000,20);t.after(()=>{release();close.onStop();});close.onStart({});
+ const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',pending=target.__ynxLocalWorkbenchClose(id,true);await new Promise(ok=>setImmediate(ok));assert.equal(target.__ynxLocalCloseGateAck(id),true);
+ assert.equal(await pending,false);assert.deepEqual(messages.map(row=>row.action),['close-phase','close-phase','close-result']);assert.equal(messages[1].phase,'background');assert.equal(stops,0);release();await new Promise(ok=>setTimeout(ok,10));assert.equal(stops,0);assert.equal(messages.length,3);
+});
 test('a stopped window restores dirty veto and does not persist after a late shutdown approval',async()=>{
  let release,persisted=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},windows={allowVetoes:true,isSafeToShutDown:()=>new Promise(resolve=>{release=()=>{windows.allowVetoes=false;resolve(true);};})};
  const close=new NativeWindowClose(windows,target,undefined,undefined,async()=>{persisted++;});close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();

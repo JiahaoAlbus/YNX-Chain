@@ -1,4 +1,6 @@
 #include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
 #import <WebKit/WebKit.h>
@@ -17,6 +19,15 @@
 #import "ynx-native-file-picker.h"
 #import "ynx-desktop-profile.h"
 #import <CommonCrypto/CommonDigest.h>
+
+// YNX_CLOSE_GATE_BEGIN
+typedef struct { uint64_t epoch; bool active; bool interactive; } YNXLocalCloseGate;
+static uint64_t YNXCloseGateBegin(YNXLocalCloseGate *gate) { gate->active=true; gate->interactive=false; return ++gate->epoch; }
+static bool YNXCloseGateInteractive(YNXLocalCloseGate *gate) { if(!gate->active)return false; if(!gate->interactive){gate->interactive=true;++gate->epoch;} return true; }
+static bool YNXCloseGateBackground(YNXLocalCloseGate *gate,uint64_t *epoch) { if(!gate->active||!gate->interactive)return false; gate->interactive=false;*epoch=++gate->epoch;return true; }
+static bool YNXCloseGateExpired(const YNXLocalCloseGate *gate,uint64_t epoch) { return gate->active&&!gate->interactive&&gate->epoch==epoch; }
+static void YNXCloseGateEnd(YNXLocalCloseGate *gate) { gate->active=false;gate->interactive=false;++gate->epoch; }
+// YNX_CLOSE_GATE_END
 
 static void YNXConfigureDesktopDataStore(WKWebViewConfiguration *configuration) {
     NSUUID *identifier=YNXDesktopQAWebsiteIdentifier(NSBundle.mainBundle.infoDictionary);
@@ -643,6 +654,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
 @property(nonatomic,strong) NSAlert *workspaceRestoreAlert;
 @property(nonatomic) BOOL localWorkbenchMode;
 @property(nonatomic,copy) NSString *localCloseRequest;
+@property(nonatomic) YNXLocalCloseGate localCloseGate;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSString *> *pendingLocalCommands;
 @property(nonatomic) BOOL localCommandDocumentReady;
 @property(nonatomic) BOOL localTerminalTraceEnabled;
@@ -692,6 +704,8 @@ static NSString *YNXDesktopTitle(NSString *label) {
 @property(nonatomic,strong) NSAlert *localTrashConsent;
 @property(nonatomic,copy) NSString *localTrashRequestID;
 @property(nonatomic,copy) NSString *localTrashBindingID;
+- (void)cancelLocalCloseRequest;
+- (void)armLocalCloseDeadline:(NSString *)request epoch:(uint64_t)epoch;
 @end
 
 @implementation YNXAppDelegate
@@ -852,8 +866,10 @@ static NSString *YNXDesktopTitle(NSString *label) {
     }
 }
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if(_localWorkbenchMode&&view==_webView&&_localCloseRequest)[self cancelLocalCloseRequest];
     if(_localWorkbenchMode&&view==_webView){[self cancelLocalOriginalServices];[self cancelLocalFileSelection:NO];[self cancelLocalGoSelection];[self cancelLocalTrashConsent];_localCommandDocumentReady=NO;[_pendingLocalCommands removeAllObjects];_localWalletGeneration++;[_localWalletBridge endUserOperation];if(_localWalletConsent){[_window endSheet:_localWalletConsent.window returnCode:NSModalResponseCancel];_localWalletConsent=nil;}}
 }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { if(_localWorkbenchMode&&view==_webView&&_localCloseRequest)[self cancelLocalCloseRequest]; }
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     // Preserve a workbench document as soon as loading commits: restored draft
     // content can appear before its navigation finishes.
@@ -1633,6 +1649,15 @@ static NSString *YNXDesktopTitle(NSString *label) {
         [self localCommandUnavailable:@"Wallet connection cleanup is incomplete. The original connection is retained; quitting has been cancelled."];}
     return complete;
 }
+- (void)cancelLocalCloseRequest {
+    if(!_localCloseRequest)return;
+    _localCloseRequest=nil;YNXCloseGateEnd(&_localCloseGate);[NSApp replyToApplicationShouldTerminate:NO];
+}
+- (void)armLocalCloseDeadline:(NSString *)request epoch:(uint64_t)epoch {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if([self.localCloseRequest isEqualToString:request]&&YNXCloseGateExpired(&self->_localCloseGate,epoch))[self cancelLocalCloseRequest];
+    });
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if(_localWorkbenchMode){[self cancelLocalFileSelection:YES];[self cancelLocalGoSelection];[self cancelLocalTrashConsent];}
     if(_localWorkbenchMode){
@@ -1640,11 +1665,12 @@ static NSString *YNXDesktopTitle(NSString *label) {
         if(_localCloseRequest)return NSTerminateCancel;
         _localCloseRequest=NSUUID.UUID.UUIDString.lowercaseString;
         NSString *request=_localCloseRequest;
-        [_webView callAsyncJavaScript:@"if(location.origin!==origin||typeof window.__ynxLocalWorkbenchClose!=='function')throw new Error('The workbench is not ready to close');window.__ynxLocalWorkbenchClose(requestId);"
+        uint64_t deadline=YNXCloseGateBegin(&_localCloseGate);
+        [_webView callAsyncJavaScript:@"if(location.origin!==origin||location.pathname!=='/'||typeof window.__ynxLocalWorkbenchClose!=='function')throw new Error('The workbench is not ready to close');window.__ynxLocalWorkbenchClose(requestId,true);"
             arguments:@{@"origin":YNXOrigin(_port),@"requestId":request} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result,NSError *error){
-            if(error&&[self.localCloseRequest isEqualToString:request]){self.localCloseRequest=nil;[sender replyToApplicationShouldTerminate:NO];}
+            if(error&&[self.localCloseRequest isEqualToString:request])[self cancelLocalCloseRequest];
         }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{if([self.localCloseRequest isEqualToString:request]){self.localCloseRequest=nil;[sender replyToApplicationShouldTerminate:NO];}});
+        [self armLocalCloseDeadline:request epoch:deadline];
         return NSTerminateLater;
     }
     if(!_webView || !_workspaceBridge || !_workspaceBridge.restoreComplete)return [self finishLocalWalletAdmissionCleanup]?NSTerminateNow:NSTerminateCancel;
@@ -1806,9 +1832,16 @@ static NSString *YNXDesktopTitle(NSString *label) {
         _window.appearance=[NSAppearance appearanceNamed:[body[@"mode"] isEqual:@"light"]?NSAppearanceNameAqua:NSAppearanceNameDarkAqua];
         NSColor *background=YNXLocalBackgroundColor(body[@"background"]);_window.backgroundColor=background;_webView.underPageBackgroundColor=background;return;
     }
-    if(!_localCloseRequest)return;
+    if(!_localCloseRequest||!YNXLocalEditorDocumentURL(message.frameInfo.request.URL,_port)||!YNXLocalEditorDocumentURL(_webView.URL,_port))return;
+    if([body[@"action"] isEqual:@"close-phase"]){
+        if(body.count!=3||![body[@"requestId"] isEqual:_localCloseRequest]||![body[@"phase"] isKindOfClass:NSString.class])return;
+        if([body[@"phase"] isEqual:@"interactive"]&&YNXCloseGateInteractive(&_localCloseGate)){
+            YNXEvaluateTrustedScript(_webView,_port,[NSString stringWithFormat:@"if(location.pathname==='/')window.__ynxLocalCloseGateAck?.(%@);",YNXJSON(_localCloseRequest)]);
+        }else if([body[@"phase"] isEqual:@"background"]){uint64_t deadline;if(YNXCloseGateBackground(&_localCloseGate,&deadline))[self armLocalCloseDeadline:_localCloseRequest epoch:deadline];}
+        return;
+    }
     if(body.count!=3||![body[@"action"] isEqual:@"close-result"]||![body[@"requestId"] isEqual:_localCloseRequest]||![body[@"accepted"] isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)body[@"accepted"])!=CFBooleanGetTypeID())return;
-    BOOL accepted=[body[@"accepted"] boolValue];_localCloseRequest=nil;[NSApp replyToApplicationShouldTerminate:accepted&&[self finishLocalWalletAdmissionCleanup]];
+    BOOL accepted=[body[@"accepted"] boolValue];_localCloseRequest=nil;YNXCloseGateEnd(&_localCloseGate);[NSApp replyToApplicationShouldTerminate:accepted&&[self finishLocalWalletAdmissionCleanup]];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if(_localWorkbenchMode&&sender==_window){[NSApp terminate:nil];return NO;}
