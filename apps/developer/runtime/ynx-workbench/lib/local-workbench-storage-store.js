@@ -30,6 +30,8 @@ class LocalWorkbenchStorageStore {
       const bytes=Buffer.alloc(before.size+1);let used=0;
       while(used<bytes.length){const {bytesRead}=await handle.read(bytes,used,bytes.length-used,null);if(!bytesRead)break;used+=bytesRead;}
       if(used!==before.size||!same(await handle.stat()))throw fail('Local layout file changed during reading.');
+      let current;try{current=await fs.lstat(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during reading.');throw error;}
+      if(!same(current)||current.isSymbolicLink())throw fail('Local layout file changed during reading.');
       try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,used));}
       catch(error){throw Error('Local layout encoding is damaged. Existing local layout data was retained.',{cause:error});}
     }finally{await handle.close();}

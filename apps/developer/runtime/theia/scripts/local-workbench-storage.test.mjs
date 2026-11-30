@@ -124,6 +124,19 @@ test('layout recovery refuses a regular-file replacement with identical bytes',a
  finally {io.open=originalOpen;}
  assert.deepEqual(await readFile(retained),bytes);assert.deepEqual(await readFile(archive),bytes);
 }));
+test('layout recovery refuses a replacement after the final descriptor check',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),open=io.open,before=await readFile(archive);let raced=false;
+ const replacement=JSON.parse(before);replacement.data.entries.layout={tabs:['newer.cpp']};replacement.sha256=createHash('sha256').update(JSON.stringify(replacement.data)).digest('hex');const newer=Buffer.from(JSON.stringify(replacement));
+ try{io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===archive){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(archive,retained);await writeFile(archive,newer,{mode:0o600});}return value;};}return handle;};
+  await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/i);assert.equal(raced,true);assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(archive),newer);
+ }finally{io.open=open;}
+}));
+test('layout recovery does not treat a file removed after reading as an empty layout',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),open=io.open,before=await readFile(archive);let raced=false;
+ try{io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===archive){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(archive,retained);}return value;};}return handle;};
+  await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/i);assert.equal(raced,true);assert.deepEqual(await readFile(retained),before);await assert.rejects(readFile(archive),{code:'ENOENT'});
+ }finally{io.open=open;}
+}));
 test('a layout write does not replace a history that vanished during its initial read',async()=>fixture(async({store,profile,env})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open;let raced=false;
  try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).setData('layout',{tabs:['new.cpp']}),/changed/);assert.equal(raced,true);}
