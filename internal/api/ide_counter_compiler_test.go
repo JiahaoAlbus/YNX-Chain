@@ -641,6 +641,53 @@ contract Concrete is Base {
 	})
 }
 
+func TestIDEDevnetDeployRequiresTopLevelContract(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const deployer = "ynx_test_top_level_declaration"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	const draft = `pragma solidity ^0.8.24;
+contract Outer {
+    contract Nested {}
+}`
+	t.Run("nested-draft", func(t *testing.T) {
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"name": "Nested", "source": draft, "deployer": deployer,
+		}, http.StatusBadRequest, &result)
+		if result.OK || !reflect.DeepEqual(result.Errors, []string{"source does not declare the requested contract Nested"}) {
+			t.Fatalf("unexpected nested declaration response: %+v", result)
+		}
+	})
+
+	const valid = `pragma solidity ^0.8.24;
+contract Outer {
+    string private constant Marker = "{";
+    /* { */
+}
+contract Selected {
+    function value() external pure returns (uint256) { return 7; }
+}`
+	t.Run("later-top-level-contract", func(t *testing.T) {
+		var deployed struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"name": "Selected", "source": valid, "deployer": deployer,
+		}, http.StatusCreated, &deployed)
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": deployed.Contract.Address, "function": "value",
+		}, http.StatusOK, &preview)
+		if deployed.Contract.Name != "Selected" || preview.ReturnValue != "7" {
+			t.Fatalf("unexpected top-level deployment and preview: %q %+v", deployed.Contract.Name, preview)
+		}
+	})
+}
+
 func TestIDEDevnetDeployRequiresDeclaredContract(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))

@@ -2525,6 +2525,7 @@ type solidityDeclarations struct {
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
 	var abstractContract bool
+	var braceDepth int
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
@@ -2550,6 +2551,14 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			previous, abstractContract = "", false
 			continue
 		case !solidityIdentifierByte(source[0]):
+			switch source[0] {
+			case '{':
+				braceDepth++
+			case '}':
+				if braceDepth > 0 {
+					braceDepth--
+				}
+			}
 			source = source[1:]
 			previous, abstractContract = "", false
 			continue
@@ -2560,6 +2569,10 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			end++
 		}
 		word := source[:end]
+		if braceDepth != 0 {
+			source = source[end:]
+			continue
+		}
 		if word[0] < '0' || word[0] > '9' {
 			switch previous {
 			case "contract":
