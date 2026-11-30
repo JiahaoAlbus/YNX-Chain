@@ -144,6 +144,20 @@ test('a replaced connection provider cannot certify the original shell close',as
  await assert.rejects(f.widget.start(),error=>error instanceof AggregateError&&error.errors.some(item=>/original terminal.*changed/i.test(item.message)));
  await assert.rejects(f.widget.start(),/not fully confirmed/i);assert.equal(closes,1);
 });
+test('backend loss after shell creation never closes a possible replacement',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10});let onDisconnect,closes=0;f.widget.createTerminal=async()=>17;
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{onDisconnect=fn;return{dispose(){onDisconnect=undefined;}};};
+ f.widget.shellTerminalServer.close=async()=>{closes++;};const originalConnect=f.widget.connectTerminalProcess;
+ f.widget.connectTerminalProcess=function(){originalConnect.call(this);onDisconnect?.();};
+ await assert.rejects(f.widget.start(),error=>error instanceof AggregateError&&error.errors.some(item=>/original terminal.*changed/i.test(item.message)));
+ await assert.rejects(f.widget.start(),/not fully confirmed/i);assert.equal(closes,0);
+});
+test('backend loss while terminal output is connecting cannot admit a late connection',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:100});let onDisconnect,closes=0;f.widget.createTerminal=async()=>17;
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{onDisconnect=fn;return{dispose(){onDisconnect=undefined;}};};f.widget.shellTerminalServer.close=async()=>{closes++;};
+ const start=f.widget.start();await new Promise(resolve=>setImmediate(resolve));onDisconnect();f.open();
+ await assert.rejects(start,error=>error instanceof AggregateError&&error.errors.some(item=>/original terminal.*changed/i.test(item.message)));assert.equal(closes,0);
+});
 test('terminal presentation failures cannot skip cleanup of the original new shell',async()=>{
  for(const failure of ['logger','output']){
   const f=fixture({kind:'user',connect:false,timeout:10}),calls=[];

@@ -149,7 +149,8 @@ function installOn(prototype, timeoutMs = 10000) {
     if (this.options?.isPseudoTerminal) return start.apply(this, args);
     const server = this.shellTerminalServer, widget = this;
     const started = Date.now();
-    let failed = false, creationDispatched = false, attachmentStarted = false;
+    let failed = false, creationDispatched = false, attachmentStarted = false, startConnectionLost = false;
+    const startConnectionSubscription = typeof server.onDidCloseConnection === 'function' ? server.onDidCloseConnection(() => { startConnectionLost = true; }) : undefined;
     const ownAttach = Object.getOwnPropertyDescriptor(widget, 'attachTerminal'), originalAttach = widget.attachTerminal;
     const guardedAttach = typeof originalAttach === 'function' ? async function (id) {
       const actual = await originalAttach.call(this, id);
@@ -223,12 +224,14 @@ function installOn(prototype, timeoutMs = 10000) {
         const pending = widget.waitForConnection;
         try {
           if (widget.isDisposed) throw Error('Terminal was closed before output connected');
+          if (startConnectionLost) throw Error('Original terminal connection changed before output connected.');
           if (!pending?.promise) throw Error('Terminal output connection was not created');
           await Promise.race([pending.promise, new Promise((_, reject) => {
             timer = setTimeout(() => reject(Error('Terminal output connection timed out')), timeoutMs);
             if (widget.onDidDispose) disposeListener = widget.onDidDispose(() => reject(Error('Terminal was closed before output connected')));
           })]);
           if (widget.isDisposed) throw Error('Terminal was closed before output connected');
+          if (startConnectionLost) throw Error('Original terminal connection changed before output connected.');
           logConnection(widget, 'info', `YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=connected elapsedMs=${Date.now() - started}`);
         } catch (error) {
           connectionFailed = true; firstFailure = error;
@@ -243,7 +246,7 @@ function installOn(prototype, timeoutMs = 10000) {
           if (ownsProcess && Number.isSafeInteger(id) && id >= 0) {
             let closeTimer;
             try {
-              await Promise.race([closeOwnedTerminal(widget, server, id, timeoutMs, true, () => widget.terminalId === id && widget.shellTerminalServer === wrapped && widget.connectionProvider === (connections || provider) && widget.waitForConnection === pending), new Promise((_, reject) => {
+              await Promise.race([closeOwnedTerminal(widget, server, id, timeoutMs, true, () => !startConnectionLost && widget.terminalId === id && widget.shellTerminalServer === wrapped && widget.connectionProvider === (connections || provider) && widget.waitForConnection === pending), new Promise((_, reject) => {
                 closeTimer = setTimeout(() => reject(Error('Original terminal close acknowledgement timed out; its outcome is unconfirmed.')), timeoutMs);
               })]);
             } catch (cleanup) { cleanupFailures.push(cleanup); }
@@ -285,6 +288,7 @@ function installOn(prototype, timeoutMs = 10000) {
       throw error;
     }
     finally {
+      try { startConnectionSubscription?.dispose?.(); } catch (_) { logConnection(widget, 'warn', 'Terminal connection observer could not be removed.'); }
       if (this.shellTerminalServer === wrapped) this.shellTerminalServer = server;
       if (this.connectionProvider === connections) this.connectionProvider = provider;
       if (guardedAttach && this.attachTerminal === guardedAttach) {
