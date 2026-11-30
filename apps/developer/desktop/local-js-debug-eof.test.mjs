@@ -39,6 +39,24 @@ test('input acknowledgements wait for the original pipe and never accept a dupli
  assert.throws(()=>acceptJsDebugInput(entry,Buffer.from('again'),1,()=>{},()=>true),/sequence/i);assert.throws(()=>endJsDebugInput(entry),/cannot be closed/);assert.deepEqual(acks,[]);
  input.emit('drain');assert.deepEqual(acks,[1]);input.emit('drain');assert.deepEqual(acks,[1]);assert.equal(written.length,1);
 });
+test('launcher waits for the last input receipt before forwarding EOF to the original target',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),path=join(root,'supervisor.sock'),messages=[],sockets=new Set();let connection,releaseReceipt,receivedInput,receivedEof;
+ const inputSeen=new Promise(resolve=>receivedInput=resolve),eofSeen=new Promise(resolve=>receivedEof=resolve);
+ const target=spawn(process.execPath,['-e',"let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write('RECEIVED:'+s))"],{stdio:['pipe','pipe','pipe']});
+ let output='';target.stdout.on('data',chunk=>output+=chunk);target.stderr.resume();const targetDone=new Promise(resolve=>target.once('close',(code,signal)=>resolve({code,signal})));
+ const entry={consoleMode:'internalConsole',child:target};
+ const server=createServer(socket=>{connection=socket;sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let buffer='';socket.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);messages.push(message.op);
+  if(message.op==='start')socket.write('{"kind":"ready","inputMode":"internalConsole","inputReceipts":true}\n');
+  else if(message.op==='input'){acceptJsDebugInput(entry,decodeJsDebugInput(message.data),message.sequence,sequence=>{releaseReceipt=()=>socket.write(JSON.stringify({kind:'input-accepted',sequence})+'\n');receivedInput();},()=>!socket.destroyed);}
+  else if(message.op==='eof'){endJsDebugInput(entry);receivedEof();}
+ }});});await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(path,resolve);});
+ const launcher=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url))],{env:{...process.env,YNX_WORKSPACE_MODE:'local',YNX_JS_DEBUG_SOCKET:path,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['pipe','pipe','pipe']});launcher.stdout.resume();launcher.stderr.resume();const launcherDone=new Promise(resolve=>launcher.once('close',(code,signal)=>resolve({code,signal})));
+ try{
+  launcher.stdin.end('last input');await inputSeen;await new Promise(resolve=>setTimeout(resolve,100));assert.deepEqual(messages,['start','input']);assert.equal(target.exitCode,null);
+  releaseReceipt();await eofSeen;assert.deepEqual(await targetDone,{code:0,signal:null});assert.equal(output,'RECEIVED:last input');assert.deepEqual(messages,['start','input','eof']);
+  connection.end('{"kind":"exit","code":0}\n');assert.deepEqual(await launcherDone,{code:0,signal:null});
+ }finally{for(const child of [launcher,target])if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
 test('launcher and original target preserve input and EOF through real pipe backpressure',{skip:process.platform!=='darwin',timeout:10000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),path=join(root,'supervisor.sock'),sockets=new Set(),sequences=[];let connection;
  const target=spawn(process.execPath,['-e',"const h=require('node:crypto').createHash('sha256');process.stdout.write('READY\\n');process.once('message',()=>{process.disconnect();process.stdin.on('data',d=>h.update(d));process.stdin.on('end',()=>console.log('HASH:'+h.digest('hex')));});"],{stdio:['pipe','pipe','pipe','ipc']});

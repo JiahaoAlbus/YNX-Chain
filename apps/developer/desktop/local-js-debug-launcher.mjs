@@ -53,7 +53,7 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
 const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
-let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending;
+let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending, inputEofPending = false;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
   if (finished || stopping) return;
@@ -66,7 +66,7 @@ const input = data => {
   if (inputReceipts) { if (inputPending) { process.stderr.write('JavaScript input acknowledgement is unresolved.\n'); stop(); return; } inputPending=++inputSequence;process.stdin.pause();send({ op:'input',sequence:inputPending,data:data.toString('base64') }); }
   else send({ op: 'input', data: data.toString('base64') });
 };
-const inputEnded = () => { if (!stopping && inputMode === 'internalConsole') send({ op: 'eof' }); };
+const inputEnded = () => { if (!stopping && inputMode === 'internalConsole') { if(inputPending)inputEofPending=true;else send({ op: 'eof' }); } };
 const resize = () => {
   const { columns, rows } = process.stdout;
   if (!stopping && process.stdout.isTTY && Number.isInteger(columns) && columns > 0 && Number.isInteger(rows) && rows > 0)
@@ -81,7 +81,7 @@ function processFrames() {
     try {
       const message = JSON.parse(line);
       if (message.kind === 'ready' && !stopping) { admitted = true;inputMode=message.inputMode;inputReceipts=inputMode==='internalConsole'&&message.inputReceipts===true;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
-      else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping)process.stdin.resume(); }
+      else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping){if(inputEofPending){inputEofPending=false;send({op:'eof'});}else process.stdin.resume();} }
       else if (message.kind === 'notice') { if(typeof message.message!=='string'||message.message.length>1024)throw Error('Invalid JavaScript session notice');process.stderr.write(message.message+'\n'); }
       else if (message.kind === 'output') {
         if (!['stdout','stderr'].includes(message.stream) || typeof message.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(message.data)) throw Error('Invalid JavaScript output frame');
