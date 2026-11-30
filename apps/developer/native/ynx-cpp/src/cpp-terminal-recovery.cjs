@@ -65,7 +65,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
           if (bytes.toString('base64') !== frame.data || !Number.isSafeInteger(cursor + bytes.length)) { socket.destroy(); return; }
           cursor += bytes.length; write(decoder.write(bytes)); sendNextInput(bytes.length > 0);
         }
-        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
+        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; const incomplete = !!pendingHigh; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length || incomplete) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
         else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && ended) {
           if (frame.code !== ended.code || frame.signal !== ended.signal || frame.recoveryError !== ended.recoveryError || frame.unknownSignal !== ended.unknownSignal) {
             retirementUncertain = true; write('\r\n[Original task exit changed; its record is retained for review.]\r\n'); socket.destroy(); return;
@@ -83,7 +83,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     socket.on('close', () => {
       clearTimeout(replayTimer); replayTimer = undefined;
       if (inputPending || legacyInputSent) markInputUnknown();
-      else if (inputQueue.length) { inputQueue.length = 0; inputBytes = 0; inputOverflow = true; if (!closed) write('\r\n[Queued terminal input was not sent; reopen this recovery view before entering more.]\r\n'); }
+      else if (inputQueue.length || pendingHigh) { inputQueue.length = 0; inputBytes = 0; inputOverflow = true; if (!closed) write('\r\n[Queued terminal input was not sent; reopen this recovery view before entering more.]\r\n'); }
       attached = false; pendingHigh = '';
       reconnect();
     });

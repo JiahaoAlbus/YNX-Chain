@@ -154,11 +154,11 @@ test('a partial Unicode input is not replayed across recovery connections', { ti
  const server=createServer(client=>{const number=++connections;if(number===1)first=client;client.setEncoding('utf8');let buffer='';client.on('data',data=>{buffer+=data;let at;while((at=buffer.indexOf('\n'))>=0){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){const marker=Buffer.from('CONNECTION'+number);client.write(JSON.stringify({op:'attached',first:0,next:frame.cursor+marker.length})+'\n'+JSON.stringify({op:'output',offset:frame.cursor,data:marker.toString('base64')})+'\n');}else if(frame.op==='input')inputs.push(frame.data);}});});
  await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>{text+=value;});return{show(){pty.open();}};}}};
- const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
- t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});let reopened;
+ t.after(async()=>{view.pty.close();reopened?.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
  await waitFor(()=>text.includes('CONNECTION1'));view.pty.handleInput('\uD83D');first.destroy();
- await waitFor(()=>text.includes('CONNECTION2'));view.pty.handleInput('\uDE00\n');await waitFor(()=>inputs.length>0);
- assert.deepEqual(inputs,['\uDE00\n']);
+ await waitFor(()=>text.includes('CONNECTION2'));view.pty.handleInput('\uDE00\n');await new Promise(resolve=>setTimeout(resolve,30));assert.deepEqual(inputs,[]);assert.match(text,/input was not sent/i);
+ view.pty.close();reopened=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});await waitFor(()=>text.includes('CONNECTION3'));reopened.pty.handleInput('😀\n');await waitFor(()=>inputs.length===1);assert.deepEqual(inputs,['😀\n']);
 });
 test('a lost original input receipt blocks later input after reconnect without replay', { timeout: 5000 }, async t => {
  const base=await mkdtemp('/private/tmp/ynxpty-input-receipt-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0;const inputs=[];

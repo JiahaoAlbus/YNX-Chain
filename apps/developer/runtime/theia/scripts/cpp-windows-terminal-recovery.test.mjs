@@ -52,6 +52,11 @@ test('an empty input event while unknown does not block later confirmed input',a
  try {await waitFor(()=>viewUi.text().includes('outcome remains unknown'));view.pty.handleInput('');ready=true;await waitFor(()=>calls.filter(frame=>frame.op==='inspect').length>=2);await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('new');await waitFor(()=>calls.some(frame=>frame.op==='input'));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['new']);}
  finally {view.pty.close();}
 });
+test('Windows recovery does not send a partial Unicode character after task status changes',async()=>{
+ const request=randomUUID(),calls=[];let known=true;const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:!known,outputUnavailable:false};return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:20});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('\uD83D');known=false;await waitFor(()=>viewUi.text().includes('outcome remains unknown'));known=true;await waitFor(()=>calls.filter(frame=>frame.op==='inspect').length>=3);await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('\uDE00\n');await new Promise(resolve=>setTimeout(resolve,30));assert.equal(calls.some(frame=>frame.op==='input'),false);assert.match(viewUi.text(),/input was not sent/i);}
+ finally {view.pty.close();}
+});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const until=Date.now()+3000;for(;;){if(check())return;if(Date.now()>until)throw Error('Original terminal did not update');await new Promise(resolve=>setTimeout(resolve,10));}}
 function ui(){let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open({columns:80,rows:24});}};}}};return{vscode,text:()=>text};}

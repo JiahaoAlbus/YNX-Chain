@@ -13,20 +13,21 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (requireOpen && (closed || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
         const reply = await channel.call(frame);
-        if (frame.op === 'resize' && notSent(reply)) { ready = false; pendingHigh = ''; dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
+        if (frame.op === 'resize' && notSent(reply)) { ready = false; losePartialInput(); dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
         if ((frame.op === 'input' || frame.op === 'resize') && (reply?.op !== 'control-accepted' || reply.request !== request)) throw Error('Invalid original control acknowledgement.');
         if (frame.op === 'resize' && dimensions?.columns === frame.cols && dimensions?.rows === frame.rows) dimensions = undefined;
         onReply?.(reply);
         return reply;
       } catch (error) {
         if (frame.op === 'input' || frame.op === 'resize') { inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); }
-        if (frame.op === 'inspect') { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }
+        if (frame.op === 'inspect') { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
         throw error;
       }
     });
     queue = result.catch(() => {}); return result;
   }
   function warning(value) { if (!warnings.has(value)) { warnings.add(value); write('\r\n[' + value + ']\r\n'); } }
+  function losePartialInput() { if (pendingHigh) { pendingHigh = ''; inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } }
   async function poll() {
     if (closed || acknowledged) return;
     inspecting = true;
@@ -47,7 +48,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       }
       if (nextCursor !== state.next) throw Error('Incomplete original task output.');
       unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
-      if (!ready) pendingHigh = '';
+      if (!ready) losePartialInput();
       if (ready) warnings.clear();
       if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and some output is unavailable.' : 'Some original task output is unavailable.');
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
@@ -59,7 +60,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; if (!control({ op: 'resize', request, cols: value.columns, rows: value.rows })) dimensions = value; }
       });
-    } catch { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }
+    } catch { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
     finally { inspecting = false; }
     if (!closed && !ended) { timer = setTimeout(poll, options.intervalMs || 500); timer.unref?.(); }
   }
