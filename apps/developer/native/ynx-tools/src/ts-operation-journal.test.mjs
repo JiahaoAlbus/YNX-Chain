@@ -73,6 +73,18 @@ test('the original child exit remains recoverable while its output is inaccessib
  } finally {await fs.chmod(f.workspace,0o700);}
  const recovered=f.journal.readRequest(id);assert.equal(recovered.state,'exited');assert.equal(recovered.outputState,'same');await fs.access(f.output);
 }));
+test('the original owner records its child exit while the workspace is temporarily moved',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id),moved=f.workspace+'-original';
+ const child=spawn(process.execPath,['-e','process.exitCode=9'],{stdio:'ignore'}),[code,signal]=await once(child,'exit');await fs.rename(f.workspace,moved);
+ try {
+  assert.throws(()=>f.journal.readRequest(id),/ENOENT/);assert.throws(()=>f.journal.recordObservedExit(id,'f'.repeat(64),code,signal),/not the original process/);
+  const bindingPath=path.join(f.profile,'ynx-local-project.json'),original=await fs.readFile(bindingPath,'utf8'),changed={...JSON.parse(original),projectId:randomUUID()};
+  try {await fs.writeFile(bindingPath,JSON.stringify(changed));assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal),/binding changed/);} finally {await fs.writeFile(bindingPath,original);}
+  await assert.rejects(fs.access(path.join(f.profile,'ynx-ts-operations-v1','active','end.json')));f.journal.recordObservedExit(id,owner.capability,code,signal);
+  assert.throws(()=>f.journal.archiveExited(id),/ENOENT/);await fs.access(path.join(moved,path.basename(f.output)));
+ } finally {await fs.rename(moved,f.workspace);}
+ const result=f.journal.readRequest(id);assert.equal(result.state,'exited');assert.equal(result.end.code,9);assert.equal(result.outputState,'same');await fs.access(f.output);
+}));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
  const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);

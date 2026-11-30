@@ -32,9 +32,17 @@ function createTsOperationJournal(env = process.env) {
     }
     finally { fs.closeSync(fd); }
   }
-  function scope(create) {
-    if (typeof process.getuid !== 'function' || env.YNX_WORKSPACE_MODE !== 'local' || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.YNX_LOCAL_PROJECT_ID !== projectId || env.THEIA_CONFIG_DIR !== profile || !UUID.test(projectId || '') || !path.isAbsolute(root || '') || !path.isAbsolute(profile || '') || path.resolve(root) !== root || path.resolve(profile) !== profile || fs.realpathSync(root) !== root || fs.realpathSync(profile) !== profile || inside(root, profile) || inside(profile, root) || root === profile) throw fault('TypeScript project binding is unavailable.');
-    const workspace = fs.lstatSync(root); if (!workspace.isDirectory() || workspace.isSymbolicLink() || workspace.uid !== process.getuid()) throw fault('Unsafe TypeScript project.');
+  function scope(create, allowUnavailableWorkspace = false) {
+    if (typeof process.getuid !== 'function' || env.YNX_WORKSPACE_MODE !== 'local' || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.YNX_LOCAL_PROJECT_ID !== projectId || env.THEIA_CONFIG_DIR !== profile || !UUID.test(projectId || '') || !path.isAbsolute(root || '') || !path.isAbsolute(profile || '') || path.resolve(root) !== root || path.resolve(profile) !== profile || fs.realpathSync(profile) !== profile || inside(root, profile) || inside(profile, root) || root === profile) throw fault('TypeScript project binding is unavailable.');
+    try {
+      if (fs.realpathSync(root) !== root) throw fault('TypeScript project binding is unavailable.');
+      const workspace = fs.lstatSync(root); if (!workspace.isDirectory() || workspace.isSymbolicLink() || workspace.uid !== process.getuid()) throw fault('Unsafe TypeScript project.');
+    } catch (error) {
+      // Only the already-claimed original owner may record its observed exit
+      // without an available project path. New starts and normal reads still
+      // require the original workspace, and the private binding is checked below.
+      if (!allowUnavailableWorkspace || !['ENOENT', 'EACCES'].includes(error.code)) throw error;
+    }
     privateDirectory(profile);
     const bindingPath = path.join(profile, 'ynx-local-project.json'), bindingStat = fs.lstatSync(bindingPath);
     if (!bindingStat.isFile() || bindingStat.isSymbolicLink() || bindingStat.uid !== process.getuid() || (bindingStat.mode & 0o077) || ![1, 2].includes(bindingStat.nlink) || bindingStat.size > 16384) throw fault('Unsafe TypeScript project binding.');
@@ -146,9 +154,12 @@ function createTsOperationJournal(env = process.env) {
     return { capability, intent: result.intent };
   }
   function recordObservedExit(request, capability, code, signal) {
-    const result = read(); if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript exit does not match the original operation.');
+    const directory = scope(false, true);
+    const result = directory ? readAt(path.join(directory, 'active')) : { state: 'no_record' };
+    if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript exit does not match the original operation.');
     if (!validExit(code, signal)) throw fault('Invalid TypeScript process exit.');
-    const directory = scope(false), active = path.join(directory, 'active');
+    if (scope(false, true) !== directory) throw fault('TypeScript project binding changed.');
+    const active = path.join(directory, 'active');
     const owner = privateFile(path.join(active, 'owner.json'));
     if (owner.request !== request || owner.pid !== process.pid || !/^[a-f0-9]{64}$/.test(capability || '') || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || !timingSafeEqual(Buffer.from(createHash('sha256').update(capability).digest('hex'),'hex'),Buffer.from(owner.capabilityHash,'hex'))) throw fault('TypeScript exit owner is not the original process.');
     writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal }); syncDirectory(active);
