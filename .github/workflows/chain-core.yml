@@ -233,7 +233,9 @@ jobs:
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalEstimatePinsSenderHeight|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift)$' ./internal/bftgateway | tee "$wallet_events"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
           events="$candidate/ynx-comet-process-recovery.jsonl"
-          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestBootstrapCometProcessCommitsAndColdRestarts|TestBootstrapCometProcessReadBoundAbsentWholeOwner)$' ./cmd/ynx-comet > "$events"; then
+          wallet_handoff="$RUNNER_TEMP/ynx-wallet-authorization-handoff"
+          mkdir -m 700 "$wallet_handoff" "$wallet_handoff/http"
+          if ! YNX_WALLET_AUTHORIZATION_PUBLIC_EVIDENCE_DIR="$wallet_handoff/http" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestBootstrapCometProcessCommitsAndColdRestarts|TestBootstrapCometProcessReadBoundAbsentWholeOwner)$' ./cmd/ynx-comet > "$events"; then
             cat "$events"
             exit 1
           fi
@@ -278,6 +280,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           (
+            cd "$wallet_handoff"
+            cp "$candidate/source.txt" "$candidate/target.json" .
+            cp "$candidate/SHA256SUMS" binaries.sha256
+            receipts=(http/*.json)
+            test "${#receipts[@]}" = 7
+            sha256sum source.txt target.json binaries.sha256 "${receipts[@]}" > SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
+          (
             cd "$candidate"
             sha256sum --check SHA256SUMS
             go version -m ynx-comet ynx-consensus-tx ynx-bft-gatewayd > buildinfo.txt
@@ -296,6 +307,13 @@ jobs:
           path: ${{ runner.temp }}/ynx-normal-comet-startup.tar.gz
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
+      - name: Retain public Wallet authorization HTTP receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-wallet-authorization-handoff-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-wallet-authorization-handoff/
+          if-no-files-found: error
           retention-days: 7
       - name: Verify isolated ledger query and transfer results
         run: |

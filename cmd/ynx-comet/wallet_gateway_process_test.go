@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,9 +116,36 @@ func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context,
 	return response.Header, raw
 }
 
+// Export only public HTTP observations made by this disposable loopback test.
+func captureWalletAuthorizationHTTP(t *testing.T, stage, route, network string, status int, headers http.Header, body []byte) {
+	t.Helper()
+	dir := os.Getenv("YNX_WALLET_AUTHORIZATION_PUBLIC_EVIDENCE_DIR")
+	if dir == "" {
+		return
+	}
+	receipt := struct {
+		Route           string      `json:"route"`
+		ExpectedNetwork string      `json:"expectedNetwork"`
+		Status          int         `json:"status"`
+		Headers         http.Header `json:"headers"`
+		Body            []byte      `json:"bodyBase64"`
+	}{Route: route, ExpectedNetwork: network, Status: status, Headers: headers, Body: body}
+	file, err := os.OpenFile(filepath.Join(dir, stage+".json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatalf("open new public Wallet authorization receipt: %v", err)
+	}
+	encodeErr := json.NewEncoder(file).Encode(receipt)
+	closeErr := file.Close()
+	if encodeErr != nil || closeErr != nil {
+		t.Fatalf("write public Wallet authorization receipt: %v, close: %v", encodeErr, closeErr)
+	}
+}
+
 func (g *loopbackWalletGateway) checkRegisteredAuthorization(t *testing.T, ctx context.Context, client *rpchttp.HTTP, chainID int64, at loopbackCometCheckpoint, registeredAt uint64, intent ynxauth.RegistrationIntent, nonce uint64, committedStatus string) []byte {
 	t.Helper()
-	_, raw := g.readBootstrap(t, ctx, "/accounts/"+intent.Owner+"/authorization", http.StatusOK, consensus.MaxPQWalletQueryBytes+1)
+	route := "/accounts/" + intent.Owner + "/authorization"
+	network := hex.EncodeToString(intent.ChainID)
+	headers, raw := g.readBootstrap(t, ctx, route, http.StatusOK, consensus.MaxPQWalletQueryBytes+1)
 	var view consensus.PQWalletAccountView
 	if err := json.Unmarshal(raw, &view); err != nil {
 		t.Fatalf("decode Gateway Wallet authorization: %v", err)
@@ -125,7 +153,7 @@ func (g *loopbackWalletGateway) checkRegisteredAuthorization(t *testing.T, ctx c
 	if err := consensus.ValidatePQWalletAccountView(view, intent.Owner); err != nil {
 		t.Fatalf("invalid Gateway Wallet authorization: %v", err)
 	}
-	if view.NativeChainID != chainID || view.NetworkID != hex.EncodeToString(intent.ChainID) ||
+	if view.NativeChainID != chainID || view.NetworkID != network ||
 		view.CommittedHeight != at.applicationHeight || view.CommittedAppHash != hex.EncodeToString(at.appHash) ||
 		view.ExecutionHeight != uint64(at.applicationHeight+1) || view.LedgerNonce != nonce ||
 		view.AuthorizationStatus != "active" || !view.PQSigningEnabled ||
@@ -143,17 +171,20 @@ func (g *loopbackWalletGateway) checkRegisteredAuthorization(t *testing.T, ctx c
 	if raw[len(raw)-1] != '\n' || !bytes.Equal(raw[:len(raw)-1], application) {
 		t.Fatal("Gateway Wallet authorization changed the committed ABCI wire projection")
 	}
+	captureWalletAuthorizationHTTP(t, filepath.Base(t.Name()), route, network, http.StatusOK, headers, raw)
 	t.Logf("Gateway Wallet authorization matched the original registration and ABCI bytes at height=%d nonce=%d committed=%s next=%s", view.CommittedHeight, view.LedgerNonce, view.CommittedAuthorizationStatus, view.AuthorizationStatus)
 	return raw
 }
 
-func (g *loopbackWalletGateway) checkUnavailableAuthorization(t *testing.T, ctx context.Context, owner string) {
+func (g *loopbackWalletGateway) checkUnavailableAuthorization(t *testing.T, ctx context.Context, owner, network, stage string) {
 	t.Helper()
-	_, raw := g.readBootstrap(t, ctx, "/accounts/"+owner+"/authorization", http.StatusBadGateway, 4096)
+	route := "/accounts/" + owner + "/authorization"
+	headers, raw := g.readBootstrap(t, ctx, route, http.StatusBadGateway, 4096)
 	var failure map[string]string
 	if err := json.Unmarshal(raw, &failure); err != nil || len(failure) != 1 || failure["error"] == "" {
 		t.Fatalf("Gateway returned authorization data with Comet stopped: %s (%v)", raw, err)
 	}
+	captureWalletAuthorizationHTTP(t, stage, route, network, http.StatusBadGateway, headers, raw)
 	t.Log("Gateway Wallet authorization unavailable with Comet stopped: HTTP 502")
 }
 
