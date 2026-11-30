@@ -2894,6 +2894,15 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 	callSelector := ""
 	if len(normalizedCallData) >= 10 {
 		callSelector = normalizedCallData[:10]
+		// A bare hexadecimal string may also be a declared Solidity function name.
+		if !strings.EqualFold(function[:2], "0x") {
+			for _, candidate := range artifact.Functions {
+				if candidate.Name == function {
+					callSelector = ""
+					break
+				}
+			}
+		}
 	}
 	for i, candidate := range artifact.Functions {
 		candidateSelector := strings.ToLower(candidate.Selector)

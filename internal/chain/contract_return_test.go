@@ -321,6 +321,33 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledHexFunctionName(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-hex-function.json", 2)
+	selector := methods["deadbeef()"]
+	revertedSelector := methods["decafbad()"]
+	if len(selector) != 8 || len(revertedSelector) != 8 {
+		t.Fatal("missing compiler method identifiers")
+	}
+	for _, function := range []string{"deadbeef", "deadbeef()", selector, "0x" + selector} {
+		t.Run(function, func(t *testing.T) {
+			got, err := devnet.CallContract(address, function)
+			if err != nil || got.ReturnValue != "42" || got.EncodedResult != fmt.Sprintf("0x%064x", 42) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI-encoded 42", got, err)
+			}
+		})
+	}
+	for _, function := range []string{"decafbad", "decafbad()", revertedSelector, "0x" + revertedSelector} {
+		t.Run(function, func(t *testing.T) {
+			got, err := devnet.CallContract(address, function)
+			if !errors.Is(err, errEVMExecutionReverted) || !strings.HasSuffix(err.Error(), `execution reverted: "preview stopped"`) ||
+				got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Fatalf("compiled call returned %+v (%v), want the Solidity revert reason", got, err)
+			}
+		})
+	}
+}
+
 func TestIDECompiledMissingBytecode(t *testing.T) {
 	const artifactPath = "ide-bytes-echo.json"
 	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 1)
