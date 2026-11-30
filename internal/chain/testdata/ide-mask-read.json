@@ -1,0 +1,34 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c80633f5e89b114602a575b5f80fd5b60396035366004604b565b1690565b60405190815260200160405180910390f35b5f8060408385031215605b575f80fd5b5050803592602090910135915056fea264697066735822122067f10659cbeb1b4e84140caca17488e41e028af5a3a18da05fdc6e82f60a177f64736f6c63430008180033",
+  "methodIdentifiers": {
+    "intersect(uint256,uint256)": "3f5e89b1"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "mask",
+          "type": "uint256"
+        }
+      ],
+      "name": "intersect",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract MaskRead {\n    function intersect(uint256 value, uint256 mask) external pure returns (uint256) {\n        return value & mask;\n    }\n}\n"
+}

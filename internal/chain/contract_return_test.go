@@ -2100,6 +2100,38 @@ func TestIDECompiledProduct(t *testing.T) {
 	})
 }
 
+func TestIDECompiledMask(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-mask-read.json", 1)
+	selector := methods["intersect(uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for intersect(uint256,uint256)")
+	}
+	wide := "8" + strings.Repeat("0", 61) + "ab"
+	high := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ name, left, right, want string }{
+		{"byte-result", "ab", "ff", "ab"},
+		{"wide-left", wide, "ff", "ab"},
+		{"wide-right", "ff", wide, "ab"},
+		{"last-uint64-bit", "ffffffffffffffff", "8000000000000000", "8000000000000000"},
+		{"wide-both", wide, high, high},
+		{"zero-result", wide, "100", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("0x%s%064s%064s", selector, tc.left, tc.right)
+			want := fmt.Sprintf("0x%064s", tc.want)
+			decimal, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			got, err := devnet.CallContract(address, input)
+			if err != nil || got.EncodedResult != want || got.ReturnValue != decimal.String() ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled mask read returned %+v (%v), want %s", got, err, want)
+			}
+		})
+	}
+}
+
 func TestIDECompiledBitmask(t *testing.T) {
 	const artifactPath = "ide-bitmask.json"
 	fixture, err := os.ReadFile("testdata/" + artifactPath)

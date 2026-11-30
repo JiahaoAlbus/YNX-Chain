@@ -375,6 +375,11 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			// Either narrow operand clears all result bits above bit 63.
+			if vm.allowIDEOpcodes && (a.IsUint64() || b.IsUint64()) {
+				vm.pushIDEUint64(a.Uint64() & b.Uint64())
+				continue
+			}
 			vm.stack = append(vm.stack, new(big.Int).And(a, b))
 		case op == 0x17 && vm.allowIDEOpcodes: // OR
 			a, b, err := vm.pop2()
