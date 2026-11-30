@@ -128,7 +128,11 @@ class LocalJsDebugTerminalContribution {
           // A timed-out start may still create a shell. Its original widget
           // and result must remain available; neither close nor retry it.
           if (startUnknown) { record.inputFailed = true; (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error; }
-          if (inputDispatched || getUncertainTerminalStart(terminal)) record.inputFailed = true;
+          const uncertainStart = getUncertainTerminalStart(terminal);
+          if (inputDispatched || uncertainStart) record.inputFailed = true;
+          if (uncertainStart && (!Number.isSafeInteger(terminal.terminalId) || terminal.terminalId < 0)) {
+            (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error;
+          }
           try { await owner.closeTerminal(terminal); } catch (cleanup) {
             record.inputFailed = true;
             throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error });
@@ -152,6 +156,13 @@ class LocalJsDebugTerminalContribution {
   async closeTerminal(terminal) {
     // Closing the backend shell preserves the widget and its output evidence.
     if (this.closedTerminals.has(terminal)) return this.closedTerminals.get(terminal);
+    if (!Number.isSafeInteger(terminal.terminalId) || terminal.terminalId < 0) {
+      // No backend identity means no close was dispatched or confirmed. Keep
+      // this outcome even if an identity appears later; it must not authorize
+      // automatic cleanup or another launch against an uncertain shell.
+      const unknown = Promise.reject(Error('Original JavaScript terminal identity is unavailable; shell close is unconfirmed.'));
+      this.closedTerminals.set(terminal, unknown); return unknown;
+    }
     if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0) {
       let timer;
       const closed = Promise.race([closeOwnedTerminal(terminal, terminal.shellTerminalServer, terminal.terminalId), new Promise((_, reject) => {

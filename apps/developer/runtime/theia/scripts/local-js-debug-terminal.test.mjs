@@ -163,6 +163,14 @@ test('a timed out terminal open retains an unconfirmed shell close without repla
  await assert.rejects(value.runInTerminal(request),/unresolved/i);release();await new Promise(resolve=>setImmediate(resolve));manager.onDidDestroyDebugSessionEmitter.fire(value);
  assert.equal(created,1);assert.equal(closes,1);assert.equal(commands,0);contribution.onStop();
 });
+test('a missing shell identity after start is an unresolved close, not permission to relaunch',async()=>{
+ const {manager,contribution}=fixture(),value=session(),failure=Error('open failed');let created=0,closes=0;
+ const terminal={async start(){},shellTerminalServer:{async close(){closes++;}}};value.terminalServer={async newTerminal(){created++;return terminal;},async open(){throw failure;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}};
+ try{await assert.rejects(value.runInTerminal(request),error=>error instanceof AggregateError&&error.cause===failure&&/identity.*unavailable/i.test(error.errors[1].message));
+  await assert.rejects(value.runInTerminal(request),/unresolved/i);terminal.terminalId=456;await assert.rejects(contribution.closeTerminal(terminal),/identity.*unavailable/i);assert.equal(created,1);assert.equal(closes,0);
+ }finally{manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
+});
 test('destroy while the debug terminal is opening never executes its original command',async()=>{
  const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
