@@ -33,11 +33,13 @@ func TestContractABIDynamicReturn(t *testing.T) {
 			t.Errorf("decode %q = %q, want %q", word, got, plaintext)
 		}
 	}
-	for _, data := range []string{"", string([]byte{0x00, 0xff, 0x7f}), strings.Repeat("b", 33)} {
+	for _, data := range []string{"", string([]byte{0x00, 0xff, 0x7f}), strings.Repeat("b", 33), strings.Repeat("\xab", 2048)} {
 		word := encode(data)
 		want := "0x" + hex.EncodeToString([]byte(data))
-		if got := decodeContractReturn(word, []string{"bytes"}); got != want {
-			t.Errorf("decode dynamic bytes %q = %q, want %q", word, got, want)
+		for _, encoded := range []string{word, "0x" + strings.ToUpper(word[2:]), strings.ToUpper(word[2:])} {
+			if got := decodeContractReturn(encoded, []string{"bytes"}); got != want {
+				t.Errorf("decode dynamic bytes of length %d failed canonical hex comparison", len(data))
+			}
 		}
 	}
 	valid := encode("abc")

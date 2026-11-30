@@ -5118,9 +5118,10 @@ func appendSolidityHexLiterals(data []byte, value string, limit int) ([]byte, bo
 }
 
 const (
-	abiAddressBytes   = 20
-	abiAddressPadding = 32 - abiAddressBytes
-	abiZeroWord       = "0x0000000000000000000000000000000000000000000000000000000000000000"
+	abiAddressBytes       = 20
+	abiAddressPadding     = 32 - abiAddressBytes
+	abiDynamicHeaderBytes = 2 * 32
+	abiZeroWord           = "0x0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 func encodeContractReturn(value string, outputs []string) string {
@@ -5285,7 +5286,10 @@ func decodeContractReturn(encoded string, outputs []string) string {
 			return encoded
 		}
 		if outputs[0] == "bytes" {
-			return "0x" + hex.EncodeToString(data)
+			// The ABI decoder already validated the hex data and its padding.
+			digits := strings.TrimPrefix(encoded, "0x")
+			start := hex.EncodedLen(abiDynamicHeaderBytes)
+			return "0x" + strings.ToLower(digits[start:start+hex.EncodedLen(len(data))])
 		}
 		if utf8.Valid(data) {
 			return string(data)
@@ -5368,16 +5372,16 @@ func encodeABIDynamicBytes(data []byte) string {
 
 func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {
 	const wordSize = 32
-	if len(payload) < 2*wordSize || payload[wordSize-1] != wordSize ||
+	if len(payload) < abiDynamicHeaderBytes || payload[wordSize-1] != wordSize ||
 		bytes.Count(payload[:wordSize-1], []byte{0}) != wordSize-1 {
 		return nil, false
 	}
-	const lengthOffset = 2*wordSize - 8
+	const lengthOffset = abiDynamicHeaderBytes - 8
 	if bytes.Count(payload[wordSize:lengthOffset], []byte{0}) != lengthOffset-wordSize {
 		return nil, false
 	}
-	length := binary.BigEndian.Uint64(payload[lengthOffset : 2*wordSize])
-	tail := payload[2*wordSize:]
+	length := binary.BigEndian.Uint64(payload[lengthOffset:abiDynamicHeaderBytes])
+	tail := payload[abiDynamicHeaderBytes:]
 	if length > uint64(len(tail)) {
 		return nil, false
 	}
