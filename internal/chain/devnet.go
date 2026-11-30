@@ -5031,6 +5031,11 @@ func appendSolidityHexLiterals(data []byte, value string, limit int) ([]byte, bo
 	}
 }
 
+const (
+	abiAddressBytes   = 20
+	abiAddressPadding = 32 - abiAddressBytes
+)
+
 func encodeContractReturn(value string, outputs []string) string {
 	const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	if len(outputs) == 0 {
@@ -5045,6 +5050,15 @@ func encodeContractReturn(value string, outputs []string) string {
 	if len(outputs) == 1 && outputs[0] == "bytes" {
 		if data, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
 			return encodeABIDynamicBytes(data)
+		}
+		return evmHexData(value)
+	}
+	if len(outputs) == 1 && outputs[0] == "address" {
+		if digits, ok := strings.CutPrefix(value, "0x"); ok && len(digits) == 2*abiAddressBytes {
+			var word [32]byte
+			if _, err := hex.Decode(word[abiAddressPadding:], []byte(digits)); err == nil {
+				return "0x" + hex.EncodeToString(word[:])
+			}
 		}
 		return evmHexData(value)
 	}
@@ -5157,6 +5171,12 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		}
 		if utf8.Valid(data) {
 			return string(data)
+		}
+		return encoded
+	}
+	if len(outputs) == 1 && outputs[0] == "address" {
+		if len(payload) == 32 && bytes.Count(payload[:abiAddressPadding], []byte{0}) == abiAddressPadding {
+			return "0x" + hex.EncodeToString(payload[abiAddressPadding:])
 		}
 		return encoded
 	}

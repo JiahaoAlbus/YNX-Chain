@@ -124,6 +124,84 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestContractABIAddressReturn(t *testing.T) {
+	const address = "0x1200000000000000000000000000000000000123"
+	const word = "0x0000000000000000000000001200000000000000000000000000000000000123"
+	outputs := []string{"address"}
+	t.Run("word", func(t *testing.T) {
+		const zeroAddress = "0x0000000000000000000000000000000000000000"
+		const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"
+		for _, tc := range []struct{ address, word string }{{address, word}, {zeroAddress, zeroWord}} {
+			if got := encodeContractReturn(tc.address, outputs); got != tc.word {
+				t.Errorf("encode %q = %q, want %q", tc.address, got, tc.word)
+			}
+			if got := decodeContractReturn(tc.word, outputs); got != tc.address {
+				t.Errorf("decode %q = %q, want %q", tc.word, got, tc.address)
+			}
+		}
+	})
+	t.Run("fallback", func(t *testing.T) {
+		for _, expr := range []string{"compute()", "address(0)", "0x123", address + "00", address[:len(address)-1] + "g"} {
+			if got, want := encodeContractReturn(expr, outputs), evmHexData(expr); got != want {
+				t.Errorf("encode %q = %q, want original fallback %q", expr, got, want)
+			}
+		}
+		multi := []string{"address", "uint256"}
+		if got, want := encodeContractReturn(address, multi), evmHexData(address); got != want {
+			t.Errorf("encode multiple outputs = %q, want %q", got, want)
+		}
+		for _, raw := range []string{"0x01" + word[4:], word + strings.Repeat("00", 32)} {
+			if got := decodeContractReturn(raw, outputs); got != raw {
+				t.Errorf("decode %q = %q, want the raw result", raw, got)
+			}
+		}
+		if got := decodeContractReturn(word, multi); got != word {
+			t.Errorf("decode multiple outputs = %q, want %q", got, word)
+		}
+	})
+	const fixtureAddress = "0x0000000000000000000000000000000000000001"
+	t.Run("local-source-literal", func(t *testing.T) {
+		source := `pragma solidity ^0.8.24; contract TestTypedValue {
+			function sample() public pure returns (address) { return ` + address + `; }
+		}`
+		devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+		artifact := AnalyzeContractSource("TestTypedValue", source)
+		artifact.Address = fixtureAddress
+		devnet.contracts[fixtureAddress] = artifact
+		got, err := devnet.CallContract(fixtureAddress, "sample")
+		if err != nil || got.ReturnValue != address || got.EncodedResult != word ||
+			got.ExecutionStatus != "source_analyzer_literal_return" {
+			t.Fatalf("unexpected source address return: %+v (%v)", got, err)
+		}
+	})
+	t.Run("local-static-call", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const artifactPath = "address-fixture.json"
+		// Store the ABI word at memory offset zero and return its 32 bytes.
+		bytecode := "0x7f" + word[2:] + "60005260206000f3"
+		if err := os.WriteFile(artifactPath, []byte(fmt.Sprintf(`{"deployedBytecode":%q}`, bytecode)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+		devnet.contracts[fixtureAddress] = ContractArtifact{
+			Address: fixtureAddress, ArtifactKind: contractPinnedArtifactKind,
+			CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
+			Functions: []ContractFunctionABI{
+				{Name: "sample", Signature: "sample()", Selector: "0x12345678",
+					StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: outputs},
+			},
+		}
+		got, err := devnet.CallContract(fixtureAddress, "sample")
+		if err != nil || got.ReturnValue != address || got.EncodedResult != word ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected local address return: %+v (%v)", got, err)
+		}
+	})
+}
+
 func TestContractUnsignedABIReturnWidths(t *testing.T) {
 	const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	for width := 8; width <= 256; width += 8 {
