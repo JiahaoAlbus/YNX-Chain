@@ -118,6 +118,28 @@ test('native descriptor output retains an existing JavaScript source map',{skip}
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
 }));
+test('native descriptor output resolves an indexed map section from a local file',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),maps=path.join(project,'maps');await fsp.mkdir(maps,{recursive:true});const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),origin=path.join(project,'original.ts'),dependency=path.join(project,'service.js');
+ const text='exports.fail = function() {\n  throw new Error("expected");\n};\n';await fsp.writeFile(origin,text);await fsp.writeFile(dependency,text+'//# sourceMappingURL=service.js.map\n');
+ await fsp.writeFile(path.join(maps,'section.map'),JSON.stringify({version:3,sources:['../original.ts'],sourcesContent:[text],names:[],mappings:'AAAA;AACA;AACA'}));
+ await fsp.writeFile(dependency+'.map',JSON.stringify({version:3,sections:[{offset:{line:0,column:0},url:'maps/section.map'}]}));await fsp.writeFile(source,'declare function require(id: string): any; require("./service").fail();\n');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
+ assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
+}));
+test('an indexed map section changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),maps=path.join(project,'maps');await fsp.mkdir(maps,{recursive:true});const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service.js'),section=path.join(maps,'section.map'),wrapper=path.join(f.base,'change-section');
+ await fsp.writeFile(dependency,'exports.value = 42;\n//# sourceMappingURL=service.js.map\n');await fsp.writeFile(section,JSON.stringify({version:3,sources:['../original.ts'],sourcesContent:['exports.value = 42;\n'],names:[],mappings:'AAAA'}));
+ await fsp.writeFile(dependency+'.map',JSON.stringify({version:3,sections:[{offset:{line:0,column:0},url:'maps/section.map'}]}));await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');
+ const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'changed' > ${quote(section)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.equal(await fsp.readFile(section,'utf8'),'changed');
+}));
+test('an indexed map cannot read a section linked outside the project',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service.js'),outside=path.join(f.outside,'section.map');
+ await fsp.writeFile(outside,JSON.stringify({version:3,sources:['hidden.ts'],sourcesContent:['outside-only-sentinel'],names:[],mappings:'AAAA'}));await fsp.symlink(outside,path.join(project,'section.map'));
+ await fsp.writeFile(dependency,'exports.value = 42;\n//# sourceMappingURL=service.js.map\n');await fsp.writeFile(dependency+'.map',JSON.stringify({version:3,sections:[{offset:{line:0,column:0},url:'section.map'}]}));await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal((await fsp.readFile(path.join(output,'service.js'),'utf8')).includes('outside-only-sentinel'),false);assert.match(await fsp.readFile(outside,'utf8'),/outside-only-sentinel/);
+}));
 test('a JavaScript source map changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),origin=path.join(project,'original.ts'),dependency=path.join(project,'service.js'),map=dependency+'.map',wrapper=path.join(f.base,'change-map');
  const text='export const value = 42;\n',generated=ts.transpileModule(text,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});

@@ -380,34 +380,77 @@ function compile(ts, root, file, output, writerOptions = {}) {
         mapText=host.readFile(mapPath);base=url;
       } else continue;
       let map;try { map=JSON.parse(mapText); } catch { continue; }
-      if(map?.version!==3 || !Array.isArray(map.sources) || map.sources.some(value=>typeof value!=='string') || typeof map.mappings!=='string' || map.sections || map.sourceRoot!==undefined && typeof map.sourceRoot!=='string' ||
-          map.names!==undefined && (!Array.isArray(map.names) || map.names.some(value=>typeof value!=='string')) || map.sourcesContent!=null && !Array.isArray(map.sourcesContent))continue;
-      const generator=ts.createSourceMapGenerator({getCurrentDirectory:()=>root,getCanonicalFileName:name=>name},path.basename(target),'',root,{});let indices;
-      try {
-        const resolveMapReference=(value,parent,directory=false)=>{
-          const standard=new URL(value,parent);
-          if(!/^[a-z][a-z0-9+.-]*:/i.test(value) && /[#?%]/.test(value)) {
-            const escaped=new URL(encodeURI(value).replace(/[#?]/g,character=>character==='#'?'%23':'%3F'),parent);
-            const exists=url=>{try{if(url.protocol!=='file:')return false;const file=fileURLToPath(url);return inside(file,root) && (directory?host.directoryExists(file):host.fileExists(file));}catch{return false;}};
-            if(!exists(standard) && exists(escaped))return escaped;
-          }
-          return standard;
-        };
-        const parent=map.sourceRoot?resolveMapReference(map.sourceRoot.endsWith('/')?map.sourceRoot:map.sourceRoot+'/',new URL('.',base),true):new URL('.',base);
-        indices=map.sources.map((name,index)=>{const id=generator.addSource(resolveMapReference(name,parent).href);if(typeof map.sourcesContent?.[index]==='string')generator.setSourceContent(id,map.sourcesContent[index]);return id;});
-      } catch { continue; }
-      const names=Array.isArray(map.names)?map.names.map(name=>generator.addName(name)):[],decoder=ts.decodeMappings(map.mappings);let valid=true,editIndex=0,delta=0;
-      for(let item=decoder.next();!item.done;item=decoder.next()) {
-        const mapping=item.value,start=originalStarts[mapping.generatedLine],end=originalStarts[mapping.generatedLine+1]??original.length;
-        if(start===undefined || mapping.generatedCharacter>end-start || mapping.sourceIndex!==undefined && indices[mapping.sourceIndex]===undefined || mapping.nameIndex!==undefined && names[mapping.nameIndex]===undefined){valid=false;break;}
-        const position=start+mapping.generatedCharacter;
+      const generator=ts.createSourceMapGenerator({getCurrentDirectory:()=>root,getCanonicalFileName:name=>name},path.basename(target),'',root,{});
+      const resolveMapReference=(value,parent,directory=false)=>{
+        const standard=new URL(value,parent);
+        if(!/^[a-z][a-z0-9+.-]*:/i.test(value) && /[#?%]/.test(value)) {
+          const escaped=new URL(encodeURI(value).replace(/[#?]/g,character=>character==='#'?'%23':'%3F'),parent);
+          const exists=url=>{try{if(url.protocol!=='file:')return false;const file=fileURLToPath(url);return inside(file,root) && (directory?host.directoryExists(file):host.fileExists(file));}catch{return false;}};
+          if(!exists(standard) && exists(escaped))return escaped;
+        }
+        return standard;
+      };
+      let editIndex=0,delta=0,lastPosition=-1,hasIgnoreList=false,hasLegacyIgnoreList=false;const ignored=new Set(),legacyIgnored=new Set(),sourceContents=new Map();
+      function addPosition(position,mapping,indices,names) {
+        if(position<lastPosition)return false;lastPosition=position;
         while(editIndex<edits.length && position>=edits[editIndex].end){const edit=edits[editIndex++];delta+=edit.text.length-(edit.end-edit.start);}
         const edit=edits[editIndex],mapped=edit && position>=edit.start?edit.start+delta+Math.min(position-edit.start,edit.text.length):position+delta;
         const generated=ts.computeLineAndCharacterOfPosition(generatedStarts,mapped);
-        generator.addMapping(generated.line,generated.character,mapping.sourceIndex===undefined?undefined:indices[mapping.sourceIndex],mapping.sourceLine,mapping.sourceCharacter,mapping.nameIndex===undefined?undefined:names[mapping.nameIndex]);
+        generator.addMapping(generated.line,generated.character,mapping?.sourceIndex===undefined?undefined:indices[mapping.sourceIndex],mapping?.sourceLine,mapping?.sourceCharacter,mapping?.nameIndex===undefined?undefined:names[mapping.nameIndex]);
+        return true;
       }
-      if(!valid || decoder.error)continue;
-      outputs.set(target,text+'\n//# sourceMappingURL=data:application/json;base64,'+Buffer.from(generator.toString()).toString('base64')+'\n');
+      function appendMap(current,currentBase,lineOffset,columnOffset,depth,seen) {
+        if(depth>32 || current?.version!==3)return false;
+        if(current.sections!==undefined) {
+          if(!Array.isArray(current.sections) || current.mappings!==undefined || current.sources!==undefined)return false;
+          let lastLine=-1,lastColumn=-1;
+          for(const section of current.sections) {
+            const line=section?.offset?.line,column=section?.offset?.column;
+            if(!Number.isSafeInteger(line) || line<0 || !Number.isSafeInteger(column) || column<0 || line<lastLine || line===lastLine && column<=lastColumn || (section?.map===undefined)===(section?.url===undefined))return false;
+            const absoluteLine=lineOffset+line,absoluteColumn=line===0?columnOffset+column:column,start=originalStarts[absoluteLine],end=originalStarts[absoluteLine+1]??original.length;
+            if(start===undefined || absoluteColumn>end-start || !addPosition(start+absoluteColumn))return false;
+            lastLine=line;lastColumn=column;let child=section.map,childBase=currentBase,childSeen=seen;
+            if(section.url!==undefined) {
+              if(typeof section.url!=='string')return false;
+              try{childBase=resolveMapReference(section.url,currentBase);}catch{return false;}
+              if(seen.has(childBase.href))return false;
+              childSeen=new Set(seen);childSeen.add(childBase.href);let childText;
+              if(childBase.protocol==='data:') {
+                const data=/^data:application\/json(?:;charset=[^;,]+)?(;base64)?,(.*)$/i.exec(section.url);if(!data)return false;
+                try{childText=data[1]?Buffer.from(data[2],'base64').toString('utf8'):decodeURIComponent(data[2]);}catch{return false;}
+                childBase=currentBase;
+              } else if(childBase.protocol==='file:') {
+                let file;try{file=fileURLToPath(childBase);}catch{return false;}
+                if(!inside(file,root) || !host.fileExists(file))return false;
+                childText=host.readFile(file);
+              } else return false;
+              try{child=JSON.parse(childText);}catch{return false;}
+            }
+            if(!appendMap(child,childBase,absoluteLine,absoluteColumn,depth+1,childSeen))return false;
+          }
+          return true;
+        }
+        if(!Array.isArray(current.sources) || current.sources.some(value=>typeof value!=='string') || typeof current.mappings!=='string' || current.sourceRoot!==undefined && typeof current.sourceRoot!=='string' ||
+            current.names!==undefined && (!Array.isArray(current.names) || current.names.some(value=>typeof value!=='string')) || current.sourcesContent!=null && !Array.isArray(current.sourcesContent))return false;
+        for(const key of ['ignoreList','x_google_ignoreList'])if(current[key]!==undefined && (!Array.isArray(current[key]) || current[key].some(index=>!Number.isSafeInteger(index) || index<0 || index>=current.sources.length)))return false;
+        let indices;try {
+          const parent=current.sourceRoot?resolveMapReference(current.sourceRoot.endsWith('/')?current.sourceRoot:current.sourceRoot+'/',new URL('.',currentBase),true):new URL('.',currentBase);
+          indices=current.sources.map((name,index)=>{const id=generator.addSource(resolveMapReference(name,parent).href),content=current.sourcesContent?.[index];
+            if(typeof content==='string'){if(sourceContents.has(id) && sourceContents.get(id)!==content)throw Error('Conflicting source map contents.');sourceContents.set(id,content);generator.setSourceContent(id,content);}return id;});
+        } catch { return false; }
+        if(current.ignoreList!==undefined){hasIgnoreList=true;for(const index of current.ignoreList)ignored.add(indices[index]);}
+        if(current.x_google_ignoreList!==undefined){hasLegacyIgnoreList=true;for(const index of current.x_google_ignoreList)legacyIgnored.add(indices[index]);}
+        const names=Array.isArray(current.names)?current.names.map(name=>generator.addName(name)):[],decoder=ts.decodeMappings(current.mappings);
+        for(let item=decoder.next();!item.done;item=decoder.next()) {
+          const mapping=item.value,line=lineOffset+mapping.generatedLine,column=mapping.generatedCharacter+(mapping.generatedLine===0?columnOffset:0),start=originalStarts[line],end=originalStarts[line+1]??original.length;
+          if(start===undefined || column>end-start || mapping.sourceIndex!==undefined && indices[mapping.sourceIndex]===undefined || mapping.nameIndex!==undefined && names[mapping.nameIndex]===undefined)return false;
+          if(!addPosition(start+column,mapping,indices,names))return false;
+        }
+        return !decoder.error;
+      }
+      if(!appendMap(map,base,0,0,0,new Set([base.href])))continue;
+      const flattened=generator.toJSON();if(hasIgnoreList)flattened.ignoreList=[...ignored];if(hasLegacyIgnoreList)flattened.x_google_ignoreList=[...legacyIgnored];
+      outputs.set(target,text+'\n//# sourceMappingURL=data:application/json;base64,'+Buffer.from(JSON.stringify(flattened)).toString('base64')+'\n');
       continue;
     }
     const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,text);

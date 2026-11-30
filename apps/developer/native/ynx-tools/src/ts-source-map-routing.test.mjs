@@ -216,6 +216,70 @@ test('an existing JavaScript source map filename can contain hash and question m
   assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+for(const mode of ['embedded','external','data'])test(`indexed JavaScript source maps resolve ${mode} sections`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-indexed-map-')));
+ try{
+  const file=path.join(root,'main.ts'),first=path.join(root,'first.ts'),second=path.join(root,'second.ts'),dependency=path.join(root,'service.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  const firstText='const n = 42;\n',secondText='exports.fail = function() {\n  throw new Error(String(n));\n};\n';await fs.writeFile(first,firstText);await fs.writeFile(second,secondText);
+  const firstMap={version:3,sources:[mode==='external'?'../first.ts':'first.ts'],sourcesContent:[firstText],names:[],mappings:'AAAA'},secondMap={version:3,sources:[mode==='external'?'../second.ts':'second.ts'],sourcesContent:[secondText],names:[],mappings:'AAAA;AACA;AACA',ignoreList:[0],x_google_ignoreList:[0]};
+  if(mode==='external'){await fs.mkdir(path.join(root,'maps'));await fs.writeFile(path.join(root,'maps','first.map'),JSON.stringify(firstMap));await fs.writeFile(path.join(root,'maps','second.map'),JSON.stringify(secondMap));}
+  const section=(map,name)=>mode==='external'?{url:`maps/${name}.map`}:mode==='data'?{url:'data:application/json;base64,'+Buffer.from(JSON.stringify(map)).toString('base64')}:{map};
+  const sections=[{offset:{line:0,column:0},...section(firstMap,'first')},{offset:{line:1,column:0},...section(secondMap,'second')}];
+  await fs.writeFile(dependency,'const n = 42;\nexports.fail = function() {\n  throw new Error(String(n));\n};\n//# sourceMappingURL=service.js.map\n');await fs.writeFile(dependency+'.map',JSON.stringify({version:3,sections}));
+  await fs.writeFile(file,'declare function require(id: string): any; require("./service").fail();\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${second}:2:`),run.stderr);
+  const emitted=await fs.readFile(path.join(output,'service.js'),'utf8'),encoded=[...emitted.matchAll(/sourceMappingURL=data:application\/json;base64,([^\s]+)/g)].at(-1)?.[1],flat=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));
+  const index=flat.sources.findIndex(value=>value.endsWith('/second.ts'));assert.ok(index>=0);assert.ok(flat.ignoreList.includes(index));assert.ok(flat.x_google_ignoreList.includes(index));
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('nested indexed source maps preserve a nonzero column after package reference relocation',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-indexed-column-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts'),second=path.join(src,'second.ts'),dependency=path.join(src,'service.js');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},files:['src/main.ts','src/helper.ts']}));
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; require("./service").fail(value);\n');await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');
+  const prefix='const pkg = require("../package.json"); ',suffix='exports.fail = value => { throw new Error(String(value) + pkg.type); };',column=suffix.indexOf('new Error');await fs.writeFile(second,suffix+'\n');
+  const generator=ts.createSourceMapGenerator({getCurrentDirectory:()=>src,getCanonicalFileName:name=>name},'service.js','',src,{}),id=generator.addSource(second);generator.setSourceContent(id,suffix+'\n');generator.addMapping(0,0,id,0,0);generator.addMapping(0,column,id,0,column);
+  const sections=[{offset:{line:0,column:0},map:{version:3,sources:[],names:[],mappings:''}},{offset:{line:0,column:prefix.length},map:{version:3,sections:[{offset:{line:0,column:0},map:generator.toJSON()}]}}];
+  await fs.writeFile(dependency,prefix+suffix+'\n//# sourceMappingURL=service.js.map\n');await fs.writeFile(dependency+'.map',JSON.stringify({version:3,sections}));
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${second}:1:${column+1}`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('invalid or cyclic indexed maps do not prevent the JavaScript program from running',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-indexed-invalid-')));
+ try{
+  const file=path.join(root,'main.ts'),dependency=path.join(root,'service.js'),map=dependency+'.map';await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');await fs.writeFile(dependency,'exports.value = 42;\n//# sourceMappingURL=service.js.map\n');
+  const cases=[{version:3,sections:null},{version:3,sections:[null]},{version:3,sections:[{offset:{line:0,column:0},url:'service.js.map'}]},{version:3,sections:[{offset:{line:0,column:0},map:{version:3,sources:[],names:[],mappings:''}},{offset:{line:0,column:0},map:{version:3,sources:[],names:[],mappings:''}}]}];
+  for(const value of cases){await fs.writeFile(map,JSON.stringify(value));const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');}
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('indexed maps with conflicting contents for one source are not silently merged',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-indexed-conflict-')));
+ try{
+  const file=path.join(root,'main.ts'),dependency=path.join(root,'service.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');await fs.writeFile(dependency,'exports.value = 42;\n//# sourceMappingURL=service.js.map\n');
+  const section=content=>({version:3,sources:['same.ts'],sourcesContent:[content],names:[],mappings:'AAAA'});
+  await fs.writeFile(dependency+'.map',JSON.stringify({version:3,sections:[{offset:{line:0,column:0},map:section('first')},{offset:{line:0,column:1},map:section('different')}]}));
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'}),emitted=await fs.readFile(path.join(output,'service.js'),'utf8');
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(emitted.includes('sourceMappingURL=data:'),false);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('an empty indexed section resets the preceding source mapping',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-indexed-gap-')));
+ try{
+  const file=path.join(root,'main.ts'),dependency=path.join(root,'service.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');await fs.writeFile(dependency,'exports.value = 42;\n//# sourceMappingURL=service.js.map\n');
+  const first={version:3,sources:['first.ts'],sourcesContent:['exports.value = 42;\n'],names:[],mappings:'AAAA'},empty={version:3,sources:[],names:[],mappings:''};
+  await fs.writeFile(dependency+'.map',JSON.stringify({version:3,sections:[{offset:{line:0,column:0},map:first},{offset:{line:0,column:5},map:empty}]}));
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);
+  const emitted=await fs.readFile(path.join(output,'service.js'),'utf8'),encoded=[...emitted.matchAll(/sourceMappingURL=data:application\/json;base64,([^\s]+)/g)].at(-1)?.[1],flat=JSON.parse(Buffer.from(encoded,'base64').toString('utf8')),decoder=ts.decodeMappings(flat.mappings),mappings=[];
+  for(let item=decoder.next();!item.done;item=decoder.next())mappings.push(item.value);assert.ok(mappings.some(item=>item.generatedLine===0 && item.generatedCharacter===5 && item.sourceIndex===undefined));
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('existing JavaScript source maps retain source columns after package reference relocation',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-existing-map-edit-')));
  try{
