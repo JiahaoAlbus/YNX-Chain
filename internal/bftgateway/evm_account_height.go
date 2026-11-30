@@ -22,6 +22,15 @@ func (e *evmAccountSnapshotAdvanced) Error() string {
 	return fmt.Sprintf("account snapshot height %d differs from requested committed block %d", e.observed, e.requested)
 }
 
+func (g *Gateway) evmAccountStatus(ctx context.Context) (Status, error) {
+	var upstream cometStatus
+	if err := g.client.get(ctx, "/status", nil, &upstream); err != nil {
+		return Status{}, err
+	}
+	// Match validator membership to the height used for the account query.
+	return g.mapStatus(ctx, upstream, true)
+}
+
 // One response must establish account values or absence at the requested
 // committed height. A caller that follows the head can select a new height.
 func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height uint64) (chain.ConsensusAccount, bool, error) {

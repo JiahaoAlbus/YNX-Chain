@@ -106,7 +106,9 @@ func TestEVMOriginalBalanceUnitCompatibility(t *testing.T) {
 				"sync_info": map[string]any{"earliest_block_hash": strings.Repeat("a", 64), "earliest_block_height": "1", "earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_hash": strings.Repeat("b", 64), "latest_block_height": "1", "latest_block_time": "2026-01-01T00:00:00Z"},
 			}})
 		case "/validators":
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"validators": []any{map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"block_height": "1", "count": "4", "total": "4", "validators": make([]struct{}, 4),
+			}})
 		case "/abci_query":
 			if r.URL.Query().Get("path") == fmt.Sprintf("%q", "/ide/contracts/"+owner) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"response": map[string]any{"code": 1, "height": "1", "log": "IDE contract not found"}}})

@@ -280,7 +280,7 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
-	status, err := g.status(ctx)
+	status, err := g.evmAccountStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +296,7 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 	if tagName == "latest" && ctx.Err() == nil && errors.As(err, &advanced) {
 		// Select a new committed height once. The first account response was
 		// outside the requested snapshot, so its values cannot be reused.
-		next, statusErr := g.status(ctx)
+		next, statusErr := g.evmAccountStatus(ctx)
 		if statusErr != nil {
 			return nil, errors.Join(err, statusErr)
 		}

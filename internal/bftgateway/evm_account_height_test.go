@@ -21,7 +21,9 @@ func TestEVMAccountReadRejectsSnapshotHeightMismatch(t *testing.T) {
 		case "/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"node_info": map[string]any{"network": "ynx_6423-1"}, "sync_info": map[string]any{"earliest_block_height": "1", "latest_block_height": "10", "earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64), "earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"}}})
 		case "/validators":
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"validators": []any{map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"block_height": "10", "count": "4", "total": "4", "validators": make([]struct{}, 4),
+			}})
 		case "/abci_query":
 			if r.URL.Query().Get("height") != "10" {
 				t.Errorf("account query was not pinned to committed height: %s", r.URL.RawQuery)
@@ -85,6 +87,10 @@ func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
 			"account snapshot height 11 differs from requested committed block 10\nreplacement status height 10 is below observed account height 11", 2, 1},
 		{"replacement-advances-again", "eth_getBalance", `,"latest"`, "11", "12", "",
 			"account snapshot height 11 differs from requested committed block 10\naccount snapshot height 12 differs from requested committed block 11", 2, 2},
+		{"initial-validator-height-mismatch", "eth_getBalance", `,"latest"`, "11", "11", "",
+			"validator observation height differs from the requested height", 1, 0},
+		{"replacement-validator-height-mismatch", "eth_getTransactionCount", "", "11", "11", "",
+			"account snapshot height 11 differs from requested committed block 10\nvalidator observation height differs from the requested height", 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var statuses, accounts, validators atomic.Int32
@@ -103,8 +109,21 @@ func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
 							"earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"},
 					}
 				case "/validators":
-					validators.Add(1)
-					result = map[string]any{"validators": []struct{}{{}, {}, {}, {}}}
+					second := validators.Add(1) > 1
+					wantHeight := "10"
+					if second {
+						wantHeight = tc.nextStatus
+					}
+					height := r.URL.Query().Get("height")
+					if height != wantHeight || r.URL.Query().Get("page") != "1" || r.URL.Query().Get("per_page") != "100" {
+						t.Errorf("validator query did not use selected account height %s: %s", wantHeight, r.URL.RawQuery)
+					}
+					if tc.name == "initial-validator-height-mismatch" {
+						height = "11"
+					} else if second && tc.name == "replacement-validator-height-mismatch" {
+						height = "12"
+					}
+					result = map[string]any{"block_height": height, "count": "4", "total": "4", "validators": make([]struct{}, 4)}
 				case "/abci_query":
 					requested, height, balance, nonce := "10", "11", int64(4), uint64(1)
 					second := accounts.Add(1) > 1
