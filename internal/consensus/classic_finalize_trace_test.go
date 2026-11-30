@@ -1,0 +1,123 @@
+package consensus
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+	abci "github.com/cometbft/cometbft/abci/types"
+)
+
+func TestClassicFinalizeTraceOwnership(t *testing.T) {
+	key := deterministicPrivateKey(33)
+	sender := mustNativeAddress(t, key)
+	receiver := mustNativeAddress(t, deterministicPrivateKey(34))
+	network := chain.DefaultNetworkConfig("testnet")
+	devnet := chain.NewDevnet(network)
+	if _, _, err := devnet.FaucetWithRequest(sender, 200_000, "public-local-finalize-regression-lot-0000"); err != nil {
+		t.Fatal(err)
+	}
+	devnet.ProduceBlock()
+	migration, err := devnet.ExportConsensusMigrationState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.json")
+	app, err := NewPersistentApplication(migration, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	height := int64(migration.Height) + 1
+	if _, err := app.InitChain(ctx, &abci.RequestInitChain{ChainId: "ynx_6423-1", InitialHeight: height}); err != nil {
+		t.Fatal(err)
+	}
+	native := func(nonce uint64, amount int64) []byte {
+		t.Helper()
+		tx, err := NewSignedTransfer(key, network.ChainID, receiver, amount, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := EncodeSignedTransaction(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	ethereum, _, err := NewEthereumLegacyTransfer(key, network.ChainID, 2, 2, receiver, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := native(1, 3)
+	request := &abci.RequestFinalizeBlock{
+		Height: height, Time: time.Unix(100, 0),
+		Txs: [][]byte{first, native(2, 3), first, native(3, 200_001), ethereum, native(4, 3), native(5, 3)},
+	}
+	codes := []uint32{0, 0, CodeInvalidNonce, CodeInsufficientYNXT, 0, 0, 0}
+
+	state, err := app.prepareConsensusExecution(app.committedExecutionStateView(), height)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResults := make([]*abci.ExecTxResult, len(request.Txs))
+	for i, raw := range request.Txs {
+		next, execution, err := app.applyTransactionAt(state, raw, height, request.Time, uint32(i))
+		if err != nil {
+			wantResults[i] = &abci.ExecTxResult{Code: transactionCode(err), Log: err.Error(), Data: execution.resultData}
+		} else {
+			state = next
+			wantResults[i] = &abci.ExecTxResult{
+				Data: executionResultData(execution, raw), GasUsed: execution.gasUsed(),
+				Log: execution.typeName, Events: []abci.Event{execution.event},
+			}
+		}
+		if wantResults[i].Code != codes[i] {
+			t.Fatalf("fixture transaction %d: got code %d (%s), want %d", i, wantResults[i].Code, wantResults[i].Log, codes[i])
+		}
+	}
+	reference, err := sealCommittedStateOwned(app.validatedMigration, height, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(s CommittedState) []byte {
+		t.Helper()
+		result, err := encodeCommittedStateJSON(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	committedBefore := encode(app.committed)
+	wantState := encode(reference)
+	finalized, err := app.FinalizeBlock(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(finalized.TxResults, wantResults) || hex.EncodeToString(finalized.AppHash) != reference.AppHash {
+		t.Fatal("FinalizeBlock changed the transaction results or AppHash")
+	}
+	if app.pending == nil || !bytes.Equal(wantState, encode(*app.pending)) {
+		t.Fatal("pending fee, account, receipt or trace differs from isolated execution")
+	}
+	if !bytes.Equal(committedBefore, encode(app.committed)) {
+		t.Fatal("finalization mutated previously committed state")
+	}
+	if _, err := app.Commit(ctx, &abci.RequestCommit{}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(wantState, encode(app.committed)) {
+		t.Fatal("committed state differs from isolated execution")
+	}
+	recovered, err := NewPersistentApplication(migration, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(wantState, encode(recovered.committed)) {
+		t.Fatal("recovered state differs from isolated execution")
+	}
+}

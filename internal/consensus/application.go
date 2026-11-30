@@ -982,8 +982,9 @@ func (a *Application) FinalizeBlock(_ context.Context, req *abcitypes.RequestFin
 	}
 	timing.enter("apply_transactions")
 	results := make([]*abcitypes.ExecTxResult, len(req.Txs))
+	var ownsTrace bool
 	for i, payload := range req.Txs {
-		next, tx, err := a.applyTransactionAt(state, payload, req.Height, req.Time, uint32(i))
+		next, tx, err := a.executeTransactionAt(state, payload, req.Height, req.Time, uint32(i), false, &ownsTrace)
 		timing.transaction(err != nil)
 		if err != nil {
 			results[i] = &abcitypes.ExecTxResult{Code: transactionCode(err), Log: err.Error(), Data: tx.resultData}
@@ -1214,7 +1215,7 @@ func (a *Application) applyTransactionAt(state executionState, payload []byte, h
 	return a.executeTransactionAt(state, payload, height, blockTime, transactionIndex, false, nil)
 }
 
-func (a *Application) executeTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32, checkTx bool, proposalOwnsTrace *bool) (executionState, transactionExecution, error) {
+func (a *Application) executeTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32, checkTx bool, blockOwnsTrace *bool) (executionState, transactionExecution, error) {
 	kind, err := TransactionEnvelopeType(payload)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
@@ -1223,8 +1224,8 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
 	// Reuse a private trace map only within a run of classic transfers.
-	if proposalOwnsTrace != nil && kind != SignedTransactionType {
-		*proposalOwnsTrace = false
+	if blockOwnsTrace != nil && kind != SignedTransactionType {
+		*blockOwnsTrace = false
 	}
 	if kind == PQWholeType {
 		state = a.cloneWholeTransactionState(state)
@@ -1277,14 +1278,14 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
 	options := nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx}
-	if proposalOwnsTrace != nil {
-		options.traceOwned = *proposalOwnsTrace
+	if blockOwnsTrace != nil {
+		options.traceOwned = *blockOwnsTrace
 	}
 	next, execution, err := a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, options)
 	// A successful classic transfer has detached the trace map or reused
 	// the same private map. All fallible work precedes its trace writes.
-	if err == nil && proposalOwnsTrace != nil {
-		*proposalOwnsTrace = true
+	if err == nil && blockOwnsTrace != nil {
+		*blockOwnsTrace = true
 	}
 	return next, execution, err
 }

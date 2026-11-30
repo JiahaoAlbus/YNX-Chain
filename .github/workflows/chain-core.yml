@@ -365,7 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts|TestNativeTransferLotOrderAcrossAmountFeeAndLineage|TestNativeDeltaLateFeeFailurePreservesPriorOverlay|TestClassicTransferLargeLotSelection|TestClassicCheckTxPreservesAdmissionAndLedgerEffects|TestClassicProposalTraceOwnership)$'
+          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts|TestNativeTransferLotOrderAcrossAmountFeeAndLineage|TestNativeDeltaLateFeeFailurePreservesPriorOverlay|TestClassicTransferLargeLotSelection|TestClassicCheckTxPreservesAdmissionAndLedgerEffects|TestClassicProposalTraceOwnership|TestClassicFinalizeTraceOwnership)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/consensus > "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"; then
             cat "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"
             exit 1
@@ -383,6 +383,7 @@ jobs:
               'TestNativeTransferLotOrderAcrossAmountFeeAndLineage': ('distinct-fee', 'sender-as-fee', 'receiver-as-fee'),
               'TestNativeDeltaLateFeeFailurePreservesPriorOverlay': (),
               'TestClassicProposalTraceOwnership': ('classic-failures-and-resume', 'mixed-classic-and-ethereum'),
+              'TestClassicFinalizeTraceOwnership': (),
               'TestClassicTransferLargeLotSelection': ('exact-first-lot', 'fee-uses-next-lot', 'fee-returns-to-sender'),
               'TestClassicCheckTxPreservesAdmissionAndLedgerEffects': ('valid-transfer', 'fee-fails-after-amount', 'nonce-before-insufficient-balance', 'recipient-overflow-before-lot-failure', 'ethereum-keeps-gas-and-hash'),
           }
