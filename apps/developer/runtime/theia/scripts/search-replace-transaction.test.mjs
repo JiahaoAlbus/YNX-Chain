@@ -25,7 +25,7 @@ function fixture(resources=['a','b']) {
     ynxSearchWorkspace:{textModelService:{async createModelReference(uri){if(++reads===1){gate.entered();await gate.wait;}return collection.acquire(uri);}},
       async applyBulkEdit(){applies++;for(const document of documents.values())document.dirty=true;return {isApplied:true};},async saveAll(){saves++;for(const document of documents.values())document.dirty=false;}},
   };
-  const deps={isFile:node=>node.kind==='file',isLine:node=>node.kind==='line',range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),original(){assert.fail('must use multi-file path');}};
+  const deps={isFile:node=>node.kind==='file',isLine:node=>node.kind==='line',range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),expandReplacement:(_document,_range,_query,_options,replacement)=>replacement,original(){assert.fail('must use multi-file path');}};
   return {widget,deps,gate,errors,documents,models,rows,collection,counts:()=>({applies,saves,disposals,removed})};
 }
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{

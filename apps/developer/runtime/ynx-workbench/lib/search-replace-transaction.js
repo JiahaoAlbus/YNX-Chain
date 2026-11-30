@@ -80,6 +80,15 @@ function matchesCurrentSearch(document, range, query, options, defaultWordSepara
   const match = model.findNextMatch(query, { lineNumber: range.startLineNumber, column: range.startColumn }, !!options.useRegExp, !!options.matchCase, separators, false);
   return !!match?.range && ['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'].every(key => match.range[key] === range[key]);
 }
+function buildRegexReplacement(document, range, query, options, replacement, parseReplaceString, defaultWordSeparators) {
+  const model = document?.textEditorModel;
+  const separators = options.matchWholeWord ? document.editorPreferences?.['editor.wordSeparators'] ?? defaultWordSeparators : null;
+  if (options.matchWholeWord && typeof separators !== 'string' || typeof model?.findNextMatch !== 'function') throw Error('The original regular expression match is unavailable.');
+  const match = model.findNextMatch(query, { lineNumber: range.startLineNumber, column: range.startColumn }, true, !!options.matchCase, separators, true);
+  if (!match?.range || !Array.isArray(match.matches) || !['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'].every(key => match.range[key] === range[key]))
+    throw Error('A search match changed. Refresh the search before replacing.');
+  return parseReplaceString(replacement).buildReplaceString(match.matches, false);
+}
 function resolveMultilineMatch(document, row, query, options, defaultWordSeparators) {
   const model = document?.textEditorModel;
   if (typeof query !== 'string' || typeof model?.findNextMatch !== 'function' || typeof model?.getValueInRange !== 'function' ||
@@ -148,11 +157,13 @@ async function replaceBatch(widget, node, dependencies) {
       const exactContextual = currentMatch && target.expected.length < target.length && actual.length === target.length && actual.startsWith(target.expected);
       if (actual !== target.expected && !exactLiteral && !exactContextual) throw Error('A search match changed. Refresh the search before replacing.');
     }
+    for (const target of targets) target.text = searchOptions?.useRegExp
+      ? dependencies.expandReplacement(documents.get(target.resource), target.range, query, searchOptions, replacement) : replacement;
     for (const [resource, model] of models) if (model.getVersionId() !== versions.get(resource)) throw Error('A search document changed. Refresh the search before replacing.');
     // Opening models may await disk or an extension. A newer search or edit to
     // the replacement field must not inherit the old confirmation.
     assertSearchCurrent();
-    const edits = targets.map(target => dependencies.edit(target, replacement, versions.get(target.resource)));
+    const edits = targets.map(target => dependencies.edit(target, target.text, versions.get(target.resource)));
     dispatched = true;
     const result = await widget.ynxSearchWorkspace.applyBulkEdit(edits);
     if (!result.isApplied) throw Error(result.ariaSummary || 'The workspace replacement could not be applied.');
@@ -210,6 +221,7 @@ function install() {
   const { ResourceTextEdit } = require('@theia/monaco-editor-core/esm/vs/editor/browser/services/bulkEditService');
   const { URI } = require('@theia/monaco-editor-core/esm/vs/base/common/uri');
   const { Range } = require('@theia/monaco-editor-core/esm/vs/editor/common/core/range');
+  const { parseReplaceString } = require('@theia/monaco-editor-core/esm/vs/editor/contrib/find/browser/replacePattern');
   const marker = Symbol.for('ynx.search-replace-transaction.v1');
   if (Widget.prototype[marker]) return;
   inject(MonacoWorkspace)(Widget.prototype, 'ynxSearchWorkspace');
@@ -227,6 +239,7 @@ function install() {
       range: (row, end) => new Range(row.line, row.character, end.line + 1, end.character + 1),
       edit: (target, text, version) => new ResourceTextEdit(URI.parse(target.resource), { range: target.range, text }, version),
       findCurrentMatch: (document, range, query, options) => matchesCurrentSearch(document, range, query, options, defaultWordSeparators),
+      expandReplacement: (document, range, query, options, replacement) => buildRegexReplacement(document, range, query, options, replacement, parseReplaceString, defaultWordSeparators),
       resolveMultilineMatch: (document, row, query, options) => resolveMultilineMatch(document, row, query, options, defaultWordSeparators),
       open: resource => this.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
       backup: () => this.ynxSearchDraftRecovery.flush(),
@@ -234,4 +247,4 @@ function install() {
   };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, buildRegexReplacement, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
