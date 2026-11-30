@@ -196,6 +196,34 @@ test('a changing embed listing prevents Go build dispatch',async()=>{
   f.hooks.embedInputs=()=>++calls===1?[asset]:[];await assert.rejects(f.workflow.build(),/save the go sources/i);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+for(const phase of [1,2])test(`cancelling Go embed discovery ${phase} reports cancellation without starting a build`,async()=>{
+ const f=await requestFixture();try{
+  let entered,calls=0;const started=new Promise(resolve=>{entered=resolve;});
+  f.hooks.embedInputs=(_go,_cwd,_env,_root,_test,signal)=>++calls!==phase?[]:new Promise((_resolve,reject)=>{
+   signal.addEventListener('abort',()=>reject(Object.assign(Error('Go list aborted'),{code:'ABORT_ERR'})),{once:true});entered();
+  });
+  const pending=f.workflow.build();await started;assert.equal(f.workflow.cancel(),true);
+  assert.equal((await pending).cancelled,true);assert.deepEqual(f.executions,[]);assert.equal(f.workflow.status().running,false);
+  f.hooks.embedInputs=()=>[];assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('a Go embed discovery failure keeps the original error without starting a build',async()=>{
+ const f=await requestFixture(),failure=Error('original Go list failure');try{
+  f.hooks.embedInputs=()=>{throw failure;};await assert.rejects(f.workflow.build(),error=>error===failure);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('cancelled Go embed reads remain bounded until their original replies settle',{timeout:2000},async()=>{
+ const f=await requestFixture(),replies=[];try{
+  f.hooks.embedInputs=()=>new Promise(resolve=>replies.push(resolve));
+  for(let index=0;index<2;index++){
+   const pending=f.workflow.build();while(replies.length<=index)await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(f.workflow.cancel(),true);assert.equal((await pending).cancelled,true);
+  }
+  await assert.rejects(f.workflow.build(),/discovery.*pending/i);assert.equal(replies.length,2);assert.deepEqual(f.executions,[]);
+  for(const reply of replies)reply([]);await new Promise(resolve=>setImmediate(resolve));
+  f.hooks.embedInputs=()=>[];assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
+ }finally{for(const reply of replies)reply([]);await f.close();}
+});
 test('different open models of an embedded resource are never saved over one another',async()=>{
  const f=await requestFixture();try{
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let saves=0;

@@ -3,12 +3,21 @@ const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=requ
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const {listGoEmbedInputs,couldMatchGoEmbed}=require('./go-embed-inputs.cjs');
-const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap();
+const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap(),pendingEmbedQueries=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
  const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),menuControllers=new Map();
+ async function discoverEmbedInputs(command,cwd,env,root,includeTests,signal) {
+  signal.throwIfAborted();const owner=api.commands;
+  if(!owner || typeof owner!=='object')throw Error(t('Go embedded resource discovery is unavailable.'));
+  let pending=pendingEmbedQueries.get(owner);if(!pending){pending=new Set();pendingEmbedQueries.set(owner,pending);}
+  if(pending.size>=2)throw Error(t('Earlier Go embedded resource discovery is still pending. Wait before retrying.'));
+  const original=Promise.resolve().then(()=>{signal.throwIfAborted();return listGoEmbedInputs(command,cwd,env,root,includeTests,signal);});pending.add(original);
+  void original.then(()=>pending.delete(original),()=>pending.delete(original));
+  return waitForSignal(()=>original,signal);
+ }
  async function resolveForeignScopes(signal) {
   const executions=api.tasks?.taskExecutions,root=environment.YNX_LOCAL_WORKSPACE;
   if(!Array.isArray(executions) || !api.commands || typeof api.commands!=='object')throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
@@ -345,7 +354,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // them. Do not save unrelated project documents or guess glob semantics.
    await operation.verify();
    const goCommand=prepared.build.execution.process ?? prepared.build.execution.command;
-   const embedInputs=await listGoEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
+   const embedInputs=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
    await operation.verify();
    // go list cannot enumerate an editor buffer which does not yet exist on
    // disk. Do not silently compile a partial wildcard match in that case.
@@ -375,7 +384,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    for(const file of embedInputs)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file));
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
-   const currentEmbedInputs=await listGoEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
+   const currentEmbedInputs=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
    if(currentEmbedInputs.length!==embedInputs.length || currentEmbedInputs.some((file,index)=>file!==embedInputs[index]))throw Error(t('Save the Go sources before running.'));
    await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
