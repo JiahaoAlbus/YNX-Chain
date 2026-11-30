@@ -208,9 +208,15 @@ export function createWorkspaceRuntime(options = {}) {
         projectId = workspaceMatch[1];
       try {
         if (request.method === "GET") {
+          if (url.searchParams.get("view") === "save-outcome") {
+            const outcome = workspaceStore.saveIntentOutcome(owner, projectId, url.searchParams.get("idempotencyKey"));
+            if (!outcome) json(response, 404, { error: "Original workspace save was not found.", code: "workspace_save_intent_not_found" });
+            else json(response, 200, { protocolVersion: PROTOCOL, outcome });
+            return true;
+          }
           if (url.searchParams.get("view") === "save-intent") {
             const pending = workspaceStore.pendingSaveIntent(owner, projectId);
-            json(response, 200, { protocolVersion: PROTOCOL, pending: pending ? { intent: { projectId, expectedRevision: pending.expectedRevision, idempotencyKey: pending.idempotencyKey, workspace: pending.workspace }, attempted: true, requestHash: pending.requestHash } : null });
+            json(response, 200, { protocolVersion: PROTOCOL, pending: pending ? { intent: { projectId, expectedRevision: pending.expectedRevision, idempotencyKey: pending.idempotencyKey, workspace: pending.workspace }, attempted: true, state: pending.state, requestHash: pending.requestHash } : null });
             return true;
           }
           if (url.searchParams.get("view") === "mutation") {
@@ -277,6 +283,12 @@ export function createWorkspaceRuntime(options = {}) {
             if (Object.keys(body).sort().join() !== ["protocolVersion", "action", "idempotencyKey"].sort().join()) throw Object.assign(new Error("Invalid save confirmation."), { status: 400, code: "workspace_save_schema" });
             const intent = workspaceStore.confirmSaveIntent(owner, projectId, body.idempotencyKey);
             json(response, 200, { protocolVersion: PROTOCOL, intent });
+            return true;
+          }
+          if (body.action === "acknowledge-save-rejection") {
+            if (Object.keys(body).sort().join() !== ["protocolVersion", "action", "idempotencyKey", "requestHash"].sort().join()) throw Object.assign(new Error("Invalid save rejection acknowledgement."), { status: 400, code: "workspace_save_schema" });
+            const outcome = workspaceStore.acknowledgeSaveRejection(owner, projectId, body.idempotencyKey, body.requestHash);
+            json(response, 200, { protocolVersion: PROTOCOL, outcome });
             return true;
           }
           if (body.action !== "restore" || body.approval !== "restore-workspace-once") throw Object.assign(new Error("An explicit one-time workspace restore approval is required."), { status: 403, code: "restore_approval_required" });

@@ -30,7 +30,16 @@ export function createWorkspaceSave(input: Omit<WorkspaceSaveIntent, 'idempotenc
     if (!attempted) throw new Error('The original save has not been attempted.');
     try {
       const receiptResponse = await request(`${url}?view=mutation&idempotencyKey=${encodeURIComponent(intent.idempotencyKey)}`, { credentials: 'same-origin', cache: 'no-store', signal });
-      if (!receiptResponse.ok) return result({ state: 'unknown', code: 'save_receipt_unavailable' });
+      if (!receiptResponse.ok) {
+        if (receiptResponse.status === 404) {
+          const outcomeResponse = await request(`${url}?view=save-outcome&idempotencyKey=${encodeURIComponent(intent.idempotencyKey)}`, { credentials: 'same-origin', cache: 'no-store', signal });
+          if (outcomeResponse.ok) {
+            const outcome = (await outcomeResponse.json()).outcome;
+            if (outcome?.state === 'rejected' && outcome.idempotencyKey === intent.idempotencyKey && outcome.expectedRevision === intent.expectedRevision && outcome.requestHash === await digest(intent) && outcome.code === 'revision_conflict' && Number.isSafeInteger(outcome.observedRevision) && outcome.observedRevision > intent.expectedRevision) return result({ state: 'rejected', code: outcome.code });
+          }
+        }
+        return result({ state: 'unknown', code: 'save_receipt_unavailable' });
+      }
       const receipt = (await receiptResponse.json()).receipt;
       if (receipt?.revision !== intent.expectedRevision + 1 || receipt?.requestHash !== await digest(intent)) return result({ state: 'unknown', code: 'save_receipt_mismatch' });
       const response = await request(`${url}?view=snapshot&revision=${receipt.revision}`, { credentials: 'same-origin', cache: 'no-store', signal });
@@ -48,7 +57,7 @@ export function createWorkspaceSave(input: Omit<WorkspaceSaveIntent, 'idempotenc
       const response = await request(url, { method: 'PUT', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ protocolVersion: 'ynx-code/v1', expectedRevision: intent.expectedRevision, idempotencyKey: intent.idempotencyKey, workspace: intent.workspace }), signal });
       const value = await response.json();
       if (response.ok && matches(value.workspace)) return result({ state: 'saved', workspace: value.workspace });
-      if (!response.ok && ['revision_conflict', 'core_writer_active', 'core_native_project', 'invalid_revision', 'invalid_workspace_snapshot'].includes(value.code)) return result({ state: 'rejected', code: value.code });
+      if (!response.ok && ['revision_conflict', 'workspace_save_rejected', 'core_writer_active', 'core_native_project', 'invalid_revision', 'invalid_workspace_snapshot'].includes(value.code)) return result({ state: 'rejected', code: value.code });
       return result({ state: 'unknown', code: value.code || 'save_response_unverified' });
     } catch { return result({ state: 'unknown', code: 'save_connection_unavailable' }); }
   }

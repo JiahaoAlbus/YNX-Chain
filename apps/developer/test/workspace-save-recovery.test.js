@@ -32,7 +32,7 @@ test('missing receipt stays unknown and never redispatches the write', async () 
   const operation = createWorkspaceSave(input, { request, persist: async () => {} });
   assert.equal((await operation.submit()).state, 'unknown');
   assert.equal((await operation.submit()).code, 'save_receipt_unavailable');
-  assert.deepEqual(calls, ['PUT', 'GET']);
+  assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
 });
 
 test('a mismatched receipt or saved snapshot cannot prove the original operation', async () => {
@@ -135,5 +135,29 @@ test('a retained receipt with a pruned original snapshot remains unknown', async
     assert.equal(resumed.status().state, 'unknown');
     assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
     assert.equal(store.get('owner-a', input.projectId).files['a.ts'], 'later-51');
+  } finally { store.close(); }
+});
+
+test('a lost rejection is recovered from the original durable outcome without replay', async () => {
+  const store = createWorkspaceStore({ filename: ':memory:' }); let record; const calls = [];
+  try {
+    const initial = { ...input, expectedRevision: 0 };
+    const request = async (url, options) => {
+      calls.push(options.method || 'GET');
+      if (options.method === 'PUT') {
+        store.nativeJournalDatabase().prepare('INSERT INTO workspaces(owner_id,project_id,revision,payload,updated_at) VALUES(?,?,?,?,?)').run('owner-a', input.projectId, 1, JSON.stringify(input.workspace), new Date().toISOString());
+        const body = JSON.parse(options.body);
+        assert.throws(() => store.put('owner-a', input.projectId, { expectedRevision: body.expectedRevision, idempotencyKey: body.idempotencyKey, payload: body.workspace }), { code: 'revision_conflict' });
+        throw Error('rejection reply lost');
+      }
+      if (url.includes('view=mutation')) return json({ error: 'missing' }, 404);
+      return json({ outcome: store.saveIntentOutcome('owner-a', input.projectId, input.idempotencyKey) });
+    };
+    const operation = createWorkspaceSave(initial, { request, persist: async value => { record = structuredClone(value); store.prepareSaveIntent('owner-a', input.projectId, value.intent); } });
+    assert.equal((await operation.submit()).state, 'unknown');
+    const resumed = resumeWorkspaceSave(record, { request, persist: async () => { throw Error('recovery must not persist'); } });
+    assert.deepEqual(await resumed.submit(), { state: 'rejected', code: 'revision_conflict' });
+    assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
+    assert.equal(store.pendingSaveIntent('owner-a', input.projectId).state, 'rejected');
   } finally { store.close(); }
 });

@@ -73,12 +73,16 @@ test('authenticated workspace save intent retains original identity until its ex
   assert.equal(original.pending.intent.idempotencyKey, prepare.idempotencyKey);
   assert.deepEqual(original.pending.intent.workspace, workspace);
   assert.equal((await (await request(other, 'GET', undefined, '?view=save-intent')).json()).pending, null);
+  const outcomeQuery = `?view=save-outcome&idempotencyKey=${prepare.idempotencyKey}`;
+  assert.equal((await (await request(owner, 'GET', undefined, outcomeQuery)).json()).outcome.state, 'unknown');
+  assert.equal((await request(other, 'GET', undefined, outcomeQuery)).status, 404);
   const confirm = { protocolVersion: 'ynx-code/v1', action: 'confirm-save-intent', idempotencyKey: prepare.idempotencyKey };
   assert.equal((await request(owner, 'POST', confirm)).status, 409);
   const body = { protocolVersion: 'ynx-code/v1', expectedRevision: 0, idempotencyKey: 'different-save-002', workspace };
   assert.equal((await request(owner, 'PUT', body)).status, 409);
   assert.equal((await request(owner, 'PUT', { ...body, idempotencyKey: prepare.idempotencyKey })).status, 200);
   assert.equal((await request(owner, 'POST', confirm)).status, 200);
+  assert.equal((await (await request(owner, 'GET', undefined, outcomeQuery)).json()).outcome.state, 'applied');
   assert.equal((await (await request(owner, 'GET', undefined, '?view=save-intent')).json()).pending, null);
 });
 test("health creates an isolated guest session and reports sandbox truth", async (t) => {

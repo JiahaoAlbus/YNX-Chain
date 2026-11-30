@@ -12,6 +12,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   db.exec("CREATE TABLE IF NOT EXISTS workspace_writers(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,writer_token TEXT NOT NULL,session_id TEXT NOT NULL,PRIMARY KEY(owner_id,project_id));");
   db.exec("CREATE TABLE IF NOT EXISTS workspace_native_projects(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(owner_id,project_id));");
   db.exec("CREATE TABLE IF NOT EXISTS workspace_save_intents(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,expected_revision INTEGER NOT NULL,request_hash TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key)); CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_pending ON workspace_save_intents(owner_id,project_id) WHERE state='pending';");
+  db.exec("CREATE TABLE IF NOT EXISTS workspace_save_rejections(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,request_hash TEXT NOT NULL,expected_revision INTEGER NOT NULL,observed_revision INTEGER NOT NULL,code TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key));");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_unresolved ON workspace_save_intents(owner_id,project_id) WHERE state IN ('pending','rejected');");
   function assertWritable(owner, project, writerToken) {
     const lease = db.prepare("SELECT writer_token FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
     if (lease && lease.writer_token !== writerToken) throw fault("The native IDE owns this project's files. Stop and synchronize it first.", "core_writer_active", 409);
@@ -121,6 +123,10 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     db.exec("BEGIN IMMEDIATE");
     try {
       assertWritable(ownerId, projectId, writerToken);
+      const priorIntent = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
+      if (priorIntent && (!['pending', 'applied', 'rejected', 'rejected-acknowledged'].includes(priorIntent.state) || sha(`${priorIntent.expected_revision}:${priorIntent.payload}`) !== priorIntent.request_hash)) throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409);
+      if (priorIntent && priorIntent.request_hash !== requestHash) throw fault("The operation key belongs to a different save.", priorIntent.state === "pending" ? "workspace_save_pending" : "idempotency_conflict", 409);
+      if (priorIntent?.state === "rejected" || priorIntent?.state === "rejected-acknowledged") throw fault("This original save was already rejected.", "workspace_save_rejected", 409);
       const replay = replayedMutation(
         ownerId,
         projectId,
@@ -134,13 +140,19 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
       assertPendingSave(ownerId, projectId, idempotencyKey, requestHash);
       const current = read.get(ownerId, projectId),
         revision = Number(current?.revision || 0);
-      if (revision !== expectedRevision)
+      if (revision !== expectedRevision) {
+        if (priorIntent?.state === "pending") {
+          db.prepare("INSERT INTO workspace_save_rejections VALUES(?,?,?,?,?,?,?)").run(ownerId, projectId, idempotencyKey, requestHash, expectedRevision, revision, "revision_conflict");
+          db.prepare("UPDATE workspace_save_intents SET state='rejected' WHERE owner_id=? AND project_id=? AND idempotency_key=? AND state='pending'").run(ownerId, projectId, idempotencyKey);
+          db.exec("COMMIT");
+        }
         throw fault(
           "Workspace revision changed. Reload before saving.",
           "revision_conflict",
           409,
           { currentRevision: revision },
         );
+      }
       const saved = writeRevision({
         ownerId,
         projectId,
@@ -325,7 +337,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
 
   function pendingSaveIntent(ownerId, projectId) {
     validateId(ownerId, "owner"); validateId(projectId, "project");
-    const row = db.prepare("SELECT idempotency_key,expected_revision,request_hash,payload FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND state='pending'").get(ownerId, projectId);
+    const row = db.prepare("SELECT idempotency_key,expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND state IN ('pending','rejected')").get(ownerId, projectId);
     if (!row) return null;
     let workspace;
     try {
@@ -333,14 +345,38 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
       workspace = JSON.parse(row.payload); validatePayload(workspace);
       if (sha(`${row.expected_revision}:${row.payload}`) !== row.request_hash) throw Error("intent hash mismatch");
     } catch { throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409); }
-    return { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace, attempted: true };
+    return { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace, state: row.state, attempted: true };
+  }
+
+  function saveIntentOutcome(ownerId, projectId, idempotencyKey) {
+    validateId(ownerId, "owner"); validateId(projectId, "project"); validateIdempotencyKey(idempotencyKey);
+    const original = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
+    if (!original) return null;
+    if (sha(`${original.expected_revision}:${original.payload}`) !== original.request_hash) throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409);
+    if (original.state === "pending") return { state: "unknown", idempotencyKey, expectedRevision: Number(original.expected_revision), requestHash: original.request_hash };
+    if (original.state === "applied") return { state: "applied", idempotencyKey, expectedRevision: Number(original.expected_revision), requestHash: original.request_hash };
+    const rejected = db.prepare("SELECT request_hash,expected_revision,observed_revision,code FROM workspace_save_rejections WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
+    if (!['rejected', 'rejected-acknowledged'].includes(original.state) || !rejected || rejected.request_hash !== original.request_hash || Number(rejected.expected_revision) !== Number(original.expected_revision) || rejected.code !== "revision_conflict" || !Number.isSafeInteger(Number(rejected.observed_revision)) || Number(rejected.observed_revision) <= Number(original.expected_revision)) throw fault("Original save rejection evidence is invalid; it was preserved.", "workspace_save_unknown", 409);
+    return { state: "rejected", idempotencyKey, expectedRevision: Number(original.expected_revision), requestHash: original.request_hash, code: rejected.code, observedRevision: Number(rejected.observed_revision) };
   }
 
   function assertPendingSave(ownerId, projectId, originalKey, originalHash) {
     const pending = pendingSaveIntent(ownerId, projectId);
     if (!pending) return;
-    if (originalKey === pending.idempotencyKey && originalHash === pending.requestHash) return;
+    if (pending.state === "pending" && originalKey === pending.idempotencyKey && originalHash === pending.requestHash) return;
     throw fault("An original workspace save is still unresolved.", "workspace_save_pending", 409);
+  }
+
+  function acknowledgeSaveRejection(ownerId, projectId, idempotencyKey, expectedHash) {
+    validateId(ownerId, "owner"); validateId(projectId, "project"); validateIdempotencyKey(idempotencyKey);
+    if (!/^[a-f0-9]{64}$/.test(expectedHash || "")) throw fault("Original save hash is required.", "workspace_save_schema", 400);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const outcome = saveIntentOutcome(ownerId, projectId, idempotencyKey);
+      if (!outcome || outcome.state !== "rejected" || outcome.requestHash !== expectedHash) throw fault("Original save rejection is not confirmed.", "workspace_save_unknown", 409);
+      db.prepare("UPDATE workspace_save_intents SET state='rejected-acknowledged' WHERE owner_id=? AND project_id=? AND idempotency_key=? AND state='rejected'").run(ownerId, projectId, idempotencyKey);
+      db.exec("COMMIT"); return outcome;
+    } catch (error) { rollback(); throw error; }
   }
 
   function prepareSaveIntent(ownerId, projectId, { expectedRevision, idempotencyKey, workspace }) {
@@ -486,6 +522,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     snapshot,
     mutationReceipt,
     pendingSaveIntent,
+    saveIntentOutcome,
+    acknowledgeSaveRejection,
     prepareSaveIntent,
     confirmSaveIntent,
     close: () => db.close(),

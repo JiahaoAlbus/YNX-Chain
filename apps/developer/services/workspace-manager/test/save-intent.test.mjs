@@ -63,3 +63,25 @@ test('a corrupt pending record is retained and blocks further writes', () => {
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workspace_save_intents WHERE state=?').get('pending').n, 1);
   } finally { store.close(); }
 });
+
+test('revision conflict records a durable rejection and prevents reuse of the original key', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ynx-save-rejection-')), filename = join(dir, 'workspace.sqlite');
+  let store = createWorkspaceStore({ filename });
+  try {
+    store.prepareSaveIntent('owner-a', 'project-a', intent);
+    // Model a legacy writer that does not know the pending-intent guard.
+    store.nativeJournalDatabase().prepare('INSERT INTO workspaces(owner_id,project_id,revision,payload,updated_at) VALUES(?,?,?,?,?)').run('owner-a', 'project-a', 1, JSON.stringify(workspace), new Date().toISOString());
+    assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: workspace }), { code: 'revision_conflict' });
+    assert.equal(store.pendingSaveIntent('owner-a', 'project-a').state, 'rejected');
+    store.close(); store = createWorkspaceStore({ filename });
+    const outcome = store.saveIntentOutcome('owner-a', 'project-a', intent.idempotencyKey);
+    assert.equal(outcome.state, 'rejected'); assert.equal(outcome.code, 'revision_conflict'); assert.equal(outcome.observedRevision, 1);
+    assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: workspace }), { code: 'workspace_save_rejected' });
+    assert.throws(() => store.prepareSaveIntent('owner-a', 'project-a', { ...intent, expectedRevision: 1, idempotencyKey: 'next-save-0002' }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.acknowledgeSaveRejection('owner-a', 'project-a', intent.idempotencyKey, '0'.repeat(64)), { code: 'workspace_save_unknown' });
+    assert.equal(store.acknowledgeSaveRejection('owner-a', 'project-a', intent.idempotencyKey, outcome.requestHash).state, 'rejected');
+    assert.equal(store.pendingSaveIntent('owner-a', 'project-a'), null);
+    assert.equal(store.prepareSaveIntent('owner-a', 'project-a', { ...intent, expectedRevision: 1, idempotencyKey: 'next-save-0002' }).state, 'pending');
+    assert.equal(store.saveIntentOutcome('owner-b', 'project-a', intent.idempotencyKey), null);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
