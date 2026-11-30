@@ -231,6 +231,11 @@ test('failed compilation cannot remove a replacement output directory', () => li
  f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,error=>/compilation failed/.test(error.message)&&/output.*changed/i.test(error.cleanupError?.message));
  assert.equal(await fs.readFile(path.join(output,'user-data'),'utf8'),'retain');await fs.access(original);
 }));
+test('the original compile task carries the created output directory identity', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),args=task.task.execution.args,output=args[3],identity=await fs.lstat(output,{bigint:true});
+ assert.equal(args[4],identity.dev.toString());assert.equal(args[5],identity.ino.toString());
+ f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,/compilation failed/);
+}));
 test('file switch during compilation prevents execution even after successful compiler exit', () => lifecycle(async f => {
   const running = f.runner.start(), task = await f.waitTask();
   f.api.window.activeTextEditor = undefined; f.handlers.process({ execution: task, exitCode: 0 });
