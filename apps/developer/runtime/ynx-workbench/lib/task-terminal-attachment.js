@@ -254,7 +254,7 @@ function installOn(prototype, timeoutMs = 10000) {
           failed = true;
           if (pending) failedConnections.add(pending);
           logConnection(widget, 'warn', `YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`);
-          try { if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Close this terminal and retry.'); } catch (_) {}
+          try { if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Checking the original terminal before retry.'); } catch (_) {}
           // Dismissal must not hold up failure cleanup or a later retry.
           reportFailure(pending);
           // An attachment to an existing process is not ownership of that
@@ -282,6 +282,11 @@ function installOn(prototype, timeoutMs = 10000) {
             } catch (cleanup) { cleanupFailures.push(cleanup); }
             finally { clearTimeout(acknowledgementTimer); }
           }
+        }
+        if (connectionFailed) {
+          const message = cleanupFailures.length ? 'Terminal cleanup is unconfirmed. Check the original terminal before retrying.' :
+            ownsProcess ? 'The original terminal exited. Close this terminal and retry.' : 'The original task was retained. Close this terminal and reconnect.';
+          try { if (!widget.isDisposed) widget.writeLine?.(message); } catch (_) {}
         }
         if (connectionFailed && cleanupFailures.length) {
           const error = new AggregateError([firstFailure, ...cleanupFailures], 'Terminal connection failed and cleanup was not fully confirmed.', { cause: firstFailure });

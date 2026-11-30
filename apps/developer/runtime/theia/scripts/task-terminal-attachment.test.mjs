@@ -148,6 +148,15 @@ test('new shell timeout closes only own process and late connection cannot conti
  await assert.rejects(f.widget.start().then(()=>{runs++;}),/timed out/);
  f.open();await Promise.resolve();assert.equal(runs,0);assert.deepEqual(closes,[17]);assert.match(output[0],/retry/);
 });
+test('connection failure reports whether the original shell exit was confirmed before suggesting retry',async()=>{
+ for(const fail of [false,true]){
+  const f=fixture({kind:'user',connect:false,timeout:10}),messages=[];f.widget.createTerminal=async()=>17;f.widget.writeLine=value=>messages.push(value);
+  f.widget.shellTerminalServer.close=async()=>{if(fail)throw Error('original close unavailable');};
+  await assert.rejects(f.widget.start());
+  assert.match(messages[0],/checking.*original.*before retry/i);
+  assert.match(messages.at(-1),fail?/cleanup.*unconfirmed/i:/original terminal exited/i);
+ }
+});
 test('a replaced connection provider cannot certify the original shell close',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10});let closes=0;f.widget.connectionProvider={};f.widget.createTerminal=async()=>17;
  f.widget.shellTerminalServer.close=async()=>{closes++;f.widget.connectionProvider={};};
