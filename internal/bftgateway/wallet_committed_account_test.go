@@ -150,12 +150,16 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 		secondHeight int64
 		validators   int
 		success      bool
+		retryFailure string
 		wantCalls    []string
 	}{
-		{"refresh-after-commit", 6, 4, true, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
-		{"refresh-stops-after-one-retry", 6, 4, false, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
-		{"refresh-rechecks-validator-count", 6, 1, false, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6"}},
-		{"refresh-rejects-older-status", 5, 4, false, []string{"/status", "/validators:5", "/abci_query:5", "/status"}},
+		{"refresh-after-commit", 6, 4, true, "", []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
+		{"refresh-stops-after-one-retry", 6, 4, false, "committed account snapshot advanced to height 7 during the read",
+			[]string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
+		{"refresh-rechecks-validator-count", 6, 1, false, "expected 4 CometBFT validators, got 1",
+			[]string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6"}},
+		{"refresh-rejects-older-status", 5, 4, false, "configured Comet status has no current synchronized YNX height",
+			[]string{"/status", "/validators:5", "/abci_query:5", "/status"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -236,7 +240,9 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 				t.Fatalf("unexpected call sequence: %v, HTTP %d: %s", gotCalls, response.Code, response.Body)
 			}
 			if !tc.success {
-				if response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), `"balance"`) || strings.Contains(response.Body.String(), `"nonce"`) {
+				var failure map[string]string
+				if response.Code != http.StatusBadGateway || json.Unmarshal(response.Body.Bytes(), &failure) != nil || len(failure) != 1 ||
+					failure["error"] != "committed account snapshot advanced to height 6 during the read\n"+tc.retryFailure {
 					t.Fatalf("unexpected response when the refreshed read could not be bound: HTTP %d %s", response.Code, response.Body)
 				}
 				return

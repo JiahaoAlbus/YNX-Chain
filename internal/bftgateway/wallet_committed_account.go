@@ -55,7 +55,11 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 	view, err := g.readWalletCommittedAccount(ctx, owner, pins, 1)
 	var advanced *walletAccountHeadAdvanced
 	if errors.As(err, &advanced) {
-		return g.readWalletCommittedAccount(ctx, owner, pins, advanced.height)
+		replacement, retryErr := g.readWalletCommittedAccount(ctx, owner, pins, advanced.height)
+		if retryErr != nil {
+			return consensus.PQWalletNativeAccountView{}, errors.Join(err, retryErr)
+		}
+		return replacement, nil
 	}
 	return view, err
 }
