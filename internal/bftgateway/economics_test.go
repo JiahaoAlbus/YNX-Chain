@@ -2,6 +2,7 @@ package bftgateway
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,61 @@ import (
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
+
+func TestGatewayFeeListConsumesBoundedPage(t *testing.T) {
+	const payer = "0x0000000000000000000000000000000000000001"
+	at := time.Unix(100, 0).UTC()
+	page := consensus.FeeHistoryPage{AsOf: &at, Total: 4096, Matched: 2048, Events: []consensus.BFTFeeEvent{{ID: "record", Payer: payer}}}
+	for _, tc := range []struct {
+		name string
+		page consensus.FeeHistoryPage
+		code int
+	}{
+		{"valid", page, http.StatusOK},
+		{"missing-events", consensus.FeeHistoryPage{AsOf: &at, Total: 1, Matched: 1}, http.StatusBadGateway},
+		{"wrong-payer", consensus.FeeHistoryPage{AsOf: &at, Total: 1, Matched: 1, Events: []consensus.BFTFeeEvent{{ID: "other"}}}, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				want := "0x" + hex.EncodeToString([]byte(`{"payer":"`+payer+`","limit":1}`))
+				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != `"/economics/fees"` || r.URL.Query().Get("data") != want {
+					t.Errorf("unexpected ABCI page request: %s", r.URL)
+				}
+				fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(raw))
+			}))
+			defer upstream.Close()
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/economics/fees?limit=1&payer="+payer, nil))
+			if recorder.Code != tc.code {
+				t.Fatalf("status = %d, want %d: %s", recorder.Code, tc.code, recorder.Body)
+			}
+			if tc.code == http.StatusOK {
+				var result struct {
+					Events   []consensus.BFTFeeEvent
+					Coverage struct {
+						Total, Matched, Returned int
+						Complete                 bool
+					}
+				}
+				if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(result.Events, page.Events) || result.Coverage.Total != 4096 ||
+					result.Coverage.Matched != 2048 || result.Coverage.Returned != 1 || result.Coverage.Complete {
+					t.Fatalf("unexpected HTTP fee page: %+v", result)
+				}
+			}
+		})
+	}
+}
 
 func TestGatewayFeeDetailDistinguishesMissingFromUnavailable(t *testing.T) {
 	const id = "fee_000000000000000000000001"

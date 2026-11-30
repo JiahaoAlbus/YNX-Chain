@@ -3,9 +3,53 @@ package consensus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"time"
 )
+
+const MaxFeeHistoryPageSize = 1000
+
+type FeeHistoryQuery struct {
+	Payer string `json:"payer,omitempty"`
+	Limit int    `json:"limit"`
+}
+
+type FeeHistoryPage struct {
+	AsOf    *time.Time    `json:"asOf"`
+	Events  []BFTFeeEvent `json:"events"`
+	Total   int           `json:"total"`
+	Matched int           `json:"matched"`
+}
+
+// FeeHistory projects the newest matching events in their original order.
+// The caller validates the query limit before reading committed state.
+func FeeHistory(records []BFTFeeEvent, query FeeHistoryQuery) FeeHistoryPage {
+	page := FeeHistoryPage{Total: len(records), Matched: len(records)}
+	if len(records) != 0 {
+		at := records[len(records)-1].RecordedAt
+		page.AsOf = &at
+	}
+	if query.Payer == "" {
+		page.Events = records[max(0, len(records)-query.Limit):]
+		if page.Events == nil {
+			page.Events = []BFTFeeEvent{}
+		}
+		return page
+	}
+	page.Matched = 0
+	page.Events = make([]BFTFeeEvent, 0, min(query.Limit, len(records)))
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Payer == query.Payer {
+			page.Matched++
+			if len(page.Events) < query.Limit {
+				page.Events = append(page.Events, records[i])
+			}
+		}
+	}
+	slices.Reverse(page.Events)
+	return page
+}
 
 const (
 	FeePolicyVersion               = 1

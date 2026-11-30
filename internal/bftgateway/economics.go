@@ -1,13 +1,13 @@
 package bftgateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
@@ -24,42 +24,53 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	limit := 100
 	if raw := strings.TrimSpace(params.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 1000 {
+		if err != nil || parsed < 1 || parsed > consensus.MaxFeeHistoryPageSize {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be between 1 and 1000", "failure": true})
 			return
 		}
 		limit = parsed
 	}
-	var records []consensus.BFTFeeEvent
-	if err := g.queryABCIJSON(r.Context(), "/economics/fees", &records); err != nil {
+	query := consensus.FeeHistoryQuery{Payer: payer, Limit: limit}
+	data, _ := json.Marshal(query)
+	var raw json.RawMessage
+	if err := g.queryABCIJSONWithData(r.Context(), "/economics/fees", data, &raw); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
-	matched := len(records)
-	filtered := records[max(0, len(records)-limit):]
-	if payer != "" {
-		matched = 0
-		filtered = make([]consensus.BFTFeeEvent, 0, min(limit, len(records)))
-		for i := len(records) - 1; i >= 0; i-- {
-			if records[i].Payer != payer {
-				continue
-			}
-			matched++
-			if len(filtered) < limit {
-				filtered = append(filtered, records[i])
-			}
+	page, err := decodeFeeHistory(raw, query)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid ABCI fee history response", "source": "ynx-consensus-abci", "failure": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": page.AsOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": page.Total, "matched": page.Matched, "returned": len(page.Events), "complete": page.Matched <= limit}, "failure": false, "events": page.Events})
+}
+
+func decodeFeeHistory(raw json.RawMessage, query consensus.FeeHistoryQuery) (consensus.FeeHistoryPage, error) {
+	var page consensus.FeeHistoryPage
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	// Older nodes ignore the request data and return a bare array or null.
+	if len(raw) != 0 && (raw[0] == '[' || string(raw) == "null") {
+		var records []consensus.BFTFeeEvent
+		if err := decoder.Decode(&records); err != nil {
+			return page, err
 		}
-		slices.Reverse(filtered)
+		return consensus.FeeHistory(records, query), nil
 	}
-	if filtered == nil {
-		filtered = []consensus.BFTFeeEvent{}
+	if err := decoder.Decode(&page); err != nil {
+		return page, err
 	}
-	var asOf *time.Time
-	if len(records) > 0 {
-		value := records[len(records)-1].RecordedAt
-		asOf = &value
+	if page.Events == nil || page.Matched < 0 || page.Total < page.Matched ||
+		len(page.Events) != min(page.Matched, query.Limit) ||
+		(query.Payer == "" && page.Total != page.Matched) || (page.AsOf == nil) != (page.Total == 0) {
+		return page, errors.New("inconsistent fee history counts")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": asOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": len(records), "matched": matched, "returned": len(filtered), "complete": matched <= limit}, "failure": false, "events": filtered})
+	for _, event := range page.Events {
+		if query.Payer != "" && event.Payer != query.Payer {
+			return page, errors.New("fee history payer mismatch")
+		}
+	}
+	return page, nil
 }
 
 func (g *Gateway) handleEconomicsFee(w http.ResponseWriter, r *http.Request) {

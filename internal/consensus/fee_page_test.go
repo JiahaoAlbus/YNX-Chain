@@ -1,0 +1,59 @@
+package consensus
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	abci "github.com/cometbft/cometbft/abci/types"
+)
+
+func TestFeeHistoryPageReturnsBoundedCommittedProjection(t *testing.T) {
+	const payer = "0x0000000000000000000000000000000000000001"
+	const other = "0x0000000000000000000000000000000000000002"
+	records := make([]BFTFeeEvent, 4096)
+	for i := range records {
+		owner := other
+		if i%2 == 0 {
+			owner = payer
+		}
+		records[i] = BFTFeeEvent{ID: fmt.Sprintf("fee_%024x", i), Payer: owner, RecordedAt: time.Unix(int64(i+1), 0).UTC()}
+	}
+	app := Application{committed: CommittedState{Height: 42, FeeEvents: records}}
+	query := func(data string) *abci.ResponseQuery {
+		t.Helper()
+		result, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees", Data: []byte(data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	full := query("")
+	if full.Code != 0 || len(full.Value) < 1<<20 {
+		t.Fatalf("expected full legacy response, code=%d bytes=%d", full.Code, len(full.Value))
+	}
+	page := query(`{"payer":"` + payer + `","limit":2}`)
+	t.Logf("legacy bytes=%d, page bytes=%d", len(full.Value), len(page.Value))
+	if page.Code != 0 || page.Height != 42 || len(page.Value) > 2048 {
+		t.Fatalf("expected a bounded committed page, code=%d height=%d bytes=%d", page.Code, page.Height, len(page.Value))
+	}
+	var result struct {
+		AsOf    time.Time
+		Events  []BFTFeeEvent
+		Total   int
+		Matched int
+	}
+	if err := json.Unmarshal(page.Value, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != len(records) || result.Matched != len(records)/2 || len(result.Events) != 2 ||
+		result.Events[0] != records[4092] || result.Events[1] != records[4094] || !result.AsOf.Equal(records[4095].RecordedAt) {
+		t.Fatalf("unexpected committed page: %+v", result)
+	}
+	for _, input := range []string{`{"limit":0}`, `{"limit":1001}`, `{"limit":2,"payer":"invalid"}`, `{"limit":2} {}`} {
+		if got := query(input); got.Code == 0 || len(got.Value) != 0 {
+			t.Fatalf("invalid page returned fee data: %s", input)
+		}
+	}
+}

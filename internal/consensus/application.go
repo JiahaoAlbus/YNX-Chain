@@ -503,6 +503,17 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		response.Value = payload
 		return response, nil
 	case req.Path == "/economics/fees":
+		if len(req.Data) != 0 {
+			var query FeeHistoryQuery
+			if len(req.Data) > 128 || json.Unmarshal(req.Data, &query) != nil ||
+				query.Limit < 1 || query.Limit > MaxFeeHistoryPageSize || (query.Payer != "" && !IsNativeAddress(query.Payer)) {
+				response.Code, response.Log = 1, "invalid fee history page query"
+				return response, nil
+			}
+			var err error
+			response.Value, err = json.Marshal(FeeHistory(a.committed.FeeEvents, query))
+			return response, err
+		}
 		response.Value, _ = json.Marshal(a.committed.FeeEvents)
 		return response, nil
 	case strings.HasPrefix(req.Path, "/economics/fees/"):

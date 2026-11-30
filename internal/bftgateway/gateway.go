@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1615,8 +1616,16 @@ type abciQueryError struct {
 func (e *abciQueryError) Error() string { return e.log }
 
 func (g *Gateway) queryABCIJSON(ctx context.Context, path string, out any) error {
+	return g.queryABCIJSONWithData(ctx, path, nil, out)
+}
+
+func (g *Gateway) queryABCIJSONWithData(ctx context.Context, path string, data []byte, out any) error {
 	var upstream cometABCIQuery
-	if err := g.client.get(ctx, "/abci_query", url.Values{"path": {fmt.Sprintf("%q", path)}}, &upstream); err != nil {
+	params := url.Values{"path": {fmt.Sprintf("%q", path)}}
+	if len(data) != 0 {
+		params.Set("data", "0x"+hex.EncodeToString(data))
+	}
+	if err := g.client.get(ctx, "/abci_query", params, &upstream); err != nil {
 		return err
 	}
 	if upstream.Result.Response.Code != 0 {
