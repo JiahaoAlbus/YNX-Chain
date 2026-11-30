@@ -173,6 +173,10 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 		name, opcode, top, next, want string
 	}{
 		{"add", "01", word("1"), word("2"), word("3")},
+		{"add-at-small-word-limit", "01", word("fe"), word("1"), word("ff")},
+		{"add-above-small-word-limit", "01", word("ff"), word("1"), word("100")},
+		{"add-at-uint64-limit", "01", word("fffffffffffffffe"), word("1"), word("ffffffffffffffff")},
+		{"add-carry-into-next-word", "01", word("ffffffffffffffff"), word("1"), word("10000000000000000")},
 		{"add-wrap", "01", max, word("1"), word("0")},
 		{"add-wrap-with-remainder", "01", max, word("2"), word("1")},
 		{"subtract-wrap", "03", word("0"), word("1"), max},
@@ -192,6 +196,10 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 			result, steps, err := CallBoundedContract(code, "0x00000000", nil)
 			if err != nil || result != "0x"+tc.want || steps != 8 {
 				t.Fatalf("got %q after %d steps (%v), want %q after 8 steps", result, steps, err, "0x"+tc.want)
+			}
+			ide, err := runStaticEVMSubset(code, "0x00000000", nil, true)
+			if err != nil || ide.EncodedResult != result || ide.StepCount != steps {
+				t.Fatalf("IDE got %q after %d steps (%v), want %q after %d steps", ide.EncodedResult, ide.StepCount, err, result, steps)
 			}
 		})
 	}

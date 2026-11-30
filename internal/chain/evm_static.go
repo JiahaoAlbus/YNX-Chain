@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,6 +199,17 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
+			}
+			if vm.allowIDEOpcodes && a.IsUint64() && b.IsUint64() {
+				sum, carry := bits.Add64(a.Uint64(), b.Uint64(), 0)
+				if carry == 0 {
+					if sum < uint64(len(ideSmallStackWords)) {
+						vm.stack = append(vm.stack, &ideSmallStackWords[sum])
+					} else {
+						vm.stack = append(vm.stack, new(big.Int).SetUint64(sum))
+					}
+					continue
+				}
 			}
 			vm.pushArithmetic(new(big.Int).Add(a, b))
 		case op == 0x02 && vm.allowIDEOpcodes: // MUL
