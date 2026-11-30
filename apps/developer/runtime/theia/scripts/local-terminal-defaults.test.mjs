@@ -40,7 +40,7 @@ async function fixture(t, userArgs, userShell) {
   t.after(() => { preferences.dispose(); for (const provider of providers.values()) provider.dispose(); schema.dispose(); });
   return { schema, preferences, providers };
 }
-for(const kind of ['profile','legacy preference'])test(`an explicitly selected zsh ${kind} without custom arguments starts under local defaults`,{skip:process.platform!=='darwin'},async t=>{
+for(const kind of ['profile','legacy preference','backend default'])test(`a zsh ${kind} without custom arguments starts under local defaults`,{skip:process.platform!=='darwin'},async t=>{
  const f=await fixture(t,undefined,kind==='legacy preference'?'/bin/zsh':undefined);
  const source=readFileSync(require.resolve('@theia/terminal/lib/browser/terminal-widget-impl'),'utf8'),begin=source.indexOf('    async createTerminal() {'),end=source.indexOf('    processMessage(',begin);
  assert.ok(begin>=0 && end>begin);const actualCreate=vm.runInNewContext('({'+source.slice(begin,end)+'})',{
@@ -48,7 +48,7 @@ for(const kind of ['profile','legacy preference'])test(`an explicitly selected z
  }).createTerminal;
  const prototype={createTerminal:actualCreate},contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>contribution.onStop());await contribution.initialize();
  let result;const widget=Object.assign(Object.create(prototype),{options:kind==='profile'?{shellPath:'/bin/zsh'}:{},workspaceService:{roots:Promise.resolve([])},term:{cols:80,rows:24},preferences:{},
-  shellPreferences:{shell:{OSX:kind==='legacy preference'?'/bin/zsh':undefined},shellArgs:{OSX:f.preferences.get(key)}},shellTerminalServer:{async create(options){result=spawnSync(options.shell,[...options.args,'-f','-c','printf zsh-ok'],{encoding:'utf8',timeout:3000});return 17;},async getProcessInfo(){return{executable:'/bin/zsh'};}}});
+  shellPreferences:{shell:{OSX:kind==='legacy preference'?'/bin/zsh':undefined},shellArgs:{OSX:f.preferences.get(key)}},shellTerminalServer:{async create(options){result=spawnSync(options.shell || '/bin/zsh',[...options.args,'-f','-c','printf zsh-ok'],{encoding:'utf8',timeout:3000});return 17;},async getProcessInfo(){return{executable:'/bin/zsh'};}}});
  await widget.createTerminal();assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'zsh-ok');
 });
 test('changing the legacy shell updates only the inherited default arguments',async t=>{
@@ -71,6 +71,8 @@ test('the real Theia legacy profile observes the selected shell and restored def
 });
 for(const scenario of [
  {name:'default Bash',shell:'/bin/bash',expected:['--noprofile','--norc']},
+ {name:'backend-selected shell with inherited arguments',shell:undefined,expected:['-l']},
+ {name:'backend-selected shell with explicit user arguments',shell:undefined,user:['-f'],expected:['-f']},
  {name:'other shell with inherited arguments',shell:'/bin/zsh',expected:['-l']},
  {name:'explicit empty profile arguments',shell:'/bin/zsh',profile:[],expected:[]},
  {name:'explicit profile arguments matching Bash defaults',shell:'/bin/zsh',profile:['--noprofile','--norc'],expected:['--noprofile','--norc']},

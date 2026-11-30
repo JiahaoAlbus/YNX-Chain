@@ -50,7 +50,9 @@ function installShellAdapter(prototype, owner) {
           ['globalValue','workspaceValue','workspaceFolderValue','sessionValue'].some(scope=>inspection[scope]!==undefined);
         const ownDefault=owner.schema.getDefaultValue(SHELL_ARGS_PREFERENCE,undefined)===owner.args;
         const defaults=Array.isArray(request?.args) && request.args.length===owner.args?.length && request.args.every((value,index)=>value===owner.args[index]);
-        const otherShell=typeof request?.shell==='string' && request.shell && request.shell!=='/bin/bash';
+        // An omitted shell is resolved by the backend from THEIA_SHELL/SHELL;
+        // it cannot be assumed to be Bash by the frontend.
+        const otherShell=request?.shell!=='/bin/bash';
         // Only replace our own inherited Bash arguments. A profile, user or
         // workspace that supplied arguments owns them, even an empty array.
         if (!owner.stopped && !request?.isPseudo && ownDefault && !explicit && widget.options?.shellArgs===undefined && otherShell && defaults)
