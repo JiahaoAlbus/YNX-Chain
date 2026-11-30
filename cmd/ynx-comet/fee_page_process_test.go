@@ -55,80 +55,8 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrationBytes, err := migration.CanonicalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	migrationPath := filepath.Join(dir, "migration.json")
-	if err := os.WriteFile(migrationPath, migrationBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	initialHeight := int64(migration.Height + 1)
-	nodeDir := filepath.Join(dir, "comet")
-	init := exec.CommandContext(ctx, comet, "init", "--home", nodeDir)
-	init.Env = []string{}
-	if log, err := init.CombinedOutput(); err != nil {
-		t.Fatalf("isolated Comet init: %v\n%s", err, log)
-	}
-	config := cmtconfig.DefaultConfig().SetRoot(nodeDir)
-	genesis, err := cmttypes.GenesisDocFromFile(config.GenesisFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(genesis.Validators) != 1 {
-		t.Fatal("expected one isolated validator")
-	}
-	appHash, err := hex.DecodeString(migration.StateHash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	genesis.ChainID, genesis.InitialHeight, genesis.AppHash = "ynx_6423-1", initialHeight, appHash
-	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
-		t.Fatal(err)
-	}
-
-	var addresses [3]string
-	var reservations [3]net.Listener
-	for i := range reservations {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		reservations[i], addresses[i] = listener, listener.Addr().String()
-	}
-	for _, listener := range reservations {
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	config.ProxyApp = "tcp://" + addresses[0]
-	config.RPC.ListenAddress = "tcp://" + addresses[1]
-	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
-	config.P2P.PexReactor, config.P2P.Seeds, config.P2P.PersistentPeers = false, "", ""
-	config.Consensus.TimeoutCommit = 150 * time.Millisecond
-	cmtconfig.WriteConfigFile(filepath.Join(nodeDir, "config", "config.toml"), config)
-	rpcURL, gatewayURL := "http://"+addresses[1], "http://"+addresses[2]
-	rpc, err := rpchttp.New(rpcURL, "/websocket")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready := func(address string) func(context.Context) error {
-		return func(probe context.Context) error {
-			conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
-			if err == nil {
-				err = conn.Close()
-			}
-			return err
-		}
-	}
-	abciArgs := []string{"--listen", config.ProxyApp, "--migration-state", migrationPath, "--state", filepath.Join(dir, "application.json")}
-	cometArgs := []string{"start", "--home", nodeDir}
-	stopABCI := startLoopbackTestProcess(t, ctx, abci, abciArgs, syscall.SIGTERM, ready(addresses[0]))
-	stopComet := startLoopbackCometProcess(t, ctx, comet, cometArgs, rpc)
-	waitLoopbackCometInitialCommit(t, ctx, rpc, initialHeight)
-	stopGateway := startLoopbackTestProcess(t, ctx, gateway, []string{"--http", addresses[2], "--comet-rpc", rpcURL}, syscall.SIGTERM, ready(addresses[2]))
+	stack := startExternalABCIStack(t, ctx, migration, comet, abci, gateway)
+	rpc, gatewayURL := stack.rpc, stack.gatewayURL
 
 	nonces := [2]uint64{}
 	submit := func(owner int) string {
@@ -228,8 +156,8 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 	}
 	const missingPath = "/economics/fees/fee_ffffffffffffffffffffffff"
 	getPath(missingPath, http.StatusNotFound)
-	lastHeight, _ := waitLoopbackCometInitialCommit(t, ctx, rpc, initialHeight)
-	stopComet()
+	lastHeight, _ := waitLoopbackCometInitialCommit(t, ctx, rpc, int64(migration.Height)+1)
+	stack.stopComet()
 	getPath(detailPath, http.StatusBadGateway)
 	var unavailable struct {
 		Error   string
@@ -240,11 +168,9 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		unavailable.Error != "fee history lookup unavailable" || unavailable.Source != "ynx-consensus-abci" || !unavailable.Failure {
 		t.Fatalf("unexpected offline fee response: %+v (%v)", unavailable, err)
 	}
-	stopABCI()
+	stack.stopABCI()
+	stack.restart(lastHeight)
 
-	stopABCI = startLoopbackTestProcess(t, ctx, abci, abciArgs, syscall.SIGTERM, ready(addresses[0]))
-	stopComet = startLoopbackCometProcess(t, ctx, comet, cometArgs, rpc)
-	waitLoopbackCometInitialCommit(t, ctx, rpc, lastHeight)
 	if !bytes.Equal(recentPage, get(filter, http.StatusOK)) ||
 		!bytes.Equal(oldPage, get(continuation, http.StatusOK)) {
 		t.Fatal("cold restart changed the fee page or continuation response")
@@ -253,7 +179,103 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatal("cold restart changed the fee detail response")
 	}
 	getPath(missingPath, http.StatusNotFound)
-	stopGateway()
-	stopComet()
-	stopABCI()
+	stack.stopGateway()
+	stack.stopComet()
+	stack.stopABCI()
+}
+
+type externalABCIStack struct {
+	rpc                              *rpchttp.HTTP
+	gatewayURL                       string
+	stopABCI, stopComet, stopGateway func()
+	restart                          func(int64)
+}
+
+func startExternalABCIStack(t *testing.T, ctx context.Context, migration chain.ConsensusMigrationState, comet, abci, gateway string) *externalABCIStack {
+	t.Helper()
+	migrationBytes, err := migration.CanonicalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	migrationPath := filepath.Join(dir, "migration.json")
+	if err := os.WriteFile(migrationPath, migrationBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initialHeight := int64(migration.Height + 1)
+	nodeDir := filepath.Join(dir, "comet")
+	init := exec.CommandContext(ctx, comet, "init", "--home", nodeDir)
+	init.Env = []string{}
+	if log, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("isolated Comet init: %v\n%s", err, log)
+	}
+	config := cmtconfig.DefaultConfig().SetRoot(nodeDir)
+	genesis, err := cmttypes.GenesisDocFromFile(config.GenesisFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(genesis.Validators) != 1 {
+		t.Fatal("expected one isolated validator")
+	}
+	appHash, err := hex.DecodeString(migration.StateHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis.ChainID, genesis.InitialHeight, genesis.AppHash = "ynx_6423-1", initialHeight, appHash
+	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
+		t.Fatal(err)
+	}
+
+	var addresses [3]string
+	var reservations [3]net.Listener
+	for i := range reservations {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		reservations[i], addresses[i] = listener, listener.Addr().String()
+	}
+	for _, listener := range reservations {
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config.ProxyApp = "tcp://" + addresses[0]
+	config.RPC.ListenAddress = "tcp://" + addresses[1]
+	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	config.P2P.PexReactor, config.P2P.Seeds, config.P2P.PersistentPeers = false, "", ""
+	config.Consensus.TimeoutCommit = 150 * time.Millisecond
+	cmtconfig.WriteConfigFile(filepath.Join(nodeDir, "config", "config.toml"), config)
+	rpcURL, gatewayURL := "http://"+addresses[1], "http://"+addresses[2]
+	rpc, err := rpchttp.New(rpcURL, "/websocket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := func(address string) func(context.Context) error {
+		return func(probe context.Context) error {
+			conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
+			if err == nil {
+				err = conn.Close()
+			}
+			return err
+		}
+	}
+	abciArgs := []string{"--listen", config.ProxyApp, "--migration-state", migrationPath, "--state", filepath.Join(dir, "application.json")}
+	cometArgs := []string{"start", "--home", nodeDir}
+	stopABCI := startLoopbackTestProcess(t, ctx, abci, abciArgs, syscall.SIGTERM, ready(addresses[0]))
+	stopComet := startLoopbackCometProcess(t, ctx, comet, cometArgs, rpc)
+	waitLoopbackCometInitialCommit(t, ctx, rpc, initialHeight)
+	stopGateway := startLoopbackTestProcess(t, ctx, gateway, []string{"--http", addresses[2], "--comet-rpc", rpcURL}, syscall.SIGTERM, ready(addresses[2]))
+
+	stack := &externalABCIStack{
+		rpc: rpc, gatewayURL: gatewayURL, stopABCI: stopABCI, stopComet: stopComet, stopGateway: stopGateway,
+	}
+	stack.restart = func(lastHeight int64) {
+		t.Helper()
+		stack.stopABCI = startLoopbackTestProcess(t, ctx, abci, abciArgs, syscall.SIGTERM, ready(addresses[0]))
+		stack.stopComet = startLoopbackCometProcess(t, ctx, comet, cometArgs, rpc)
+		waitLoopbackCometInitialCommit(t, ctx, rpc, lastHeight)
+	}
+	return stack
 }

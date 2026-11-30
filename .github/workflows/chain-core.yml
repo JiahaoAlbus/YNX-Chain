@@ -667,6 +667,27 @@ jobs:
             exit 1
           fi
           cat "$gateway_processes"
+          external_abci="$RUNNER_TEMP/ynx-ide-external-abci"
+          go build -mod=readonly -p 1 -buildvcs=true -o "$external_abci" ./cmd/ynx-abci
+          go version -m "$external_abci" > "$RUNNER_TEMP/ynx-ide-external-abci.buildinfo.txt"
+          grep -F "vcs.revision=$GITHUB_SHA" "$RUNNER_TEMP/ynx-ide-external-abci.buildinfo.txt"
+          grep -F 'vcs.modified=false' "$RUNNER_TEMP/ynx-ide-external-abci.buildinfo.txt"
+          ide_reads="$RUNNER_TEMP/ynx-ide-external-abci-reads.jsonl"
+          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_ABCI_STARTUP_TEST_BINARY="$external_abci" \
+            YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" \
+            go test -mod=readonly -json -p 1 -count=1 -timeout=70s -run '^TestIDEReadsAcrossExternalABCIColdRestart$' ./cmd/ynx-comet > "$ide_reads"; then
+            cat "$ide_reads"
+            exit 1
+          fi
+          cat "$ide_reads"
+          python3 -B - "$ide_reads" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          from scripts.verify.chain_query_detach_check import validate
+          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
+              'TestIDEReadsAcrossExternalABCIColdRestart': (),
+          })
+          PYTHON
           process_tests='^TestBootstrapCometProcessMigrated(ContractColdRead|PQQuorumContinuation)$'
           if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" \
             YNX_WALLET_PQ_CONTRACT_EXPECTED_GATEWAY_COMMIT="$GITHUB_SHA" \
