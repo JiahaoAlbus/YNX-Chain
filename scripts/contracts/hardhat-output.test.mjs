@@ -136,6 +136,42 @@ test('publication restores the prior destination after a rename error and retain
  }finally{fs.renameSync=rename;fs.rmSync(root,{recursive:true,force:true});}
 });
 
+for (const phase of ['copy', 'rename']) {
+ test(`publication preserves the original pair after a second ${phase} failure`, () => {
+  const root = fixture();
+  const copy = fs.cpSync, rename = fs.renameSync;
+  try {
+   compilerOutput(root);
+   put(root, 'artifacts/contracts/previous.json', 'previous contract');
+   put(root, 'artifacts/build-info/previous.json', 'previous build');
+   const before = snapshot(root);
+   const contracts = path.join(root, 'artifacts/contracts');
+   const buildInfo = path.join(root, 'artifacts/build-info');
+   const originals = [contracts, buildInfo].map(directory => fs.statSync(directory, {bigint: true}).ino);
+   const first = Error(`PUBLIC second ${phase} failure`);
+   fs.cpSync = (source, destination, options) => {
+    if (phase === 'copy' && path.basename(source) === 'build-info') throw first;
+    return copy(source, destination, options);
+   };
+   fs.renameSync = (source, destination) => {
+    if (phase === 'rename' && destination === buildInfo && path.basename(source) === 'output') throw first;
+    return rename(source, destination);
+   };
+   assert.throws(() => finishHardhatOutput(root), error => error === first);
+   assert.deepEqual([contracts, buildInfo].map(directory => fs.statSync(directory, {bigint: true}).ino), originals);
+   assert.equal(fs.readFileSync(path.join(contracts, 'previous.json'), 'utf8'), 'previous contract');
+   assert.equal(fs.readFileSync(path.join(buildInfo, 'previous.json'), 'utf8'), 'previous build');
+   assert.deepEqual(snapshot(root), before);
+   assert.ok(first.stagingDirectories.some(directory => fs.existsSync(path.join(directory, 'output/Probe.sol/Probe.json'))));
+   assert.equal(fs.existsSync(path.join(root, 'artifacts/.ynx-hardhat-publish.lock')), false);
+  } finally {
+   fs.cpSync = copy;
+   fs.renameSync = rename;
+   fs.rmSync(root, {recursive: true, force: true});
+  }
+ });
+}
+
 test('publication leaves an unresolved lock untouched and refuses a new CLI writer',()=>{
  const root=fixture();try{
   compilerOutput(root);const lock=path.join(root,'artifacts/.ynx-hardhat-publish.lock');fs.mkdirSync(lock);put(lock,'UNKNOWN','PUBLIC unresolved writer');const before=fs.statSync(lock,{bigint:true});
@@ -167,5 +203,6 @@ test('publication retains both first failure and rollback failure with the origi
   };
   assert.throws(()=>finishHardhatOutput(root),error=>error===first&&error.rollbackError===rollback);
   assert.equal(fs.readFileSync(path.join(saved,'previous.json'),'utf8'),'previous contract');assert.ok(fs.existsSync(path.join(first.stagingDirectory,'output/Probe.sol/Probe.json')));
+  assert.ok(fs.existsSync(path.join(root,'artifacts/.ynx-hardhat-publish.lock')));
  }finally{fs.renameSync=rename;fs.rmSync(root,{recursive:true,force:true});}
 });

@@ -54,7 +54,11 @@ export function finishHardhatOutput(root=process.cwd()){
  let failure;
  try{return publishHardhatOutput(root,base,managed);}
  catch(err){failure=err;throw err;}
- finally{try{fs.rmdirSync(lock);}catch(err){if(failure)failure.cleanupError=err;else throw err;}}
+ finally{
+  if(!failure?.rollbackError){
+   try{fs.rmdirSync(lock);}catch(err){if(failure)failure.cleanupError=err;else throw err;}
+  }
+ }
 }
 
 function publishHardhatOutput(root,base,managed){
@@ -65,31 +69,56 @@ function publishHardhatOutput(root,base,managed){
   if(tracked(root,'artifacts/'+e.name).length)throw Error('refusing to replace controlled artifact input: '+e.destination);
   e.done=!!info(e.destination)&&treeContents(e.destination)===expected;
  }
- const backups=[];
- for(const e of entries){
-  if(e.done)continue;
-  // mkdtemp creates the exclusive container. Strict cp requires its payload
-  // destination to be absent (including for directories on Node 24).
-  const staging=fs.mkdtempSync(path.join(base,'.'+e.name+'-publish-'));
-  const temp=path.join(staging,'output');let backup;
-  try{
-   fs.cpSync(e.target,temp,{recursive:true,errorOnExist:true,force:false});
-   if(treeContents(temp)!==treeContents(e.target))throw Error('copied artifact output differs');
-   if(info(e.destination)){
-    regularDirectory(path.join(root,'cache'));const savedBase=path.join(root,'cache','hardhat-retained-artifacts');regularDirectory(savedBase);fs.mkdirSync(savedBase,{recursive:true,mode:0o700});
-    const saved=fs.mkdtempSync(path.join(savedBase,'build-'));backup=path.join(saved,e.name);fs.renameSync(e.destination,backup);backups.push(backup);
-   }
-   fs.renameSync(temp,e.destination);
-   fs.rmdirSync(staging);
-  }catch(err){
-   // Keep this operation's partial payload and all older staging/backup bytes.
-   // Never hide the first copy/publication error with a rollback failure.
-   err.stagingDirectory=staging;
-   if(backup&&!info(e.destination))try{fs.renameSync(backup,e.destination);}catch(rollbackError){err.rollbackError=rollbackError;}
-   throw err;
+ const pending=entries.filter(entry=>!entry.done);
+ let active;
+ try{
+  // Validate both copies before changing either compatibility directory.
+  for(const entry of pending){
+   active=entry;
+   entry.staging=fs.mkdtempSync(path.join(base,'.'+entry.name+'-publish-'));
+   entry.temp=path.join(entry.staging,'output');
+   fs.cpSync(entry.target,entry.temp,{recursive:true,errorOnExist:true,force:false});
+   if(treeContents(entry.temp)!==treeContents(entry.target))throw Error('copied artifact output differs');
   }
+  for(const entry of pending){
+   active=entry;
+   if(info(entry.destination)){
+    const cache=path.join(root,'cache');
+    const savedBase=path.join(cache,'hardhat-retained-artifacts');
+    regularDirectory(cache);
+    regularDirectory(savedBase);
+    fs.mkdirSync(savedBase,{recursive:true,mode:0o700});
+    const backup=path.join(fs.mkdtempSync(path.join(savedBase,'build-')),entry.name);
+    fs.renameSync(entry.destination,backup);
+    entry.backup=backup;
+   }
+   fs.renameSync(entry.temp,entry.destination);
+   entry.published=true;
+  }
+ }catch(err){
+  err.stagingDirectory=active?.staging;
+  err.stagingDirectories=pending.map(entry=>entry.staging).filter(Boolean);
+  const rollbackErrors=[];
+  for(const entry of pending.toReversed()){
+   try{
+    if(entry.published){
+     if(info(entry.temp))throw Error('cannot retain published output at occupied staging path: '+entry.temp);
+     fs.renameSync(entry.destination,entry.temp);
+    }
+    if(entry.backup){
+     if(info(entry.destination))throw Error('cannot restore original output at occupied destination: '+entry.destination);
+     fs.renameSync(entry.backup,entry.destination);
+    }
+   }catch(rollbackError){rollbackErrors.push(rollbackError);}
+  }
+  if(rollbackErrors.length){
+   err.rollbackError=rollbackErrors[0];
+   err.rollbackErrors=rollbackErrors;
+  }
+  throw err;
  }
- return {managedArtifacts:namespace,compatibilityDirectories:entries.map(e=>path.relative(root,e.destination)),retainedPreviousDirectories:backups.map(p=>path.relative(root,p))};
+ for(const entry of pending)fs.rmdirSync(entry.staging);
+ return {managedArtifacts:namespace,compatibilityDirectories:entries.map(e=>path.relative(root,e.destination)),retainedPreviousDirectories:pending.filter(entry=>entry.backup).map(entry=>path.relative(root,entry.backup))};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const mode=process.argv[2];
