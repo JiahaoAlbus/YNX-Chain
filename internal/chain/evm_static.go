@@ -156,6 +156,25 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				quotient.Quo(dividend, divisor)
 			}
 			vm.stack = append(vm.stack, quotient)
+		case (op == 0x06 || op == 0x07) && vm.allowIDEOpcodes: // MOD, SMOD
+			dividend, divisor, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			remainder := new(big.Int)
+			if divisor.Sign() != 0 {
+				if op == 0x07 {
+					if dividend.Bit(255) != 0 {
+						dividend = new(big.Int).Sub(dividend, uint256Mod)
+					}
+					if divisor.Bit(255) != 0 {
+						divisor = new(big.Int).Sub(divisor, uint256Mod)
+					}
+				}
+				// Rem keeps the sign of the dividend for a signed remainder.
+				remainder.Rem(dividend, divisor)
+			}
+			vm.pushArithmetic(remainder)
 		case op == 0x0b && vm.allowIDEOpcodes: // SIGNEXTEND
 			index, value, err := vm.pop2()
 			if err != nil {

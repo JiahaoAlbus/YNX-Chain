@@ -125,6 +125,107 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestIDECompiledRemainder(t *testing.T) {
+	const artifactPath = "ide-remainder.json"
+	fixture, err := os.ReadFile("testdata/" + artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		ABI               json.RawMessage
+		MethodIdentifiers map[string]string
+	}
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	var metadata selectorArtifactMetadata
+	for signature, selector := range compiled.MethodIdentifiers {
+		metadata.Functions = append(metadata.Functions, selectorFunctionMetadata{
+			Signature: signature, Selector: "0x" + selector, BytecodeSelectorMatched: true,
+		})
+	}
+	functions := hardhatABIFunctions(compiled.ABI, metadata)
+	if len(functions) != 2 {
+		t.Fatalf("expected two compiler ABI functions, got %d", len(functions))
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = ContractArtifact{
+		Address: address, ArtifactKind: contractPinnedArtifactKind,
+		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath}, Functions: functions,
+	}
+	word := func(n int64) string { return hexWord(big.NewInt(n))[2:] }
+	unsigned := "unsignedRemainder(uint256,uint256)"
+	signed := "signedRemainder(int256,int256)"
+	for _, tc := range []struct {
+		name, signature, left, right string
+		want                         int64
+		revert                       bool
+	}{
+		{"unsigned", unsigned, word(10), word(3), 1, false},
+		{"unsigned-maximum", unsigned, strings.Repeat("f", 64), word(2), 1, false},
+		{"unsigned-zero-divisor", unsigned, word(10), word(0), 0, true},
+		{"negative-dividend", signed, word(-10), word(3), -1, false},
+		{"negative-divisor", signed, word(10), word(-3), 1, false},
+		{"both-negative", signed, word(-10), word(-3), -1, false},
+		{"signed-minimum", signed, "8" + strings.Repeat("0", 63), word(-1), 0, false},
+		{"signed-zero-divisor", signed, word(-10), word(0), 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := compiled.MethodIdentifiers[tc.signature]
+			if len(selector) != 8 {
+				t.Fatalf("missing compiler selector for %s", tc.signature)
+			}
+			got, err := devnet.CallContract(address, "0x"+selector+tc.left+tc.right)
+			if tc.revert {
+				if err == nil || !strings.Contains(err.Error(), "execution reverted") {
+					t.Fatalf("compiled call returned %+v (%v), want revert", got, err)
+				}
+				return
+			}
+			if err != nil || got.ReturnValue != strconv.FormatInt(tc.want, 10) ||
+				got.EncodedResult != "0x"+word(tc.want) || got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want remainder %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIDEStaticRemainder(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	for _, opcode := range []string{"06", "07"} {
+		t.Run(opcode, func(t *testing.T) {
+			const returnWord = "60005260206000f3"
+			code := "0x5f600a" + opcode + returnWord
+			got, err := runStaticEVMSubset(code, calldata, nil, true)
+			if err != nil || got.EncodedResult != abiZeroWord || got.StepCount != 8 {
+				t.Fatalf("zero divisor returned %+v (%v), want zero in eight steps", got, err)
+			}
+			if _, err := runStaticEVMSubset("0x5f"+opcode, calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+				t.Errorf("IDE short stack returned %v", err)
+			}
+			unsupported := "unsupported opcode 0x" + opcode + " in local EVM subset"
+			if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+				t.Errorf("ordinary static call returned %v", err)
+			}
+			if _, _, err := CallBoundedContractAs(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+				t.Errorf("static call with caller returned %v", err)
+			}
+			if _, err := runStatefulEVMSubset(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+				t.Errorf("stateful call returned %v", err)
+			}
+		})
+	}
+}
+
 func TestIDECompiledMultipleReturns(t *testing.T) {
 	const artifactPath = "ide-multiple-returns.json"
 	fixture, err := os.ReadFile("testdata/" + artifactPath)
