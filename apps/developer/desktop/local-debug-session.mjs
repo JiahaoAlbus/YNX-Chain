@@ -46,6 +46,26 @@ export function createDebugRpcQueue(receive, isClosed, fail) {
     return queue;
   };
 }
+export function createDebugPreparationTracker() {
+  const pending = new Set();
+  return {
+    size: () => pending.size,
+    track(operation) {
+      pending.add(operation);
+      operation.then(() => pending.delete(operation), () => pending.delete(operation));
+      return operation;
+    },
+    async wait(timeoutMs) {
+      if (!pending.size) return;
+      let timer;
+      try {
+        await Promise.race([Promise.allSettled([...pending]), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Debug preparation cleanup is unconfirmed.')), timeoutMs);
+        })]);
+      } finally { clearTimeout(timer); }
+    },
+  };
+}
 export const DEBUGPY_PINS = Object.freeze({
   'adapter/__main__.py': 'ce6d475e0a1e5dce3cc79b51c254561a8031041b31f1d11904a53dad4e5a095f',
   'adapter/clients.py': '92df10a72a3c013f55b856e56236649b2f9dfbc5d056735ce2e525fbaea2db7c',
@@ -174,8 +194,13 @@ export function dapDecoder(receive) {
   };
 }
 const encodeDap = message => { const body = JSON.stringify(message); return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`; };
-async function allocate(leased) {
+export async function allocateDebugEndpoints(leased) {
   const servers = [], ports = [];
+  const close = async () => {
+    const results = await Promise.allSettled(servers.map(s => new Promise((ok, fail) => s.close(error => error ? fail(error) : ok()))));
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, 'Debug endpoint release is unconfirmed.');
+  };
   try {
     while (ports.length < 3) {
       const server = createServer(); await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
@@ -183,8 +208,14 @@ async function allocate(leased) {
       if (leased.has(port)) { await new Promise(ok => server.close(ok)); continue; }
       leased.add(port); servers.push(server); ports.push(port);
     }
-    return { ports, release: () => Promise.all(servers.map(s => new Promise(ok => s.close(ok)))) };
-  } catch (error) { await Promise.all(servers.map(s => new Promise(ok => s.close(ok)))); ports.forEach(p => leased.delete(p)); throw error; }
+    let releasing; return { ports, release: () => releasing ||= close() };
+  } catch (error) {
+    try { await close(); } catch (failure) {
+      const unknown = new AggregateError([error, failure], 'Debug endpoint allocation and cleanup failed.', { cause: error });
+      unknown.code = 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN'; throw unknown;
+    }
+    ports.forEach(p => leased.delete(p)); throw error;
+  }
 }
 
 // Runs OUTSIDE the ordinary workbench sandbox. Each child receives a fresh
@@ -195,7 +226,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
   if (directory.uid !== process.getuid() || (directory.mode & 0o777) !== 0o700) throw Error('Debug supervisor needs its private IPC directory');
   if (!Number.isInteger(lifetimeMs) || lifetimeMs < 1000 || lifetimeMs > 2 * 60 * 60 * 1000 || !Number.isInteger(maxSessions) || maxSessions < 1 || maxSessions > 16 || !Number.isInteger(cleanupTimeoutMs) || cleanupTimeoutMs < 50 || cleanupTimeoutMs > 5000) throw Error('Invalid debug session budget');
   const path = join(context.ipcTemporary, 'debug.sock'), credential = randomBytes(32).toString('hex');
-  const sessions = new Set(), sockets = new Set(), leased = new Set(), seen = new Set();
+  const sessions = new Set(), sockets = new Set(), leased = new Set(), seen = new Set(), preparations = createDebugPreparationTracker();
   const pty = await loadSealedDebugPty();
   let stopped = false, faulted = false, preparing = 0;
   const cleanupErrors = [];
@@ -247,8 +278,15 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       opening = true; seen.add(request.requestId); clearTimeout(handshake);
       preparing++;
       let data, allocation;
-      try { data = await descriptor(request); if (socket.destroyed || stopped) throw Error('Debug session was cancelled during preparation'); allocation = await allocate(leased); }
-      catch (error) { preparing--; throw error; }
+      try {
+        data = await descriptor(request); if (socket.destroyed || stopped) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
+        if (socket.destroyed || stopped) {
+          try { await allocation.release(); } catch (error) { faulted = true; reportCleanup(error); throw error; }
+          allocation.ports.forEach(port => leased.delete(port));
+          throw Error('Debug session was cancelled during endpoint allocation');
+        }
+      }
+      catch (error) { preparing--; if (error?.code === 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN') { faulted = true; reportCleanup(error); } throw error; }
       let child, terminal, childDone, terminalEnded = false, terminated = false, stopPromise, launch, reverse;
       const escape = path => path.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
       const policy = debugSessionPolicy(basePolicy, allocation.ports, bootstrap) + (bootstrapProof ? bootstrapProof.paths.map(path => `\n(allow file-read* (literal "${escape(path)}"))`).join('') + bootstrapProof.ancestors.map(path => `\n(allow file-read-metadata (literal "${escape(path)}"))`).join('') : '');
@@ -259,6 +297,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           clearTimeout(timer);
           const failures = [];
           try {
+            try { await allocation.release(); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
             for (const pid of [terminal?.pid, child?.pid].filter(Boolean)) {
               try { await exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [String(pid), '--force'], { timeout: cleanupTimeoutMs }); }
               catch (error) { failures.push(new Error('Debug descendant cleanup could not be verified', { cause: error })); }
@@ -346,10 +385,13 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           else throw Error('Unknown debug session operation');
         };
         send({ kind: 'ready', sessionId: session.id, ports: allocation.ports });
-      } catch (error) { await allocation.release().catch(() => {}); await stop(); throw error; }
+      } catch (error) {
+        try { await stop(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Debug startup and cleanup failed.', { cause: error }); }
+        throw error;
+      }
     }
     const enqueue = createDebugRpcQueue(async message => {
-      if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); await start(message); }
+      if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); await preparations.track(start(message)); }
       else await session.receive(message);
     }, () => failed || stopped || socket.destroyed || socket.writableEnded, fail);
     socket.on('data', chunk => {
@@ -367,7 +409,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
   return { path, credential, projectId: context.id, activeSessions: () => sessions.size,
     stop: () => closing ||= (async () => {
       stopped = true; sockets.forEach(s => s.destroy());
-      const failures = (await Promise.allSettled([...sessions].map(s => s.stop()))).filter(result => result.status === 'rejected').map(result => result.reason);
+      const failures = (await Promise.allSettled([...sessions].map(s => s.stop()).concat(preparations.wait(cleanupTimeoutMs)))).filter(result => result.status === 'rejected').map(result => result.reason);
       try { await new Promise((ok, fail) => server.close(error => error ? fail(error) : ok())); } catch (error) { failures.push(error); }
       try { await unlink(path); } catch (error) { if (error.code !== 'ENOENT') failures.push(error); }
       for (const error of cleanupErrors) if (!failures.includes(error)) failures.push(error);

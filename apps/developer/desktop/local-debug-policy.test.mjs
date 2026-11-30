@@ -26,6 +26,22 @@ test('debug RPC messages remain ordered during asynchronous admission',async()=>
  const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>assert.fail(error));
  const first=enqueue('{"op":"start"}');await waiting;const second=enqueue('{"op":"dap"}');assert.deepEqual(received,['start']);release();await Promise.all([first,second]);assert.deepEqual(received,['start','dap']);
 });
+test('debug shutdown waits for the original in-flight preparation to settle',async()=>{
+ const tracker=supervisor.createDebugPreparationTracker();let release;const pending=new Promise(resolve=>release=resolve);tracker.track(pending);
+ let settled=false;const shutdown=tracker.wait(1000).then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ release();await shutdown;assert.equal(settled,true);assert.equal(tracker.size(),0);
+});
+test('debug shutdown reports unknown when an in-flight preparation does not settle',async()=>{
+ const tracker=supervisor.createDebugPreparationTracker();let release;const pending=new Promise(resolve=>release=resolve);tracker.track(pending);
+ await assert.rejects(tracker.wait(20),/preparation.*unconfirmed/i);assert.equal(tracker.size(),1);release();await pending;await tracker.wait(1000);assert.equal(tracker.size(),0);
+});
+test('real debug endpoints release once and can be rebound only after the release receipt',async()=>{
+ const leased=new Set(),allocation=await supervisor.allocateDebugEndpoints(leased);assert.equal(new Set(allocation.ports).size,3);assert.equal(leased.size,3);
+ const first=allocation.release(),second=allocation.release();assert.equal(first,second);await first;
+ const server=createServer();try{server.listen(allocation.ports[0],'127.0.0.1');await once(server,'listening');assert.equal(server.address().port,allocation.ports[0]);}
+ finally{await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+ assert.equal(leased.size,3);
+});
 test('Python launch forwards safe environment overrides and preserves explicit removals',()=>{
  const overrides=Object.freeze({APP_MODE:'debug',UNSET_THIS:null,YNX_DEBUG_CREDENTIAL:'forged',PYTHONDONTWRITEBYTECODE:'0'});
  const forwarded=supervisor.normalizePythonLaunchEnvironment(overrides);
