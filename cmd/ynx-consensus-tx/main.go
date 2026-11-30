@@ -23,6 +23,13 @@ const (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--build-info" {
+		if err := writeTransactionCLIBuildInfo(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		var command func([]string, io.Writer, io.Writer) error
 		switch os.Args[1] {

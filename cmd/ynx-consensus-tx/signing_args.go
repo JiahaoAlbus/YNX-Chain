@@ -26,6 +26,7 @@ func parseSigningArguments(args []string, diagnostics io.Writer) (transactionOpt
 	flags := flag.NewFlagSet("ynx-consensus-tx", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
 	flags.Usage = func() {
+		fmt.Fprintln(diagnostics, "Use --build-info by itself to print the executable's embedded build metadata.")
 		fmt.Fprintln(diagnostics, "Use wrap-pq-whole -wire <signed file> [-format raw|json] to wrap an already signed PQ batch.")
 		fmt.Fprintln(diagnostics, "Use read-pq-whole-account -wire <signed file> -rpc <Comet URL> to read the sender's committed account.")
 		fmt.Fprintln(diagnostics, "Use submit-pq-whole -wire <signed file> -rpc <Comet URL> -attempt-dir <existing directory> for one CheckTx submission.")
