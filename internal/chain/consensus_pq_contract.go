@@ -23,8 +23,9 @@ func buildContractArtifactFromCompiler(address, deployer, name, source string, v
 	compiler := SolidityCompilerConfig()
 	events := extractContractEvents(source)
 	functions := extractContractFunctions(source)
-	runtimeStorageSlots := extractRuntimeStorageSlots(source)
-	runtimeStorage := extractRuntimeStorage(source, deployer, constructorArgs)
+	storageMatches := publicStateSlotPattern.FindAllStringSubmatch(source, -1)
+	runtimeStorageSlots := runtimeStorageSlotsFromMatches(storageMatches)
+	runtimeStorage := runtimeStorageFromMatches(source, deployer, constructorArgs, storageMatches)
 	if hasCompilerArtifact {
 		events = mergeCompilerArtifactEvents(compilerArtifact.ABIEvents, events)
 		functions = mergeCompilerArtifactFunctions(compilerArtifact.ABIFunctions, functions, source)

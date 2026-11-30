@@ -4439,9 +4439,11 @@ func extractPublicGetterReturnValues(source string) map[string]string {
 }
 
 func extractRuntimeStorage(source, deployer string, constructorArgs []string) map[string]string {
+	return runtimeStorageFromMatches(source, deployer, constructorArgs, publicStateSlotPattern.FindAllStringSubmatch(source, -1))
+}
+
+func runtimeStorageFromMatches(source, deployer string, constructorArgs []string, matches [][]string) map[string]string {
 	storage := map[string]string{}
-	stateSlots := extractRuntimeStorageSlotMetadata(source)
-	matches := publicStateSlotPattern.FindAllStringSubmatch(source, -1)
 	for slot, match := range matches {
 		if len(match) != 4 {
 			continue
@@ -4465,7 +4467,10 @@ func extractRuntimeStorage(source, deployer string, constructorArgs []string) ma
 			}
 		}
 	}
-	applyConstructorArgsToRuntimeStorage(source, deployer, constructorArgs, stateSlots, storage)
+	if len(constructorArgs) != 0 {
+		stateSlots := runtimeStorageSlotMetadata(matches)
+		applyConstructorArgsToRuntimeStorage(source, deployer, constructorArgs, stateSlots, storage)
+	}
 	if len(storage) == 0 {
 		return nil
 	}
@@ -4473,17 +4478,21 @@ func extractRuntimeStorage(source, deployer string, constructorArgs []string) ma
 }
 
 func extractRuntimeStorageSlots(source string) map[string]int {
-	slots := map[string]int{}
-	for name, slot := range extractRuntimeStorageSlotMetadata(source) {
-		slots[name] = slot.Slot
-	}
-	if len(slots) == 0 {
+	return runtimeStorageSlotsFromMatches(publicStateSlotPattern.FindAllStringSubmatch(source, -1))
+}
+
+func runtimeStorageSlotsFromMatches(matches [][]string) map[string]int {
+	if len(matches) == 0 {
 		return nil
+	}
+	slots := make(map[string]int, len(matches))
+	for slot, match := range matches {
+		slots[strings.TrimSpace(match[2])] = slot
 	}
 	return slots
 }
 
-func extractRuntimeStorageSlotMetadata(source string) map[string]struct {
+func runtimeStorageSlotMetadata(matches [][]string) map[string]struct {
 	Kind string
 	Slot int
 } {
@@ -4491,7 +4500,6 @@ func extractRuntimeStorageSlotMetadata(source string) map[string]struct {
 		Kind string
 		Slot int
 	}{}
-	matches := publicStateSlotPattern.FindAllStringSubmatch(source, -1)
 	for slot, match := range matches {
 		if len(match) != 4 {
 			continue
