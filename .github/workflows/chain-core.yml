@@ -617,7 +617,8 @@ jobs:
             exit 1
           fi
           cat "$drain_events"
-          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessMigratedContractColdRead$' ./cmd/ynx-comet > "$processes"; then
+          process_tests='^TestBootstrapCometProcessMigrated(ContractColdRead|PQQuorumContinuation)$'
+          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$process_tests" ./cmd/ynx-comet > "$processes"; then
             cat "$processes"
             exit 1
           fi
@@ -640,6 +641,7 @@ jobs:
           })
           validate(Path(sys.argv[3]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
               'TestBootstrapCometProcessMigratedContractColdRead': ('classic', 'account-pq'),
+              'TestBootstrapCometProcessMigratedPQQuorumContinuation': (),
           })
           validate(Path(sys.argv[4]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {
               'TestGatewayPQContractExecutionObservation': (

@@ -29,6 +29,7 @@ type loopbackWalletGateway struct {
 	endpoint string
 	client   *http.Client
 	nextID   int
+	stop     func()
 }
 
 func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, cometRPC string, options ...string) *loopbackWalletGateway {
@@ -43,7 +44,7 @@ func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, comet
 	}
 	args := []string{"-http", address, "-comet-rpc", cometRPC, "-public-cutover-authorized=false"}
 	args = append(args, options...)
-	startLoopbackTestProcess(t, ctx, binary, args, os.Interrupt, func(probe context.Context) error {
+	stop := startLoopbackTestProcess(t, ctx, binary, args, os.Interrupt, func(probe context.Context) error {
 		conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
 		if err != nil {
 			return err
@@ -52,6 +53,7 @@ func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, comet
 	})
 	return &loopbackWalletGateway{
 		endpoint: "http://" + address + "/evm",
+		stop:     stop,
 		client: &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
@@ -120,7 +122,12 @@ func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context,
 // Export only public HTTP observations made by this disposable loopback test.
 func captureWalletAuthorizationHTTP(t *testing.T, stage, route, network string, status int, headers http.Header, body []byte) {
 	t.Helper()
-	dir := os.Getenv("YNX_WALLET_AUTHORIZATION_PUBLIC_EVIDENCE_DIR")
+	captureWalletPublicHTTP(t, "YNX_WALLET_AUTHORIZATION_PUBLIC_EVIDENCE_DIR", stage, route, network, status, headers, body)
+}
+
+func captureWalletPublicHTTP(t *testing.T, env, stage, route, network string, status int, headers http.Header, body []byte) {
+	t.Helper()
+	dir := os.Getenv(env)
 	if dir == "" {
 		return
 	}
@@ -133,12 +140,12 @@ func captureWalletAuthorizationHTTP(t *testing.T, stage, route, network string, 
 	}{Route: route, ExpectedNetwork: network, Status: status, Headers: headers, Body: body}
 	file, err := os.OpenFile(filepath.Join(dir, stage+".json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		t.Fatalf("open new public Wallet authorization receipt: %v", err)
+		t.Fatalf("open new public Wallet receipt: %v", err)
 	}
 	encodeErr := json.NewEncoder(file).Encode(receipt)
 	closeErr := file.Close()
 	if encodeErr != nil || closeErr != nil {
-		t.Fatalf("write public Wallet authorization receipt: %v, close: %v", encodeErr, closeErr)
+		t.Fatalf("write public Wallet receipt: %v, close: %v", encodeErr, closeErr)
 	}
 }
 

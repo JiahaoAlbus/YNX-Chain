@@ -201,7 +201,7 @@ func testMigratedContractColdRead(t *testing.T, binary, gatewayBinary string) {
 		clear(nodeKey.PrivKey.Bytes())
 		checkMigratedContractGatewayRefusal(t, ctx, client, gatewayBinary, config.RPC.ListenAddress, address,
 			nodeID, options.originalGenesisHash, options.genesisHash, options.migrationHash)
-		wire = migratedContractPQUpdate(t, f, signer, firstExecution, calldata, before.Nonce+1)
+		wire = migratedContractPQUpdate(t, f.migration, f.owner, signer, firstExecution, calldata, before.Nonce+1)
 		fee = int64(ynxauth.ContractExecuteFee)
 	} else {
 		checkUnavailable(executionStatePath, rpcclient.ABCIQueryOptions{Height: initialHeight}, nil,
@@ -277,7 +277,7 @@ func testMigratedContractColdRead(t *testing.T, binary, gatewayBinary string) {
 		}
 		// A fresh action from the cold prestate proves both recovered authority
 		// and recovered storage are usable for the next committed operation.
-		next := migratedContractPQUpdate(t, f, signer, coldPrestate, "0x7cf5dab0"+word("1")[2:], coldAccount.Nonce+1)
+		next := migratedContractPQUpdate(t, f.migration, f.owner, signer, coldPrestate, "0x7cf5dab0"+word("1")[2:], coldAccount.Nonce+1)
 		nextHash := consensus.SignedTransactionHash(next)
 		if nextHash == actionHash {
 			t.Fatal("cold continuation must create a new original PQ action")
@@ -381,7 +381,7 @@ func registerMigratedContractPQOwner(t *testing.T, d *chain.Devnet, owner string
 	return signer
 }
 
-func migratedContractPQUpdate(t *testing.T, f *cometJournalFixture, signer *ynxbatch.PrivateKey, prestate consensus.PQContractExecutionState, calldata string, nonce uint64) []byte {
+func migratedContractPQUpdate(t *testing.T, migration chain.ConsensusMigrationState, owner string, signer *ynxbatch.PrivateKey, prestate consensus.PQContractExecutionState, calldata string, nonce uint64) []byte {
 	t.Helper()
 	const kind = ynxauth.ActionContractExecute
 	payload, err := ynxauth.EncodeActionPayload(kind, ynxauth.ContractExecutePayload{
@@ -392,14 +392,14 @@ func migratedContractPQUpdate(t *testing.T, f *cometJournalFixture, signer *ynxb
 	if err != nil {
 		t.Fatal(err)
 	}
-	network := f.migration.AccountPolicy.NetworkID
-	action := ynxauth.Action{ChainID: network, NativeChainID: uint64(f.migration.Network.ChainID), Owner: f.owner, Kind: kind,
+	network := migration.AccountPolicy.NetworkID
+	action := ynxauth.Action{ChainID: network, NativeChainID: uint64(migration.Network.ChainID), Owner: owner, Kind: kind,
 		Payload: payload, Nonce: nonce, Fee: ynxauth.ContractExecuteFee}
 	message, err := action.SigningBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := ynxbatch.BatchSign(signer, ynxbatch.Metadata{ChainID: network, Owner: f.owner, Purpose: ynxauth.TransactionPurpose},
+	batch, err := ynxbatch.BatchSign(signer, ynxbatch.Metadata{ChainID: network, Owner: owner, Purpose: ynxauth.TransactionPurpose},
 		[][]byte{message}, ynxbatch.SignOptions{Optimized: true})
 	if err != nil {
 		t.Fatal(err)
