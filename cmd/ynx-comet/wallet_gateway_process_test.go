@@ -20,6 +20,8 @@ import (
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
+	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 )
 
 type loopbackWalletGateway struct {
@@ -111,6 +113,48 @@ func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context,
 		t.Fatalf("unexpected bootstrap read %s: HTTP %d, %d bytes, %v", path, response.StatusCode, len(raw), err)
 	}
 	return response.Header, raw
+}
+
+func (g *loopbackWalletGateway) checkRegisteredAuthorization(t *testing.T, ctx context.Context, client *rpchttp.HTTP, chainID int64, at loopbackCometCheckpoint, registeredAt uint64, intent ynxauth.RegistrationIntent, nonce uint64, committedStatus string) []byte {
+	t.Helper()
+	_, raw := g.readBootstrap(t, ctx, "/accounts/"+intent.Owner+"/authorization", http.StatusOK, consensus.MaxPQWalletQueryBytes+1)
+	var view consensus.PQWalletAccountView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode Gateway Wallet authorization: %v", err)
+	}
+	if err := consensus.ValidatePQWalletAccountView(view, intent.Owner); err != nil {
+		t.Fatalf("invalid Gateway Wallet authorization: %v", err)
+	}
+	if view.NativeChainID != chainID || view.NetworkID != hex.EncodeToString(intent.ChainID) ||
+		view.CommittedHeight != at.applicationHeight || view.CommittedAppHash != hex.EncodeToString(at.appHash) ||
+		view.ExecutionHeight != uint64(at.applicationHeight+1) || view.LedgerNonce != nonce ||
+		view.AuthorizationStatus != "active" || !view.PQSigningEnabled ||
+		view.CommittedAuthorizationStatus != committedStatus || view.CommittedPQSigningEnabled != (committedStatus == "active") ||
+		view.Policy == nil || len(view.Policy.Records) != 1 || len(view.Policy.Revocations) != 0 {
+		t.Fatalf("Gateway Wallet authorization did not match the committed checkpoint or next execution policy: height=%d nonce=%d committed=%s next=%s", view.CommittedHeight, view.LedgerNonce, view.CommittedAuthorizationStatus, view.AuthorizationStatus)
+	}
+	record := view.Policy.Records[0]
+	if record.Owner != intent.Owner || record.Revision != intent.NewRevision || record.LedgerNonce != intent.LedgerNonce ||
+		record.RegisteredAt != registeredAt || record.ActiveFrom != intent.ActivateAt ||
+		!bytes.Equal(record.PKA, intent.PKA) || !bytes.Equal(record.PKB, intent.PKB) {
+		t.Fatal("Gateway Wallet authorization changed the original registration record")
+	}
+	application := queryLoopbackComet(t, ctx, client, consensus.PQWalletAuthorizationPath+intent.Owner)
+	if raw[len(raw)-1] != '\n' || !bytes.Equal(raw[:len(raw)-1], application) {
+		t.Fatal("Gateway Wallet authorization changed the committed ABCI wire projection")
+	}
+	t.Logf("Gateway Wallet authorization matched the original registration and ABCI bytes at height=%d nonce=%d committed=%s next=%s", view.CommittedHeight, view.LedgerNonce, view.CommittedAuthorizationStatus, view.AuthorizationStatus)
+	return raw
+}
+
+func (g *loopbackWalletGateway) checkUnavailableAuthorization(t *testing.T, ctx context.Context, owner string) {
+	t.Helper()
+	_, raw := g.readBootstrap(t, ctx, "/accounts/"+owner+"/authorization", http.StatusBadGateway, 4096)
+	var failure map[string]string
+	if err := json.Unmarshal(raw, &failure); err != nil || len(failure) != 1 || failure["error"] == "" {
+		t.Fatalf("Gateway returned authorization data with Comet stopped: %s (%v)", raw, err)
+	}
+	t.Log("Gateway Wallet authorization unavailable with Comet stopped: HTTP 502")
 }
 
 func (g *loopbackWalletGateway) checkNativeBootstrap(t *testing.T, ctx context.Context, source []byte, chainID int64, pins consensus.ConsensusBootstrapPins, height int64, appHash string) []byte {

@@ -244,7 +244,13 @@ jobs:
           sys.path.insert(0, 'scripts/verify')
           from chain_query_detach_check import validate
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
-              'TestBootstrapCometProcessCommitsAndColdRestarts': ('native', 'account-pq-whole'),
+              'TestBootstrapCometProcessCommitsAndColdRestarts': (
+                  'native', 'account-pq-whole',
+                  'account-pq-whole/wallet-authorization-after-registration',
+                  'account-pq-whole/wallet-authorization-after-whole',
+                  'account-pq-whole/wallet-authorization-unavailable',
+                  'account-pq-whole/wallet-authorization-cold-restart',
+              ),
               'TestBootstrapCometProcessReadBoundAbsentWholeOwner': (),
           })
           validate(Path(sys.argv[2]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {

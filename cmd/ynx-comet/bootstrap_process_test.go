@@ -198,20 +198,8 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	stop := startLoopbackCometProcess(t, ctx, binary, args, client)
-	var height int64
-	var appHash string
-	for {
-		info, err := client.ABCIInfo(ctx)
-		if err == nil && info.Response.LastBlockHeight >= f.doc.InitialHeight {
-			height, appHash = info.Response.LastBlockHeight, hex.EncodeToString(info.Response.LastBlockAppHash)
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("wait for local initial commit: %v", ctx.Err())
-		case <-time.After(30 * time.Millisecond):
-		}
-	}
+	height, initialAppHash := waitLoopbackCometInitialCommit(t, ctx, client, f.doc.InitialHeight)
+	appHash := hex.EncodeToString(initialAppHash)
 
 	read := func(endpoint, status string) []byte {
 		t.Helper()
@@ -281,12 +269,7 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	}
 	stop()
 	gateway.checkUnavailableNativeBootstrap(t, ctx)
-	_, offlineAuthorization := gateway.readBootstrap(t, ctx, authorizationPath, http.StatusBadGateway, 4096)
-	var offline map[string]string
-	if err := json.Unmarshal(offlineAuthorization, &offline); err != nil || len(offline) != 1 || offline["error"] == "" {
-		t.Fatalf("Gateway returned authorization data with Comet stopped: %s", offlineAuthorization)
-	}
-	t.Log("Gateway Wallet owner observation unavailable: HTTP 502")
+	gateway.checkUnavailableAuthorization(t, ctx, f.owner)
 	read(routedRPC, "unknown")
 	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
 	if !bytes.Equal(read(routedRPC, "absent"), before) {
@@ -368,6 +351,8 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	var wholeWire []byte
 	var wholeWirePath string
 	rpcURL := strings.Replace(config.RPC.ListenAddress, "tcp://", "http://", 1)
+	var walletGateway *loopbackWalletGateway
+	var readAuthorization func(*testing.T, loopbackCometCheckpoint, uint64, string) []byte
 	readWholeAccount := func(status string, height int64, appHash []byte, nonce uint64, balance int64) []byte {
 		t.Helper()
 		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", wholeWirePath, "-rpc", rpcURL)
@@ -402,12 +387,25 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		return raw
 	}
 	if accountPQ {
-		registration, wire := loopbackCometPQAccountWires(t, f)
-		registered := commitLoopbackCometTx(t, ctx, client, registration, firstHeight)
-		if registered.applicationHeight+1 < f.doc.InitialHeight+2 {
-			t.Fatal("account PQ registration has not reached its activation height")
+		initialHeight, _ := waitLoopbackCometInitialCommit(t, ctx, client, firstHeight)
+		// Start PQ signing after the registration's proof block so the Wallet
+		// read can distinguish committed from next-execution policy.
+		registration, wire, intent := loopbackCometPQAccountWires(t, f, uint64(initialHeight+3))
+		registered := commitLoopbackCometTx(t, ctx, client, registration, initialHeight+1)
+		if uint64(registered.applicationHeight+1) != intent.ActivateAt {
+			t.Fatalf("expected the registration checkpoint just before activation at %d, got %d", intent.ActivateAt, registered.applicationHeight)
 		}
 		t.Logf("account PQ registration height=%d", registered.blockHeight)
+		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
+		readAuthorization = func(t *testing.T, at loopbackCometCheckpoint, nonce uint64, committedStatus string) []byte {
+			t.Helper()
+			return walletGateway.checkRegisteredAuthorization(t, ctx, client, f.migration.Network.ChainID, at, uint64(registered.blockHeight), intent, nonce, committedStatus)
+		}
+		if !t.Run("wallet-authorization-after-registration", func(t *testing.T) {
+			readAuthorization(t, registered, 1, "pending_activation")
+		}) {
+			t.FailNow()
+		}
 		wholeWirePath = filepath.Join(t.TempDir(), "signed-whole.wire")
 		if err := os.WriteFile(wholeWirePath, wire, 0600); err != nil {
 			t.Fatal(err)
@@ -467,7 +465,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	recipientBytes := readAccount(f.recipient, 0, 7)
 	var proofBytes, wholeAccountBytes []byte
 	var absentAccountBytes []byte
-	var walletGateway *loopbackWalletGateway
+	var walletAuthorization []byte
 	var walletFeeModel json.RawMessage
 	walletPins := consensus.ConsensusBootstrapPins{
 		OriginalGenesisHash: options.originalGenesisHash, CometGenesisSHA256: options.genesisHash,
@@ -511,12 +509,17 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Logf("normal Comet returned account absence code=1 at committed height=%d", absent.Response.Height)
 		absentAccountBytes = readBoundAbsence()
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
-		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
+		t.Run("wallet-authorization-after-whole", func(t *testing.T) {
+			walletAuthorization = readAuthorization(t, checkpoint, wantNonce, "active")
+		})
 		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, walletPins, checkpoint)
 		walletGateway.checkUnavailablePersistence(t, ctx, options.state, checkpoint)
 	}
 	stop()
 	if accountPQ {
+		t.Run("wallet-authorization-unavailable", func(t *testing.T) {
+			walletGateway.checkUnavailableAuthorization(t, ctx, f.owner)
+		})
 		offline := walletGateway.read(t, ctx, "ynx_getFeeModel")
 		if len(offline.Result) != 0 || offline.Error == nil || offline.Error.Code != -32004 {
 			t.Fatalf("Wallet fee model survived stopped Comet: %s %+v", offline.Result, offline.Error)
@@ -543,6 +546,11 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Fatal("cold process changed the original account readback")
 	}
 	if accountPQ {
+		t.Run("wallet-authorization-cold-restart", func(t *testing.T) {
+			if !bytes.Equal(walletAuthorization, readAuthorization(t, checkpoint, wantNonce, "active")) {
+				t.Fatal("cold Comet changed the registered Wallet authorization response")
+			}
+		})
 		if !bytes.Equal(absentAccountBytes, readBoundAbsence()) {
 			t.Fatal("cold Comet changed the bound account absence observation")
 		}
@@ -580,6 +588,21 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 type loopbackCometCheckpoint struct {
 	blockHeight, applicationHeight int64
 	blockHash, appHash             []byte
+}
+
+func waitLoopbackCometInitialCommit(t *testing.T, ctx context.Context, client *rpchttp.HTTP, initialHeight int64) (int64, []byte) {
+	t.Helper()
+	for {
+		info, err := client.ABCIInfo(ctx)
+		if err == nil && info.Response.LastBlockHeight >= initialHeight {
+			return info.Response.LastBlockHeight, info.Response.LastBlockAppHash
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for local initial commit: %v", ctx.Err())
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
 }
 
 func commitLoopbackCometTx(t *testing.T, ctx context.Context, client *rpchttp.HTTP, payload []byte, firstHeight int64) loopbackCometCheckpoint {
@@ -648,7 +671,7 @@ func queryLoopbackComet(t *testing.T, ctx context.Context, client *rpchttp.HTTP,
 	return result.Response.Value
 }
 
-func loopbackCometPQAccountWires(t *testing.T, f *cometJournalFixture) ([]byte, []byte) {
+func loopbackCometPQAccountWires(t *testing.T, f *cometJournalFixture, activateAt uint64) ([]byte, []byte, ynxauth.RegistrationIntent) {
 	t.Helper()
 	network, err := hex.DecodeString(f.migration.OriginalGenesisHash)
 	if err != nil {
@@ -673,7 +696,7 @@ func loopbackCometPQAccountWires(t *testing.T, f *cometJournalFixture) ([]byte, 
 		return wire
 	}
 	intent := ynxauth.RegistrationIntent{ChainID: network, Owner: f.owner, PKA: pub.PKA, PKB: pub.PKB,
-		NewRevision: 1, LedgerNonce: 1, ActivateAt: uint64(f.doc.InitialHeight + 2)}
+		NewRevision: 1, LedgerNonce: 1, ActivateAt: activateAt}
 	message, err := intent.SigningBytes()
 	if err != nil {
 		t.Fatal(err)
@@ -699,7 +722,7 @@ func loopbackCometPQAccountWires(t *testing.T, f *cometJournalFixture) ([]byte, 
 		}
 		return message
 	}
-	return payload, whole(ynxauth.TransactionPurpose, transfer(7, 2), transfer(11, 4))
+	return payload, whole(ynxauth.TransactionPurpose, transfer(7, 2), transfer(11, 4)), intent
 }
 
 func readLoopbackCometWhole(t *testing.T, ctx context.Context, client *rpchttp.HTTP, wire, payload []byte, height int64) []byte {
