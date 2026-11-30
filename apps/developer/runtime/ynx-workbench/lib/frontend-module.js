@@ -249,6 +249,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
     onStart() {
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
+      require('./task-terminal-attachment').setMessageLocale(() => nls.locale);
       require('./task-terminal-attachment').setNotification(() => context.container.get(MessageService).error(
         String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.'));
     },

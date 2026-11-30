@@ -157,6 +157,16 @@ test('connection failure reports whether the original shell exit was confirmed b
   assert.match(messages.at(-1),fail?/cleanup.*unconfirmed/i:/original terminal exited/i);
  }
 });
+test('terminal recovery messages follow the active Chinese locale without hiding an unknown result',async()=>{
+ const {setMessageLocale}=require('../../ynx-workbench/lib/task-terminal-attachment');setMessageLocale(()=>'zh-CN');
+ try{
+  for(const fail of [false,true]){
+   const f=fixture({kind:'user',connect:false,timeout:10}),messages=[];f.widget.createTerminal=async()=>17;f.widget.writeLine=value=>messages.push(value);f.widget.shellTerminalServer.close=async()=>{if(fail)throw Error('close unknown');};
+   await assert.rejects(f.widget.start());assert.match(messages[0],/正在确认原终端/);assert.match(messages.at(-1),fail?/清理结果未确认/:/原终端已退出/);
+  }
+  const retained=fixture({kind:'task',connect:false,timeout:10}),messages=[];retained.widget.writeLine=value=>messages.push(value);await assert.rejects(retained.widget.start(17));assert.match(messages.at(-1),/原任务已保留/);
+ }finally{setMessageLocale(()=>undefined);}
+});
 test('a replaced connection provider cannot certify the original shell close',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10});let closes=0;f.widget.connectionProvider={};f.widget.createTerminal=async()=>17;
  f.widget.shellTerminalServer.close=async()=>{closes++;f.widget.connectionProvider={};};

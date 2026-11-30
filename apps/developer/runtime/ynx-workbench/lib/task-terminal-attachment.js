@@ -93,6 +93,18 @@ async function confirmTrackedInput(widget, ticket, timeoutMs = 10000) {
 }
 let notify = () => {};
 function setNotification(callback) { notify = callback; }
+let messageLocale = () => undefined;
+function setMessageLocale(callback) { messageLocale = callback; }
+function terminalMessage(key) {
+  const messages = {
+    checking: ['Terminal output could not connect. Checking the original terminal before retry.', '终端输出连接失败。正在确认原终端状态，请稍后再重试。'],
+    unconfirmed: ['Terminal cleanup is unconfirmed. Check the original terminal before retrying.', '终端清理结果未确认。请确认原终端状态后再重试。'],
+    exited: ['The original terminal exited. Close this terminal and retry.', '原终端已退出。请关闭此终端后重试。'],
+    retained: ['The original task was retained. Close this terminal and reconnect.', '原任务已保留。请关闭此终端后重新连接。'],
+  };
+  let locale; try { locale = messageLocale(); } catch (_) {}
+  return messages[key][String(locale || '').toLowerCase().startsWith('zh') ? 1 : 0];
+}
 function installOn(prototype, timeoutMs = 10000) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
@@ -254,7 +266,7 @@ function installOn(prototype, timeoutMs = 10000) {
           failed = true;
           if (pending) failedConnections.add(pending);
           logConnection(widget, 'warn', `YNX_TERMINAL_CONNECTION id=${Number.isSafeInteger(id) ? id : -1} phase=failed elapsedMs=${Date.now() - started}`);
-          try { if (!widget.isDisposed) widget.writeLine?.('Terminal output could not connect. Checking the original terminal before retry.'); } catch (_) {}
+          try { if (!widget.isDisposed) widget.writeLine?.(terminalMessage('checking')); } catch (_) {}
           // Dismissal must not hold up failure cleanup or a later retry.
           reportFailure(pending);
           // An attachment to an existing process is not ownership of that
@@ -284,8 +296,7 @@ function installOn(prototype, timeoutMs = 10000) {
           }
         }
         if (connectionFailed) {
-          const message = cleanupFailures.length ? 'Terminal cleanup is unconfirmed. Check the original terminal before retrying.' :
-            ownsProcess ? 'The original terminal exited. Close this terminal and retry.' : 'The original task was retained. Close this terminal and reconnect.';
+          const message = terminalMessage(cleanupFailures.length ? 'unconfirmed' : ownsProcess ? 'exited' : 'retained');
           try { if (!widget.isDisposed) widget.writeLine?.(message); } catch (_) {}
         }
         if (connectionFailed && cleanupFailures.length) {
@@ -336,4 +347,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, getUncertainTerminalStart, beginOwnedTerminalStart };
+module.exports = { install, installOn, setNotification, setMessageLocale, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, getUncertainTerminalStart, beginOwnedTerminalStart };
