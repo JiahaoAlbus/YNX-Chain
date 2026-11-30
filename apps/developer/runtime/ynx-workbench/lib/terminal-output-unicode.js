@@ -15,6 +15,7 @@ function installOn(prototype) {
   const push = prototype.push;
   if (typeof push !== 'function') throw Error('Review the retained terminal output buffering contract.');
   installed.add(prototype);
+  const flushing = new WeakSet(), flushAgain = new WeakSet();
   const heldHigh = value => typeof value === 'string' && value.length === 1 && /[\uD800-\uDBFF]/.test(value);
   prototype.push = function (chunk) {
     const waiting = heldHigh(this.buffer) && this.timeout === undefined;
@@ -39,13 +40,20 @@ function installOn(prototype) {
     if (end) this.onDataEmitter.fire(value.slice(0, end));
   };
   prototype.flush = function () {
-    if (this.buffer === undefined) return;
-    clearTimeout(this.timeout);
-    const value = this.buffer; this.buffer = undefined; this.timeout = undefined;
-    for (let start = 0; start < value.length;) {
-      const end = endOfChunk(value, start, this.maxChunkSize);
-      this.onDataEmitter.fire(value.slice(start, end)); start = end;
-    }
+    if (flushing.has(this)) { flushAgain.add(this); return; }
+    flushing.add(this);
+    try {
+      do {
+        flushAgain.delete(this);
+        if (this.buffer === undefined) continue;
+        clearTimeout(this.timeout);
+        const value = this.buffer; this.buffer = undefined; this.timeout = undefined;
+        for (let start = 0; start < value.length;) {
+          const end = endOfChunk(value, start, this.maxChunkSize);
+          this.onDataEmitter.fire(value.slice(start, end)); start = end;
+        }
+      } while (flushAgain.has(this));
+    } finally { flushing.delete(this); flushAgain.delete(this); }
   };
 }
 function installRingOn(prototype) {

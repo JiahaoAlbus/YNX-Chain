@@ -47,6 +47,11 @@ test('terminal flush preserves output pushed by a synchronous listener',{timeout
  const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let added=false,finish;const completed=new Promise(resolve=>{finish=resolve;});stream.onData(chunk=>{chunks.push(encoded(chunk));if(!added){added=true;stream.push('后🙂');}if(chunks.join('').length>=9)finish();});
  stream.push('aaa🙂b');stream.flush();await completed;assert.equal(chunks.join(''),'aaa🙂b后🙂');stream.dispose();
 });
+test('a reentrant flush cannot send newer terminal output ahead of the original buffered tail',()=>{
+ const stream=new StringBufferingStream({maxChunkSize:2,emitInterval:1000}),chunks=[];let added=false;
+ stream.onData(chunk=>{chunks.push(encoded(chunk));if(!added){added=true;stream.push('新');stream.flush();}});
+ stream.push('ABCD');stream.flush();assert.equal(chunks.join(''),'ABCD新');stream.dispose();
+});
 test('installation is idempotent and byte buffering retains its original contract',()=>{
  const original=StringBufferingStream.prototype.emitBufferedChunk;adapter.installOn(StringBufferingStream.prototype);assert.equal(StringBufferingStream.prototype.emitBufferedChunk,original);
  const stream=new BufferBufferingStream({maxChunkSize:2}),chunks=[];stream.onData(chunk=>chunks.push(chunk));stream.push(Buffer.from([1,2,3]));stream.flush();assert.deepEqual(chunks.map(value=>[...value]),[[1,2],[3]]);stream.dispose();
