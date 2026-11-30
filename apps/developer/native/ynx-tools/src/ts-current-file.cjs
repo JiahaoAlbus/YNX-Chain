@@ -213,12 +213,16 @@ function createTsCurrentFile(api, context, environment = process.env) {
       }
       savedInputsReady = true;
       trackingOpens = true;
-      openedListener = api.workspace.onDidOpenTextDocument?.(candidate => {
+      const trackInput = candidate => {
         if (!trackingOpens) return;
         const file = candidate?.uri?.fsPath;
-        if (candidate?.uri?.scheme === 'file' && isInput(file) && (within(file, folderPath) || within(file, workspacePath)))
+        if (candidate?.uri?.scheme === 'file' && isInput(file) && (within(file, folderPath) || within(file, workspacePath)) && !savedDocuments.some(saved => saved.document === candidate))
           savedDocuments.push({ document: candidate, path: file, version: candidate.version, dirtyAtOpen: candidate.isDirty });
-      });
+      };
+      openedListener = api.workspace.onDidOpenTextDocument?.(trackInput);
+      // A document can open while an earlier document's save is pending,
+      // after the original save list was captured but before this listener.
+      for (const candidate of api.workspace.textDocuments || []) trackInput(candidate);
       version = document.version; validate();
       const compiler = path.resolve(__dirname, '../runtime/typescript/lib/typescript.js');
       await fs.access(compiler);

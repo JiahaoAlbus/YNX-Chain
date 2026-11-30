@@ -373,6 +373,13 @@ test('a newly opened dirty project dependency prevents launching a stale TypeScr
  f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:2,isDirty:true});f.emit('process',{execution:task,exitCode:0});
  await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
 }));
+test('a dependency opened while project documents save stays tracked through compilation', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
+ let release;f.document.save=()=>new Promise(resolve=>release=resolve);f.api.workspace.textDocuments=[f.document];
+ const running=f.runner.start();await waitUntil(()=>release);const model={uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false};f.api.workspace.textDocuments.push(model);release(true);
+ const task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);model.version++;await fs.writeFile(dependency,'export const value = 99;');
+ f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
+}));
 for(const dirtyAtOpen of [false,true])test(`a newly opened dependency ${dirtyAtOpen?'already dirty':'edited'} then saved during compilation prevents stale launch`, () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
  let opened;f.api.workspace.onDidOpenTextDocument=listener=>{opened=listener;return{dispose(){opened=undefined;}};};f.api.workspace.textDocuments=[f.document];
