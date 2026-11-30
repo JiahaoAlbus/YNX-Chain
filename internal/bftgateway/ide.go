@@ -83,7 +83,15 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	}
 	var result map[string]any
 	if err := g.queryABCIJSON(r.Context(), "/ide/call/"+input.Address+"/"+input.Calldata, &result); err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		status, message := http.StatusBadGateway, "IDE call unavailable"
+		var queryErr *abciQueryError
+		if errors.As(err, &queryErr) && queryErr.code == 1 &&
+			(queryErr.log == "IDE contract not found" ||
+				strings.HasPrefix(queryErr.log, "bounded IDE call failed: ") ||
+				strings.HasPrefix(queryErr.log, "imported static call failed: ")) {
+			status, message = http.StatusUnprocessableEntity, queryErr.log
+		}
+		writeJSON(w, status, map[string]string{"error": message})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

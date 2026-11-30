@@ -744,7 +744,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestGatewayCommitsBoundedIDEAndReturnsEVMLogs|TestGatewayMapsBoundedEthereumDynamicFeeTransfer|TestEVMNativeSignedTransferProjectionUsesWei|TestGatewayOriginalEthereumTransactionAndUnavailableReceipt|TestGatewayImportedEVMBlocksActualSourceAndColdRead|TestEVMOriginalSignedTransactionAndReceiptUnits|TestGatewayIDEContractDistinguishesMissingFromUnavailable)$'
+          tests='^(TestGatewayCommitsBoundedIDEAndReturnsEVMLogs|TestGatewayMapsBoundedEthereumDynamicFeeTransfer|TestEVMNativeSignedTransferProjectionUsesWei|TestGatewayOriginalEthereumTransactionAndUnavailableReceipt|TestGatewayImportedEVMBlocksActualSourceAndColdRead|TestEVMOriginalSignedTransactionAndReceiptUnits|TestGatewayIDEContractDistinguishesMissingFromUnavailable|TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/bftgateway > "$RUNNER_TEMP/ynx-ide-fee-tests.jsonl"; then
             cat "$RUNNER_TEMP/ynx-ide-fee-tests.jsonl"
             exit 1
@@ -754,7 +754,7 @@ jobs:
           import json, os
           from pathlib import Path
           package = 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway'
-          names = {'TestGatewayCommitsBoundedIDEAndReturnsEVMLogs', 'TestGatewayMapsBoundedEthereumDynamicFeeTransfer', 'TestEVMNativeSignedTransferProjectionUsesWei', 'TestGatewayOriginalEthereumTransactionAndUnavailableReceipt', 'TestGatewayImportedEVMBlocksActualSourceAndColdRead', 'TestEVMOriginalSignedTransactionAndReceiptUnits', 'TestGatewayIDEContractDistinguishesMissingFromUnavailable'}
+          names = {'TestGatewayCommitsBoundedIDEAndReturnsEVMLogs', 'TestGatewayMapsBoundedEthereumDynamicFeeTransfer', 'TestEVMNativeSignedTransferProjectionUsesWei', 'TestGatewayOriginalEthereumTransactionAndUnavailableReceipt', 'TestGatewayImportedEVMBlocksActualSourceAndColdRead', 'TestEVMOriginalSignedTransactionAndReceiptUnits', 'TestGatewayIDEContractDistinguishesMissingFromUnavailable', 'TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable'}
           events = [json.loads(line) for line in (Path(os.environ['RUNNER_TEMP']) / 'ynx-ide-fee-tests.jsonl').read_text().splitlines()]
           if any(e.get('Action') in ('fail', 'skip', 'build-fail') or ('Package' in e and e['Package'] != package) for e in events):
               raise RuntimeError('IDE fee test failed, skipped or changed package')
