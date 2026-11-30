@@ -70,17 +70,44 @@ type hardhatArtifactFile struct {
 }
 
 type hardhatABIEntry struct {
-	Type            string `json:"type"`
-	Name            string `json:"name"`
-	StateMutability string `json:"stateMutability"`
-	Inputs          []struct {
-		Name    string `json:"name"`
-		Type    string `json:"type"`
-		Indexed bool   `json:"indexed"`
-	} `json:"inputs"`
-	Outputs []struct {
+	Type            string            `json:"type"`
+	Name            string            `json:"name"`
+	StateMutability string            `json:"stateMutability"`
+	Inputs          []hardhatABIInput `json:"inputs"`
+	Outputs         []struct {
 		Type string `json:"type"`
 	} `json:"outputs"`
+}
+
+type hardhatABIInput struct {
+	Name       string            `json:"name"`
+	Type       string            `json:"type"`
+	Indexed    bool              `json:"indexed"`
+	Components []hardhatABIInput `json:"components"`
+}
+
+// writeSelectorType renders a tuple's component types before its array suffixes.
+func (input hardhatABIInput) writeSelectorType(signature *strings.Builder) bool {
+	suffix, tuple := strings.CutPrefix(input.Type, "tuple")
+	if !tuple {
+		signature.WriteString(input.Type)
+		return input.Type != ""
+	}
+	if input.Components == nil || (suffix != "" && suffix[0] != '[') {
+		return false
+	}
+	signature.WriteByte('(')
+	for i, component := range input.Components {
+		if i > 0 {
+			signature.WriteByte(',')
+		}
+		if !component.writeSelectorType(signature) {
+			return false
+		}
+	}
+	signature.WriteByte(')')
+	signature.WriteString(suffix)
+	return true
 }
 
 type hardhatBuildInfoFile struct {
@@ -154,7 +181,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 		var entries []hardhatABIEntry
 		if json.Unmarshal(artifact.ABI, &entries) == nil {
 			abiEvents = projectHardhatABIEvents(entries, selectorMetadata)
-			abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata)
+			abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata, true)
 		}
 		selectors := make([]string, 0, len(abiFunctions))
 		matches := 0
@@ -234,10 +261,10 @@ func hardhatABIFunctions(raw json.RawMessage, selectorMetadata selectorArtifactM
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil
 	}
-	return projectHardhatABIFunctions(entries, selectorMetadata)
+	return projectHardhatABIFunctions(entries, selectorMetadata, false)
 }
 
-func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata) []ContractFunctionABI {
+func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata, expandTuples bool) []ContractFunctionABI {
 	selectors := map[string]selectorFunctionMetadata{}
 	for _, function := range selectorMetadata.Functions {
 		selectors[function.Signature] = function
@@ -262,6 +289,9 @@ func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata sele
 			outputs = append(outputs, output.Type)
 		}
 		signature := entry.Name + "(" + strings.Join(inputTypes, ",") + ")"
+		if expandTuples {
+			signature = hardhatSelectorSignature(entry, signature)
+		}
 		selector := selectors[signature]
 		functions = append(functions, ContractFunctionABI{
 			Name:                    entry.Name,
@@ -275,6 +305,27 @@ func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata sele
 		})
 	}
 	return functions
+}
+
+func hardhatSelectorSignature(entry hardhatABIEntry, fallback string) string {
+	for _, input := range entry.Inputs {
+		if strings.HasPrefix(input.Type, "tuple") {
+			var signature strings.Builder
+			signature.WriteString(entry.Name)
+			signature.WriteByte('(')
+			for i, parameter := range entry.Inputs {
+				if i > 0 {
+					signature.WriteByte(',')
+				}
+				if !parameter.writeSelectorType(&signature) {
+					return fallback
+				}
+			}
+			signature.WriteByte(')')
+			return signature.String()
+		}
+	}
+	return fallback
 }
 
 func hardhatSelectorMetadata(root, artifactPath string) (selectorArtifactMetadata, bool) {

@@ -1,0 +1,103 @@
+{
+  "contractName": "TuplePreview",
+  "sourceName": "contracts/TuplePreview.sol",
+  "buildInfoId": "tuple-fixture",
+  "bytecode": "0x608060405234801561000f575f80fd5b5060e88061001c5f395ff3fe6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea26469706673582212203cbd270972663a8e909193c59e19d8a6fa8c34acf44da93018dbb058dbed4c6864736f6c63430008180033",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea26469706673582212203cbd270972663a8e909193c59e19d8a6fa8c34acf44da93018dbb058dbed4c6864736f6c63430008180033",
+  "methodIdentifiers": {
+    "first(((uint256,bool)[2]))": "0d3d77a6",
+    "plain(uint256)": "11546183",
+    "sample((uint256,bool))": "f2293d78"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "components": [
+            {
+              "components": [
+                {
+                  "internalType": "uint256",
+                  "name": "value",
+                  "type": "uint256"
+                },
+                {
+                  "internalType": "bool",
+                  "name": "ready",
+                  "type": "bool"
+                }
+              ],
+              "internalType": "struct TuplePreview.Reading[2]",
+              "name": "readings",
+              "type": "tuple[2]"
+            }
+          ],
+          "internalType": "struct TuplePreview.Series",
+          "name": "series",
+          "type": "tuple"
+        }
+      ],
+      "name": "first",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        }
+      ],
+      "name": "plain",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "components": [
+            {
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            },
+            {
+              "internalType": "bool",
+              "name": "ready",
+              "type": "bool"
+            }
+          ],
+          "internalType": "struct TuplePreview.Reading",
+          "name": "reading",
+          "type": "tuple"
+        }
+      ],
+      "name": "sample",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ncontract TuplePreview {\n    struct Reading { uint256 value; bool ready; }\n    struct Series { Reading[2] readings; }\n    function sample(Reading calldata reading) external pure returns (uint256) { return reading.value; }\n    function first(Series calldata series) external pure returns (uint256) { return series.readings[0].value; }\n    function plain(uint256 value) external pure returns (uint256) { return value; }\n}\n"
+}

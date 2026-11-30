@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,6 +124,111 @@ func TestContractABIDynamicReturn(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIDETupleArtifactCall(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/ide-tuple.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		hardhatArtifactFile
+		Source            string
+		MethodIdentifiers map[string]string
+	}
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	writeFixture := func(name string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON := func(name string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(name, data)
+	}
+	const artifactPath = "artifacts/contracts/TuplePreview.sol/TuplePreview.json"
+	writeFixture(contractCompilerConfigPath, nil)
+	writeFixture(artifactPath, fixture)
+	writeJSON("artifacts/build-info/tuple-fixture.json", map[string]any{
+		"solcVersion": "0.8.24",
+		"input":       map[string]any{"sources": map[string]any{compiled.SourceName: map[string]string{"content": compiled.Source}}},
+	})
+	var metadata selectorArtifactMetadata
+	metadata.RuntimeSelectorMode = "fixture"
+	for signature, selector := range compiled.MethodIdentifiers {
+		metadata.Functions = append(metadata.Functions, selectorFunctionMetadata{
+			Signature: signature, Selector: "0x" + selector,
+			BytecodeSelectorMatched: strings.Contains(compiled.DeployedBytecode, selector),
+		})
+	}
+	writeJSON("artifacts/ynx-selector-metadata.json", selectorMetadataFile{
+		Artifacts: map[string]selectorArtifactMetadata{artifactPath: metadata},
+	})
+	artifact := AnalyzeContractSource("TuplePreview", compiled.Source)
+	if artifact.ArtifactKind != contractPinnedArtifactKind || len(artifact.Functions) != 3 {
+		t.Fatalf("expected pinned artifact with three functions, got kind %s, count %d", artifact.ArtifactKind, len(artifact.Functions))
+	}
+	// The shared projection used by other runtimes keeps its original signature contract.
+	for _, method := range hardhatABIFunctions(compiled.ABI, metadata) {
+		if method.Name == "sample" && (method.Signature != "sample(tuple)" || method.Selector != "") {
+			t.Errorf("shared projection returned %+v, want the original tuple metadata", method)
+		}
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	artifact.Address = address
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = artifact
+	for _, tc := range []struct {
+		name, signature, inputType string
+		args                       []int
+	}{
+		{"sample", "sample((uint256,bool))", "tuple", []int{42, 1}},
+		{"first", "first(((uint256,bool)[2]))", "tuple", []int{42, 1, 13, 0}},
+		{"plain", "plain(uint256)", "uint256", []int{42}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := compiled.MethodIdentifiers[tc.signature]
+			if len(selector) != 8 {
+				t.Fatalf("missing Solidity method identifier for %s", tc.signature)
+			}
+			found := false
+			for _, method := range artifact.Functions {
+				if method.Name != tc.name {
+					continue
+				}
+				found = true
+				if method.Signature != tc.signature ||
+					method.Selector != "0x"+selector || !method.BytecodeSelectorMatched ||
+					len(method.Inputs) != 1 || method.Inputs[0].Type != tc.inputType {
+					t.Errorf("compiled method metadata = %+v, want %s with selector %s and input %s",
+						method, tc.signature, selector, tc.inputType)
+				}
+			}
+			if !found {
+				t.Fatalf("missing compiled method %s", tc.name)
+			}
+			calldata := "0x" + selector
+			for _, arg := range tc.args {
+				calldata += fmt.Sprintf("%064x", arg)
+			}
+			got, err := devnet.CallContract(address, calldata)
+			if err != nil || got.ReturnValue != "42" || got.EncodedResult != fmt.Sprintf("0x%064x", 42) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI-encoded 42", got, err)
+			}
+		})
+	}
 }
 
 func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (*Devnet, string, map[string]string) {
