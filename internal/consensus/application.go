@@ -1249,6 +1249,15 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 		return next, execution, nil
 	}
 	if kind == EthereumLegacyTransferType || kind == EthereumAccessListTransferType || kind == EthereumDynamicFeeTransferType {
+		if checkTx {
+			// Duplicate detection reads the committed receipts under the lock.
+			// CheckTx owns the mutable accounts and never inserts a receipt.
+			receipts := state.evmReceipts
+			state.evmReceipts = nil
+			state = a.cloneClassicEthereumState(state)
+			state.evmReceipts = receipts
+			return a.executeEthereumValueTransfer(state, payload, height, blockTime, true)
+		}
 		return a.applyEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime)
 	}
 	tx, err := a.decodeVerifiedNativeTransaction(payload)
@@ -1391,6 +1400,10 @@ func (a *Application) executeNativeTransfer(state executionState, tx SignedTrans
 }
 
 func (a *Application) applyEthereumValueTransfer(state executionState, payload []byte, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
+	return a.executeEthereumValueTransfer(state, payload, height, blockTime, false)
+}
+
+func (a *Application) executeEthereumValueTransfer(state executionState, payload []byte, height int64, blockTime time.Time, checkOnly bool) (executionState, transactionExecution, error) {
 	tx, err := DecodeEthereumValueTransfer(payload)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
@@ -1413,11 +1426,11 @@ func (a *Application) applyEthereumValueTransfer(state executionState, payload [
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	return a.applyAuthorizedEthereumValueTransfer(state, authorizedEthereumValueTransfer{
+	return a.executeAuthorizedEthereumValueTransfer(state, authorizedEthereumValueTransfer{
 		EnvelopeType: tx.EnvelopeType, From: tx.From, To: tx.To, Hash: tx.Hash,
 		Nonce: tx.Nonce, GasLimit: tx.GasLimit, Value: tx.Value, Fee: tx.Fee,
 		MaximumGasFee: maximumGasFee, OriginalAdapter: tx.OriginalAdapter,
-	}, height, blockTime)
+	}, height, blockTime, checkOnly)
 }
 
 // This private business view contains no signature or recovered ECDSA fields.
@@ -1431,6 +1444,10 @@ type authorizedEthereumValueTransfer struct {
 }
 
 func (a *Application) applyAuthorizedEthereumValueTransfer(state executionState, tx authorizedEthereumValueTransfer, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
+	return a.executeAuthorizedEthereumValueTransfer(state, tx, height, blockTime, false)
+}
+
+func (a *Application) executeAuthorizedEthereumValueTransfer(state executionState, tx authorizedEthereumValueTransfer, height int64, blockTime time.Time, checkOnly bool) (executionState, transactionExecution, error) {
 	if a.bootstrap.refusesUnregisteredInitialRecipient(state.accountPolicy, tx.To) {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, errors.New("reserved PQ recipient must complete its Genesis-bound initial registration before funding"))
 	}
@@ -1479,9 +1496,11 @@ func (a *Application) applyAuthorizedEthereumValueTransfer(state executionState,
 	if _, exists := bftEVMReceiptIndex(state.evmReceipts, tx.Hash); exists {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidNonce, errors.New("Ethereum transaction hash was already committed"))
 	}
-	// The lot mover mutates the sender's map. Preserve the original amounts
-	// before either value or fee movement to update their trace provenance.
-	senderLotsBefore := cloneInt64Map(sender.Lots)
+	// Full execution uses the original amounts to update trace provenance.
+	var senderLotsBefore map[string]int64
+	if !checkOnly {
+		senderLotsBefore = cloneInt64Map(sender.Lots)
+	}
 
 	credits := map[string]int64{tx.To: tx.Value}
 	if credits[a.feeRecipient] > math.MaxInt64-tx.Fee {
@@ -1508,6 +1527,9 @@ func (a *Application) applyAuthorizedEthereumValueTransfer(state executionState,
 	}
 	if err := moveTraceableLots(&accounts[senderIndex], &accounts[feeIndex], tx.Fee); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
+	}
+	if checkOnly {
+		return executionState{}, transactionExecution{typeName: tx.EnvelopeType, hash: tx.Hash, gas: int64(actualGas)}, nil
 	}
 
 	state.traceLots = cloneTraceLots(state.traceLots)
