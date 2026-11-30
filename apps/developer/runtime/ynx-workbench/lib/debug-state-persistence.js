@@ -66,21 +66,28 @@ function trackConfigurationSave(prototype) {
   };
 }
 async function persistDebugState(managers, assertCurrent = () => {}) {
-  for (const manager of managers) {
+  const savedLoads = new Map();
+  const assertSavedLoads = () => {
     assertCurrent();
+    for (const [manager, record] of savedLoads) if (loads.get(manager) !== record) throw Error('Debug state was restored again during window close. Review it before closing.');
+  };
+  for (const manager of managers) {
+    assertSavedLoads();
     let record = loads.get(manager);
     // Closing before this contribution started must preserve its saved state.
-    if (!record) continue;
+    if (!record) { savedLoads.set(manager, undefined); continue; }
     while (record) {
       await record.promise;
       assertCurrent();
       if (record === loads.get(manager)) break;
       record = loads.get(manager);
     }
-    assertCurrent();
+    assertSavedLoads();
+    savedLoads.set(manager, record);
     await manager.save();
-    assertCurrent();
+    assertSavedLoads();
   }
+  return assertSavedLoads;
 }
 function install() {
   trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);

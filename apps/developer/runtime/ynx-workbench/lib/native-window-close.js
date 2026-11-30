@@ -86,11 +86,12 @@ class NativeWindowClose {
           }
           current();
           if (!safe) return false;
-          await this.persistDebugState?.(current); current();
+          const verifyDebugState = await this.persistDebugState?.(current); current();
+          const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
           if (this.initialized) { await this.layout?.storeLayout(application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
-          await this.storage?.flush?.(); current();
-          await this.stopDebugSessions(current); current();
+          await this.storage?.flush?.(); current(); verifyDebug();
+          await this.stopDebugSessions(current); current(); verifyDebug();
           committed = true;
           return true;
         } catch { return false; }

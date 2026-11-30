@@ -136,6 +136,23 @@ test('an expired close does not dispatch another debug save after the original s
  try{close.onStart({});const closing=ui.__ynxLocalWorkbenchClose(requestId);await started;assert.equal(await closing,false);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(second,0);}
  finally{release();close.onStop();}
 });
+test('a newer debug restore during an in-flight save prevents close approval',async()=>{
+ let releaseSave,entered,releaseLoad,loads=0;const started=new Promise(resolve=>entered=resolve);
+ class State {load(){return ++loads===1?Promise.resolve():new Promise(resolve=>releaseLoad=resolve);}save(){entered();return new Promise(resolve=>releaseSave=resolve);}}
+ trackLoad(State.prototype);const state=new State();await state.load();
+ const messages=[],ui=target(messages),close=new NativeWindowClose({isSafeToShutDown:async()=>true},ui,undefined,undefined,current=>persistDebugState([state],current));
+ try{close.onStart({});const closing=ui.__ynxLocalWorkbenchClose(requestId);await started;const newer=state.load();await new Promise(resolve=>setImmediate(resolve));releaseSave();assert.equal(await closing,false);releaseLoad();await newer;}
+ finally{releaseSave?.();releaseLoad?.();close.onStop();}
+});
+test('a new debug restore during the final storage flush prevents close approval',async()=>{
+ let releaseFlush,entered,releaseLoad,loads=0,flushes=0;const started=new Promise(resolve=>entered=resolve);
+ class State {load(){return ++loads===1?Promise.resolve():new Promise(resolve=>releaseLoad=resolve);}save(){}}
+ trackLoad(State.prototype);const state=new State();await state.load();
+ const messages=[],ui=target(messages),storage={flush(){if(++flushes===2){entered();return new Promise(resolve=>releaseFlush=resolve);}return Promise.resolve();}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},ui,undefined,storage,current=>persistDebugState([state],current));
+ try{close.onStart({});const closing=ui.__ynxLocalWorkbenchClose(requestId);await started;const newer=state.load();await new Promise(resolve=>setImmediate(resolve));releaseFlush();assert.equal(await closing,false);releaseLoad();await newer;}
+ finally{releaseFlush?.();releaseLoad?.();close.onStop();}
+});
 
 test('real DefaultWindowService restores dirty-editor veto after approved close fails persistence or final flush', async () => {
   const path = require.resolve('@theia/core/lib/browser/window/default-window-service');
