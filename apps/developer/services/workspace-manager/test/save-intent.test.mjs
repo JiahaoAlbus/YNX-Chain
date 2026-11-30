@@ -18,6 +18,8 @@ test('pending original survives reopen and cannot be replaced before its exact r
     assert.equal(store.prepareSaveIntent('owner-a', 'project-a', intent).state, 'pending');
     assert.throws(() => store.prepareSaveIntent('owner-a', 'project-a', { ...intent, workspace: { ...workspace, name: 'changed' } }), { code: 'idempotency_conflict' });
     assert.throws(() => store.prepareSaveIntent('owner-a', 'project-a', { ...intent, idempotencyKey: 'different-save-002' }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.assertWritable('owner-a', 'project-a'), { code: 'workspace_save_pending' });
+    assert.doesNotThrow(() => store.assertWritable('owner-b', 'project-a'));
     assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: 'different-save-002', payload: workspace }), { code: 'workspace_save_pending' });
     assert.throws(() => store.saveFile('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: 'different-save-002', path: 'src/a.ts', contents: 'new' }), { code: 'workspace_save_pending' });
     assert.throws(() => store.restore('owner-a', 'project-a', { expectedRevision: 0, sourceRevision: 1, idempotencyKey: 'different-save-002', approvalId: '00000000-0000-4000-8000-000000000000' }), { code: 'workspace_save_pending' });
@@ -33,6 +35,7 @@ test('pending original survives reopen and cannot be replaced before its exact r
     assert.equal(confirmed.idempotencyKey, intent.idempotencyKey); assert.equal(confirmed.revision, 1); assert.equal(confirmed.state, 'applied');
     assert.equal(confirmed.requestHash, store.mutationReceipt('owner-a', 'project-a', intent.idempotencyKey).requestHash);
     assert.equal(store.pendingSaveIntent('owner-a', 'project-a'), null);
+    assert.doesNotThrow(() => store.assertWritable('owner-a', 'project-a'));
     assert.equal(store.prepareSaveIntent('owner-a', 'project-a', { ...intent, expectedRevision: 1, idempotencyKey: 'next-save-0002' }).state, 'pending');
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });

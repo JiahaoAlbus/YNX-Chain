@@ -14,12 +14,13 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   db.exec("CREATE TABLE IF NOT EXISTS workspace_save_intents(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,expected_revision INTEGER NOT NULL,request_hash TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key)); CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_pending ON workspace_save_intents(owner_id,project_id) WHERE state='pending';");
   db.exec("CREATE TABLE IF NOT EXISTS workspace_save_rejections(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,request_hash TEXT NOT NULL,expected_revision INTEGER NOT NULL,observed_revision INTEGER NOT NULL,code TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key));");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_unresolved ON workspace_save_intents(owner_id,project_id) WHERE state IN ('pending','rejected');");
-  function assertWritable(owner, project, writerToken) {
+  function assertWritable(owner, project, writerToken, originalKey, originalHash) {
     const lease = db.prepare("SELECT writer_token FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
     if (lease && lease.writer_token !== writerToken) throw fault("The native IDE owns this project's files. Stop and synchronize it first.", "core_writer_active", 409);
     if (!writerToken && db.prepare("SELECT 1 FROM workspace_native_projects WHERE owner_id=? AND project_id=?").get(owner, project))
       throw fault("This project's primary files live in the native IDE. Its original text import is retained and read only.", "core_native_project", 409);
     guardWrite(owner, project, writerToken);
+    assertPendingSave(owner, project, originalKey, originalHash);
   }
   function claimWriterInTransaction(owner, project, { writerToken, sessionId, expectedRevision }) {
     if (!db.isTransaction) throw fault("Writer admission requires the shared native journal transaction.", "writer_transaction_required", 503);
@@ -122,7 +123,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
       requestHash = sha(`${expectedRevision}:${serialized}`);
     db.exec("BEGIN IMMEDIATE");
     try {
-      assertWritable(ownerId, projectId, writerToken);
+      assertWritable(ownerId, projectId, writerToken, idempotencyKey, requestHash);
       const priorIntent = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
       if (priorIntent && (!['pending', 'applied', 'rejected', 'rejected-acknowledged'].includes(priorIntent.state) || sha(`${priorIntent.expected_revision}:${priorIntent.payload}`) !== priorIntent.request_hash)) throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409);
       if (priorIntent && priorIntent.request_hash !== requestHash) throw fault("The operation key belongs to a different save.", priorIntent.state === "pending" ? "workspace_save_pending" : "idempotency_conflict", 409);
@@ -363,7 +364,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   function assertPendingSave(ownerId, projectId, originalKey, originalHash) {
     const pending = pendingSaveIntent(ownerId, projectId);
     if (!pending) return;
-    if (pending.state === "pending" && originalKey === pending.idempotencyKey && originalHash === pending.requestHash) return;
+    if (originalKey === pending.idempotencyKey && originalHash === pending.requestHash) return;
     throw fault("An original workspace save is still unresolved.", "workspace_save_pending", 409);
   }
 
