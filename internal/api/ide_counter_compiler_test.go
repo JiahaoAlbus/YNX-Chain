@@ -498,6 +498,9 @@ func TestIDEDevnetReadScalarReturn(t *testing.T) {
 		{"uint8-max", "narrowWord(uint256)", word(255), word(255), "255"},
 		{"uint8-overflow", "narrowWord(uint256)", word(256), word(256), "0x" + word(256)},
 		{"uint256-trailing-word", "extendedWord()", "", word(7) + word(9), "0x" + word(7) + word(9)},
+		{"int8-trailing-word", "extendedSigned()", "", strings.Repeat("f", 64) + word(9), "0x" + strings.Repeat("f", 64) + word(9)},
+		{"short-scalar", "shortScalar()", "", "7d", "0x7d"},
+		{"short-bytes", "shortBytes()", "", "7d", "0x7d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selector := methods[tc.signature]

@@ -25,7 +25,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 	const prefix = len("0x")
 	const headerEnd = prefix + 2*abiDynamicHeaderBytes
 	encoded := result.EncodedResult
-	if len(encoded) < prefix+64 {
+	if len(encoded) <= prefix {
 		return ""
 	}
 	if len(encoded) < headerEnd {

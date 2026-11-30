@@ -42,6 +42,17 @@ func TestContractABIDynamicReturn(t *testing.T) {
 			}
 		}
 	}
+	t.Run("nonempty-short-result", func(t *testing.T) {
+		const raw = "0x7d"
+		for _, output := range []string{"string", "bytes", "uint256", "int8", "bool", "address"} {
+			if got := decodeContractReturn(raw, []string{output}); got != raw {
+				t.Errorf("display of short %s result = %q, want %s", output, got, raw)
+			}
+		}
+		if got := (evmStaticResult{EncodedResult: raw}).dynamicBytesReturn(); got != raw {
+			t.Errorf("interpreter bytes display = %q, want %s", got, raw)
+		}
+	})
 	valid := encode("abc")
 	for _, tc := range []struct {
 		name, data string

@@ -5346,8 +5346,11 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	// Three ABI words cover scalar results and dynamic results up to 32 bytes.
 	var scratch [3 * 32]byte
 	payload, err := decodeEVMInput(encoded, scratch[:])
-	if err != nil || len(payload) < 32 {
+	if err != nil || len(payload) == 0 {
 		return ""
+	}
+	if len(payload) < 32 {
+		return encoded
 	}
 	if len(outputs) == 1 && (outputs[0] == "string" || outputs[0] == "bytes") {
 		data, ok := decodeABIDynamicBytes(payload)
@@ -5391,13 +5394,13 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		return strconv.FormatBool(bytes.Count(wordBytes, []byte{0}) != len(wordBytes))
 	}
 	width, signed := integerABIType(outputs[0])
-	if width == 0 {
+	if width == 0 || (len(outputs) == 1 && len(payload) != 32) {
 		return encoded
 	}
 	if !signed {
 		if len(outputs) == 1 {
 			padding := 32 - width/8
-			if len(payload) != 32 || bytes.Count(wordBytes[:padding], []byte{0}) != padding {
+			if bytes.Count(wordBytes[:padding], []byte{0}) != padding {
 				return encoded
 			}
 		}
