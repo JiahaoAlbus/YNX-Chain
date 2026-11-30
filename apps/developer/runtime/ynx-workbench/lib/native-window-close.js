@@ -1,7 +1,7 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts }); this.debugStops = new WeakMap(); }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs }); this.debugStops = new WeakMap(); }
   onStart(application) {
     if(this.stopped || this.close) return;
     if(this.starting) return this.starting;
@@ -9,7 +9,7 @@ class NativeWindowClose {
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
     const readContext = async () => {
-      const value = await this.context.getContext();
+      const value = await require('./bounded-project-context').readProjectContext(this.context, this.contextTimeoutMs);
       if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string' && value.platform) return value;
       throw Error('Original Windows project context is invalid.');
     };

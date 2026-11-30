@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const require = createRequire(new URL('../package.json', import.meta.url));
 const module = {exports:{}};
-vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
+const closeRequire = id => id === './bounded-project-context' ? require('../ynx-workbench/lib/bounded-project-context') : require(id);
+vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require:closeRequire,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
 test('a stopped window does not continue an old close after draft flushing',async()=>{
  let release,shutdowns=0,flushes=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},flushDrafts=()=>++flushes===1?new Promise(resolve=>{release=resolve;}):Promise.resolve();
@@ -86,6 +87,25 @@ test('concurrent Windows close startup shares the original context lookup and in
 test('Windows close startup can retry after both context reads fail',async()=>{
  let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){if(++calls<=2)throw Error('context unavailable');return {mode:'local',platform:'win32'};}});
  await assert.rejects(close.onStart({}),/context unavailable/);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);await close.onStart({});assert.equal(calls,3);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
+});
+test('a stalled Windows close context read retries without trusting its late response',async()=>{
+ const target={chrome:{webview:{}}};let calls=0,late;const context={getContext(){return ++calls===1?new Promise(ok=>late=ok):Promise.resolve({mode:'local',platform:'win32'});}};
+ const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,context,undefined,10);
+ await close.onStart({});const installed=target.__ynxWindowsWorkbenchClose;assert.equal(typeof installed,'function');assert.equal(calls,2);
+ late({mode:'hosted'});await new Promise(ok=>setImmediate(ok));assert.equal(target.__ynxWindowsWorkbenchClose,installed);close.onStop();
+});
+test('two stalled Windows close context reads fail without installing a late handler',async()=>{
+ const target={chrome:{webview:{}}},late=[];const context={getContext(){return new Promise(ok=>late.push(ok));}};
+ const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,context,undefined,10);
+ await assert.rejects(close.onStart({}),/timed out/);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
+ for(const resolve of late)resolve({mode:'local',platform:'win32'});await new Promise(ok=>setImmediate(ok));assert.equal(target.__ynxWindowsWorkbenchClose,undefined);close.onStop();
+});
+test('the production close contribution loads its bounded context helper and installs the Windows hook',async()=>{
+ const Module=require('node:module'),path=require('node:path'),filename=require.resolve('../ynx-workbench/lib/native-window-close'),loaded=new Module(filename);
+ loaded.filename=filename;loaded.paths=Module._nodeModulePaths(path.dirname(require.resolve('./package.json')));loaded._compile(await readFile(filename,'utf8'),filename);
+ const {NativeWindowClose:ProductionClose}=loaded.exports;
+ const target={chrome:{webview:{}}},close=new ProductionClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){return{mode:'local',platform:'win32'};}});
+ await close.onStart({});assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
 });
 test('Windows close startup retries malformed context without trusting it as hosted',async()=>{
  for(const invalid of [undefined,null,{}, {mode:'local'}, {mode:'unexpected'}]){
