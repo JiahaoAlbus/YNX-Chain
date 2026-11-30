@@ -105,6 +105,24 @@ test('an unconfirmed retained model release is never dispatched twice',async()=>
  assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
  assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(releases,1);
 });
+test('a swallowed real reference-collection model disposal failure remains unconfirmed',async()=>{
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
+ const f=fixture(['a']),failure=Error('model disposal failed');let disposals=0;
+ f.documents.get('a').dispose=()=>{disposals++;throw failure;};f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ const previous=console.error;console.error=()=>{};try{f.documents.get('a').setDirty(false);}finally{console.error=previous;}
+ assert.equal(disposals,1);assert.equal(f.collection.get('a'),f.documents.get('a'));
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(disposals,1);
+});
+test('releasing a retained search reference permits another real editor reference to remain',async()=>{
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
+ const f=fixture(['a']);f.widget.ynxSearchWorkspace.textModelService._models=f.collection;const other=await f.collection.acquire('a');
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ try {const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  f.documents.get('a').setDirty(false);assert.doesNotThrow(()=>isolated.exports.assertNoPendingSearchReplacements());assert.equal(f.collection.get('a'),other.object);
+ } finally {other.dispose();}
+});
 test('replace all with one matching file confirms and uses the verified save path',async()=>{
  const f=fixture(['a']);let confirms=0;f.widget.confirmReplaceAll=async()=>{confirms++;return true;};
  const pending=replaceBatch(f.widget,undefined,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
