@@ -1137,23 +1137,33 @@ func (a *Application) cloneExecutionState() executionState {
 }
 
 func (a *Application) cloneTransactionState(state executionState) executionState {
+	return a.cloneTransactionStateWithReceiptRoom(state, 0)
+}
+
+func (a *Application) cloneTransactionStateWithReceiptRoom(state executionState, receiptRoom int) executionState {
 	timing := a.finalizeTimingActive
 	started := timing.childStart()
 	defer timing.childFinish("transaction.clone", started, nil)
 	policy := a.pqCertificateCache.ClonePolicy(state.accountPolicy)
 	state.accountPolicy = nil
-	state = cloneExecutionStateValueWithTimings(state, timing)
+	state = cloneExecutionStateValueWithTimings(state, timing, receiptRoom)
 	state.accountPolicy = policy
 	return state
 }
 
-// Classic Ethereum validation and account movement do not touch traceLots.
-// The execution path detaches it before writing, or reuses the block's already
-// private map. Other transaction types retain their own ownership rules.
-func (a *Application) cloneClassicEthereumState(state executionState) executionState {
-	trace := state.traceLots
+// The classic path detaches trace data only if execution reaches a write.
+// Admission reads receipt history. Execution owns a deep copy with room
+// for the new receipt.
+func (a *Application) cloneClassicEthereumState(state executionState, checkOnly bool) executionState {
+	trace, receipts := state.traceLots, state.evmReceipts
 	state.traceLots = nil
-	state = a.cloneTransactionState(state)
+	if checkOnly {
+		state.evmReceipts = nil
+		state = a.cloneTransactionState(state)
+		state.evmReceipts = receipts
+	} else {
+		state = a.cloneTransactionStateWithReceiptRoom(state, 1)
+	}
 	state.traceLots = trace
 	return state
 }
@@ -1253,20 +1263,17 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 		if checkTx {
 			// CheckTx reads receipts without changing them. It also borrows
 			// the ordered accounts when no sparse updates need materializing.
-			receipts := state.evmReceipts
-			state.evmReceipts = nil
 			var accounts []chain.ConsensusAccount
 			if state.nativeAccounts == nil {
 				accounts, state.accounts = state.accounts, nil
 			}
-			state = a.cloneClassicEthereumState(state)
-			state.evmReceipts = receipts
+			state = a.cloneClassicEthereumState(state, true)
 			if accounts != nil {
 				state.accounts = accounts
 			}
 			return a.executeEthereumValueTransfer(state, payload, height, blockTime, true, false)
 		}
-		next, execution, err := a.executeEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime, false, traceOwned)
+		next, execution, err := a.executeEthereumValueTransfer(a.cloneClassicEthereumState(state, false), payload, height, blockTime, false, traceOwned)
 		if err == nil && blockOwnsTrace != nil {
 			*blockOwnsTrace = true
 		}
@@ -1636,10 +1643,10 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 }
 
 func cloneExecutionStateValue(state executionState) executionState {
-	return cloneExecutionStateValueWithTimings(state, nil)
+	return cloneExecutionStateValueWithTimings(state, nil, 0)
 }
 
-func cloneExecutionStateValueWithTimings(state executionState, timing *finalizeTimings) executionState {
+func cloneExecutionStateValueWithTimings(state executionState, timing *finalizeTimings, receiptRoom int) executionState {
 	return executionState{
 		hashVersion:   state.hashVersion,
 		invoiceLedger: clonePQInvoiceLedger(state.invoiceLedger),
@@ -1654,7 +1661,7 @@ func cloneExecutionStateValueWithTimings(state executionState, timing *finalizeT
 		resourceQuotes: append([]BFTResourceQuote(nil), state.resourceQuotes...), resourceDelegations: append([]BFTResourceDelegation(nil), state.resourceDelegations...), resourceRentals: append([]BFTResourceRental(nil), state.resourceRentals...), resourceIncome: append([]BFTResourceIncome(nil), state.resourceIncome...), resourceEvents: append([]BFTResourceEvent(nil), state.resourceEvents...), resourceIdempotency: append([]BFTResourceIdempotency(nil), state.resourceIdempotency...),
 		resourcePools: cloneBFTResourcePools(state.resourcePools), resourceSponsorships: append([]BFTResourceSponsorship(nil), state.resourceSponsorships...), resourceSponsorIdempotency: cloneBFTResourceSponsorIdempotency(state.resourceSponsorIdempotency), resourceSponsorActionRefs: append([]BFTResourceSponsorActionRef(nil), state.resourceSponsorActionRefs...), resourceSponsorAudit: append([]BFTResourceSponsorAudit(nil), state.resourceSponsorAudit...),
 		governanceRequests: cloneGovernanceRequests(state.governanceRequests), trustAppeals: cloneTrustAppeals(state.trustAppeals), trustCorrections: append([]BFTTrustCorrection(nil), state.trustCorrections...), trustLabels: cloneTrustLabels(state.trustLabels), trustEvidence: cloneTrustEvidence(state.trustEvidence), trackingReviews: cloneTrackingReviews(state.trackingReviews), transparency: cloneTransparencyEntries(state.transparency),
-		contracts: cloneBFTContracts(state.contracts), evmReceipts: cloneBFTEVMReceipts(state.evmReceipts), evmLogs: cloneBFTEVMLogs(state.evmLogs), ideIdempotency: append([]BFTIDEIdempotency(nil), state.ideIdempotency...),
+		contracts: cloneBFTContracts(state.contracts), evmReceipts: cloneBFTEVMReceiptsWithCapacity(state.evmReceipts, len(state.evmReceipts)+receiptRoom), evmLogs: cloneBFTEVMLogs(state.evmLogs), ideIdempotency: append([]BFTIDEIdempotency(nil), state.ideIdempotency...),
 		governanceExecutions: append([]BFTGovernanceExecution(nil), state.governanceExecutions...), governanceExecutionAudit: append([]BFTGovernanceExecutionAudit(nil), state.governanceExecutionAudit...),
 		dexAssets: append([]BFTDexAsset(nil), state.dexAssets...), dexBalances: append([]BFTDexBalance(nil), state.dexBalances...), dexPools: cloneDexPools(state.dexPools), dexEvents: cloneBFTDexEvents(state.dexEvents),
 	}

@@ -411,7 +411,7 @@ jobs:
           sys.path.insert(0, 'scripts/verify')
           from chain_query_detach_check import validate
           children = {
-              'TestClassicEthereumTraceBorrowDifferential': ('valid', 'access-list', 'dynamic-fee', 'valid-nil-trace', 'valid-empty-trace', 'self-transfer', 'fee-sender', 'nonce', 'balance', 'late-lot-failure', 'wrong-chain'),
+              'TestClassicEthereumTraceBorrowDifferential': ('valid', 'receipt-history-isolation', 'access-list', 'dynamic-fee', 'valid-nil-trace', 'valid-empty-trace', 'self-transfer', 'fee-sender', 'nonce', 'balance', 'late-lot-failure', 'wrong-chain'),
               'TestClassicEthereumTraceBorrowThreeLayouts': ('atomic-json', 'snapshot-journal', 'block-journal'),
               'TestClassicEthereumTraceBorrowMixedSuccessor': (),
               'TestClassicEthereumTraceBorrowConcurrentChecks': (),

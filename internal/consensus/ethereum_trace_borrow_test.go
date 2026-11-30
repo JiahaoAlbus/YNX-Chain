@@ -63,6 +63,7 @@ func TestClassicEthereumTraceBorrowDifferential(t *testing.T) {
 		feeSelf bool
 	}{
 		{"valid", migration.Network.ChainID, 0, recipient, 125, "normal", false},
+		{"receipt-history-isolation", migration.Network.ChainID, 0, recipient, 125, "normal", false},
 		{"access-list", migration.Network.ChainID, 0, recipient, 125, "normal", false},
 		{"dynamic-fee", migration.Network.ChainID, 0, recipient, 125, "normal", false},
 		{"valid-nil-trace", migration.Network.ChainID, 0, recipient, 125, "nil", false},
@@ -100,6 +101,18 @@ func TestClassicEthereumTraceBorrowDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := app.committedExecutionStateView()
+			if tc.name == "receipt-history-isolation" {
+				// A spare slot must not let this transaction write into its
+				// predecessor. Model the payloads of an older contract call.
+				history := []BFTEVMReceipt{
+					{TxHash: strings.Repeat("0", 64), Action: ActionIDEContractCall,
+						StorageWrites: []chain.StorageWrite{{NewValue: "original"}},
+						Logs:          []BFTEVMLog{{Data: "original", Topics: []string{"original"}}}},
+					{TxHash: strings.Repeat("f", 64), Logs: []BFTEVMLog{}},
+					{TxHash: "unused-slot"},
+				}
+				state.evmReceipts = history[:2]
+			}
 			if tc.name == "late-lot-failure" {
 				state.accounts = cloneExecutionAccounts(state)
 				i, ok := accountIndex(state.accounts, sender)
@@ -127,7 +140,7 @@ func TestClassicEthereumTraceBorrowDifferential(t *testing.T) {
 			if text(oldErr) != text(newErr) || !reflect.DeepEqual(oldTx, newTx) || !reflect.DeepEqual(old, next) {
 				t.Fatalf("old error=%v new=%v; transaction or state differs", oldErr, newErr)
 			}
-			wantSuccess := tc.name == "valid" || tc.name == "access-list" || tc.name == "dynamic-fee" || tc.name == "valid-nil-trace" || tc.name == "valid-empty-trace" || tc.name == "fee-sender"
+			wantSuccess := tc.name == "valid" || tc.name == "receipt-history-isolation" || tc.name == "access-list" || tc.name == "dynamic-fee" || tc.name == "valid-nil-trace" || tc.name == "valid-empty-trace" || tc.name == "fee-sender"
 			if (newErr == nil) != wantSuccess {
 				t.Fatalf("unexpected success/failure: %v", newErr)
 			}
@@ -136,6 +149,25 @@ func TestClassicEthereumTraceBorrowDifferential(t *testing.T) {
 			}
 			if !reflect.DeepEqual(state.traceLots, beforeTrace) || !reflect.DeepEqual(cloneExecutionAccounts(state), beforeAccounts) {
 				t.Fatal("source mutated")
+			}
+			if tc.name == "receipt-history-isolation" {
+				got := next.evmReceipts
+				if len(got) != 3 || got[0].TxHash != state.evmReceipts[0].TxHash ||
+					got[1].TxHash != newTx.hash || got[2].TxHash != state.evmReceipts[1].TxHash {
+					t.Fatal("successful transfer changed the order of the prior receipts")
+				}
+				got[0].Logs[0].Topics[0] = "changed-topic"
+				got[0].Logs[0].Data = "changed-data"
+				got[0].StorageWrites[0].NewValue = "changed-write"
+				got[2].TxHash = "changed-hash"
+				if !reflect.DeepEqual(state.evmReceipts[0], old.evmReceipts[0]) ||
+					!reflect.DeepEqual(state.evmReceipts[1], old.evmReceipts[2]) {
+					t.Fatal("changing a returned receipt mutated prior or sibling state")
+				}
+				if state.evmReceipts[:3][2].TxHash != "unused-slot" {
+					t.Fatal("receipt insertion mutated the predecessor's spare capacity")
+				}
+				return
 			}
 			if newErr == nil {
 				oldTrace := cloneTraceLots(old.traceLots)

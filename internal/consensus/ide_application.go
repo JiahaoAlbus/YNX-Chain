@@ -184,7 +184,11 @@ func cloneBFTContracts(values []BFTContract) []BFTContract {
 	return out
 }
 func cloneBFTEVMReceipts(values []BFTEVMReceipt) []BFTEVMReceipt {
-	out := make([]BFTEVMReceipt, len(values))
+	return cloneBFTEVMReceiptsWithCapacity(values, len(values))
+}
+
+func cloneBFTEVMReceiptsWithCapacity(values []BFTEVMReceipt, capacity int) []BFTEVMReceipt {
+	out := make([]BFTEVMReceipt, len(values), capacity)
 	copy(out, values)
 	var logCount, topicCount, writeCount int
 	for i := range out {
