@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/core/lib/common/command');
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
-const {install}=require('../../ynx-workbench/lib/native-save-confirmation');
+const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
 async function frameworkClass(){
  const source=await readFile(require.resolve('@theia/core/lib/browser/common-frontend-contribution'),'utf8');
@@ -52,4 +52,37 @@ test('the pinned save service, native command and file write share one completio
 test('owned frontend and prebuild include the save confirmation adapter',async()=>{
  const frontend=await readFile(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
  assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
+});
+async function allFixture(t,widgets,save){
+ const source=await readFile(require.resolve('@theia/core/lib/browser/shell/application-shell'),'utf8'),start=source.indexOf('    async saveAll(options) {'),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);
+ const Shell=vm.runInNewContext(`(class FrameworkShell { ${source.slice(start,end)} })`,{saveable_1:{Saveable:{isDirty:widget=>!!widget.dirty}}});installSaveAll(Shell.prototype,widget=>!!widget?.dirty);
+ const shell=new Shell();Object.defineProperty(shell,'widgets',{get:()=>[...widgets]});shell.saveableService={canSaveNotSaveAs:()=>true,save};const commands=new CommandRegistry({getContributions:()=>[]});commands.registerCommand({id:'core.saveAll'},{execute:()=>shell.saveAll({formatType:3})});
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();t.after(()=>native.onStop());return{target,shell};
+}
+test('native save all rejects a save that returns with original changes still dirty',async t=>{
+ const widgets=[{dirty:true}],f=await allFixture(t,widgets,async()=>{});const result=await f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request);assert.equal(result.accepted,false);assert.equal(widgets[0].dirty,true);
+});
+test('native save all waits for each original file and notices a later dirty editor',async t=>{
+ const widgets=[{dirty:true},{dirty:true}];let release;const gate=new Promise(ok=>release=ok),calls=[];
+ const f=await allFixture(t,widgets,async widget=>{calls.push(widget);if(calls.length===1)await gate;widget.dirty=false;});let settled=false;
+ const saving=f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request).then(value=>(settled=true,value));await new Promise(ok=>setImmediate(ok));assert.equal(settled,false);widgets.push({dirty:true});release();const result=await saving;
+ assert.equal(result.accepted,false);assert.equal(calls.length,2);assert.equal(widgets[2].dirty,true);
+});
+test('native save all confirms only after all original files finish',async t=>{
+ const widgets=[{dirty:true},{dirty:true}];let release;const gate=new Promise(ok=>release=ok);let calls=0;const f=await allFixture(t,widgets,async widget=>{if(++calls===2)await gate;widget.dirty=false;});let settled=false;
+ const saving=f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request).then(value=>(settled=true,value));await new Promise(ok=>setImmediate(ok));assert.equal(settled,false);release();assert.equal((await saving).accepted,true);assert.equal(calls,2);assert.ok(widgets.every(widget=>!widget.dirty));
+});
+test('native save all does not lose a dirty editor removed while saving',async t=>{
+ const widget={dirty:true},widgets=[widget];let release;const gate=new Promise(ok=>release=ok),f=await allFixture(t,widgets,async()=>{await gate;});
+ const saving=f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request);await new Promise(ok=>setImmediate(ok));widgets.splice(0,1);release();assert.equal((await saving).accepted,false);assert.equal(widget.dirty,true);
+});
+test('native save all uses each file write before returning confirmation',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'ynx-save-all-')));t.after(()=>rm(directory,{recursive:true,force:true}));const widgets=[{dirty:true,file:join(directory,'one.txt')},{dirty:true,file:join(directory,'two.txt')}];
+ for(const widget of widgets)await writeFile(widget.file,'before');let release,calls=0;const gate=new Promise(ok=>release=ok),f=await allFixture(t,widgets,async widget=>{if(++calls===2)await gate;await writeFile(widget.file,'after');widget.dirty=false;});let settled=false;
+ const saving=f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request).then(value=>(settled=true,value));while(calls<2)await new Promise(ok=>setImmediate(ok));assert.equal(settled,false);assert.equal(await readFile(widgets[0].file,'utf8'),'after');assert.equal(await readFile(widgets[1].file,'utf8'),'before');
+ release();assert.equal((await saving).accepted,true);assert.equal(await readFile(widgets[1].file,'utf8'),'after');
+});
+test('a failed save all preserves later dirty files and does not retry',async t=>{
+ const widgets=[{dirty:true},{dirty:true},{dirty:true}];let calls=0;const f=await allFixture(t,widgets,async widget=>{calls++;if(calls===2)throw Error('/private/project/write failed');widget.dirty=false;});
+ const result=await f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request);assert.equal(result.accepted,false);assert.doesNotMatch(result.error,/\/private\/project/);assert.equal(calls,2);assert.equal(widgets[0].dirty,false);assert.equal(widgets[1].dirty,true);assert.equal(widgets[2].dirty,true);
 });
