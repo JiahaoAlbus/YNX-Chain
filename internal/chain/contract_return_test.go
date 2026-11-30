@@ -90,6 +90,9 @@ func TestContractQuotedHexABIReturn(t *testing.T) {
 		{`hex"1A2B3C4D"`, "1a2b3c4d"}, {"hex'1a2b3c4d'", "1a2b3c4d"},
 		{`hex"1A2B"`, "1a2b"}, {"hex'12_34_AB'", "1234ab"}, {`hex""`, ""},
 		{`hex"12_34_AB_CD"`, "1234abcd"},
+		{`hex"12" hex"34"`, "1234"}, {`hex"12"hex"34"`, "1234"},
+		{`hex'12' hex"34_AB"`, "1234ab"}, {`hex"" hex"34"`, "34"},
+		{`hex"12_34" hex'AB_CD'`, "1234abcd"},
 	} {
 		want := "0x" + tc.digits + strings.Repeat("0", 64-len(tc.digits))
 		if got := encodeContractReturn(tc.literal, outputs); got != want {
@@ -101,6 +104,7 @@ func TestContractQuotedHexABIReturn(t *testing.T) {
 		`hex"1A2B3C4D`, `hex"1a2b3c4d'`, `hex"1a2b3c4z"`, `hex"1a2b3c4d" + hex"00"`,
 		`hex"1234ABCDFF"`, `hex"1_234"`, `hex"12__34"`, `hex"1234_"`, `hex"_1234"`, `hex"123"`,
 		"0x1234",
+		`hex"1234" hex"ABCDFF"`, `hex"12" "34"`, `hex"12" hex"34`, `hex"12_" hex"34"`,
 	} {
 		if got, fallback := encodeContractReturn(value, outputs), evmHexData(value); got != fallback {
 			t.Errorf("encode unsupported %s: %q, want original fallback %q", value, got, fallback)

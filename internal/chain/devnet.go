@@ -4943,7 +4943,7 @@ scan:
 		}
 		offset = end
 	}
-	if len(outputs) == 1 && strings.HasPrefix(value, `hex"`) {
+	if len(outputs) == 1 && (strings.HasPrefix(value, `hex"`) || strings.HasPrefix(value, "hex'")) {
 		if width := fixedBytesABIWidth(outputs[0]); width != 0 {
 			if _, ok := fixedBytesABILiteralWord(value, width); ok {
 				return value
@@ -4961,32 +4961,38 @@ func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) 
 		_, err := hex.Decode(word[:], []byte(digits))
 		return word, err == nil
 	}
-	quoted, isHex := strings.CutPrefix(value, "hex")
-	if !isHex || len(quoted) < 2 {
-		return word, false
-	}
-	delimiter := quoted[0]
-	if (delimiter != '"' && delimiter != '\'') || quoted[len(quoted)-1] != delimiter {
-		return word, false
-	}
-	digits := quoted[1 : len(quoted)-1]
-	// Solidity allows a separator between complete byte pairs.
-	for index := 0; digits != ""; index++ {
-		if index == width || len(digits) < 2 {
+	index := 0
+	for {
+		quoted, isHex := strings.CutPrefix(value, "hex")
+		if !isHex || len(quoted) < 2 || (quoted[0] != '"' && quoted[0] != '\'') {
 			return word, false
 		}
-		if _, err := hex.Decode(word[index:index+1], []byte(digits[:2])); err != nil {
+		digits, rest, closed := strings.Cut(quoted[1:], quoted[:1])
+		if !closed {
 			return word, false
 		}
-		digits = digits[2:]
-		if rest, separated := strings.CutPrefix(digits, "_"); separated {
-			if rest == "" {
+		// Solidity allows a separator between complete byte pairs.
+		for digits != "" {
+			if index == width || len(digits) < 2 {
 				return word, false
 			}
-			digits = rest
+			if _, err := hex.Decode(word[index:index+1], []byte(digits[:2])); err != nil {
+				return word, false
+			}
+			index++
+			digits = digits[2:]
+			if afterSeparator, separated := strings.CutPrefix(digits, "_"); separated {
+				if afterSeparator == "" {
+					return word, false
+				}
+				digits = afterSeparator
+			}
+		}
+		value = strings.TrimLeft(rest, " \t\r\n")
+		if value == "" {
+			return word, true
 		}
 	}
-	return word, true
 }
 
 func encodeContractReturn(value string, outputs []string) string {

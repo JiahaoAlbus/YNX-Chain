@@ -689,6 +689,27 @@ contract ShortHex {
 			}
 		}
 	})
+	t.Run("adjacent-quoted-hex-literals", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24;
+contract JoinedHex {
+    function read() public pure returns (bytes4) { return hex'12' hex"34_AB"; }
+    function withComment() public pure returns (bytes4) { return hex"12"/* next fragment */hex"34"; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "JoinedHex", "source": source,
+		}, http.StatusOK, &result)
+		want := []string{`hex'12' hex"34_AB"`, `hex"12" hex"34"`}
+		if !result.OK || len(result.Functions) != len(want) {
+			t.Fatalf("unexpected preflight result: %+v", result.Functions)
+		}
+		for i, literal := range want {
+			if result.Functions[i].ReturnValue != literal ||
+				!reflect.DeepEqual(result.Functions[i].Outputs, []string{"bytes4"}) {
+				t.Errorf("preflight did not retain both fragments %q: %+v", literal, result.Functions[i])
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
