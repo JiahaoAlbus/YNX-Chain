@@ -296,6 +296,46 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		})
 	})
+	t.Run("overloaded-read", func(t *testing.T) {
+		const deployer = "ynx_ide_overload_fixture"
+		const source = "pragma solidity ^0.8.24; contract Counter { " +
+			"function read() public pure returns (uint256) { return 7; } " +
+			"function read(uint256 x) public pure returns (uint256) { return 9; } " +
+			"function unique() public pure returns (uint256) { return 4; } }"
+		if _, err := devnet.Faucet(deployer, 100); err != nil {
+			t.Fatal(err)
+		}
+		var deployed struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"deployer": deployer, "name": "Counter", "source": source,
+		}, http.StatusCreated, &deployed)
+
+		params := map[string]string{"address": deployed.Contract.Address, "function": " read "}
+		var ambiguity map[string]string
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", params, http.StatusBadRequest, &ambiguity)
+		if ambiguity["error"] != "function name is overloaded; use a full signature or selector" {
+			t.Fatalf("unexpected ambiguity response: %v", ambiguity)
+		}
+
+		for _, function := range deployed.Contract.Functions {
+			argument := function.Signature
+			want := "7"
+			switch function.Signature {
+			case "read(uint256)":
+				want = "9"
+			case "unique()":
+				argument, want = "unique", "4"
+			}
+			for _, form := range []string{argument, strings.ToUpper(function.Selector)} {
+				params["function"] = form
+				var result chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", params, http.StatusOK, &result)
+				if result.Signature != function.Signature || result.ReturnValue != want {
+					t.Fatalf("call %q returned %q = %q, want %q = %q", form, result.Signature, result.ReturnValue, function.Signature, want)
+				}
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

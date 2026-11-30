@@ -2892,9 +2892,16 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 	if len(normalizedCallData) >= 10 {
 		callSelector = normalizedCallData[:10]
 	}
-	for _, candidate := range artifact.Functions {
+	for i, candidate := range artifact.Functions {
 		candidateSelector := strings.ToLower(candidate.Selector)
 		if candidate.Name == function || candidate.Signature == function || candidateSelector == strings.ToLower(function) || (callSelector != "" && candidateSelector == callSelector) {
+			if candidate.Name == function {
+				for _, other := range artifact.Functions[i+1:] {
+					if other.Name == function {
+						return ContractCallResult{}, errors.New("function name is overloaded; use a full signature or selector")
+					}
+				}
+			}
 			if candidate.StateMutability != "pure" && candidate.StateMutability != "view" {
 				return ContractCallResult{}, errors.New("local devnet runtime only supports pure/view function calls")
 			}
