@@ -3023,7 +3023,7 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 							revert.reason = "custom error " + signature
 						}
 					}
-					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMReturnDataBounds) {
+					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMReturnDataBounds) || errors.Is(err, errEVMIDEActiveMemoryLimit) {
 						return ContractCallResult{}, err
 					}
 					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||

@@ -1016,6 +1016,52 @@ func TestIDECompiledReturnDataCopy(t *testing.T) {
 	})
 }
 
+func TestIDECompiledMemorySize(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-memory-size.json", 5)
+	for _, tc := range []struct {
+		method, firstWord string
+		size              int
+	}{
+		{"size()", "", 96},
+		{"afterStore()", "", 288},
+		{"afterLoad()", strings.Repeat("0", 64), 320},
+		{"afterHash()", hex.EncodeToString(legacyKeccak256([]byte{0})), 288},
+		{"afterEmptyHash()", hex.EncodeToString(legacyKeccak256(nil)), 96},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			selector := methods[tc.method]
+			if len(selector) != 8 {
+				t.Fatalf("missing compiler selector for %s", tc.method)
+			}
+			want := fmt.Sprintf("0x%s%064x", tc.firstWord, tc.size)
+			got, err := devnet.CallContract(address, "0x"+selector)
+			if err != nil || got.EncodedResult != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled read returned %+v (%v), want %s", got, err, want)
+			}
+		})
+	}
+
+	t.Run("empty-memory-and-opcode-scope", func(t *testing.T) {
+		const code = "0x595f5260205ff3"
+		const calldata = "0x12345678"
+		got, err := runStaticEVMSubset(code, calldata, nil, true)
+		if err != nil || got.EncodedResult != abiZeroWord {
+			t.Errorf("IDE static call returned %+v (%v), want zero before the first memory access", got, err)
+		}
+		const unsupported = "unsupported opcode 0x59 in local EVM subset"
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("bounded static call returned %v", err)
+		}
+		if _, _, err := CallBoundedContractAs(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("bounded static call with caller returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledReturnDataSize(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-return-data-size.json", 1)
 	selector := methods["size()"]

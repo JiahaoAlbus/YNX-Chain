@@ -1,0 +1,94 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer disabled",
+  "deployedBytecode": "0x608060405234801561000f575f80fd5b5060043610610055575f3560e01c806304631bb5146100595780633216d4e214610078578063949d225d14610097578063b1fe784a146100b5578063c2a82572146100d3575b5f80fd5b6100616100f2565b60405161006f92919061014e565b60405180910390f35b610080610101565b60405161008e92919061018d565b60405180910390f35b61009f610111565b6040516100ac91906101b4565b60405180910390f35b6100bd610118565b6040516100ca91906101b4565b60405180910390f35b6100db610125565b6040516100e992919061018d565b60405180910390f35b5f806101015191505990509091565b5f805f6101012091505990509091565b5f59905090565b5f60076101015359905090565b5f8060016101012091505990509091565b5f819050919050565b61014881610136565b82525050565b5f6040820190506101615f83018561013f565b61016e602083018461013f565b9392505050565b5f819050919050565b61018781610175565b82525050565b5f6040820190506101a05f83018561017e565b6101ad602083018461013f565b9392505050565b5f6020820190506101c75f83018461013f565b9291505056fea264697066735822122053eec38336aed8eee9c05e7490ff6a7cabaa090cc4d7b8a3d272b06a8afdc18c64736f6c63430008180033",
+  "methodIdentifiers": {
+    "afterEmptyHash()": "3216d4e2",
+    "afterHash()": "c2a82572",
+    "afterLoad()": "04631bb5",
+    "afterStore()": "b1fe784a",
+    "size()": "949d225d"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "afterEmptyHash",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "digest",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "afterHash",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "digest",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "afterLoad",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "afterStore",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "size",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\n\ncontract PreviewMemorySize {\n    function size() external pure returns (uint256 length) {\n        assembly { length := msize() }\n    }\n\n    function afterStore() external pure returns (uint256 length) {\n        assembly {\n            mstore8(257, 7)\n            length := msize()\n        }\n    }\n\n    function afterLoad() external pure returns (uint256 value, uint256 length) {\n        assembly {\n            value := mload(257)\n            length := msize()\n        }\n    }\n\n    function afterHash() external pure returns (bytes32 digest, uint256 length) {\n        assembly {\n            digest := keccak256(257, 1)\n            length := msize()\n        }\n    }\n\n    function afterEmptyHash() external pure returns (bytes32 digest, uint256 length) {\n        assembly {\n            digest := keccak256(257, 0)\n            length := msize()\n        }\n    }\n}\n"
+}

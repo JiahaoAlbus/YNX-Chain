@@ -48,6 +48,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 }
 
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
+var errEVMIDEActiveMemoryLimit = errors.New("MSIZE exceeds local IDE memory limit")
 var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
@@ -160,6 +161,7 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 type evmSubsetVM struct {
 	storage         map[string]string
 	memory          []byte
+	ideMemoryEnd    int
 	stack           []*big.Int
 	caller          *big.Int
 	contractAddress string
@@ -513,8 +515,16 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			count := intFromBig(size)
+			if vm.allowIDEOpcodes {
+				if count == 0 && size.Sign() != 0 {
+					vm.ideMemoryEnd = maxIDEMemory + 1
+				} else {
+					vm.noteIDEMemoryRange(offset, count)
+				}
+			}
 			var scratch [64]byte
-			input := vm.memSlice(offset, intFromBig(size), scratch[:])
+			input := vm.memSlice(offset, count, scratch[:])
 			// The digest is already an owned, unsigned 256-bit word.
 			vm.stack = append(vm.stack, new(big.Int).SetBytes(legacyKeccak256(input)))
 		case op == 0x30 && vm.allowIDEOpcodes: // ADDRESS
@@ -615,11 +625,17 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			if vm.allowIDEOpcodes {
+				vm.noteIDEMemoryRange(offset, 32)
+			}
 			vm.stack = append(vm.stack, vm.loadWord(vm.memory, offset))
 		case op == 0x52: // MSTORE
 			offset, value, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
+			}
+			if vm.allowIDEOpcodes {
+				vm.noteIDEMemoryRange(offset, 32)
 			}
 			vm.storeMemoryWord(offset, value)
 		case op == 0x53 && vm.allowIDEOpcodes: // MSTORE8
@@ -680,6 +696,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 					return evmStaticResult{}, err
 				}
 			}
+		case op == 0x59 && vm.allowIDEOpcodes: // MSIZE
+			end := max(vm.ideMemoryEnd, len(vm.memory))
+			if end > maxIDEMemory {
+				return evmStaticResult{}, errEVMIDEActiveMemoryLimit
+			}
+			vm.pushIDEUint64(uint64((end + 31) &^ 31))
 		case op == 0x5b: // JUMPDEST
 		case op == 0x5e && vm.allowIDEOpcodes: // MCOPY
 			destination, source, err := vm.pop2()
@@ -961,6 +983,19 @@ func (vm *evmSubsetVM) loadWord(data []byte, offset *big.Int) *big.Int {
 	var word [32]byte
 	copy(word[:], data)
 	return new(big.Int).SetBytes(word[:])
+}
+
+// noteIDEMemoryRange records logical expansion without allocating the
+// zero-filled bytes that the interpreter can return directly from a read.
+func (vm *evmSubsetVM) noteIDEMemoryRange(offset *big.Int, size int) {
+	if size == 0 {
+		return
+	}
+	if size > maxIDEMemory || !offset.IsUint64() || offset.Uint64() > uint64(maxIDEMemory-size) {
+		vm.ideMemoryEnd = maxIDEMemory + 1
+		return
+	}
+	vm.ideMemoryEnd = max(vm.ideMemoryEnd, int(offset.Uint64())+size)
 }
 
 // memSlice borrows memory or the caller's zeroed scratch space for this read.
