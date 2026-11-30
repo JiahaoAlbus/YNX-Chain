@@ -206,7 +206,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(loadEVMWord(vm.calldata, offset))
+			vm.stack = append(vm.stack, loadEVMWord(vm.calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			vm.push(big.NewInt(int64(len(vm.calldata))))
 		case op == 0x50: // POP
@@ -218,7 +218,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(loadEVMWord(vm.memory, offset))
+			vm.stack = append(vm.stack, loadEVMWord(vm.memory, offset))
 		case op == 0x52: // MSTORE
 			offset, value, err := vm.pop2()
 			if err != nil {
@@ -230,7 +230,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(storageValue(vm.storage, slot))
+			vm.stack = append(vm.stack, storageValue(vm.storage, slot))
 		case op == 0x55: // SSTORE
 			if vm.readOnly {
 				return evmStaticResult{}, errors.New("SSTORE is not allowed in local staticcall subset")
@@ -370,6 +370,7 @@ func (vm *evmSubsetVM) jump(dest *big.Int) error {
 	return nil
 }
 
+// loadEVMWord returns a new word without retaining the source bytes.
 func loadEVMWord(data []byte, offset *big.Int) *big.Int {
 	start := intFromBig(offset)
 	if start >= len(data) {
@@ -483,6 +484,7 @@ func hexWord(value *big.Int) string {
 	return string(encoded[:])
 }
 
+// storageValue returns a new word decoded from at most 32 bytes of the stored value.
 func storageValue(storage map[string]string, slot *big.Int) *big.Int {
 	if storage == nil {
 		return big.NewInt(0)
