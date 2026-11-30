@@ -339,6 +339,14 @@ test('an invalid supplied archive generation cannot drive draft recovery',async(
   await assert.rejects(contribution.restore(),/recovery.*invalid/i);assert.deepEqual(actions,[]);
  }
 });
+test('draft addresses with query or fragment cannot open or migrate any entry',async()=>{
+ for(const uri of ['file:///project/second.cpp?view=other','file:///project/second.cpp#other','untitled:Recovered?view=other','untitled:Recovered#other']){
+  const actions=[],entries=[{uri:'file:///project/first.cpp',text:'first',baseHash:null},{uri,text:'second',baseHash:null}];
+  const editors={all:[],async open(){actions.push('open');throw Error('unexpected editor access');}};
+  const service={async list(){return{status:'ready',generation:2,entries};},async upsertSnapshot(){actions.push('write');},async removeSnapshot(){actions.push('remove');}};
+  await assert.rejects(new DraftRecoveryContribution(editors,service,{warn(){}},{}).restore(),/recovery.*invalid/i);assert.deepEqual(actions,[]);
+ }
+});
 test('a dirty editor cannot overwrite an original draft while startup restoration is pending',async()=>{let mockDraftGeneration=2;
  let markReady;const ready=new Promise(resolve=>markReady=resolve),actions=[],source='file:///project/main.cpp';
  const document={dirty:true,version:2,getText:()=> 'new edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}};

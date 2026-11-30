@@ -431,7 +431,7 @@ class DraftRecoveryContribution {
           entry.baseHash !== null && (typeof entry.baseHash !== 'string' || !/^[a-f0-9]{64}$/.test(entry.baseHash)) || identities.has(entry.uri))
         throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
       let uri; try { uri = new URI(entry.uri); } catch { throw Error('Draft recovery returned an invalid listing. Existing backups were kept.'); }
-      if (!['file', 'untitled'].includes(uri.scheme)) throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
+      if (!['file', 'untitled'].includes(uri.scheme) || uri.query || uri.fragment) throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
       identities.add(entry.uri);
     }
     if(result?.status==='unavailable' && Array.isArray(result.entries) && result.entries.length===0) {
