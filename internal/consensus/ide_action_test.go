@@ -279,6 +279,42 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	logQuery := &abcitypes.RequestQuery{Path: "/evm/logs"}
 	contractQuery := &abcitypes.RequestQuery{Path: "/ide/contracts/" + address}
 	contractList := &abcitypes.RequestQuery{Path: "/ide/contracts"}
+	staticCallQueries := []*abcitypes.RequestQuery{
+		{Path: "/ide/call/" + address + "/0x06661abd"},
+		{Path: "/ide/call-as/" + address + "/" + signer + "/0x06661abd"},
+	}
+	checkStaticCalls := func(application *Application, expectedHeight int64) error {
+		for _, req := range staticCallQueries {
+			got, err := application.Query(ctx, req)
+			if err != nil || got.Code != 0 || (expectedHeight != 0 && got.Height != expectedHeight) {
+				return fmt.Errorf("unexpected static call response: %v %v", got, err)
+			}
+			var result struct {
+				EncodedResult string
+				Caller        string
+			}
+			want := "c"
+			switch got.Height {
+			case height + 1:
+			case height + 2:
+				want = "11"
+			default:
+				return fmt.Errorf("unexpected static call height: %d", got.Height)
+			}
+			var caller string
+			if req == staticCallQueries[1] {
+				caller = signer
+			}
+			if err := json.Unmarshal(got.Value, &result); err != nil ||
+				result.EncodedResult != "0x"+strings.Repeat("0", 64-len(want))+want || result.Caller != caller {
+				return fmt.Errorf("static call returned different storage or caller at height %d: %s (%v)", got.Height, got.Value, err)
+			}
+		}
+		return nil
+	}
+	if err := checkStaticCalls(app, height+1); err != nil {
+		t.Fatal(err)
+	}
 	checkContract := func(detail bool, got *abcitypes.ResponseQuery, err error) error {
 		if err != nil || got.Code != 0 {
 			return fmt.Errorf("contract read failed: %v %v", got, err)
@@ -339,6 +375,10 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 			}
 		}()
 		for {
+			if err := checkStaticCalls(app, 0); err != nil {
+				t.Error(err)
+				return
+			}
 			for _, query := range []*abcitypes.RequestQuery{contractQuery, contractList} {
 				contract, err := app.Query(ctx, query)
 				if err := checkContract(query == contractQuery, contract, err); err != nil {
@@ -400,6 +440,9 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	}
 	cold, err := NewPersistentApplication(migration, statePath)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStaticCalls(cold, height+2); err != nil {
 		t.Fatal(err)
 	}
 	finalContract, err := app.Query(ctx, contractQuery)

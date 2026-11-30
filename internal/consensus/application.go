@@ -432,6 +432,17 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		return &abcitypes.ResponseQuery{Height: height, Key: []byte(address), Value: value}, nil
 	}
+	if strings.HasPrefix(req.Path, "/ide/call/") || strings.HasPrefix(req.Path, "/ide/call-as/") {
+		// The committed contract records and their storage are owned by
+		// this state version. Static execution reads them without mutation.
+		a.mu.RLock()
+		state := CommittedState{
+			Height: a.committed.Height, Contracts: a.committed.Contracts,
+			LegacyContracts: a.committed.LegacyContracts,
+		}
+		a.mu.RUnlock()
+		return queryIDEStaticCall(req.Path, state)
+	}
 	if req.Path == "/evm/logs" {
 		// Sealing detaches logs and their topics before publishing them.
 		// Capture one committed height and encode its immutable logs outside the lock.
@@ -801,43 +812,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		contract := a.committed.Contracts[index]
 		response.Value, _ = json.Marshal(map[string]any{"address": contract.Address, "name": contract.Name, "sourceHash": contract.SourceHash, "deployedBytecodeHash": contract.DeployedBytecodeHash, "runtimeMode": contract.RuntimeMode, "artifactStatus": "bounded_pinned_artifact_committed", "verificationStatus": "source_and_deployed_bytecode_identity_committed", "blockHeight": contract.BlockHeight, "transactionHash": contract.TxHash, "auditHash": contract.AuditHash, "remotePublicProofStatus": "not_claimed"})
 		return response, nil
-	case strings.HasPrefix(req.Path, "/ide/call-as/"):
-		parts := strings.SplitN(strings.TrimPrefix(req.Path, "/ide/call-as/"), "/", 3)
-		if len(parts) != 3 || !IsNativeAddress(parts[1]) {
-			response.Code, response.Log = 1, "IDE call requires contract, canonical caller and calldata"
-			return response, nil
-		}
-		index, ok := bftContractIndex(a.committed.Contracts, parts[0])
-		if !ok {
-			response.Code, response.Log = 1, "IDE contract not found"
-			return response, nil
-		}
-		contract := a.committed.Contracts[index]
-		encoded, steps, err := chain.CallBoundedContractAs(contract.DeployedBytecode, normalizeIDEQueryCalldata(parts[2]), parts[1], contract.RuntimeStorage)
-		if err != nil {
-			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
-			return response, nil
-		}
-		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "caller": parts[1], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
-		return response, nil
-	case strings.HasPrefix(req.Path, "/ide/call/"):
-		parts := strings.SplitN(strings.TrimPrefix(req.Path, "/ide/call/"), "/", 2)
-		if len(parts) != 2 {
-			response.Code, response.Log = 1, "IDE call requires contract and calldata"
-			return response, nil
-		}
-		index, ok := bftContractIndex(a.committed.Contracts, parts[0])
-		if !ok {
-			response.Code, response.Log = 1, "IDE contract not found"
-			return response, nil
-		}
-		encoded, steps, err := chain.CallBoundedContract(a.committed.Contracts[index].DeployedBytecode, normalizeIDEQueryCalldata(parts[1]), a.committed.Contracts[index].RuntimeStorage)
-		if err != nil {
-			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
-			return response, nil
-		}
-		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
-		return response, nil
 	case strings.HasPrefix(req.Path, "/evm/receipts/"):
 		id := strings.TrimSpace(strings.TrimPrefix(req.Path, "/evm/receipts/"))
 		index, ok := bftEVMReceiptIndex(a.committed.EVMReceipts, id)
@@ -854,6 +828,52 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	default:
 		response.Code = 1
 		response.Log = "supported query paths include migration, state, accounts, economics fees, Quant mandates/vaults/audit, DEX assets/balances/pools/events, account abstraction, staking, Treasury, solvency, AI, Pay, Resource Market, governance, Trust, IDE contracts/calls, EVM receipts/logs, and transparency"
+		return response, nil
+	}
+}
+
+func queryIDEStaticCall(path string, state CommittedState) (*abcitypes.ResponseQuery, error) {
+	response := &abcitypes.ResponseQuery{Height: state.Height}
+	if queryLegacyContracts(response, path, state) {
+		return response, nil
+	}
+	switch {
+	case strings.HasPrefix(path, "/ide/call-as/"):
+		parts := strings.SplitN(strings.TrimPrefix(path, "/ide/call-as/"), "/", 3)
+		if len(parts) != 3 || !IsNativeAddress(parts[1]) {
+			response.Code, response.Log = 1, "IDE call requires contract, canonical caller and calldata"
+			return response, nil
+		}
+		index, ok := bftContractIndex(state.Contracts, parts[0])
+		if !ok {
+			response.Code, response.Log = 1, "IDE contract not found"
+			return response, nil
+		}
+		contract := state.Contracts[index]
+		encoded, steps, err := chain.CallBoundedContractAs(contract.DeployedBytecode, normalizeIDEQueryCalldata(parts[2]), parts[1], contract.RuntimeStorage)
+		if err != nil {
+			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
+			return response, nil
+		}
+		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "caller": parts[1], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
+		return response, nil
+	default:
+		parts := strings.SplitN(strings.TrimPrefix(path, "/ide/call/"), "/", 2)
+		if len(parts) != 2 {
+			response.Code, response.Log = 1, "IDE call requires contract and calldata"
+			return response, nil
+		}
+		index, ok := bftContractIndex(state.Contracts, parts[0])
+		if !ok {
+			response.Code, response.Log = 1, "IDE contract not found"
+			return response, nil
+		}
+		encoded, steps, err := chain.CallBoundedContract(state.Contracts[index].DeployedBytecode, normalizeIDEQueryCalldata(parts[1]), state.Contracts[index].RuntimeStorage)
+		if err != nil {
+			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
+			return response, nil
+		}
+		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
 		return response, nil
 	}
 }
