@@ -1883,6 +1883,25 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 	if method == "ynx_getFaucetModel" {
 		return s.faucetModel(params)
 	}
+	// The local contract registry exposes the same deployed code in the latest
+	// and pending views. Code discovery does not depend on native transfer admission.
+	if method == "eth_getCode" && !s.networkConfig.IsPublicNet {
+		if len(params) < 1 || len(params) > 2 {
+			return nil, rpcInvalidParams("eth_getCode requires an address and optional latest/pending tag")
+		}
+		address, err := ethereumAddress(params[0])
+		if err != nil {
+			return nil, rpcInvalidParams(err.Error())
+		}
+		if len(params) == 2 && params[1] != "latest" && params[1] != "pending" {
+			return nil, rpcInvalidParams("only latest/pending state is supported")
+		}
+		code, err := s.devnet.IDEContractCode(address)
+		if err != nil {
+			return nil, rpcUnsupported(err.Error())
+		}
+		return code, nil
+	}
 	if method == "ynx_getFeeModel" || s.devnet.EthereumNativeTransfersEnabled() {
 		if result, handled, err := s.ethereumNativeResult(method, params); handled {
 			return result, err

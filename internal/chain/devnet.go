@@ -2872,6 +2872,31 @@ func (d *Devnet) Contract(address string) (ContractArtifact, bool) {
 	return artifact, ok
 }
 
+// IDEContractCode returns the runtime bytecode recorded at local deployment.
+func (d *Devnet) IDEContractCode(address string) (string, error) {
+	artifact, exists := d.Contract(address)
+	if !exists {
+		return "0x", nil
+	}
+	if artifact.ArtifactKind != contractPinnedArtifactKind || artifact.CompilerArtifact == nil {
+		return "", errors.New("contract has no Ethereum runtime bytecode representation")
+	}
+
+	compiled := artifact.CompilerArtifact
+	code, ok := hardhatDeployedBytecode(compiled.ArtifactPath)
+	if !ok {
+		return "", errors.New("local deployed bytecode artifact is unavailable")
+	}
+	if hashParts("solc-deployed-bytecode", code) != compiled.DeployedBytecodeHash {
+		return "", errors.New("local runtime bytecode does not match the deployed artifact")
+	}
+	canonical := normalizeHex(code)
+	if !strings.HasPrefix(code, "0x") || len(code) <= 2 || len(code)%2 != 0 || len(canonical) != len(code) {
+		return "", errors.New("local deployed bytecode is not valid hexadecimal data")
+	}
+	return canonical, nil
+}
+
 func (d *Devnet) ContractVerification(address string) (ContractVerificationEvidence, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

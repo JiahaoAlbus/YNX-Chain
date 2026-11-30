@@ -501,6 +501,86 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadCompiledCode(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
+	path := artifact.CompilerArtifact.ArtifactPath
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture ideReadFixture
+	if err := json.Unmarshal(original, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	t.Run("latest", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{artifact.Address, "latest"}, fixture.DeployedBytecode)
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{artifact.Address}, fixture.DeployedBytecode)
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{artifact.Address, "pending"}, fixture.DeployedBytecode)
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + methods["observedTime()"],
+		}, "latest"}, fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()))
+	})
+	t.Run("absent", func(t *testing.T) {
+		const unused = "0x0000000000000000000000000000000000000123"
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{unused, "latest"}, "0x")
+	})
+	t.Run("unsupported-state", func(t *testing.T) {
+		var response map[string]any
+		doRPC(t, server.URL, "eth_getCode", []any{artifact.Address, "0x0"}, &response)
+		rpcErr, ok := response["error"].(map[string]any)
+		if _, result := response["result"]; result || !ok || rpcErr["code"] != float64(-32602) {
+			t.Fatalf("historical query returned %v", response)
+		}
+	})
+	checkUnavailable := func(t *testing.T, address, message string) {
+		t.Helper()
+		var response map[string]any
+		doRPC(t, server.URL, "eth_getCode", []any{address, "latest"}, &response)
+		rpcErr, ok := response["error"].(map[string]any)
+		if _, result := response["result"]; result || !ok || rpcErr["code"] != float64(-32004) || rpcErr["message"] != message {
+			t.Fatalf("expected %q, got %v", message, response)
+		}
+	}
+	t.Run("source-only", func(t *testing.T) {
+		const source = "contract SourceOnly { function ping() external pure returns (uint256) { return 7; } }"
+		const deployer = "ynx_test_source_only"
+		if _, err := d.Faucet(deployer, 10); err != nil {
+			t.Fatal(err)
+		}
+		local, _, err := d.DeployContract(deployer, "SourceOnly", source)
+		if err != nil || local.CompilerArtifact != nil {
+			t.Fatalf("deploy source-only fixture: %v", err)
+		}
+		checkUnavailable(t, local.Address, "contract has no Ethereum runtime bytecode representation")
+	})
+	t.Run("rebuilt-or-missing", func(t *testing.T) {
+		var changed map[string]any
+		if err := json.Unmarshal(original, &changed); err != nil {
+			t.Fatal(err)
+		}
+		changed["deployedBytecode"] = fixture.DeployedBytecode + "00"
+		rebuilt, err := json.Marshal(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, rebuilt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkUnavailable(t, artifact.Address, "local runtime bytecode does not match the deployed artifact")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		checkUnavailable(t, artifact.Address, "local deployed bytecode artifact is unavailable")
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{artifact.Address, "latest"}, fixture.DeployedBytecode)
+	})
+}
+
 func TestIDEDevnetReadBlockTime(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
 	selector := methods["observedTime()"]
