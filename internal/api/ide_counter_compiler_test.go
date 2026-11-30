@@ -1,0 +1,95 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+)
+
+func TestIDECounterCompileRequiresShanghai(t *testing.T) {
+	const sourcePath = "contracts/devtools/SampleEVMWriteCounter.sol"
+	const artifactPath = "artifacts/" + sourcePath + "/SampleEVMWriteCounter.json"
+	root := testRepoRoot(t)
+	artifact, err := os.ReadFile(filepath.Join(root, artifactPath))
+	if os.IsNotExist(err) {
+		t.Skip("Hardhat counter artifact not built")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var artifactInfo struct {
+		BuildInfoID string `json:"buildInfoId"`
+	}
+	if err := json.Unmarshal(artifact, &artifactInfo); err != nil {
+		t.Fatal(err)
+	}
+	buildPath := filepath.Join("artifacts", "build-info", artifactInfo.BuildInfoID+".json")
+	build, err := os.ReadFile(filepath.Join(root, buildPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join(root, sourcePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(t.TempDir())
+	for name, contents := range map[string][]byte{"hardhat.config.ts": {}, artifactPath: artifact} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(buildPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
+	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"shanghai", "pinned-solc-bytecode-artifact"},
+		{"paris", "source-analyzer-artifact"},
+		{"missing", "source-analyzer-artifact"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := build
+			if tc.name != "shanghai" {
+				var changed map[string]any
+				if err := json.Unmarshal(build, &changed); err != nil {
+					t.Fatal(err)
+				}
+				settings := changed["input"].(map[string]any)["settings"].(map[string]any)
+				if tc.name == "missing" {
+					delete(settings, "evmVersion")
+				} else {
+					settings["evmVersion"] = tc.name
+				}
+				var err error
+				data, err = json.Marshal(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(buildPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var result compileResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+				"name": "SampleEVMWriteCounter", "source": string(source),
+			}, http.StatusOK, &result)
+			if result.ArtifactKind != tc.want || (result.CompilerArtifact != nil) != (tc.name == "shanghai") {
+				t.Fatalf("artifact kind = %q, want %q (compiler status = %s)", result.ArtifactKind, tc.want, result.CompilerExecutionStatus)
+			}
+		})
+	}
+}

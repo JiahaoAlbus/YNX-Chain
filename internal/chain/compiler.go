@@ -18,6 +18,7 @@ const (
 	contractPinnedCompilerMode    = "pinned-solidity-hardhat-artifact"
 	contractVerifierMode          = "source-hash-and-pinned-config-local-verifier"
 	contractReproducibilityStatus = "pinned-solidity-config-recorded; bytecode is deterministic devnet analyzer output until production solc execution is wired"
+	migratedCounterSource         = "contracts/devtools/SampleEVMWriteCounter.sol"
 )
 
 func SolidityCompilerConfig() ContractCompilerConfig {
@@ -85,6 +86,7 @@ type hardhatBuildInfoFile struct {
 		Sources map[string]struct {
 			Content string `json:"content"`
 		} `json:"sources"`
+		Settings json.RawMessage `json:"settings"`
 	} `json:"input"`
 }
 
@@ -299,6 +301,14 @@ func hardhatBuildInfoSource(root, buildInfoID, sourceName string) (string, bool)
 	var buildInfo hardhatBuildInfoFile
 	if err := json.Unmarshal(payload, &buildInfo); err != nil || buildInfo.SolcVersion != contractCompilerVersion {
 		return "", false
+	}
+	if sourceName == migratedCounterSource {
+		var settings struct {
+			EVMVersion string `json:"evmVersion"`
+		}
+		if err := json.Unmarshal(buildInfo.Input.Settings, &settings); err != nil || settings.EVMVersion != "shanghai" {
+			return "", false
+		}
 	}
 	for key, source := range buildInfo.Input.Sources {
 		if key == sourceName || strings.TrimPrefix(key, "project/") == sourceName {
