@@ -78,7 +78,12 @@ class DraftRecoveryContribution {
         const prior=this.serial;
         void prior.then(()=>{
           for(const monitor of this.separateCopies.values()) {
-            if(!monitor.live || !monitor.document.dirty || this.errors.has(monitor.uri) && !isRetryableError(this.errors.get(monitor.uri)) && !this.prewriteErrors.has(monitor.uri))continue;
+            if(!monitor.live || this.errors.has(monitor.uri) && !isRetryableError(this.errors.get(monitor.uri)) && !this.prewriteErrors.has(monitor.uri))continue;
+            if(!monitor.document.dirty) {
+              if(monitor.confirmed)this.retireSeparate(monitor);
+              else if(this.errors.has(monitor.uri))this.enqueue(monitor.uri,async()=>{});
+              continue;
+            }
             if(monitor.confirmed?.version===monitor.document.version && this.snapshots.get(monitor.uri)?.entry.text===monitor.confirmed.text)continue;
             clearTimeout(monitor.timer);this.checkpointSeparate(monitor);
           }

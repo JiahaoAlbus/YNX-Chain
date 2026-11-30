@@ -207,6 +207,9 @@ test('an unknown separate-model backup is never replayed after its receipt is lo
  const recovery=new DraftRecoveryContribution({all:views},service,{warn(){}},{});recovery.track(first.widget);recovery.track(second.widget);
  try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;second.document.text='new separate';second.document.version++;second.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
   assert.equal(attempts,1);await assert.rejects(recovery.flush(),error=>error===lost);assert.ok((await store.list()).entries.some(entry=>entry.text==='original separate'));assert.equal(second.document.text,'new separate');
+  const monitor=recovery.separateMonitors.get(second.widget);second.document.dirty=false;second.document.version++;second.changes.fire();await recovery.serial;
+  recovery.restoration=Promise.resolve('unavailable');recovery.retryableUnavailable=true;recovery.restore=async()=> 'ready';await recovery.retryRestoration();await new Promise(resolve=>setImmediate(resolve));await recovery.serial;
+  assert.equal(recovery.errors.get(monitor.uri),lost);assert.equal(attempts,1);await assert.rejects(recovery.flush(),error=>error===lost);
  }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
 });
 test('retrying unavailable recovery checkpoints an unchanged separate editor',async t=>{
@@ -222,6 +225,20 @@ test('retrying unavailable recovery checkpoints an unchanged separate editor',as
   for(;;){const pending=recovery.serial;await pending;if(pending===recovery.serial)break;}
   assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['primary','separate']);
  }finally{first.dispose();second.dispose();await recovery.serial;}
+});
+test('a separate editor saved while recovery is unavailable does not block close after retry',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-saved-offline-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:saved-offline'},editorEvents=new Emitter(),created=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,changes};};
+ const first=make('primary'),second=make('saved separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store);let available=false;
+ const service={...api,async list(){return available?api.list():{status:'unavailable',entries:[],warning:'offline'};}};
+ const recovery=new DraftRecoveryContribution({all:views,onCreated:created.event},service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();
+ try{assert.equal(await recovery.restoration,'unavailable');await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+  second.document.dirty=false;second.document.version++;second.changes.fire();await recovery.serial;available=true;assert.equal(await recovery.retryRestoration(),'ready');
+  await new Promise(resolve=>setImmediate(resolve));for(;;){const pending=recovery.serial;await pending;if(pending===recovery.serial)break;}
+  await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['primary']);
+ }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
 });
 for(const superseded of [false,true])test(`separate backup retry notification ${superseded?'cannot replay a later unknown write':'retries the original busy backup'}`,async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-notice-')));t.after(()=>rm(root,{recursive:true,force:true}));
