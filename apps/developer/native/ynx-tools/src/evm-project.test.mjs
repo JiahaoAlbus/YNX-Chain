@@ -121,6 +121,22 @@ test('EVM changed saved source during a later configuration save never launches'
  const config=join(f.root,'foundry.toml');await writeFile(config,'');f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:config},version:1,isDirty:false,save:async()=>{f.document.version++;return true;}});
  await assert.rejects(f.app.build(),/files changed after saving/);assert.equal(f.calls.length,0);
 }));
+test('EVM dirty project source opened during saving prevents a stale build',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const added={uri:{scheme:'file',fsPath:join(f.root,'Opened.sol')},version:1,isDirty:true};
+ f.document.save=async()=>{f.api.workspace.textDocuments.push(added);return true;};
+ await assert.rejects(f.app.build(),/files changed after saving/);assert.equal(f.calls.length,0);
+}));
+test('EVM source opened after saving and changed before dispatch prevents a stale build',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');let opened,disposed=0;
+ f.api.workspace.onDidOpenTextDocument=listener=>{opened=listener;return{dispose(){disposed++;}};};
+ const Base=f.api.ProcessExecution;f.api.ProcessExecution=class extends Base{constructor(...args){super(...args);const doc={uri:{scheme:'file',fsPath:join(f.root,'Later.sol')},version:1,isDirty:false};opened(doc);doc.version++;doc.isDirty=true;}};
+ await assert.rejects(f.app.build(),/files changed after saving/);assert.equal(f.calls.length,0);assert.equal(disposed,1);
+}));
+test('new clean project input and dirty unrelated documents do not block EVM build',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');
+ f.document.save=async()=>{f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:join(f.root,'Fresh.sol')},version:1,isDirty:false},{uri:{scheme:'file',fsPath:join(f.root,'notes.txt')},version:1,isDirty:true},{uri:{scheme:'file',fsPath:join(f.root,'..','other.sol')},version:1,isDirty:true});return true;};
+ await f.app.build();assert.equal(f.calls.length,1);
+}));
 
 test('EVM trust loss or a project switch during saving refuses continuation',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const folders=f.api.workspace.workspaceFolders;

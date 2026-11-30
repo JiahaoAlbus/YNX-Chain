@@ -95,7 +95,13 @@ function createEvmProject(api, context, environment, t = value => value) {
     if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'), { cause: active && terminationFailures.get(active) });
     const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
     pending = request;
-    let toolOperation = false;
+    let toolOperation = false, openedListener, trackingInputs = false;
+    const within = (file, root) => {
+      if (typeof file !== 'string' || typeof root !== 'string') return false;
+      const relative = path.relative(root, file);
+      return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    };
+    const isInput = file => typeof file === 'string' && (/\.(?:sol|yul|[cm]?[jt]sx?|json|toml|ya?ml)$/i.test(file) || /^\.env(?:\.|$)/.test(path.basename(file)));
     const current = () => {
       if (disposed || epoch !== generation || pending !== request) throw Error(t('The EVM task was cancelled.'));
       if (api.workspace.isTrusted !== true) throw Error(t('Open one trusted local EVM project.'));
@@ -103,9 +109,14 @@ function createEvmProject(api, context, environment, t = value => value) {
         || api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== request.project.folder
         || request.project.folder.uri.scheme !== 'file' || request.project.folder.uri.fsPath !== request.folderPath))
         throw Error(t('The EVM project changed. Run the command again.'));
-      for (const saved of request.saved) if (saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version
+      for (const saved of request.saved) if (saved.dirtyAtOpen || saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version
         || saved.document.uri.scheme !== 'file' || saved.document.uri.fsPath !== saved.path)
         throw Error(t('The EVM project files changed after saving. Run the command again.'));
+      if (trackingInputs) for (const document of api.workspace.textDocuments || []) {
+        const file = document?.uri?.fsPath;
+        if (document?.uri?.scheme === 'file' && document.isDirty && isInput(file) && (within(file, request.folderPath) || within(file, request.project.root)))
+          throw Error(t('The EVM project files changed after saving. Run the command again.'));
+      }
     };
     const checkProject = async project => {
       current();
@@ -134,10 +145,6 @@ function createEvmProject(api, context, environment, t = value => value) {
       if (!selected) return;
       current();
       await checkProject(project);
-      const within = (file, root) => {
-        const relative = path.relative(root, file);
-        return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-      };
       // Global saveAll also touches other open projects. Admit each local
       // document before its normal save RPC, regardless of the dirty mirror.
       for (const document of new Set([api.window.activeTextEditor?.document, ...(api.workspace.textDocuments || [])])) {
@@ -155,9 +162,19 @@ function createEvmProject(api, context, environment, t = value => value) {
         validDocument(); await checkProject(project);
         if (!saved) throw Error(t('Save the project files before running EVM tasks.'));
         if (document.isDirty) throw Error(t('The EVM project files changed after saving. Run the command again.'));
-        if (/\.(?:sol|yul|[cm]?[jt]sx?|json|toml|ya?ml)$/i.test(file) || /^\.env(?:\.|$)/.test(path.basename(file)))
+        if (isInput(file))
           request.saved.push({ document, path: file, version: document.version });
       }
+      trackingInputs = true;
+      const trackOpened = document => {
+        const file = document?.uri?.fsPath;
+        if (trackingInputs && document?.uri?.scheme === 'file' && isInput(file)
+          && (within(file, request.folderPath) || within(file, project.root)) && !request.saved.some(row => row.document === document))
+          request.saved.push({ document, path: file, version: document.version, dirtyAtOpen: document.isDirty });
+      };
+      openedListener = api.workspace.onDidOpenTextDocument?.(trackOpened);
+      // Include documents opened while an earlier save was pending.
+      for (const document of api.workspace.textDocuments || []) trackOpened(document);
       await checkProject(project);
       toolOperation = true;
       const execution = selected.kind === 'hardhat' ? await hardhat(project, action)
@@ -196,7 +213,11 @@ function createEvmProject(api, context, environment, t = value => value) {
     } catch (error) {
       if (toolOperation && error.code === 'ENOENT') throw Error(t('The project tool is not installed locally. No packages were downloaded. Configure the toolchain, then retry.'), { cause: error });
       throw error;
-    } finally { if (pending === request) pending = undefined; }
+    } finally {
+      trackingInputs = false;
+      try { openedListener?.dispose(); } catch {}
+      if (pending === request) pending = undefined;
+    }
   }
   function cancel() { generation++; pending?.cancelSave?.(); stopExecution(active); }
   context.subscriptions.push(api.tasks.onDidEndTask(event => {
