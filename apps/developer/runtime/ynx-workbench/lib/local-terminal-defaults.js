@@ -91,7 +91,15 @@ class LocalTerminalDefaults {
       try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
     }
     if (this.stopped || context?.mode !== 'local') return;
-    await this.schema.ready;
+    try { await readProjectContext({getContext:()=>this.schema.ready},this.contextTimeoutMs); }
+    catch {
+      // A delayed schema must not hold workbench startup. Once the same
+      // readiness promise settles, retry the original local initialization.
+      if(!this.stopped)void Promise.resolve(this.schema.ready).then(()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{
+        if(!this.stopped)return this.initialize();
+      })).catch(()=>{});
+      return false;
+    }
     if (this.preferences) {
       try { await readProjectContext({getContext:()=>this.preferences.ready},this.contextTimeoutMs); }
       catch {

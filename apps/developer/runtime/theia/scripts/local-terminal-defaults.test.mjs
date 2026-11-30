@@ -202,6 +202,19 @@ test('delayed preference readiness does not block startup and later installs the
  await contribution.initialize();assert.deepEqual(f.preferences.get(key),['-l']);assert.equal(contribution.adapter,undefined);
  release();for(let i=0;i<20&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);assert.ok(contribution.adapter);
 });
+test('delayed terminal schema readiness does not block startup and restores defaults when ready',async t=>{
+ const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:10});t.after(()=>contribution.onStop());
+ const started=contribution.initialize(),result=await Promise.race([started.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),60))]);
+ if(!result)release();assert.equal(result,true,'startup must not wait indefinitely for schema readiness');assert.deepEqual(f.preferences.get(key),['-l']);
+ release();for(let i=0;i<30&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
+test('stopping while schema is unavailable prevents a late terminal default',async t=>{
+ const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:10});
+ const started=contribution.initialize(),result=await Promise.race([started.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),60))]);
+ contribution.onStop();release();assert.equal(result,true);await new Promise(resolve=>setTimeout(resolve,5));assert.equal(contribution.registration,undefined);assert.deepEqual(f.preferences.get(key),['-l']);
+});
 test('stopping while preferences are unavailable cannot install a late terminal adapter',async t=>{
  const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),preferences={ready,get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)},prototype={async createTerminal(){}};
  const original=prototype.createTerminal,contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{contextTimeoutMs:10,preferences,terminalPrototype:prototype});
