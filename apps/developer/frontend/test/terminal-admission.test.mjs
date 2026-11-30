@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopSelectedTerminals, terminalCommonBase } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
@@ -21,6 +21,16 @@ test('terminal merge retains an editor event not yet committed to React state', 
   assert.equal(merged.files['a.ts'], 'latest local input');
   assert.equal(merged.files['b.ts'], 'terminal output');
   assert.equal(project.files['a.ts'], 'before');
+});
+
+test('a remote baseline is accepted only after the matching project state commits', () => {
+  const applied = { name: 'project', files: { 'a.ts': 'merged' }, folders: [], open: ['a.ts'], active: 'a.ts' };
+  const receipt = { projectId: 'one', revision: 4, appliedKey: terminalWorkspaceKey(applied) };
+  assert.equal(terminalCommitMatches(receipt, 'one', 4, terminalWorkspaceKey(applied), false), true);
+  assert.equal(terminalCommitMatches(receipt, 'two', 4, terminalWorkspaceKey(applied), false), false);
+  assert.equal(terminalCommitMatches(receipt, 'one', 5, terminalWorkspaceKey(applied), false), false);
+  assert.equal(terminalCommitMatches(receipt, 'one', 4, terminalWorkspaceKey({ ...applied, files: { 'a.ts': 'later edit' } }), false), false);
+  assert.equal(terminalCommitMatches(receipt, 'one', 4, terminalWorkspaceKey(applied), true), false);
 });
 
 test("selected terminal stop and synchronization completes before package admission", async () => {

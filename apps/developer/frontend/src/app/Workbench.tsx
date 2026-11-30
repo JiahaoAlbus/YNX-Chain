@@ -1,5 +1,5 @@
 import { readOpenedFiles } from "../explorer/openFiles";
-import { applyPackageMetadata, persistTerminalWorkspace, readForCurrentProject, terminalCommonBase, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopSelectedTerminals } from "../terminal/admission";
+import { applyPackageMetadata, persistTerminalWorkspace, readForCurrentProject, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopSelectedTerminals } from "../terminal/admission";
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
@@ -165,6 +165,7 @@ export function Workbench() {
   const [selectedRuntime, setSelectedRuntime] = useState<string | undefined>(() => localStorage.getItem(`ynx-code-runtime:${project.id}`) || undefined);
   const [saveRecovery, setSaveRecovery] = useState<{ projectId: string; result: CoordinatedRecovery }>();
   const [saveRecoveryBusy, setSaveRecoveryBusy] = useState(false);
+  const [workspaceBaselineCommit, setWorkspaceBaselineCommit] = useState<{ projectId: string; revision: number; appliedKey: string; baselineKey: string; terminal: boolean }>();
   const saveCoordinator = useMemo(() => createWorkspaceSaveCoordinator(project.id), [project.id]);
   const saveRecoveryGeneration = useRef(0);
   useLayoutEffect(() => { saveRecoveryGeneration.current++; setSaveRecoveryBusy(false); }, [project.id]);
@@ -218,6 +219,17 @@ export function Workbench() {
   if (taskGeneration.current.projectId !== project.id) { taskGeneration.current.projectId=project.id; taskGeneration.current.value++; }
   useLayoutEffect(() => { setRunning(false); },[project.id]);
   useLayoutEffect(() => { acknowledgeEditorContent(project, pendingEditorContent.current); }, [project]);
+  useLayoutEffect(() => {
+    if (!workspaceBaselineCommit) return;
+    const pending = pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size > 0;
+    if (terminalCommitMatches(workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey, pending)) {
+      lastSynced.current = workspaceBaselineCommit.baselineKey;
+      if (workspaceBaselineCommit.terminal) { setTerminalSyncBlocked(false); setRuntime("Terminal synchronized · local edits retained"); }
+    } else if (workspaceBaselineCommit.terminal && workspaceBaselineCommit.projectId === project.id) {
+      setRuntime("Workspace changed during synchronization · local edits retained; retry synchronization");
+    }
+    setWorkspaceBaselineCommit(undefined);
+  }, [workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey]);
   useEffect(() => () => { taskGeneration.current.value++; },[]);
   const languageOf = useCallback(
     (path: string) => {
@@ -786,14 +798,10 @@ export function Workbench() {
       if (remote === undefined) return;
       if (!remote || remote.revision !== revision) return;
       if (workspaceKeyRef.current !== lastSynced.current || (pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size)) { setRuntime("Terminal changes saved · local edits retained"); return; }
-      lastSynced.current = JSON.stringify({
-        name: remote.name,
-        folders: remote.folders,
-        files: remote.files,
-        open: remote.open,
-        active: remote.active,
-      });
-      setProject((current) => current.id !== project.id ? current : ({
+      const originalKey = workspaceKeyRef.current, originalRevision = projectSourceRef.current.remoteRevision;
+      if (remote.revision < originalRevision) return;
+      const remoteKey = terminalWorkspaceKey(remote);
+      setProject((current) => current.id !== project.id || current.remoteRevision !== originalRevision || lastSynced.current !== originalKey || terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) !== originalKey ? current : ({
         ...current,
         name: remote.name,
         folders: remote.folders,
@@ -803,6 +811,7 @@ export function Workbench() {
         remoteRevision: remote.revision,
         revision: current.revision + 1,
       }));
+      setWorkspaceBaselineCommit({ projectId: project.id, revision: remote.revision, appliedKey: remoteKey, baselineKey: remoteKey, terminal: false });
     },
     [project.id],
   );
@@ -814,16 +823,14 @@ export function Workbench() {
       if (remote === undefined || baselineProject.current !== project.id) return;
       if (!remote || remote.revision !== revision || !lastSynced.current) throw new Error("Terminal synchronization could not establish the saved common base. Both copies are retained.");
       const current = mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current);
-      const local = { name: current.name, folders: current.folders, files: current.files, open: current.open, active: current.active }, base = JSON.parse(lastSynced.current);
+      const local = { name: current.name, folders: current.folders, files: current.files, open: current.open, active: current.active }, localKey = terminalWorkspaceKey(local), originalRevision = current.remoteRevision, baseKey = lastSynced.current, base = JSON.parse(baseKey);
+      if (remote.revision < originalRevision) throw new Error("A newer workspace revision is already known. Local and terminal copies are retained.");
       const merged = mergeStoppedTerminalWorkspace(base, local, remote);
-      const remoteKey = JSON.stringify({ name: remote.name, folders: remote.folders, files: remote.files, open: remote.open, active: remote.active });
+      const remoteKey = terminalWorkspaceKey(remote), mergedKey = terminalWorkspaceKey(merged);
       // Publish the merged model and its actual server revision together before
       // autosave resumes. Tab navigation is local UI state, not a file conflict.
-      lastSynced.current = remoteKey;
-      workspaceKeyRef.current = JSON.stringify(merged);
-      setProject(current => current.id === project.id ? { ...current, ...merged, remoteRevision: remote.revision, revision: current.revision + 1 } : current);
-      setRuntime("Terminal synchronized · local edits retained");
-      setTerminalSyncBlocked(false);
+      setProject(current => current.id === project.id && current.remoteRevision === originalRevision && lastSynced.current === baseKey && terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) === localKey ? { ...current, ...merged, remoteRevision: remote.revision, revision: current.revision + 1 } : current);
+      setWorkspaceBaselineCommit({ projectId: project.id, revision: remote.revision, appliedKey: mergedKey, baselineKey: remoteKey, terminal: true });
     } catch (error) {
       if (workspaceProjectRef.current !== project.id) return;
       setRuntime(error instanceof Error ? error.message : "Terminal synchronization failed. Both copies are retained.");

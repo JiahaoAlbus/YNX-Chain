@@ -13,6 +13,12 @@ export function mergeTerminalFiles(base: Record<string, string>, local: Record<s
   return files;
 }
 type TerminalWorkspace = { name: string; files: Record<string, string>; folders: string[]; open: string[]; active: string };
+export function terminalWorkspaceKey(value: TerminalWorkspace): string {
+  return JSON.stringify({ name: value.name, folders: value.folders, files: value.files, open: value.open, active: value.active });
+}
+export function terminalCommitMatches(receipt: { projectId: string; revision: number; appliedKey: string }, projectId: string, revision: number, appliedKey: string, pending: boolean): boolean {
+  return !pending && receipt.projectId === projectId && receipt.revision === revision && receipt.appliedKey === appliedKey;
+}
 export async function readForCurrentProject<T>(projectId: string, currentProjectId: () => string, read: () => Promise<T>): Promise<T | undefined> {
   const value = await read();
   return currentProjectId() === projectId ? value : undefined;
