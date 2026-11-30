@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
-async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,retirementFailure,spawnedWithoutPid=false}={}){
+async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,retirementFailure,spawnedWithoutPid=false,livenessOverride,onLeaseOpen,onLeaseClose,onLeaseUnlink,leaseStatFailure=false}={}){
  class Socket extends EventEmitter {
   constructor(backend){super();this.backend=backend;this.destroyed=false;this.writes=[];this.paused=false;}
   setEncoding(){return this;} setTimeout(){return this;}
@@ -23,7 +23,7 @@ async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,r
   destroy(){if(!this.destroyed){this.destroyed=true;this.emit('close');}} end(){this.destroy();}
  }
  const sockets=[],fakeNet={createConnection(){const socket=new Socket(sockets.length===0);sockets.push(socket);setImmediate(()=>socket.emit('connect'));return socket;}};
- const nativeFs=require('node:fs'),fakeFs={...nativeFs,lstatSync:()=>({isFile:()=>true,isSymbolicLink:()=>false,dev:1,ino:1,nlink:1}),realpathSync:p=>p,openSync:()=>42,fstatSync:()=>({dev:1,ino:1,nlink:1}),closeSync(){if(retirementFailure==='close')throw Error('injected close failure');},unlinkSync(){if(retirementFailure==='unlink')throw Error('injected unlink failure');}};
+ const nativeFs=require('node:fs'),fakeFs={...nativeFs,lstatSync:()=>({isFile:()=>true,isSymbolicLink:()=>false,dev:1,ino:1,nlink:1}),realpathSync:p=>p,openSync:()=>{onLeaseOpen?.();return 42;},fstatSync:()=>{if(leaseStatFailure)throw Error('injected lease identity failure');return {dev:1,ino:1,nlink:1};},closeSync(){onLeaseClose?.();if(retirementFailure==='close')throw Error('injected close failure');},unlinkSync(){onLeaseUnlink?.();if(retirementFailure==='unlink')throw Error('injected unlink failure');}};
  const owner={pid:spawnedWithoutPid?0:123,hasSpawned:spawnedWithoutPid,async start(){if(spawnedWithoutPid)throw Error('post-spawn setup failed');},cancel(){},async shutdown(){}};
  let ownerOptions,acknowledgements=0;const failures=[];const module=new Module(supervisor);module.filename=supervisor;module.paths=Module._nodeModulePaths(dirname(supervisor));const originalRequire=module.require;
  module.require=function(name){if(name==='node:net')return fakeNet;if(name==='node:fs')return fakeFs;if(name==='./cpp-pty-owner.cjs')return {createPtyOwner:options=>{ownerOptions=options;return owner;}};if(name==='/fixture/pty.cjs')return {};return originalRequire.call(this,name);};
@@ -31,10 +31,16 @@ async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,r
  const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(slowOutput?{highWaterMark:1024}:undefined),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
  let outputBytes=0,outputText='';if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;outputText+=chunk.toString();});
  const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){acknowledgements++;},recordBackendFailure(id,error){failures.push({id,error});}};
- try{await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});}catch(error){sockets[0]?.destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();throw error;}
+ try{await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:livenessOverride??{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});}catch(error){sockets[0]?.destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();throw error;}
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
  return {bridge,runtime,ownerOptions,failures,getAcknowledgements:()=>acknowledgements,getOutputBytes:()=>outputBytes,getOutputText:()=>outputText,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
 }
+test('invalid backend liveness creates no terminal lease',async()=>{
+ let opened=0;await assert.rejects(reconnectableSupervisorFixture({livenessOverride:{socket:'/fixture/backend.sock',token:'invalid'},onLeaseOpen:()=>opened++}),/backend connection is invalid/);assert.equal(opened,0);
+});
+test('lease identity failure closes its descriptor without deleting an unverified path',async()=>{
+ let opened=0,closed=0,unlinked=0;await assert.rejects(reconnectableSupervisorFixture({leaseStatFailure:true,onLeaseOpen:()=>opened++,onLeaseClose:()=>closed++,onLeaseUnlink:()=>unlinked++}),/injected lease identity failure/);assert.deepEqual({opened,closed,unlinked},{opened:1,closed:1,unlinked:0});
+});
 test('post-spawn failure retains the original owner even before its PID is visible',async()=>{
  const f=await reconnectableSupervisorFixture({spawnedWithoutPid:true});try{assert.equal(f.bridge,undefined);assert.equal(f.failures.length,1);assert.match(f.failures[0].error.message,/post-spawn setup failed/);}finally{f.close();}
 });

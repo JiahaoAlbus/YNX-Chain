@@ -22,8 +22,9 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(ptyEntry) !== ptyEntry) throw Error('The owned C/C++ PTY runtime is invalid.');
   const pty = require(ptyEntry), ipc = binding.TMPDIR, socketName = 'cpp-' + randomBytes(8).toString('hex') + '.sock';
   const socket = journal.terminalLocation(ipc, socketName), token = randomBytes(32).toString('hex'), leasePath = join(ipc, socketName + '.lease');
-  const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
   if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
+  const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); let leaseStat;
+  try { leaseStat = fs.fstatSync(lease); } catch (error) { try { fs.closeSync(lease); } catch {} throw error; }
   let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, retirementUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
   let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, inputOverflow = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain, nextOutput, replayEnd, replayGapPending = false;
   const inputQueue = [];
