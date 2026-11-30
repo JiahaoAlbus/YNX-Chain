@@ -120,6 +120,8 @@ class DraftRecoveryStore {
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 || !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES || envelope.sha256 !== hash(JSON.stringify(data))) throw Error('Invalid archive');
         if (data.workspaceIdentityRequired === true && !binding) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
         if (data.workspaceIdentityRequired !== undefined && data.workspaceIdentityRequired !== true) throw Error('Invalid workspace identity requirement');
+        if (data.workspaceIdentity !== undefined && (data.workspaceIdentityRequired !== true || !binding || data.workspaceIdentity?.device !== binding.device || data.workspaceIdentity?.inode !== binding.inode))
+          throw fault('RECOVERY_SCOPE', 'Draft workspace identity changed. Existing backups were kept.');
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
         valid.push(data);
@@ -167,11 +169,12 @@ class DraftRecoveryStore {
     if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
     const scope = await this.scope(), generation = state.generation + 1;
     const createBinding = !state.binding && state.generation === 0;
-    const data = { schema: 1, workspaceHash: scope.workspaceHash, generation, entries, ...(state.binding || createBinding ? { workspaceIdentityRequired: true } : {}) };
+    const identity = scope.identities[0];
+    const data = { schema: 1, workspaceHash: scope.workspaceHash, generation, entries, ...(state.binding || createBinding ? { workspaceIdentityRequired: true, workspaceIdentity: { device: String(identity.dev), inode: String(identity.ino) } } : {}) };
     const serialized = JSON.stringify({ data, sha256: hash(JSON.stringify(data)) });
     if (Buffer.byteLength(serialized) > MAX_ARCHIVE || entries.length > MAX_ENTRIES) throw fault('RECOVERY_LIMIT', 'Automatic draft backup is full. Save changes before closing.');
     if (createBinding) {
-      const marker = join(scope.directory, 'workspace-identity.json'), identity = scope.identities[0];
+      const marker = join(scope.directory, 'workspace-identity.json');
       const handle = await fs.open(marker, 'wx', 0o600);
       try { await handle.writeFile(JSON.stringify({ schema: 1, device: String(identity.dev), inode: String(identity.ino) })); await handle.sync(); } finally { await handle.close(); }
       const directory = await fs.open(scope.directory, 'r');

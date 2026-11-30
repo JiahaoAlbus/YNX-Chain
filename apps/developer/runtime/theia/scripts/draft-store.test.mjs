@@ -307,6 +307,22 @@ test('a fresh archive remains bound to its original workspace across a backend r
   await rm(f.workspace,{recursive:true});await rename(original,f.workspace);const recovered=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});const result=await recovered.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'original unsaved draft');
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+test('a substituted workspace identity marker cannot rebind an existing fresh archive',async()=>{
+ const f=await fixture(),original=f.workspace+'-original',marker=join(f.archive,'workspace-identity.json');try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);const markerBefore=await readFile(marker),archiveBefore=await readFile(join(f.archive,'a.json'));
+  await rename(f.workspace,original);await mkdir(f.workspace,{mode:0o700});await writeFile(f.path,f.original);const replacement=await stat(f.workspace,{bigint:true});
+  await writeFile(marker,JSON.stringify({schema:1,device:String(replacement.dev),inode:String(replacement.ino)}));const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});
+  assert.equal((await store.list()).status,'unavailable');assert.deepEqual(await readFile(join(f.archive,'a.json')),archiveBefore);assert.equal(await readFile(f.path,'utf8'),f.original);
+  await rm(f.workspace,{recursive:true});await rename(original,f.workspace);await writeFile(marker,markerBefore);assert.equal((await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list()).entries[0].text,'original unsaved draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('an earlier marker-bound archive remains readable without embedded workspace identity',async()=>{
+ const f=await fixture();try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'earlier marker-bound draft'},null);const archive=join(f.archive,'a.json'),envelope=JSON.parse(await readFile(archive,'utf8'));
+  delete envelope.data.workspaceIdentity;envelope.sha256=hash(JSON.stringify(envelope.data));await writeFile(archive,JSON.stringify(envelope));
+  const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});const result=await reopened.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'earlier marker-bound draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 test('a missing fresh-archive workspace binding cannot be treated as a legacy archive',async()=>{
  const f=await fixture();try{
   await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);const marker=join(f.archive,'workspace-identity.json');await rm(marker);
