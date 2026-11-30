@@ -32,12 +32,23 @@ test('rename snapshot rejects changed project content and open model versions', 
 
 test('multi-file rename resolves all targets or rejects the whole result', () => {
   const root = 'file:///tmp/ynx-project', files = { 'a.ts': '', 'src/a.ts': '' };
-  const result = { changes: { [`${root}/a.ts`]: [{ newText: 'x' }], [`${root}/src/a.ts`]: [{ newText: 'y' }] } };
+  const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+  const result = { changes: { [`${root}/a.ts`]: [{ range, newText: 'x' }], [`${root}/src/a.ts`]: [{ range, newText: 'y' }] } };
   assert.deepEqual(languageRenameTargets(result, root, files).map(item => item.path), ['a.ts', 'src/a.ts']);
   result.changes['file:///tmp/elsewhere/a.ts'] = [{ newText: 'bad' }];
   assert.throws(() => languageRenameTargets(result, root, files), /outside the current project/);
   assert.throws(() => languageRenameTargets({ documentChanges: [{ kind: 'rename', oldUri: `${root}/a.ts` }] }, root, files), /invalid/);
   assert.throws(() => languageRenameTargets({ changes: { [`${root}/a.ts`]: [] } }, undefined, files), /invalid/);
+});
+
+test('rename rejects invalid or overlapping ranges across all changes', () => {
+  const root = 'file:///work', uri = `${root}/a.ts`, files = { 'a.ts': 'a😀b\r\nnext' };
+  const edit = (start, end) => ({ range: { start, end }, newText: 'x' });
+  const pos = (line, character) => ({ line, character });
+  assert.doesNotThrow(() => languageRenameTargets({ changes: { [uri]: [edit(pos(0, 1), pos(0, 3)), edit(pos(1, 0), pos(1, 4))] } }, root, files));
+  assert.throws(() => languageRenameTargets({ changes: { [uri]: [edit(pos(0, 0), pos(0, 5))] } }, root, files), /invalid edit range/);
+  assert.throws(() => languageRenameTargets({ changes: { [uri]: [edit(pos(1, 3), pos(1, 2))] } }, root, files), /invalid edit range/);
+  assert.throws(() => languageRenameTargets({ changes: { [uri]: [edit(pos(0, 0), pos(0, 3))] }, documentChanges: [{ textDocument: { uri }, edits: [edit(pos(0, 2), pos(0, 4))] }] }, root, files), /overlapping/);
 });
 
 test('rename rejects missing or unobserved models before returning any edits', () => {

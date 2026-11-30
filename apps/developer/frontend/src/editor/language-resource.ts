@@ -27,7 +27,32 @@ export function languageRenameTargets(value: any, rootUri: unknown, files: Recor
   };
   for (const [uri, edits] of Object.entries(value?.changes || {})) add(uri, edits);
   for (const change of value?.documentChanges || []) add(change?.textDocument?.uri, change?.edits);
+  for (const path of new Set(targets.map(target => target.path))) validateRenameEdits(files[path], targets.filter(target => target.path === path).flatMap(target => target.edits));
   return targets;
+}
+
+function validateRenameEdits(content: string, edits: any[]) {
+  const lines = content.split(/\r\n|\r|\n/);
+  const point = (position: any): [number, number] => {
+    if (!Number.isInteger(position?.line) || position.line < 0 || position.line >= lines.length ||
+        !Number.isInteger(position?.character) || position.character < 0 || position.character > lines[position.line].length) {
+      throw new Error("Rename contains an invalid edit range.");
+    }
+    return [position.line, position.character];
+  };
+  const compare = (a: [number, number], b: [number, number]) => a[0] - b[0] || a[1] - b[1];
+  const ranges = edits.map(edit => {
+    if (typeof edit?.newText !== "string") throw new Error("Rename contains invalid replacement text.");
+    const start = point(edit.range?.start), end = point(edit.range?.end);
+    if (compare(start, end) > 0) throw new Error("Rename contains an invalid edit range.");
+    return { start, end };
+  }).sort((a, b) => compare(a.start, b.start) || compare(a.end, b.end));
+  for (let i = 1; i < ranges.length; i++) {
+    if (compare(ranges[i].start, ranges[i - 1].end) < 0 ||
+        (compare(ranges[i].start, ranges[i - 1].start) === 0 && compare(ranges[i - 1].start, ranges[i - 1].end) === 0)) {
+      throw new Error("Rename contains overlapping edit ranges.");
+    }
+  }
 }
 
 export function requireObservedRenameTargets(targets: { path: string }[], observed: ReadonlySet<string>, version: (path: string) => number | undefined) {
