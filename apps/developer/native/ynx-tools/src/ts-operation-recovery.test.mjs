@@ -39,3 +39,15 @@ test('project changes and unsupported Windows never query a task record',async()
  const pendingProfile=recovery.inspect();env.YNX_LOCAL_PROFILE='/other-profile';answer(randomUUID());await assert.rejects(pendingProfile,/original trusted local project/);assert.equal(reads,0);env.YNX_LOCAL_PROFILE='/profile';
  await assert.rejects(createTsOperationRecovery(api,env,{...options,platform:'win32'}).inspect(randomUUID()),/not available yet/);assert.equal(reads,0);
 });
+test('a damaged unattributable record is not presented as the requested operation',{skip},async()=>{
+ const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-unattributed-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
+ try {
+  await fs.mkdir(workspace,{mode:0o700});await fs.mkdir(profile,{mode:0o700});await fs.writeFile(path.join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+  const source=path.join(workspace,'main.ts'),output=await fs.mkdtemp(path.join(workspace,'.ynx-ts-run-'));await fs.writeFile(source,'let a=1;');await fs.writeFile(path.join(output,'evidence'),'retain');
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createTsOperationJournal(env);journal.prepare(randomUUID(),output,source);
+  const intent=path.join(profile,'ynx-ts-operations-v1','active','intent.json');await fs.writeFile(intent,'{damaged');let message;
+  const folder={uri:{scheme:'file',fsPath:workspace}},api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(value){message=value;}}};
+  const request=randomUUID(),result=await createTsOperationRecovery(api,env,{platform:'darwin'}).inspect(request);
+  assert.equal(result.state,'unknown');assert.equal(result.intent,undefined);assert.match(message,/cannot be attributed/i);assert.equal(await fs.readFile(intent,'utf8'),'{damaged');assert.equal(await fs.readFile(path.join(output,'evidence'),'utf8'),'retain');
+ } finally {await fs.rm(base,{recursive:true,force:true});}
+});

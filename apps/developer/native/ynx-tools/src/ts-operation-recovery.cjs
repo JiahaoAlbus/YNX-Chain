@@ -25,8 +25,9 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
     if (typeof request !== 'string' || !UUID.test(request)) throw Error(t('Enter the original operation ID.'));
     const result = journalFactory(env).readRequest(request);
     let message;
-    if (result.state === 'exited') message = t('Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.', result.end.signal || result.end.code, result.outputState);
-    else if (result.state === 'unknown') message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', result.outputState || 'unknown');
+    if (result.state === 'exited' && result.intent?.request === request) message = t('Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.', result.end.signal || result.end.code, result.outputState);
+    else if (result.state === 'unknown' && result.intent?.request === request) message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', result.outputState || 'unknown');
+    else if (result.state === 'unknown') message = t('A retained TypeScript record cannot be attributed to this operation ID. The requested outcome remains unknown and existing data was retained.');
     else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
     else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
     try { Promise.resolve(api.window.showInformationMessage(t('Operation ID: {0}. {1}', request, message))).catch(() => {}); } catch {}
