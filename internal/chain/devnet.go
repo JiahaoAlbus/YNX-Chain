@@ -4377,7 +4377,10 @@ var solidityEventTokens = regexp.MustCompile(solidityCommentOrString + `|\bevent
 var solidityFunctionTokens = regexp.MustCompile(solidityCommentOrString + `|\bfunction\b`)
 var solidityDeclarationTokens = regexp.MustCompile(solidityCommentOrString + `|[;{}]`)
 var contractEventPattern = regexp.MustCompile(`(?s)^event\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;\z`)
-var contractFunctionPattern = regexp.MustCompile(`(?s)^function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{\z`)
+var contractFunctionHead = regexp.MustCompile(`^function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+var contractFunctionTail = regexp.MustCompile(`(?s)^((?:\s*(?:public|external|internal|private|pure|view|payable|virtual)\b|\s*override\b(?:\s*\([A-Za-z0-9_$., \t\r\n]+\))?)*)\s*(?:returns\s*\((.*?)\))?\s*\{\z`)
+var solidityMutability = regexp.MustCompile(`\b(?:pure|view|payable)\b`)
+var solidityParenthesisTokens = regexp.MustCompile(solidityCommentOrString + `|[()]`)
 var solidityBraceTokens = regexp.MustCompile(solidityCommentOrString + `|[{}]`)
 
 func buildContractArtifact(address, deployer, name, source string, verified bool, verifiedAt *time.Time) ContractArtifact {
@@ -4761,24 +4764,33 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		if declaration[len(declaration)-1] != '{' {
 			continue
 		}
-		signatureParts := contractFunctionPattern.FindStringSubmatch(declaration)
-		if signatureParts == nil {
+		head := contractFunctionHead.FindStringSubmatch(declaration)
+		if head == nil {
 			continue
 		}
-		bodyEnd := solidityFunctionBodyEnd(source)
+		inputsAndTail := declaration[len(head[0]):]
+		inputEnd := solidityClosingDelimiter(inputsAndTail, solidityParenthesisTokens, "(", ")")
+		if inputEnd < 0 {
+			continue
+		}
+		tail := contractFunctionTail.FindStringSubmatch(inputsAndTail[inputEnd+1:])
+		if tail == nil {
+			continue
+		}
+		bodyEnd := solidityClosingDelimiter(source, solidityBraceTokens, "{", "}")
 		if bodyEnd < 0 {
 			break
 		}
 		body := source[:bodyEnd]
 		source = source[bodyEnd+1:]
 
-		name := signatureParts[1]
-		inputs := parseContractEventInputs(withoutSolidityComments(signatureParts[2]))
-		stateMutability := signatureParts[4]
+		name := head[1]
+		inputs := parseContractEventInputs(withoutSolidityComments(inputsAndTail[:inputEnd]))
+		stateMutability := solidityMutability.FindString(tail[1])
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(withoutSolidityComments(signatureParts[5]))
+		outputs := parseContractReturnTypes(withoutSolidityComments(tail[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4837,18 +4849,18 @@ func solidityDeclarationEnd(source string) int {
 	return -1
 }
 
-func solidityFunctionBodyEnd(body string) int {
+func solidityClosingDelimiter(source string, tokens *regexp.Regexp, opening, closing string) int {
 	depth := 1
-	for offset := 0; offset < len(body); {
-		match := solidityBraceTokens.FindStringIndex(body[offset:])
+	for offset := 0; offset < len(source); {
+		match := tokens.FindStringIndex(source[offset:])
 		if match == nil {
 			break
 		}
 		start, end := offset+match[0], offset+match[1]
-		switch body[start:end] {
-		case "{":
+		switch source[start:end] {
+		case opening:
 			depth++
-		case "}":
+		case closing:
 			depth--
 			if depth == 0 {
 				return start

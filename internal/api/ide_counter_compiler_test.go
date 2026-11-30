@@ -608,6 +608,35 @@ contract ParameterComments {
 			t.Fatalf("comments changed ABI metadata: events=%+v functions=%+v", commented.Events, commented.Functions)
 		}
 	})
+	t.Run("function-inheritance-qualifiers", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24;
+interface First { function reading(uint256 value) external view returns (uint256); }
+interface Second { function reading(uint256 value) external view returns (uint256); }
+contract InheritedRead is First, Second {
+    modifier hint(uint256 value) { _; }
+    function reading(uint256 value) public pure virtual override(First, Second) returns (uint256) { return 7; }
+    function virtualRead() public view virtual returns (uint256) { return 8; }
+    function withHint() public pure hint(3) returns (uint256) { return 9; }
+    function sibling() external pure returns (uint256) { return 10; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "InheritedRead", "source": source,
+		}, http.StatusOK, &result)
+		want := []struct{ signature, mutability, value string }{
+			{"reading(uint256)", "pure", "7"}, {"virtualRead()", "view", "8"}, {"sibling()", "pure", "10"},
+		}
+		if !result.OK || len(result.Functions) != len(want) {
+			t.Fatalf("unexpected analyzed functions: %+v", result.Functions)
+		}
+		for i, want := range want {
+			got := result.Functions[i]
+			if got.Signature != want.signature || got.StateMutability != want.mutability ||
+				got.ReturnValue != want.value || !reflect.DeepEqual(got.Outputs, []string{"uint256"}) {
+				t.Errorf("analyzed function = %+v, want %+v", got, want)
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
