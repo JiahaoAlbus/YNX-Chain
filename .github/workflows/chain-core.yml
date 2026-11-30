@@ -234,12 +234,26 @@ jobs:
           go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-comet" ./cmd/ynx-comet
           go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-consensus-tx" ./cmd/ynx-consensus-tx
           go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-bft-gatewayd" ./cmd/ynx-bft-gatewayd
+          python3 -B - "$candidate" "$GITHUB_SHA" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          from scripts.verify.verify_normal_comet_startup_bundle import verify_binary_builds
+
+          directory = Path(sys.argv[1])
+          target = json.loads((directory / 'target.json').read_bytes())
+          try:
+              version = verify_binary_builds(directory, sys.argv[2], target)
+          except (OSError, ValueError) as error:
+              raise SystemExit(f'Comet startup binary preflight: {error}') from error
+          print(f'Comet startup binaries match the expected source and target ({version})')
+          PY
+          (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           export YNX_COMET_STARTUP_TEST_BINARY="$candidate/ynx-comet"
           export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$candidate/ynx-consensus-tx"
           export YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$candidate/ynx-bft-gatewayd"
           go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestCometStartRejectsPositionalsBeforeConfig$' ./cmd/ynx-comet
           go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestGatewayHealth(UsesOneUpstreamBudget|ReportsTransportFailureSafely)$' ./internal/bftgateway
-          (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           wallet_events="$RUNNER_TEMP/ynx-wallet-account-read-events.jsonl"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalBalanceUnitCompatibility|TestEVMOriginalEstimatePinsSenderHeight|TestOriginalNativeEthereumEstimateWei|TestOriginalNativeEthereumEstimateRefreshesCommittedQuote|TestEVMContractReadRejectsSnapshotHeightMismatch|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayWalletStatusPinsValidatorHeight|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift|TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery)$' ./internal/bftgateway | tee "$wallet_events"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
