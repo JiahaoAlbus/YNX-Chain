@@ -232,7 +232,7 @@ jobs:
           export YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$candidate/ynx-bft-gatewayd"
           (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           wallet_events="$RUNNER_TEMP/ynx-wallet-account-read-events.jsonl"
-          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalEstimatePinsSenderHeight|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift|TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery)$' ./internal/bftgateway | tee "$wallet_events"
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalEstimatePinsSenderHeight|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayWalletStatusPinsValidatorHeight|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift|TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery)$' ./internal/bftgateway | tee "$wallet_events"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
           events="$candidate/ynx-comet-process-recovery.jsonl"
           wallet_handoff="$RUNNER_TEMP/ynx-wallet-authorization-handoff"
@@ -276,6 +276,7 @@ jobs:
                   'info-one-commit', 'persistence-one-commit', 'info-two-commits',
                   'persistence-two-commits', 'repeated-advance-stops',
               ),
+              'TestGatewayWalletStatusPinsValidatorHeight': ('committed-validators', 'different-height', 'incomplete-set'),
               'TestWalletCommittedAccountObservation': (
                   'exact-snapshot', 'bound-absence', 'unexpected-proof', 'unbound-absence', 'absence-at-other-height',
                   'absence-with-values', 'absence-with-success-code', 'absent-pin', 'one-validator', 'height-changed', 'wrong-genesis',
@@ -647,12 +648,17 @@ jobs:
           # byte-identical to the fixture-introduction commit 99a2823e2.
           gateway_reviewed_commit=f5e9125742560eb7750f1ddfd9c64f3fd96ac30c
           gateway_reviewed_blob=234c5e9a8d7ffa157be834ddfb384e01a346a9a5
+          # The Wallet status height change retains all 17 independently
+          # recorded response rows checked by the digest below.
+          gateway_status_commit=b5b8485d81dff273504c4cf84f919267ea514c7c
+          gateway_status_blob=efb872efcc77047126f9af346905c4dbfd5229f0
           gateway_blob=$(git rev-parse "HEAD:$gateway_path")
           test "$(git hash-object --no-filters -- "$gateway_path")" = "$gateway_blob"
           printf 'gatewayBlobBaselineCommit=%s\ngatewayBlobBaseline=%s\ngatewayBlobReviewedCommit=%s\ngatewayBlobReviewed=%s\ngatewayBlob=%s\n' \
             "$gateway_baseline_commit" "$gateway_baseline_blob" "$gateway_reviewed_commit" "$gateway_reviewed_blob" "$gateway_blob"
+          printf 'gatewayStatusCommit=%s\ngatewayStatusBlob=%s\n' "$gateway_status_commit" "$gateway_status_blob"
           case "$gateway_blob" in
-            "$gateway_baseline_blob"|"$gateway_reviewed_blob") ;;
+            "$gateway_baseline_blob"|"$gateway_reviewed_blob"|"$gateway_status_blob") ;;
             *) printf 'Synthetic Wallet fixture gateway blob has no reviewed source binding: %s\n' "$gateway_blob" >&2; exit 1 ;;
           esac
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
