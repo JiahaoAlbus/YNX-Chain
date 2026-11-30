@@ -42,6 +42,15 @@ test('C++ device lookup rejects a holder changed during workspace resolution',as
   const api=createCppTerminalDevice({get:()=>terminal},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),pending=api(2,id,workspace);mutate(terminal);await assert.rejects(pending,/terminal.*(changed|owned|ended)/i);
  }
 });
+test('the actual Theia process manager resolves the genuine C++ holder PTY', {skip:process.platform!=='darwin',timeout:10000},async()=>{
+ require('reflect-metadata');const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
+ const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-live-device-')),logger={debug(){},warn(){},error(){}},manager=new ProcessManager(logger),ring=new MultiRingBuffer({size:4096});
+ const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger);
+ const exited=new Promise(resolve=>terminal.terminal.onExit(resolve));
+ try{const api=createCppTerminalDevice(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});const result=await api(terminal.id,id,workspace);
+  assert.equal(result.device,terminal.terminal.ptsName);assert.match(result.device,/^\/dev\/ttys[0-9]+$/);assert.ok(terminal.pid>1);
+ }finally{terminal.kill();await exited;terminal.outputStream.destroy();terminal.inputStream.destroy();}
+});
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
   const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminals.newTerminal = () => { entered(); return new Promise(r => resolve = r); };
   const preparing = h.contribution.prepare(id,'/project'); await started;
