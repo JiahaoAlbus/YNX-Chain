@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -65,6 +66,88 @@ func TestEVMAccountReadRejectsSnapshotHeightMismatch(t *testing.T) {
 		} else {
 			assertRPCResult(t, server.URL+"/evm", request, "0x3")
 		}
+	}
+}
+
+func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
+	const owner = "0x1111111111111111111111111111111111111111"
+	for _, tc := range []struct {
+		name, method, tag, nextStatus, nextAccount, result string
+		statusReads, accountReads                          int32
+	}{
+		{"latest-balance", "eth_getBalance", `,"latest"`, "11", "11", "0x6124fee993bc0000", 2, 2},
+		{"default-nonce", "eth_getTransactionCount", "", "11", "11", "0x3", 2, 2},
+		{"latest-bound-absence", "eth_getBalance", `,"latest"`, "11", "11", "0x0", 2, 2},
+		{"explicit-height", "eth_getBalance", `,"0xa"`, "11", "11", "", 1, 1},
+		{"replacement-status-behind", "eth_getBalance", `,"latest"`, "10", "11", "", 2, 1},
+		{"replacement-advances-again", "eth_getBalance", `,"latest"`, "11", "12", "", 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var statuses, accounts, validators atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var result any
+				switch r.URL.Path {
+				case "/status":
+					height := "10"
+					if statuses.Add(1) > 1 {
+						height = tc.nextStatus
+					}
+					result = map[string]any{
+						"node_info": map[string]any{"network": "ynx_6423-1"},
+						"sync_info": map[string]any{"earliest_block_height": "1", "latest_block_height": height,
+							"earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64),
+							"earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"},
+					}
+				case "/validators":
+					validators.Add(1)
+					result = map[string]any{"validators": []struct{}{{}, {}, {}, {}}}
+				case "/abci_query":
+					requested, height, balance, nonce := "10", "11", int64(4), uint64(1)
+					second := accounts.Add(1) > 1
+					if second {
+						requested, height, balance, nonce = tc.nextStatus, tc.nextAccount, 7, 3
+					}
+					if r.URL.Query().Get("height") != requested ||
+						r.URL.Query().Get("path") != `"/accounts/`+owner+`"` {
+						t.Error("account query changed the selected height or original owner")
+					}
+					response := map[string]any{"height": height, "code": 0}
+					if second && tc.name == "latest-bound-absence" {
+						response["code"], response["log"] = 1, "YNX account not found"
+					} else {
+						payload, err := json.Marshal(chain.ConsensusAccount{Address: owner, Balance: balance, Nonce: nonce})
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						response["value"] = base64.StdEncoding.EncodeToString(payload)
+					}
+					result = map[string]any{"response": response}
+				default:
+					t.Errorf("unexpected account upstream path %q", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": result})
+			}))
+			defer upstream.Close()
+
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(gateway.Handler())
+			defer server.Close()
+			request := `{"jsonrpc":"2.0","id":1,"method":"` + tc.method + `","params":["` + owner + `"` + tc.tag + `]}`
+			if tc.result == "" {
+				assertRPCError(t, server.URL+"/evm", request, -32602)
+			} else {
+				assertRPCResult(t, server.URL+"/evm", request, tc.result)
+			}
+			if statuses.Load() != tc.statusReads || validators.Load() != tc.statusReads || accounts.Load() != tc.accountReads {
+				t.Fatalf("unexpected reads: status=%d validators=%d account=%d", statuses.Load(), validators.Load(), accounts.Load())
+			}
+		})
 	}
 }
 

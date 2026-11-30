@@ -16,8 +16,14 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
-// One response must establish both presence/absence and account value at the
-// status height. Never retry a moving snapshot or follow a write authority's redirect.
+type evmAccountSnapshotAdvanced struct{ height uint64 }
+
+func (*evmAccountSnapshotAdvanced) Error() string {
+	return "account snapshot height differs from requested committed block"
+}
+
+// One response must establish account values or absence at the requested
+// committed height. A caller that follows the head can select a new height.
 func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height uint64) (chain.ConsensusAccount, bool, error) {
 	var account chain.ConsensusAccount
 	var upstream struct {
@@ -38,8 +44,11 @@ func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height
 	}
 	response := upstream.Result.Response
 	h, err := strconv.ParseUint(response.Height, 10, 64)
-	if err != nil || strconv.FormatUint(h, 10) != response.Height || h != height {
+	if err != nil || strconv.FormatUint(h, 10) != response.Height || h < height {
 		return account, false, errors.New("account snapshot height differs from requested committed block")
+	}
+	if h > height {
+		return account, false, &evmAccountSnapshotAdvanced{height: h}
 	}
 	if response.Code != 0 {
 		if response.Code == 1 && response.Log == "YNX account not found" && response.Value == "" {

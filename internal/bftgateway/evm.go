@@ -267,13 +267,22 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 	if err := json.Unmarshal(params[0], &address); err != nil || !isCanonicalEVMAddress(address) {
 		return nil, errors.New("canonical lowercase EVM account address is required")
 	}
-	status, err := g.status(ctx)
-	if err != nil {
-		return nil, err
-	}
 	tag := json.RawMessage(`"latest"`)
 	if len(params) == 2 {
 		tag = params[1]
+	}
+	var tagName string
+	if err := json.Unmarshal(tag, &tagName); err != nil {
+		return nil, errors.New("block tag must be a string")
+	}
+	if budget := g.client.httpClient.Timeout; tagName == "latest" && budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	status, err := g.status(ctx)
+	if err != nil {
+		return nil, err
 	}
 	height, err := parseCommittedBlockTag(tag, status.EarliestBlockHeight, status.Height)
 	if err != nil {
@@ -283,6 +292,23 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 		return nil, errors.New("historical account state is not available from the current CometBFT gateway")
 	}
 	account, found, err := g.evmAccountAtHeight(ctx, address, height)
+	var advanced *evmAccountSnapshotAdvanced
+	if tagName == "latest" && ctx.Err() == nil && errors.As(err, &advanced) {
+		// Select a new committed height once. The first account response was
+		// outside the requested snapshot, so its values cannot be reused.
+		next, statusErr := g.status(ctx)
+		if statusErr != nil {
+			return nil, errors.Join(err, statusErr)
+		}
+		if next.Height < advanced.height {
+			return nil, err
+		}
+		freshAccount, freshFound, readErr := g.evmAccountAtHeight(ctx, address, next.Height)
+		if readErr != nil {
+			return nil, errors.Join(err, readErr)
+		}
+		account, found, err = freshAccount, freshFound, nil
+	}
 	if err != nil {
 		return nil, err
 	}
