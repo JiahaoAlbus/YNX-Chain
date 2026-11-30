@@ -8,6 +8,24 @@ function createEvmProject(api, context, environment, t = value => value) {
   let active, pending, unresolved, generation = 0, disposed = false;
   const ended = new WeakSet();
   const stopping = new WeakSet();
+  function reconcileOriginal(request) {
+    if (unresolved !== request || typeof api.commands?.executeCommand !== 'function') return;
+    if (request.proofPending) { request.proofDirty = true; return; }
+    request.proofPending = true;
+    void (async () => {
+      do {
+        request.proofDirty = false;
+        let proof;
+        try { proof = await api.commands.executeCommand('ynx.internal.evmTaskWitness', request.token); }
+        catch (error) { if (!Object.hasOwn(request, 'proofError')) request.proofError = error; continue; }
+        if (unresolved !== request) return;
+        if (proof?.request === request.token && proof.status === 'ended' && Number.isSafeInteger(proof.taskId) && proof.taskId >= 0) {
+          unresolved = undefined; return;
+        }
+      } while (request.proofDirty && unresolved === request);
+    })().catch(error => { if (!Object.hasOwn(request, 'proofError')) request.proofError = error; })
+      .finally(() => { request.proofPending = false; if (request.proofDirty && unresolved === request) reconcileOriginal(request); });
+  }
   function stopExecution(task) {
     if (!task || ended.has(task)) return;
     // Keep the workspace busy until the task service confirms this exact
@@ -48,6 +66,7 @@ function createEvmProject(api, context, environment, t = value => value) {
   }
   async function run(action) {
     if (!['build', 'test'].includes(action)) throw Error(t('Choose Build or Test for this EVM project.'));
+    if (unresolved) reconcileOriginal(unresolved);
     if (pending || active || unresolved) throw Error(t('An EVM task is already running. Stop it before starting another.'));
     const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
     pending = request;
@@ -126,14 +145,16 @@ function createEvmProject(api, context, environment, t = value => value) {
         `${selected.label}: ${action}`, 'YNX', execution, []);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Dedicated, clear: true, showReuseMessage: false };
       // A rejected or missing receipt does not prove the task was not
-      // dispatched. Only its own end event can resolve that uncertainty.
+      // dispatched. A request token alone cannot prove an event belongs to
+      // the original execution after its receipt was lost.
       request.dispatched = true;
       let started;
       try {
         started = await api.tasks.executeTask(task);
         if (!started || typeof started !== 'object' || typeof started.terminate !== 'function') throw Error('Original EVM task receipt is unavailable.');
       } catch (error) {
-        if (!request.ended) unresolved = request;
+        unresolved = request;
+        reconcileOriginal(request);
         throw error;
       }
       // Cancellation may win while executeTask is resolving. Terminate only
@@ -154,8 +175,7 @@ function createEvmProject(api, context, environment, t = value => value) {
     const execution = event?.execution;
     if (!execution || typeof execution !== 'object') return;
     ended.add(execution);
-    const request = [pending, unresolved].find(value => value?.dispatched && value.token === execution.task?.definition?.ynxEvmRequest);
-    if (request) { request.ended = true; if (unresolved === request) unresolved = undefined; }
+    if (unresolved && execution.task?.definition?.ynxEvmRequest === unresolved.token) reconcileOriginal(unresolved);
     if (execution === active) active = undefined;
   }),
     { dispose() { disposed = true; cancel(); } });

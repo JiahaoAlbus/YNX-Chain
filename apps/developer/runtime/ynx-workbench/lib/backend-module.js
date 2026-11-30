@@ -19,6 +19,8 @@ require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, tsTaskWitness);
+const evmTaskWitness = require('./ts-task-witness').createEvmTaskWitness();
+require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, evmTaskWitness, 'ynx-evm');
 require('./cpp-task-supervision').install(require('@theia/task/lib/node/process/process-task-runner').ProcessTaskRunner.prototype);
 if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local')
   require('./windows-http-stream-bridge.cjs').installInheritedBackend();
@@ -107,6 +109,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(BackendApplicationContribution).toConstantValue({ onStop: () => projectServices.close() });
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-wallet-admission', () => walletAdmissionRpc));
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-ts-task-witness', () => Object.freeze({ query: request => tsTaskWitness.query(request) })));
+  bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-evm-task-witness', () => Object.freeze({ query: request => evmTaskWitness.query(request) })));
   bind(BackendApplicationContribution).toConstantValue({ onStop: () => walletAdmission.close() });
   const aiRpc = require('./local-ai-tools-channel').rpc(require('./local-ai-tools-channel').inherited());
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-local-ai', () => aiRpc));

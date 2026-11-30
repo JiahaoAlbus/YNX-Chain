@@ -113,23 +113,32 @@ test('EVM cancellation before queued project saving prevents the save RPC',()=>f
  await assert.rejects(pending,/cancelled/);assert.equal(saves,0);assert.equal(f.calls.length,0);
 }));
 
-test('EVM lost launch receipt keeps the original task pending until its matching end',()=>fixture(async f=>{
+test('EVM lost launch receipt is not resolved by a token-matching end alone',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;const failure=Error('task receipt lost');let original;
  f.api.tasks.executeTask=async task=>{original=await execute(task);throw failure;};
  await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;
  await assert.rejects(f.app.build(),/already running/);f.end({task:{definition:{ynxEvmRequest:'unrelated'}}});
- await assert.rejects(f.app.build(),/already running/);f.end(original);await f.app.build();assert.equal(f.calls.length,2);
+ await assert.rejects(f.app.build(),/already running/);f.end(original);await assert.rejects(f.app.build(),/already running/);assert.equal(f.calls.length,1);
 }));
 
-test('EVM original end before a lost launch receipt permits a new task',()=>fixture(async f=>{
+test('EVM end before a lost launch receipt is not independent execution proof',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;const failure=Error('task receipt lost');
  f.api.tasks.executeTask=async task=>{const original=await execute(task);f.end(original);throw failure;};
- await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;await f.app.build();assert.equal(f.calls.length,2);
+ await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;await assert.rejects(f.app.build(),/already running/);assert.equal(f.calls.length,1);
 }));
 
 test('EVM missing launch receipt remains pending across cancellation',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let original;
  f.api.tasks.executeTask=async task=>{original=await execute(task);return undefined;};
  await assert.rejects(f.app.build(),/receipt is unavailable/);f.api.tasks.executeTask=execute;f.app.cancel();
- await assert.rejects(f.app.test(),/already running/);assert.equal(original.terminated,0);f.end(original);await f.app.test();assert.equal(f.calls.length,2);
+ await assert.rejects(f.app.test(),/already running/);assert.equal(original.terminated,0);f.end(original);await assert.rejects(f.app.test(),/already running/);assert.equal(f.calls.length,1);
+}));
+
+test('EVM lost receipt resolves only with backend proof for the original request',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let original,proof;
+ f.api.commands={executeCommand:async (name,token)=>{assert.equal(name,'ynx.internal.evmTaskWitness');return proof?.(token) ?? {request:token,status:'unknown'};}};
+ f.api.tasks.executeTask=async task=>{original=await execute(task);throw Error('receipt lost');};
+ await assert.rejects(f.app.build(),/receipt lost/);f.api.tasks.executeTask=execute;await new Promise(r=>setImmediate(r));
+ proof=()=>({request:'other',status:'ended',taskId:4});f.end(original);await new Promise(r=>setImmediate(r));await assert.rejects(f.app.build(),/already running/);
+ await new Promise(r=>setImmediate(r));proof=token=>({request:token,status:'ended',taskId:4});f.end(original);await new Promise(r=>setImmediate(r));await f.app.build();assert.equal(f.calls.length,2);
 }));
