@@ -114,6 +114,7 @@ type evmSubsetVM struct {
 }
 
 const maxEVMSubsetSteps = 2048
+const maxIDEByteStoreMemory = 1 << 20
 
 var uint256Mod = new(big.Int).Lsh(big.NewInt(1), 256)
 
@@ -366,6 +367,19 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.storeMemoryWord(offset, value)
+		case op == 0x53 && vm.allowIDEOpcodes: // MSTORE8
+			offset, value, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			if !offset.IsUint64() || offset.Uint64() >= maxIDEByteStoreMemory {
+				return evmStaticResult{}, errors.New("MSTORE8 offset exceeds local IDE memory limit")
+			}
+			start := int(offset.Uint64())
+			vm.growMemory(start + 1)
+			var word [32]byte
+			value.FillBytes(word[:])
+			vm.memory[start] = word[len(word)-1]
 		case op == 0x54: // SLOAD
 			slot, err := vm.pop()
 			if err != nil {
@@ -582,6 +596,12 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
 	end := start + 32
+	vm.growMemory(end)
+	// The operand stack already holds a normalized 256-bit word.
+	value.FillBytes(vm.memory[start:end])
+}
+
+func (vm *evmSubsetVM) growMemory(end int) {
 	if vm.memory == nil {
 		// Reserve the small working area on the first write.
 		vm.memory = make([]byte, end, max(256, end))
@@ -589,8 +609,6 @@ func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 		// Memory starts zeroed and only grows, so its unused capacity is zero.
 		vm.memory = slices.Grow(vm.memory, end-len(vm.memory))[:end]
 	}
-	// The operand stack already holds a normalized 256-bit word.
-	value.FillBytes(vm.memory[start:end])
 }
 
 var evmLogOpcodes = [...]string{"LOG0", "LOG1", "LOG2", "LOG3", "LOG4"}

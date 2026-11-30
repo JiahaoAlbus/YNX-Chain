@@ -1,0 +1,28 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c806365bbb1e314602a575b5f80fd5b60396035366004605b565b604b565b60405190815260200160405180910390f35b5f80195f5281601f5350505f5190565b5f60208284031215606a575f80fd5b813560ff811681146079575f80fd5b939250505056fea26469706673582212208287ffbeb84ab1df43a98173d7cece9998ce5f825c9507c5675f67b3aa6e077e64736f6c63430008180033",
+  "methodIdentifiers": {
+    "buffer(uint8)": "65bbb1e3"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint8",
+          "name": "value",
+          "type": "uint8"
+        }
+      ],
+      "name": "buffer",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "result",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}

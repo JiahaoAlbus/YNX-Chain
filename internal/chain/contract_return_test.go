@@ -164,6 +164,56 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledMemoryByte(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-memory-byte.json", 1)
+	selector := methods["buffer(uint8)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for buffer(uint8)")
+	}
+	for _, input := range []string{"00", "42", "ff"} {
+		t.Run(input, func(t *testing.T) {
+			want := "0x" + strings.Repeat("ff", 31) + input
+			got, err := devnet.CallContract(address, "0x"+selector+strings.Repeat("00", 31)+input)
+			if err != nil || got.ReturnValue != want || got.EncodedResult != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %s", got, err, want)
+			}
+		})
+	}
+	t.Run("noncanonical-calldata", func(t *testing.T) {
+		_, err := devnet.CallContract(address, "0x"+selector+strings.Repeat("00", 30)+"0100")
+		if err == nil || !strings.Contains(err.Error(), "execution reverted") {
+			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
+		}
+	})
+}
+
+func TestIDEStaticMemoryByte(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	const code = "0x7f01000000000000000000000000000000000000000000000000000000000000ab60215360036020f3"
+	got, err := runStaticEVMSubset(code, calldata, nil, true)
+	if err != nil || got.EncodedResult != "0x00ab00" || got.StepCount != 6 {
+		t.Fatalf("MSTORE8 returned %+v (%v), want 0x00ab00 in six steps", got, err)
+	}
+	if _, err := runStaticEVMSubset("0x5f53", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Errorf("IDE short stack returned %v", err)
+	}
+	if _, err := runStaticEVMSubset("0x5f6210000053", calldata, nil, true); err == nil || err.Error() != "MSTORE8 offset exceeds local IDE memory limit" {
+		t.Errorf("IDE byte store at the memory limit returned %v", err)
+	}
+	const unsupported = "unsupported opcode 0x53 in local EVM subset"
+	if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	if _, _, err := CallBoundedContractAs(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful call returned %v", err)
+	}
+}
+
 func TestIDECompiledByteIndex(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-byte-index.json", 1)
 	selector := methods["at(bytes32,uint256)"]
