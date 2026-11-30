@@ -1,8 +1,9 @@
 'use strict';
 const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal-attachment');
+const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
-  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); }
+  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; }
   initialize() {
     if (this.initialized || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => {
@@ -32,7 +33,7 @@ class CppDebugTerminalContribution {
     const current = () => !this.stopped && !record.ended && this.records.get(id) === record;
     const ensureProject = async () => {
       if (!current()) throw Error('C/C++ terminal request ended');
-      const context = await this.context.getContext();
+      const context = await readProjectContext(this.context, this.contextTimeoutMs);
       if (!current()) throw Error('C/C++ terminal request ended');
       if (context?.mode !== 'local' || context.workspace !== workspace || context.projectId !== record.projectId) throw Error('C/C++ terminal project changed');
     };
@@ -43,7 +44,7 @@ class CppDebugTerminalContribution {
     };
     let preparationFailed = false, preparationError;
     try {
-      const context = await this.context.getContext();
+      const context = await readProjectContext(this.context, this.contextTimeoutMs);
       if (!current() || context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
       if (!UUID.test(context.projectId || '')) throw Error('C/C++ terminal project identity is unavailable');
       record.projectId = context.projectId;
@@ -56,7 +57,10 @@ class CppDebugTerminalContribution {
       await record.terminal.start();
       record.terminalIdentity = { id: record.terminal.terminalId, server: record.terminal.shellTerminalServer };
       await ensureProject(); ensureTerminal();
-      const info = await this.context.getCppTerminalDevice(record.terminalIdentity.id, id, workspace);
+      let deviceTimer, info;
+      try { info = await Promise.race([Promise.resolve().then(() => this.context.getCppTerminalDevice(record.terminalIdentity.id, id, workspace)), new Promise((_, reject) => {
+        deviceTimer = setTimeout(() => reject(Error('C/C++ terminal device lookup timed out.')), this.contextTimeoutMs);
+      })]); } finally { clearTimeout(deviceTimer); }
       if (!current() || !/^\/dev\/ttys[0-9]+$/.test(info?.device || '')) throw Error('C/C++ terminal request ended');
       await ensureProject(); ensureTerminal();
       await this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } });

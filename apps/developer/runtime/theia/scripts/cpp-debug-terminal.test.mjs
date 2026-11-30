@@ -36,8 +36,8 @@ test('real terminal endpoint is scoped to the current owned non-pseudo process',
   terminal.terminal.ptsName = '/dev/ttys001; evil'; await assert.rejects(api(2,id,workspace));
 });
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
-  const h=setup(); let resolve; h.terminals.newTerminal = () => new Promise(r => resolve = r);
-  const preparing = h.contribution.prepare(id,'/project'); await Promise.resolve();
+  const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminals.newTerminal = () => { entered(); return new Promise(r => resolve = r); };
+  const preparing = h.contribution.prepare(id,'/project'); await started;
   await h.contribution.release(id); resolve(h.terminal); await assert.rejects(preparing,/ended/);
   // No start ran, so no backend process exists to close.
   assert.deepEqual(h.counts(),{close:0,opens:0}); assert.equal(h.contribution.records.size,0);
@@ -69,6 +69,21 @@ test('same-path project replacement during C++ PTY startup rejects the old debug
 test('a C++ debug terminal cannot start without a verifiable project identity',async()=>{
  for(const missing of [undefined,'invalid']){const h=setup();let created=0;h.context.getContext=async()=>({mode:'local',workspace:'/project',projectId:missing});h.terminals.newTerminal=async()=>{created++;return h.terminal;};
   await assert.rejects(h.contribution.prepare(id,'/project'),/project.*identity/i);assert.equal(created,0);assert.equal(h.counts().opens,0);}
+});
+test('a stalled project lookup cannot hang or later resume C++ terminal preparation',async()=>{
+ for(const stallAt of [1,3]){const h=setup();h.contribution.contextTimeoutMs=10;let reads=0,release,devices=0;
+  h.context.getContext=()=>++reads===stallAt?new Promise(resolve=>release=resolve):Promise.resolve({mode:'local',workspace:'/project',projectId});
+  h.context.getCppTerminalDevice=async()=>{devices++;return{device:'/dev/ttys001'};};const pending=h.contribution.prepare(id,'/project');
+  const outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+  if(outcome==='hung'){release({mode:'local',workspace:'/project',projectId});await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/context.*timed out/i);
+  release({mode:'local',workspace:'/project',projectId});await new Promise(resolve=>setImmediate(resolve));assert.equal(devices,0);assert.equal(h.counts().opens,0);assert.equal(h.counts().close,stallAt===3?1:0);
+ }
+});
+test('a stalled C++ device lookup closes the original holder and ignores its late result',async()=>{
+ const h=setup();h.contribution.contextTimeoutMs=10;let release;h.context.getCppTerminalDevice=()=>new Promise(resolve=>release=resolve);
+ const pending=h.contribution.prepare(id,'/project'),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release({device:'/dev/ttys001'});await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/timed out/i);
+ release({device:'/dev/ttys001'});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(h.counts(),{close:1,opens:0});
 });
 test('the original local context supplies the project identity to C++ terminal preparation',async()=>{
  const {localProjectContext}=require('../../ynx-workbench/lib/local-project-context'),h=setup();
