@@ -102,16 +102,26 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       validate();
       const job = tracking ? { token: randomUUID(), sessions: new Set(), settled: false, observed: false } : undefined;
       if (job) jobs.set(job.token, job);
-      let started;
-      try { started = await vscode.debug.startDebugging(folder, {
+      const launchState = job || {}; let started, dispatched = false, confirmed = false;
+      const reconcileLateReceipt = () => {
+        if (!request.signal.aborted || !confirmed || shared.unresolved !== launchState) return;
+        shared.unresolved = undefined;
+        if (job?.observed && !job.sessions.size) jobs.delete(job.token);
+        releaseListeners();
+      };
+      try { started = await waitForSignal(() => { validate(); dispatched = true; const original = vscode.debug.startDebugging(folder, {
         type: 'pwa-node', request: 'launch', name: noDebug ? 'Run JavaScript File' : 'Debug JavaScript File',
         program: originalFile, cwd: folderPath,
         console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug, ...(job ? { ynxJsRequest: job.token } : {}),
-      }, { noDebug }); } catch (error) {
+      }, { noDebug });
+        void Promise.resolve(original).then(value => { if (value === true) { confirmed = true; reconcileLateReceipt(); } }, () => {});
+        return original;
+      }, request.signal); } catch (error) {
         // A rejected launch can have been dispatched even when this host does
         // not expose debug-session events. Lack of tracking is not evidence
         // that the original process did not start.
-        shared.unresolved = job || {}; shared.unresolved.error = error; warn(shared.unresolved);
+        if (dispatched) { shared.unresolved = launchState; shared.unresolved.error = error; warn(shared.unresolved); reconcileLateReceipt(); }
+        else if (job) jobs.delete(job.token);
         throw error;
       } finally {
         if (job) { job.settled = true; releaseListeners(); }

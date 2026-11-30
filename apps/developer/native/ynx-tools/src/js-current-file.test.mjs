@@ -106,6 +106,25 @@ test('owner disposal during JavaScript debugger launch preserves the uncertain s
  const session={configuration};onStart(session);assert.equal(stops,0);assert.match(warnings[0],/may still be running/);reply();await assert.rejects(work,/retired/i);
  onEnd(session);await new Promise(resolve=>setImmediate(resolve));assert.equal(onStart,undefined);assert.equal(onEnd,undefined);
 }));
+test('owner disposal releases a stalled launch caller without replaying its unknown result',()=>fixture(async f=>{
+ let enter,reject,dispatches=0;const started=new Promise(resolve=>enter=resolve),late=new Promise((_,fail)=>reject=fail);
+ f.vscode.debug.startDebugging=async()=>{dispatches++;enter();return late;};
+ const context={subscriptions:[]},original=createJsCurrentFile(f.vscode,f.environment,context),work=original(),observed=work.catch(error=>error);await started;
+ context.subscriptions.forEach(item=>item.dispose());
+ const outcome=await Promise.race([observed,new Promise(resolve=>setTimeout(()=>resolve('stalled'),100))]);
+ assert.notEqual(outcome,'stalled');assert.match(outcome.message,/retired/);
+ const replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(replacement(),/unresolved/);assert.equal(dispatches,1);
+ reject(Error('late original failure'));await new Promise(resolve=>setImmediate(resolve));
+}));
+for(const receipt of [true,false])test(`a late ${receipt} original launch receipt after disposal is handled without replay`,()=>fixture(async f=>{
+ let enter,reply,dispatches=0;const started=new Promise(resolve=>enter=resolve),late=new Promise(resolve=>reply=resolve);
+ f.vscode.debug.startDebugging=async()=>{dispatches++;if(dispatches>1)return true;enter();return late;};
+ const context={subscriptions:[]},original=createJsCurrentFile(f.vscode,f.environment,context),observed=original().catch(error=>error);await started;
+ context.subscriptions.forEach(item=>item.dispose());assert.match((await observed).message,/retired/);
+ const replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(replacement(),/unresolved/);
+ reply(receipt);await new Promise(resolve=>setImmediate(resolve));
+ if(receipt){assert.equal(await replacement(),true);assert.equal(dispatches,2);}else{await assert.rejects(replacement(),/unresolved/);assert.equal(dispatches,1);}
+}));
 test('lost JavaScript launch reply is not resolved by a token-matching session alone',()=>fixture(async f=>{
  let onStart,onEnd,configuration,dispatches=0;const failure=Error('launch reply lost'),warnings=[];
  f.vscode.window.showWarningMessage=message=>warnings.push(message);
