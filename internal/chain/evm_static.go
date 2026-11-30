@@ -146,13 +146,13 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.pushBool(s256(a).Cmp(s256(b)) < 0)
+			vm.pushBool(compareSignedWords(a, b) < 0)
 		case op == 0x13: // SGT
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.pushBool(s256(a).Cmp(s256(b)) > 0)
+			vm.pushBool(compareSignedWords(a, b) > 0)
 		case op == 0x14: // EQ
 			a, b, err := vm.pop2()
 			if err != nil {
@@ -462,12 +462,14 @@ func u256(value *big.Int) *big.Int {
 	return new(big.Int).Mod(value, uint256Mod)
 }
 
-func s256(value *big.Int) *big.Int {
-	out := u256(value)
-	if out.Bit(255) == 0 {
-		return out
+// compareSignedWords compares normalized stack words as signed two's complement.
+func compareSignedWords(a, b *big.Int) int {
+	aSign, bSign := int(a.Bit(255)), int(b.Bit(255))
+	if aSign != bSign {
+		return bSign - aSign
 	}
-	return new(big.Int).Sub(out, uint256Mod)
+	// Within each sign, the unsigned ordering is also the signed ordering.
+	return a.Cmp(b)
 }
 
 func bytes32ToInt(value []byte) *big.Int {

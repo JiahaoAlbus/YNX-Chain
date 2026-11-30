@@ -169,6 +169,53 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 			}
 		})
 	}
+	t.Run("signed-comparison-boundaries", func(t *testing.T) {
+		// The words are ordered by their signed values, from -2^255 to 2^255-1.
+		words := []string{
+			topBit,
+			topBit[:63] + "1",
+			max[:63] + "e",
+			max,
+			word("0"),
+			word("1"),
+			"7" + max[1:],
+		}
+		const selector = "0x00000000"
+		caller := "0x" + strings.Repeat("1", 40)
+		slot, previous := "0x"+word("0"), "0x"+word("2")
+		input := map[string]string{slot: previous}
+		for i, top := range words {
+			for j, next := range words {
+				for _, compare := range []struct {
+					opcode string
+					want   bool
+				}{
+					{"12", i < j},
+					{"13", i > j},
+				} {
+					want := slot
+					if compare.want {
+						want = "0x" + word("1")
+					}
+					prefix := "0x7f" + next + "7f" + top + compare.opcode
+					got, steps, err := CallBoundedContract(prefix+"60005260206000f3", selector, input)
+					if err != nil || got != want || steps != 8 {
+						t.Fatalf("opcode %s operands %d/%d: got %q after %d steps (%v), want %q after 8", compare.opcode, i, j, got, steps, err, want)
+					}
+					// Store the comparison result, log its encoded word and return it.
+					written, err := ExecuteBoundedContract(prefix+"805f555f5260205fa060205ff3", selector, caller, input)
+					expectedWrite := StorageWrite{Opcode: "SSTORE", Slot: slot, PreviousValue: previous, NewValue: want}
+					if err != nil || written.EncodedResult != want || written.StepCount != 14 ||
+						len(written.Storage) != 1 || written.Storage[slot] != want || input[slot] != previous ||
+						len(written.StorageWrites) != 1 || written.StorageWrites[0] != expectedWrite ||
+						len(written.Logs) != 1 || written.Logs[0].Opcode != "LOG0" ||
+						len(written.Logs[0].Topics) != 0 || written.Logs[0].Data != want {
+						t.Fatalf("opcode %s operands %d/%d: unexpected transition %+v (%v)", compare.opcode, i, j, written, err)
+					}
+				}
+			}
+		}
+	})
 	t.Run("stack-grows-past-initial-capacity", func(t *testing.T) {
 		// Push 33 words, including the high bit at the bottom, then drain
 		// the other 32 words before returning the first value.
