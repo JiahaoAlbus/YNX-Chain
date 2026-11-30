@@ -162,7 +162,10 @@ class DraftRecoveryStore {
     if (typeof loadedText !== 'string' || Buffer.byteLength(loadedText) > MAX_DRAFT) throw fault('RECOVERY_LIMIT', 'This file exceeds the automatic draft backup limit.');
     const observation={},path = await this.path(uri, true, observation);
     if (!path) return { hash: null, exists: false };
-    let before;try{before=await fs.stat(path);}catch(error){if(error.code==='ENOENT'){if(observation.exists===false)return {hash:null,exists:false};throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');}throw error;}
+    let before;try{before=await fs.stat(path);}catch(error){if(error.code==='ENOENT'){
+      if(observation.exists===false){const finalObservation={};if(await this.path(uri,true,finalObservation)===path && finalObservation.exists===false)return {hash:null,exists:false};}
+      throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
+    }throw error;}
     if(observation.exists!==true)throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
     if(!before.isFile())throw fault('RECOVERY_SCOPE','The original draft baseline is not a regular file.');
     if(!Number.isSafeInteger(before.size) || before.size<0 || before.size>MAX_DRAFT)throw fault('RECOVERY_LIMIT','This file exceeds the automatic draft backup limit.');

@@ -231,6 +231,13 @@ test('draft baseline refuses a file created after an absent path was admitted',a
 test('an actually absent draft baseline remains a supported empty result',async()=>{
  const f=await fixture(),missing=pathToFileURL(join(f.workspace,'missing.js')).toString();assert.deepEqual(await f.store.getBaseline(missing,''),{hash:null,exists:false});
 });
+test('draft baseline refuses a file that appears after the missing-file check',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),stat=io.stat,file=join(f.workspace,'appeared.js'),uri=pathToFileURL(file).toString();let raced=false;
+ try{
+  io.stat=async(path,...args)=>{try{return await stat(path,...args);}catch(error){if(path===file&&error.code==='ENOENT'&&!raced){raced=true;await writeFile(file,'newly present',{mode:0o600});}throw error;}};
+  await assert.rejects(f.store.getBaseline(uri,''),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.equal(await readFile(file,'utf8'),'newly present');
+ }finally{io.stat=stat;await rm(f.root,{recursive:true,force:true});}
+});
 test('own settings and untitled documents are scoped backups, other profile contents are rejected', async () => {
   const f = await fixture(), path = join(f.profile, 'settings.json'), text = '{"editor.fontSize":17}'; await writeFile(path, text);
   const uri = pathToFileURL(path).toString(), baseHash = (await f.store.getBaseline(uri, text)).hash;
