@@ -529,11 +529,17 @@ func (c *client) getBounded(ctx context.Context, path string, query url.Values, 
 }
 
 func (g *Gateway) status(ctx context.Context) (Status, error) {
-	var upstream cometStatus
+	var upstream struct {
+		cometStatus
+		Error *cometRPCError `json:"error"`
+	}
 	if err := g.client.get(ctx, "/status", nil, &upstream); err != nil {
 		return Status{}, err
 	}
-	return g.mapStatus(ctx, upstream, false)
+	if upstream.Error != nil {
+		return Status{}, fmt.Errorf("CometBFT /status RPC error code %d", upstream.Error.Code)
+	}
+	return g.mapStatus(ctx, upstream.cometStatus, false)
 }
 
 func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus, pinValidators bool) (Status, error) {
@@ -594,15 +600,21 @@ func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus, pinValida
 }
 
 func (g *Gateway) validators(ctx context.Context) (cometValidators, error) {
-	var upstream cometValidators
+	var upstream struct {
+		cometValidators
+		Error *cometRPCError `json:"error"`
+	}
 	query := url.Values{"page": {"1"}, "per_page": {"100"}}
 	if err := g.client.get(ctx, "/validators", query, &upstream); err != nil {
 		return cometValidators{}, err
 	}
+	if upstream.Error != nil {
+		return cometValidators{}, fmt.Errorf("CometBFT /validators RPC error code %d", upstream.Error.Code)
+	}
 	if len(upstream.Result.Validators) != 4 {
 		return cometValidators{}, fmt.Errorf("expected 4 CometBFT validators, got %d", len(upstream.Result.Validators))
 	}
-	return upstream, nil
+	return upstream.cometValidators, nil
 }
 
 func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
