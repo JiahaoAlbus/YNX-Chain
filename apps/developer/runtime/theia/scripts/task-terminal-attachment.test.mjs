@@ -41,6 +41,17 @@ test('an original shell exit delivered before its close reply remains bound to t
  let listener,release;const widget={terminalWatcher:{onTerminalExit(fn){listener=fn;return{dispose(){listener=undefined;}};}}},server={close(){listener({terminalId:17});return new Promise(resolve=>release=resolve);}};
  const closing=closeOwnedTerminal(widget,server,17,10000,true);await new Promise(resolve=>setImmediate(resolve));assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);release();await closing;assert.doesNotThrow(()=>beginOwnedTerminalStart(widget));assert.equal(listener,undefined);
 });
+test('a matching terminal id after the original attachment is replaced does not prove its exit',async()=>{
+ let listener,current=true;const widget={terminalWatcher:{onTerminalExit(fn){listener=fn;return{dispose(){listener=undefined;}};}}},server={async close(){}};
+ const closing=closeOwnedTerminal(widget,server,17,1000,true,()=>current);await new Promise(resolve=>setImmediate(resolve));current=false;listener({terminalId:17});
+ await assert.rejects(closing,/original terminal.*changed/i);assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);
+});
+test('a backend connection loss makes a later matching shell exit unconfirmed',async()=>{
+ let onExit,onDisconnect;const widget={terminalWatcher:{onTerminalExit(fn){onExit=fn;return{dispose(){onExit=undefined;}};}}};
+ const server={async close(){},onDidCloseConnection(fn){onDisconnect=fn;return{dispose(){onDisconnect=undefined;}};}};
+ const closing=closeOwnedTerminal(widget,server,17,1000,true);await new Promise(resolve=>setImmediate(resolve));onDisconnect();onExit({terminalId:17});
+ await assert.rejects(closing,/connection changed/i);assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);assert.equal(onDisconnect,undefined);assert.equal(onExit,undefined);
+});
 test('an unconfirmed shell close expires without replay or a retained exit listener',async()=>{
  const listeners=new Set(),widget={terminalWatcher:{onTerminalExit(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}};let calls=0,release;
  const server={close(){calls++;return new Promise(resolve=>release=resolve);}},closing=closeOwnedTerminal(widget,server,17,10,true);
@@ -126,6 +137,12 @@ test('new shell timeout closes only own process and late connection cannot conti
  f.widget.createTerminal=async()=>17;f.widget.shellTerminalServer.close=async id=>{closes.push(id);};f.widget.writeLine=text=>output.push(text);
  await assert.rejects(f.widget.start().then(()=>{runs++;}),/timed out/);
  f.open();await Promise.resolve();assert.equal(runs,0);assert.deepEqual(closes,[17]);assert.match(output[0],/retry/);
+});
+test('a replaced connection provider cannot certify the original shell close',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10});let closes=0;f.widget.connectionProvider={};f.widget.createTerminal=async()=>17;
+ f.widget.shellTerminalServer.close=async()=>{closes++;f.widget.connectionProvider={};};
+ await assert.rejects(f.widget.start(),error=>error instanceof AggregateError&&error.errors.some(item=>/original terminal.*changed/i.test(item.message)));
+ await assert.rejects(f.widget.start(),/not fully confirmed/i);assert.equal(closes,1);
 });
 test('terminal presentation failures cannot skip cleanup of the original new shell',async()=>{
  for(const failure of ['logger','output']){
