@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
-import {mkdtemp,realpath,writeFile,rm,mkdir} from 'node:fs/promises';
+import {mkdtemp,realpath,writeFile,readFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const require=createRequire(import.meta.url),{createTsTaskWitness,createEvmTaskWitness,install,installManager}=require('../../ynx-workbench/lib/ts-task-witness');
@@ -214,4 +214,24 @@ test('EVM witness cancels and observes a real Theia RawProcess', {timeout:8000},
  try{const info=await server.run({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request,executionType:'process',command:process.execPath,args:[],label:'build'},'test');
   assert.deepEqual(witness.query(request),{request,status:'running',taskId:info.taskId});const cancelled=witness.cancel(request);await ended;assert.deepEqual(await cancelled,{request,status:'requested'});assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});
  }finally{if(raw && !raw.killed)raw.kill();server.dispose();}
+});
+test('EVM witness refuses cancellation after real process exit while its output remains open', {timeout:12000}, async()=>{
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task'),{RawProcess}=require('@theia/process/lib/node/raw-process');
+ const dir=await mkdtemp(join(tmpdir(),'ynx-evm-exit-close-')),start=join(dir,'start'),ready=join(dir,'ready'),release=join(dir,'release');
+ const descendant=`const f=require('node:fs');f.writeFileSync(${JSON.stringify(ready)},'ready');const t=setInterval(()=>{if(f.existsSync(${JSON.stringify(release)})){clearInterval(t);process.exit(0)}},10);setTimeout(()=>process.exit(88),5000).unref();`;
+ const script=`const f=require('node:fs');const t=setInterval(()=>{if(f.existsSync(${JSON.stringify(start)})){clearInterval(t);const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['ignore',1,2]});c.unref()}},10);`;
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createEvmTaskWitness(env),request=randomUUID(),mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype);
+ installManager(mp,witness,'ynx-evm');install(sp,witness,'ynx-evm');Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
+ let raw,task,kills=0,finish,closed=false;const ended=new Promise(resolve=>finish=resolve);
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
+ server.runnerRegistry={getRunner:()=>({run:async config=>{raw=new RawProcess({command:process.execPath,args:['-e',script],options:{cwd:dir,stdio:['ignore','pipe','pipe']}},{register:()=>81,unregister(){}},logger);task=new ProcessTask(manager,logger,{process:raw,config,command:process.execPath,context:'test',label:'build'});const kill=task.kill;task.kill=function(){kills++;return kill.call(this);};return task;}})};
+ let close;
+ try{
+  const info=await server.run({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request,executionType:'process',command:process.execPath,args:[],label:'build'},'test');
+  const exited=new Promise(resolve=>raw.onExit(resolve));close=new Promise(resolve=>raw.onClose(event=>{closed=true;resolve(event);}));await writeFile(start,'go');await exited;
+  for(let i=0;i<300;i++){try{await readFile(ready);break;}catch(error){if(error.code!=='ENOENT')throw error;await new Promise(resolve=>setTimeout(resolve,10));}}
+  assert.equal(await readFile(ready,'utf8'),'ready');assert.equal(closed,false);assert.equal(raw.killed,true);assert.equal(witness.query(request).status,'running');
+  await assert.rejects(witness.cancel(request),/original.*unavailable/i);assert.equal(kills,0);assert.equal(witness.query(request).status,'running');
+  await writeFile(release,'go');await ended;await close;assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});
+ }finally{await writeFile(release,'go');if(raw && !raw.killed)raw.kill();if(close)await close;server.dispose();await rm(dir,{recursive:true,force:true});}
 });
