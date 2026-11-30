@@ -415,6 +415,12 @@ function createGoTasks(api,context,environment,t=text=>text) {
     return editors;
    };
    const embedEditors=await collectEmbedEditors();
+   const sameDocuments=(left,right)=>left.length===right.length && new Set(left).size===left.length && left.every(document=>right.includes(document));
+   const verifyEmbedEditors=async()=>{
+    const observed=[...(api.workspace.textDocuments||[])],current=await collectEmbedEditors(),after=api.workspace.textDocuments||[];
+    if(!sameDocuments(observed,after) || current.size!==embedEditors.size || [...current].some(([file,document])=>embedEditors.get(file)!==document))throw Error(t('Go embedded resource changed. Review it and run again.'));
+    return observed;
+   };
    const embeddedIdentity=async(file,expected=file)=>{
     try{return await descriptorIdentity(file,false,expected);}
     catch(error){throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});}
@@ -424,7 +430,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
     await operation.verify();if(document.isClosed)throw Error(t('Save the Go sources before running.'));
     if(await embeddedIdentity(file,input)!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
     if(!operation.savedSources.some(saved=>saved.document===document)) {
-     const saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);
+     const observed=await verifyEmbedEditors();
+     const saved=await waitForSignal(()=>{
+      const current=api.workspace.textDocuments||[];
+      if(!sameDocuments(observed,current) || !current.includes(document) || document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==file)
+       throw Error(t('Go embedded resource changed. Review it and run again.'));
+      return document.save();
+     },operation.cancelController.signal);
      if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
      operation.savedSources.push({document,path:file,version:document.version});
     }
@@ -434,10 +446,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     operation.embedInputs.add(file);operation.inputDescriptors.add(file);
     operation.descriptorProofs.set(file,identity);operation.descriptorProofs.set(input,identity);
    }
-   operation.verifyEmbeds=async()=>{
-    const current=await collectEmbedEditors();
-    if(current.size!==embedEditors.size || [...current].some(([file,document])=>embedEditors.get(file)!==document))throw Error(t('Go embedded resource changed. Review it and run again.'));
-   };
+   operation.verifyEmbeds=verifyEmbedEditors;
    for(const file of embedInputs)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file));
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();

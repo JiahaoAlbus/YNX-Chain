@@ -190,6 +190,15 @@ test('Go build saves an open go:embed input before dispatch',async()=>{
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');
  }finally{await f.close();}
 });
+test('a replaced embedded editor is not saved after an asynchronous identity check',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let saves=0,replaced=false;
+  const make=()=>({uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'overwritten');return true;}});
+  const original=make(),replacement=make();f.api.workspace.textDocuments=[f.document,original];f.hooks.embedInputs=()=>[asset];
+  f.hooks.realpath=async file=>{const value=await realpath(file);if(file===asset&&!replaced){replaced=true;f.api.workspace.textDocuments=[f.document,replacement];}return value;};
+  await assert.rejects(f.workflow.build(),/embedded resource changed/i);assert.equal(replaced,true);assert.equal(saves,0);assert.equal(await readFile(asset,'utf8'),'original');assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('Go build saves an embedded file opened with alternate path casing',async t=>{
  const f=await requestFixture();try{
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'Message.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');
