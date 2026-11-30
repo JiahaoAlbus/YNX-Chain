@@ -13,7 +13,18 @@ class DraftRecoveryContribution {
     if(this.knownGeneration!==undefined && generation===this.knownGeneration+1) for(const snapshot of this.snapshots.values()) if(snapshot.generation===this.knownGeneration) snapshot.generation=generation;
     this.knownGeneration=generation;
   }
-  remember(entry,receipt) { this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt?.generation}); }
+  confirmSave(receipt) {
+    if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1)
+      throw Error('The original draft write acknowledgement is unavailable. Existing drafts were kept.');
+    return receipt;
+  }
+  confirmRemoval(receipt, expected) {
+    if (receipt?.status === 'unchanged' && expected === null) return receipt;
+    if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1)
+      throw Error('The original draft removal acknowledgement is unavailable. Existing drafts were kept.');
+    return receipt;
+  }
+  remember(entry,receipt) { this.confirmSave(receipt); this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt.generation}); }
   // Preserve a new recovery copy before opening it. A failed receipt is not
   // retried: the copy may already be present in the original draft store.
   createRecoveryCopy(text, name) {
@@ -156,7 +167,7 @@ class DraftRecoveryContribution {
           }
         }
         const expected=this.snapshots.get(uri) || null;
-        const receipt=await this.service.removeSnapshot(uri, expected);
+        const receipt=this.confirmRemoval(await this.service.removeSnapshot(uri, expected),expected);
         this.advanceGeneration(receipt); if(this.snapshots.get(uri)===expected)this.snapshots.delete(uri);
         if (!this.tracked.get(uri)?.document.dirty) this.forgetDetached(uri, predecessors);
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
@@ -501,7 +512,7 @@ class DraftRecoveryContribution {
           if (!receipt || receipt.status!=='saved' || receipt.generation!==generation+1) throw Error('Original draft relocation acknowledgement is unavailable. Existing backups were kept.');
           this.advanceGeneration(receipt);this.snapshots.delete(entry.uri);this.snapshots.set(recoveredEntry.uri,{entry:recoveredEntry,generation:receipt.generation});generation=receipt.generation;
         }
-        else { const copied=await this.service.upsertSnapshot(recoveredEntry,null);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const retired=await this.service.removeSnapshot(entry.uri,{entry,generation:copied?.generation});this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired?.generation; }
+        else { const copied=await this.service.upsertSnapshot(recoveredEntry,null);this.remember(recoveredEntry,copied);if(Number.isSafeInteger(generation) && copied?.generation!==generation+1)throw Error('The original draft changed. Existing backups were kept.');const expected={entry,generation:copied.generation},retired=this.confirmRemoval(await this.service.removeSnapshot(entry.uri,expected),expected);this.advanceGeneration(retired);this.snapshots.delete(entry.uri);generation=retired.generation; }
         try { Promise.resolve(this.messages.info('The file changed since this draft was backed up. Your draft was opened as a recovered copy.')).catch(() => {}); } catch {}
       }
     }
