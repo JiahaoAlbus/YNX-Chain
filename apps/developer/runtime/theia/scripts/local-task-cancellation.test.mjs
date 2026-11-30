@@ -110,6 +110,27 @@ test('a real Theia process error sets killed without proving close',async()=>{
  const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:30});const task=Object.create(prototype);task.process=processInstance;task.logger={error(){}};
  const original=task.kill();await assert.rejects(original,/exit was not confirmed/);assert.equal(task.kill(),original);
 });
+test('the real Theia ProcessTask waits between process exit and original close',async()=>{
+ const {Process}=require('@theia/process/lib/node/process'),logger={info(){},debug(){},error(){}},processInstance=new Process({register:()=>71},logger,'test',{command:'test',options:{cwd:root}});let pidAllowed=true;
+ Object.defineProperty(processInstance,'pid',{get(){if(!pidAllowed)throw Error('a retired PID must not be read');return process.pid;}});processInstance.outputStream=new PassThrough();
+ const task=new ProcessTask({register:()=>72,unregister(){}},logger,{process:processInstance,config:{},context:root,command:'test'}),prototype=Object.create(ProcessTask.prototype);install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:1000});Object.setPrototypeOf(task,prototype);
+ const taskExited=new Promise(resolve=>task.onExit(resolve));processInstance.emitOnExit(0,undefined);assert.equal(processInstance.killed,true);pidAllowed=false;
+ let settled=false;const pending=task.kill().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);processInstance.emitOnClose(0,undefined);
+ await pending;const event=await taskExited;assert.equal(event.code,0);await task.kill();task.dispose();processInstance.outputStream.destroy();
+});
+test('real Theia RawProcess waits for inherited output handles after the child exits',{timeout:12000},async()=>{
+ const {RawProcess}=require('@theia/process/lib/node/raw-process'),logger={info(){},debug(){},error(){}},ready=join(root,'raw-grandchild-ready'),release=join(root,'raw-grandchild-release');
+ // TEST_ONLY descendant holds the actual child's output pipe until released.
+ const descendant=`const f=require('node:fs');f.writeFileSync(${JSON.stringify(ready)},'ready');const t=setInterval(()=>{if(f.existsSync(${JSON.stringify(release)})){clearInterval(t);process.exit(0);}},10);setTimeout(()=>process.exit(88),5000).unref();`;
+ const script=`const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['ignore',1,2]});c.unref();`;
+ const raw=new RawProcess({command:process.execPath,args:['-e',script],options:{cwd:root,stdio:['ignore','pipe','pipe']}},{register:()=>81,unregister(){}},logger);
+ const task=new ProcessTask({register:()=>82,unregister(){}},logger,{process:raw,config:{},context:root,command:process.execPath}),prototype=Object.create(ProcessTask.prototype);install(prototype,{platform:'darwin',mode:'local',applicationPath:join(root,'must-not-spawn'),timeoutMs:3000});Object.setPrototypeOf(task,prototype);
+ let closed=false;const close=new Promise(resolve=>raw.onClose(event=>{closed=true;resolve(event);})),exited=new Promise(resolve=>raw.onExit(resolve)),taskExited=new Promise(resolve=>task.onExit(resolve));
+ try{
+  await exited;for(let i=0;i<300;i++){try{readFileSync(ready);break;}catch{await sleep(10);}}assert.equal(readFileSync(ready,'utf8'),'ready');assert.equal(raw.killed,true);assert.equal(closed,false);await originalKill.call(task);assert.equal(closed,false);
+  let settled=false;const cancellation=task.kill().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);writeFileSync(release,'go');await cancellation;await close;assert.equal(closed,true);assert.equal((await taskExited).code,0);await task.kill();
+ }finally{writeFileSync(release,'go');await close;task.dispose();}
+});
 test('a killed process resolves cancellation only when its original close is observed',async()=>{
  const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:1000});let close;
  const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('an exited PID must not be read');},onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};
