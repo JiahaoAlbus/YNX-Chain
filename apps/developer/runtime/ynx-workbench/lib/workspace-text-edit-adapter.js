@@ -280,8 +280,9 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       const snippet = dependencies.prepareSnippet ? await dependencies.prepareSnippet(document, values) : undefined;
       if (snippet) snippetPlans.push(snippet);
       const minimal = snippet ? snippet.operations : await minimalEdits(model.uri, values.map(edit => workspace.transformSnippetStringToInsertText(edit)));
+      if (!Array.isArray(minimal)) throw Error('Workspace edit calculation is unavailable. No files were changed.');
       const operations = []; let eol;
-      for (const edit of minimal || []) {
+      for (const edit of minimal) {
         if (typeof edit.eol === 'number') eol = edit.eol;
         if (Range.isEmpty(edit.range) && !edit.text) continue;
         if (edit.text != null && typeof edit.text !== 'string') throw Error('A workspace text edit contains invalid text. No files were changed.');

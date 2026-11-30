@@ -289,6 +289,12 @@ test('closed caller models are restored before atomic undo/redo and external cha
  h.close(h.resources[2]);h.disk.set(h.resources[2].toString(),'external user replacement');const history=h.undoRedo.getElements(h.resources[0]);
  await h.models.get(h.resources[0].toString()).undo();assert.equal(h.models.get(h.resources[0].toString()).getValue(),after[0]);assert.equal(h.disk.get(h.resources[2].toString()),'external user replacement');assert.equal(h.models.has(h.resources[2].toString()),false);assert.deepEqual(h.undoRedo.getElements(h.resources[0]),history);assert.match(h.warnings.at(-1),/changed|unavailable/);
 });
+test('an unavailable edit calculation cannot partially apply a multi-file transaction',async t=>{
+ const h=fixture(t,['twice','twice']),before=h.values(),edits=h.edits();let calls=0;
+ h.dependencies.minimalEdits=async(_uri,values)=>++calls===2?undefined:values;
+ await assert.rejects(applyTextTransaction(h.workspace,edits,h.dependencies),/edit calculation.*unavailable/i);
+ assert.deepEqual(h.values(),before);assert.equal(calls,2);assert.ok(h.resources.every(uri=>!h.undoRedo.getElements(uri).past.length));
+});
 test('version changes during async preparation and unsupported mixed workspace operations never mutate buffers or history',async t=>{
  const h=fixture(t),edits=h.edits(),before=h.values();let first=true;h.dependencies.minimalEdits=async(_,values)=>{if(first){first=false;h.models.get(h.resources[0].toString()).applyEdits([{range:new Range(1,1,1,1),text:'user '}]);}return values;};
  await assert.rejects(applyTextTransaction(h.workspace,edits,h.dependencies),/changed during preparation/);assert.equal(h.values()[0],'user '+before[0]);assert.deepEqual(h.values().slice(1),before.slice(1));assert.equal(h.resources.every(uri=>!h.undoRedo.getElements(uri).past.length),true);
