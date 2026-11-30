@@ -505,6 +505,16 @@ test('Python cancellation during bind ignores queued data and exit without compl
  }finally{f.dispose();}
 });
 
+for(const terminal of [false,true])test(`Python debugger reports termination once when adapter exits ${terminal?'after terminal drain':'without a terminal'}`,async()=>{
+ const cap='44444444-4444-4444-8444-444444444444',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));
+  if(terminal){run.request();await flushPythonCallbacks();}
+  const frames=[{kind:'dap',message:{type:'event',seq:0,event:'terminated'}},...(terminal?[{kind:'terminalExit',exitCode:0}]:[]),{kind:'exit',code:0}];
+  run.socket.emit('data',frames.map(frame=>JSON.stringify(frame)).join('\n')+'\n');await flushPythonCallbacks();
+  assert.equal(messages.filter(value=>value.event==='terminated').length,1);
+  if(terminal)assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);
+ }finally{f.dispose();}
+});
 test('Python graceful debugger termination still drains real terminal tail and its exit status',async()=>{
  const cap='44444444-4444-4444-8444-444444444444';const f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
  try{const run=await f.open();const messages=[];run.adapter.onDidSendMessage(m=>messages.push(m));run.request();await flushPythonCallbacks();assert.equal(f.calls.filter(x=>x.id==='showTerminal').length,1);

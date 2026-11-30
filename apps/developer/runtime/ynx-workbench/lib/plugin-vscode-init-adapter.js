@@ -61,7 +61,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         let socket;
         try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
         catch (error) { cleanup(); socket?.destroy(); throw error; }
-        let ready = false, disposed = false, graceful = false, buffer = '', terminal, terminalExited = false, terminalRequest;
+        let ready = false, disposed = false, graceful = false, terminationPublished = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
@@ -70,6 +70,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           return { columns: Math.min(value.columns, 1000), rows: Math.min(value.rows, 1000) };
         };
         const pending = new Map();
+        const publishTermination = event => { if (!terminationPublished) { terminationPublished = true; emitter.fire(event || { type: 'event', seq: 0, event: 'terminated' }); } };
         const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
         const sendTerminalInput = data => {
           for (let start = 0; start < data.length;) {
@@ -142,7 +143,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             for (const message of pending.values()) emitter.fire({ type: 'response', seq: 0, request_seq: message.seq, command: message.command, success: false, message: detail });
             pending.clear();
             emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: `Local Python debug session: ${detail}\n` } });
-            emitter.fire({ type: 'event', seq: 0, event: 'terminated' });
+            publishTermination();
           }
           dispose(true);
         }
@@ -181,7 +182,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,
                     open(dimensions) { ptyOpened = true; const size = terminalSize(dimensions); if (size) pendingDimensions = size; startOwnedPty(); },
-                    close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(true); } },
+                    close() { terminalClosed = true; releaseTerminal(); if (!disposed && !terminalExited) { graceful = false; publishTermination(); dispose(true); } },
                     handleInput(data) {
                       if (disposed || terminalClosed || terminalExited) return;
                       if (socket.destroyed) { fail(Error('Python debug transport closed before terminal input')); return; }
@@ -218,7 +219,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     graceful = true;
                     if (terminal && !terminalExited) { deferredTermination = dap; dispose(); return; }
                   }
-                  emitter.fire(dap);
+                  if (dap.type === 'event' && dap.event === 'terminated') publishTermination(dap); else emitter.fire(dap);
                 }
               } else if (message.kind === 'terminalData') {
                 writes.fire(message.data);
@@ -254,7 +255,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   if (accepted !== true) { if (failed) throw originalError; throw Error('Python terminal exit acknowledgement is unconfirmed.'); }
                   terminalResultPublished = true;
                 }
-                if (deferredTermination) { const event = deferredTermination; deferredTermination = undefined; emitter.fire(event); }
+                if (deferredTermination) { const event = deferredTermination; deferredTermination = undefined; publishTermination(event); }
               }
               else if (message.kind === 'stderr' || message.kind === 'warning') emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: message.data || message.message + '\n' } });
               else if (message.kind === 'error') fail(Error(message.message));
@@ -262,7 +263,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                 if (pending.size || !graceful) fail(Error(`Python adapter exited before session completed (${message.code ?? message.signal})`));
                 else {
                   if (terminal && !terminalExited) { deferredTermination ||= { type: 'event', seq: 0, event: 'terminated' }; dispose(); }
-                  else { emitter.fire({ type: 'event', seq: 0, event: 'terminated' }); dispose(); }
+                  else { publishTermination(); dispose(); }
                 }
               }
             }).catch(fail);
