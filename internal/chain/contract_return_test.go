@@ -454,6 +454,57 @@ func TestIDECompiledMissingBytecode(t *testing.T) {
 	checkCall()
 }
 
+func TestIDECompiledMissingNamedBytecode(t *testing.T) {
+	const path = "ide-named-runtime.json"
+	devnet, address, methods := ideCompiledABIFixture(t, path, 2)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source, DeployedBytecode string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+	size := (len(compiled.DeployedBytecode) - 2) / 2
+	checkSize := func() {
+		t.Helper()
+		got, err := devnet.CallContract(address, "runtimeSize")
+		if err != nil || got.ReturnValue != strconv.Itoa(size) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("normal compiled read returned %+v (%v), want bytecode size %d", got, err, size)
+		}
+	}
+	checkSize()
+	const backup = path + ".saved"
+	if err := os.Rename(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []string{"runtimeSize", "runtimeSize()", "0x" + methods["runtimeSize()"]} {
+		t.Run(call, func(t *testing.T) {
+			got, err := devnet.CallContract(address, call)
+			if err == nil || err.Error() != "local deployed bytecode artifact is unavailable" ||
+				got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Errorf("missing named runtime returned %+v (%v), want an unavailable artifact error", got, err)
+			}
+		})
+	}
+	t.Run("recorded-source-preview", func(t *testing.T) {
+		got, err := devnet.CallContract(address, "constantValue")
+		if err != nil || got.ReturnValue != "7" || got.EncodedResult != fmt.Sprintf("0x%064x", 7) ||
+			got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
+			t.Fatalf("recorded constant preview returned %+v (%v)", got, err)
+		}
+	})
+	if err := os.Rename(backup, path); err != nil {
+		t.Fatal(err)
+	}
+	checkSize()
+}
+
 func TestIDECompiledCustomErrors(t *testing.T) {
 	const fixture = "ide-custom-errors.json"
 	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)

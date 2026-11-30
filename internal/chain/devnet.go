@@ -3015,7 +3015,8 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					if callSelector != "" || len(candidate.Inputs) > 0 {
 						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)
 					}
-				} else if callSelector != "" {
+				} else if callSelector != "" ||
+					(len(candidate.Outputs) > 0 && candidate.ReturnValue == "" && !candidate.SourceStringLiteral) {
 					return ContractCallResult{}, errors.New("local deployed bytecode artifact is unavailable")
 				}
 			}

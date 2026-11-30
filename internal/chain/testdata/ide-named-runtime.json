@@ -1,0 +1,37 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c80635aea23f2146034578063dc7e9270146048575b5f80fd5b385b60405190815260200160405180910390f35b6007603656fea26469706673582212202e056fe756a12b07d11df8931a97dbd720670221d81c2bf49cce52166776e23464736f6c63430008180033",
+  "methodIdentifiers": {
+    "constantValue()": "dc7e9270",
+    "runtimeSize()": "5aea23f2"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "constantValue",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "runtimeSize",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "size",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract NamedRuntime {\n    function runtimeSize() external pure returns (uint256 size) {\n        assembly {\n            size := codesize()\n        }\n    }\n\n    function constantValue() external pure returns (uint256) {\n        return 7;\n    }\n}\n"
+}
