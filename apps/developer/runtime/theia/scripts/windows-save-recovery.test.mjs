@@ -18,8 +18,8 @@ test('interrupted save review presents both missing and observed targets without
 test('an explicitly selected original backup opens through the durable draft owner',async()=>{
  const row={Id:'a'.repeat(32),Path:'src/main.cpp',OriginalSha256:'b'.repeat(64),State:'missing'},calls=[],notices=[];
  const view=new WindowsSaveRecovery({getContext:async()=>({...binding,projectId:'original-project'})}, {list:async()=>[row],backup:async(id,hash)=>{calls.push([id,hash]);return btoa('original text');}},
-  {warn:value=>notices.push(value),info:value=>notices.push(value)}, {show:async items=>items[0]}, {createRecoveryCopy:async(text,name)=>{calls.push([text,name]);}});
- await view.initialize();await view.openCopy();assert.deepEqual(calls,[[row.Id,row.OriginalSha256],['original text','main.cpp']]);assert.match(notices.at(-1),/backup remain unchanged/);
+  {warn:value=>notices.push(value),info:value=>notices.push(value)}, {show:async items=>items[0]}, {createRecoveryCopy:async(text,name,id)=>{calls.push([text,name,id]);}});
+ await view.initialize();await view.openCopy();assert.deepEqual(calls,[[row.Id,row.OriginalSha256],['original text','main.cpp','original-project']]);assert.match(notices.at(-1),/backup remain unchanged/);
 });
 test('an uncertain recovery-copy write is never automatically repeated',async()=>{
  const row={Id:'a'.repeat(32),Path:'main.cpp',OriginalSha256:'b'.repeat(64),State:'unknown'};let writes=0;const notices=[];

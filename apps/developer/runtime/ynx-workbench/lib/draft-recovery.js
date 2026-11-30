@@ -29,7 +29,7 @@ class DraftRecoveryContribution {
   remember(entry,receipt,expected = null) { this.confirmSave(receipt,expected); this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt.generation}); }
   // Preserve a new recovery copy before opening it. A failed receipt is not
   // retried: the copy may already be present in the original draft store.
-  createRecoveryCopy(text, name) {
+  createRecoveryCopy(text, name, projectId) {
     if (typeof text !== 'string' || typeof name !== 'string') return Promise.reject(Error('Invalid recovery copy.'));
     let uri;
     for (let attempt = 0; attempt < 16; attempt++) {
@@ -42,7 +42,7 @@ class DraftRecoveryContribution {
       await this.whenRestored();
       let receipt;
       try {
-        receipt = await this.service.upsertSnapshot(entry, null);
+        receipt = projectId === undefined ? await this.service.upsertSnapshot(entry, null) : await this.service.upsertProjectRecoveryCopy(entry, projectId);
         if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1) throw Error('The original recovery copy acknowledgement is unavailable.');
       }
       catch (error) { if (!isRetryableError(error) && !isConflictError(error)) this.errors.set(entry.uri, error); throw error; }

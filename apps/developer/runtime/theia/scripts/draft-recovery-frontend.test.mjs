@@ -142,6 +142,25 @@ test('an unknown recovery-copy acknowledgement never opens an unbacked editor',a
  let opens=0;const contribution=new DraftRecoveryContribution({async open(){opens++;}}, {async upsertSnapshot(){throw Error('receipt lost');}}, {}, {});
  contribution.restoration=Promise.resolve('ready');await assert.rejects(contribution.createRecoveryCopy('text','file'),/receipt lost/);assert.equal(opens,0);assert.equal(contribution.errors.size,1);
 });
+test('a queued interrupted-save copy cannot write through a different project draft broker',async()=>{
+ const {createHash}=require('node:crypto'),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const {WindowsBrokeredDraftStore}=require('../../ynx-workbench/lib/windows-brokered-draft-store.cjs');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'C:\\project',YNX_LOCAL_PROFILE:'C:\\profile',THEIA_CONFIG_DIR:'C:\\profile',YNX_LOCAL_PROJECT_ID:'12345678-1234-1234-1234-123456789abc'};
+ const records=new Map();let commits=0,opens=0;
+ const channel={async draftCheck(){},async draftManifest(){return [...records].map(([name,bytes])=>({name,sha256:hash(bytes)}));},async draftRead(name){return records.get(name);},async draftCommit(target,_id,bytes){records.set(target,Buffer.from(bytes));commits++;return{saved:true,generation:JSON.parse(bytes).data.generation,sha256:hash(bytes)};},close(){}};
+ const store=new WindowsBrokeredDraftStore(channel,env),api=rpcModule.exports.createDraftApi(store);
+ const contribution=new DraftRecoveryContribution({async open(){opens++;return {editor:{document:{dirty:false,applySnapshot(){}}}};}},api,{},{});
+ contribution.restoration=Promise.resolve('ready');
+ await assert.rejects(contribution.createRecoveryCopy('original','main.cpp','aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),/original local project changed/i);
+ assert.equal(commits,0);assert.equal(opens,0);assert.equal(records.size,0);
+ await contribution.createRecoveryCopy('original','main.cpp',env.YNX_LOCAL_PROJECT_ID);
+ assert.equal(commits,1);assert.equal(opens,1);assert.equal((await store.list()).entries[0].text,'original');
+});
+test('a project-bound recovery copy fails closed if an older draft service lacks its RPC',async()=>{
+ let writes=0;const contribution=new DraftRecoveryContribution({}, {async upsertSnapshot(){writes++;}}, {}, {});
+ contribution.restoration=Promise.resolve('ready');await assert.rejects(contribution.createRecoveryCopy('original','main.cpp','original-project'));
+ assert.equal(writes,0);
+});
 test('selected interrupted save backup becomes a durable original draft through the real recovery owner',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-save-backup-recovery-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);

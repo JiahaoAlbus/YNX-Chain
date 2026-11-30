@@ -18,7 +18,11 @@ function createDraftApi(store) {
   };
   return Object.freeze({ list: () => store.list(), getBaseline: (uri, text) => invoke(() => store.getBaseline(uri, text)),
     upsert: () => Promise.reject(Error('This workbench cannot safely update the original drafts. Existing backups were kept.')),
-    upsertSnapshot: (entry, expected) => invoke(() => store.upsertSnapshot(entry, expected), true), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
+    upsertSnapshot: (entry, expected) => invoke(() => store.upsertSnapshot(entry, expected), true),
+    upsertProjectRecoveryCopy: (entry, projectId) => invoke(() => {
+      if (typeof projectId !== 'string' || !projectId || typeof store.upsertSnapshot !== 'function') throw Error('Original project identity is unavailable. Existing backups were kept.');
+      return store.upsertSnapshot(entry, null, projectId);
+    }, true), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
     removeSnapshot: (uri, expected) => invoke(() => store.remove(uri, expected)),
     relocate: (source, expected, copy, generation) => invoke(() => store.relocate(source, expected, copy, generation)) });
 }

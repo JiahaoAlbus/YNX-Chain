@@ -230,9 +230,10 @@ class DraftRecoveryStore {
       return this.persistOriginal([...state.entries.filter(item => item.uri !== entry.uri), { uri: entry.uri, text: entry.text, baseHash: entry.baseHash }], state);
     });
   }
-  upsertSnapshot(entry, expected) {
+  upsertSnapshot(entry, expected, projectId) {
     if(!this.supportsAtomicRelocation())return Promise.reject(fault('RECOVERY_UNAVAILABLE','Exclusive draft updates are unavailable on this host. Existing backups were kept.'));
     return this.operation(async () => {
+      if (projectId !== undefined && (typeof projectId !== 'string' || projectId !== this.inputs.localProjectId)) throw fault('RECOVERY_SCOPE', 'The original local project changed. Existing backups were kept.');
       await this.validate(entry);await this.path(entry.uri,true);
       const state=await this.load(),current=state.entries.find(item=>item.uri===entry.uri);
       if(expected===null ? !!current : !expected || !Number.isSafeInteger(expected.generation) || expected.generation!==state.generation || !current || expected.entry?.uri!==entry.uri || expected.entry.text!==current.text || expected.entry.baseHash!==current.baseHash)
