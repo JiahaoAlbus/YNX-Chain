@@ -396,13 +396,13 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			result := new(big.Int)
+			var result byte
 			if index.IsUint64() && index.Uint64() < 32 {
 				var word [32]byte
 				value.FillBytes(word[:])
-				result.SetUint64(uint64(word[index.Uint64()]))
+				result = word[index.Uint64()]
 			}
-			vm.stack = append(vm.stack, result)
+			vm.stack = append(vm.stack, &ideSmallStackWords[result])
 		case op == 0x1b: // SHL
 			shift, value, err := vm.pop2()
 			if err != nil {
