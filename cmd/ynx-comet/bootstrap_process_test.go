@@ -101,6 +101,30 @@ func startLoopbackTestProcess(t *testing.T, ctx context.Context, binary string, 
 	}
 }
 
+func TestCometStartRejectsPositionalsBeforeConfig(t *testing.T) {
+	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
+	for _, name := range []string{"start", "node", "run"} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "unused-home")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, name, "--home", home, "--log_level", "invalid-fixture-log-level", "--", "unexpected")
+			cmd.Env = []string{}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			raw, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(raw) != 0 ||
+				!strings.Contains(stderr.String(), `unknown command "unexpected"`) {
+				t.Fatalf("expected usage refusal before config, got %q, %q, %v", raw, stderr.String(), err)
+			}
+			if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("argument refusal touched the supplied home: %v", err)
+			}
+		})
+	}
+}
+
 func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
 	t.Run("native", func(t *testing.T) { testBootstrapCometProcess(t, binary, "") })
