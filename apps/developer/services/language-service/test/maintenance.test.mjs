@@ -62,6 +62,16 @@ for (const stream of ["stdout", "stderr"]) test(`a broken language server ${stre
     assert.equal(killed, 1);
   } finally { controller.abort(Error("test cleanup")); }
 });
+for (const [name, frame] of [["declared body", "Content-Length: 67108865\r\n\r\n"], ["header", "x".repeat(8193)]]) test(`an oversized language protocol ${name} fails instead of waiting for unbounded output`, async () => {
+  const child = syntheticChild(), controller = new AbortController();let killed = 0;
+  child.kill = () => { if (killed++) return; child.exitCode = 1;queueMicrotask(() => { child.emit("exit", 1); child.emit("close", 1); }); };
+  const job = runStdioLanguageRequest(input, config, { signal: controller.signal, processFactory: async () => ({ child, visibleRoot: "/synthetic", sandbox: { kind: "fixture" } }) });
+  const timer = setTimeout(() => controller.abort(Error("protocol frame did not settle")), 250);
+  try {
+    await new Promise(resolve => setImmediate(resolve));child.stdout.write(frame);
+    await assert.rejects(job, { code: "language_protocol_too_large" });assert.equal(killed, 1);
+  } finally { clearTimeout(timer);controller.abort(Error("test cleanup")); }
+});
 
 for (const scenario of ["absent", "empty", "exited", "tail", "malformed", "stale"]) test(`diagnostic notification ${scenario}`, async () => {
   const script = `let b=Buffer.alloc(0);const send=(m,done)=>{const r=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(r)+'\\r\\n\\r\\n'+r,done)};process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return;const n=Number(/Content-Length:\\s*(\\d+)/i.exec(b.subarray(0,i).toString())[1]);if(b.length<i+4+n)return;const m=JSON.parse(b.subarray(i+4,i+4+n));b=b.subarray(i+4+n);if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{capabilities:{}}:null});if(${scenario === "stale"}&&m.method==='textDocument/didOpen'){send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,version:0,diagnostics:[{message:'stale'}]}});send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,version:1,diagnostics:[]}});}if(${scenario === "empty" || scenario === "tail" || scenario === "malformed"}&&m.method==='textDocument/didOpen')send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,...(${scenario === "malformed"}?{}:{diagnostics:[]})}},${scenario === "tail"}?()=>process.exit(0):undefined);if(${scenario === "exited"}&&m.method==='textDocument/didOpen')process.exit(7);if(m.method==='exit')process.exit(0);}});`;
