@@ -46,6 +46,13 @@ test('switching away and back while entering an operation ID never queries the o
  api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];changed({});api.workspace.workspaceFolders=[folder];changed({});answer(request);
  await assert.rejects(pending,/original trusted local project/i);assert.equal(reads,0);assert.equal(disposals,1);
 });
+test('project switch cancels a pending operation prompt without waiting for a late reply',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let reads=0,answer,changed,cancelled=0,disposed=0,receivedToken;
+ const token={};const api={CancellationTokenSource:class{constructor(){this.token=token;}cancel(){cancelled++;}dispose(){disposed++;}},workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(fn){changed=fn;return{dispose(){disposed++;}};}},window:{showInputBox:(_options,value)=>{receivedToken=value;return new Promise(resolve=>answer=resolve);},showInformationMessage(){}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({read:()=>({state:'no_record'}),readRequest(){reads++;return{state:'no_record'};}})}),pending=recovery.inspect();
+ assert.equal(receivedToken,token);api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];changed({});await assert.rejects(pending,/original trusted local project/i);
+ assert.equal(cancelled,1);assert.equal(disposed,2);answer(request);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,0);
+});
 test('recovery releases the project listener after success and prompt cancellation',async()=>{
  const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let disposed=0,reads=0;
  const api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(){return{dispose(){disposed++;}};}},window:{showInputBox:async()=>undefined,showInformationMessage(){}}};

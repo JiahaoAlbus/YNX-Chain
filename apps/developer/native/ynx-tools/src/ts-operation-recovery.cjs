@@ -10,8 +10,11 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
   const t = options.translate || ((text, ...args) => text.replace(/\{(\d+)\}/g, (match, index) => args[index] === undefined ? match : String(args[index])));
   async function inspect(request) {
     const root = env.YNX_LOCAL_WORKSPACE, project = env.YNX_LOCAL_PROJECT_ID, profile = env.YNX_LOCAL_PROFILE, folder = api.workspace.workspaceFolders?.[0];
-    let projectChanged = false;
-    const projectListener = api.workspace.onDidChangeWorkspaceFolders?.(() => { projectChanged = true; });
+    let projectChanged = false, promptCancellation, signalProjectChange;
+    const projectChange = new Promise(resolve => { signalProjectChange = resolve; });
+    const projectListener = api.workspace.onDidChangeWorkspaceFolders?.(() => {
+      projectChanged = true; try { promptCancellation?.cancel(); } catch {} signalProjectChange();
+    });
     try {
       const current = () => {
         if (platform === 'win32') throw Error(t('TypeScript task recovery requires the Windows protected host and is not available yet.'));
@@ -22,7 +25,11 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
         let active;try { active = journalFactory(env).read(); }
         catch(error) { if (!['ENOENT','EACCES'].includes(error.code)) throw error; }
         const value = typeof active?.intent?.request === 'string' && UUID.test(active.intent.request) ? active.intent.request : undefined;
-        request = await api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.'), value });
+        current();
+        if (typeof api.CancellationTokenSource === 'function') promptCancellation = new api.CancellationTokenSource();
+        const prompt = api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.'), value }, promptCancellation?.token);
+        request = await Promise.race([prompt, projectChange.then(() => { current(); })]);
+        current();
       }
       if (request === undefined) return;
       current();
@@ -43,7 +50,7 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
       else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
       try { Promise.resolve(api.window.showInformationMessage(t('Operation ID: {0}. {1}', request, message))).catch(() => {}); } catch {}
       return result;
-    } finally { try { projectListener?.dispose(); } catch {} }
+    } finally { try { promptCancellation?.dispose(); } catch {} try { projectListener?.dispose(); } catch {} }
   }
   return { inspect };
 }
