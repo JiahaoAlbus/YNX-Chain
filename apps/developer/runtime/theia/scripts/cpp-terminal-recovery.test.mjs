@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
@@ -329,4 +329,17 @@ test('recovered terminal reconnects, accepts input, and retains output until exp
   output='';const second=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY')&&output.includes('WORK'));second.pty.handleInput('\uD83D');second.pty.handleInput('\uDE00\n');await waitFor(()=>output.includes('UNICODE_OK'));second.pty.handleInput('done\n');await waitFor(()=>second.ended);
   assert.match(output,/FINISHED/);assert.equal(journal.listTerminals().length,1);assert.equal(await second.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);second.pty.close();journal.assertClear();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('real recovered PTY rejects input at journal capacity and can retire its original task',{skip:process.platform!=='darwin',timeout:20000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-capacity-real-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+ const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'ab12cd34-'));t.after(async()=>{await rm(ipc,{recursive:true,force:true});await rm(base,{recursive:true,force:true});});
+ const modulePath=require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs'),source=(await readFile(modulePath,'utf8')).replace('const MAX_TERMINAL_INPUT_RECORDS = 65536;','const MAX_TERMINAL_INPUT_RECORDS = 2;');assert.match(source,/MAX_TERMINAL_INPUT_RECORDS = 2;/);const injected=new Module(modulePath);injected.filename=modulePath;injected.paths=Module._nodeModulePaths(dirname(modulePath));injected._compile(source,modulePath);
+ const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socket=join(ipc,socketName),received=join(workspace,'received'),release=join(workspace,'release');
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=injected.exports.createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);let confirmed=0;
+ const program=`const fs=require('node:fs');process.stdout.write('READY\\n');process.stdin.on('data',data=>{fs.appendFileSync(${JSON.stringify(received)},data);process.stdout.write('GOT:'+data)});const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.exit(0)}},20);`;
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',program],cwd:workspace,env:process.env,request,token,socket,onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onInput:id=>journal.terminalInputRecord(request,id,false),onInputObserved:id=>{journal.terminalInputRecord(request,id,true);confirmed++;},onAcknowledge:()=>journal.terminalAcknowledged(request,token)});
+ await owner.start();let output='',view;const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(text=>output+=text);return{show(){pty.open();}};}}};
+ try{view=createRecoveredTerminal(vscode,journal,journal.listTerminals()[0]);await waitFor(()=>output.includes('READY'));view.pty.handleInput('first\n');await waitFor(()=>confirmed===1);view.pty.handleInput('second\n');await waitFor(()=>confirmed===2);view.pty.handleInput('third\n');await waitFor(()=>output.includes('history is full'));await waitFor(()=>{try{return require('node:fs').readFileSync(received,'utf8').includes('second');}catch{return false;}});assert.equal(await readFile(received,'utf8'),'first\nsecond\n');
+  await writeFile(release,'go');await waitFor(()=>view.ended);assert.equal(await readFile(received,'utf8'),'first\nsecond\n');assert.equal(await view.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);journal.assertClear();
+ }finally{view?.pty.close();if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });
