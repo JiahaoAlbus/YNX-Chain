@@ -574,6 +574,40 @@ contract EventTokens {
 			}
 		}
 	})
+	t.Run("abi-parameter-comments", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24;
+contract ParameterComments {
+    event Reading(uint256 indexed sequence, bool ready /* indexed, uint256 phantom */);
+    function sample(uint256 /* , bool bogus */ value, bool ready // before a delimiter , indexed
+    ) public pure returns (/* bool ignored, */ uint256) { return 7; }
+}`
+		replacer := strings.NewReplacer(
+			"/* indexed, uint256 phantom */", "",
+			"/* , bool bogus */", "",
+			"// before a delimiter , indexed", "",
+			"/* bool ignored, */", "",
+		)
+		var plain, commented compileResult
+		for _, tc := range []struct {
+			source string
+			result *compileResult
+		}{
+			{replacer.Replace(source), &plain},
+			{source, &commented},
+		} {
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+				"name": "ParameterComments", "source": tc.source,
+			}, http.StatusOK, tc.result)
+		}
+		if !plain.OK || len(plain.Events) != 1 || len(plain.Functions) != 1 ||
+			plain.Events[0].Signature != "Reading(uint256,bool)" || plain.Functions[0].Signature != "sample(uint256,bool)" {
+			t.Fatalf("unexpected uncommented result: events=%+v functions=%+v", plain.Events, plain.Functions)
+		}
+		if !commented.OK || !reflect.DeepEqual(plain.Events, commented.Events) ||
+			!reflect.DeepEqual(plain.Functions, commented.Functions) || !reflect.DeepEqual(plain.ABI, commented.ABI) {
+			t.Fatalf("comments changed ABI metadata: events=%+v functions=%+v", commented.Events, commented.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

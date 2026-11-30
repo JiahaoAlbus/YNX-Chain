@@ -4372,6 +4372,7 @@ func erc20TransferLogFromMemo(tx Transaction, txIndex, logIndex uint64) (EVMLog,
 
 const solidityCommentOrString = `(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)`
 
+var solidityCommentsAndStrings = regexp.MustCompile(solidityCommentOrString)
 var solidityEventTokens = regexp.MustCompile(solidityCommentOrString + `|\bevent\b`)
 var solidityFunctionTokens = regexp.MustCompile(solidityCommentOrString + `|\bfunction\b`)
 var solidityDeclarationTokens = regexp.MustCompile(solidityCommentOrString + `|[;{}]`)
@@ -4712,7 +4713,7 @@ func extractContractEvents(source string) []ContractEventABI {
 			continue
 		}
 		name := match[1]
-		inputs := parseContractEventInputs(match[2])
+		inputs := parseContractEventInputs(withoutSolidityComments(match[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4772,12 +4773,12 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		source = source[bodyEnd+1:]
 
 		name := signatureParts[1]
-		inputs := parseContractEventInputs(signatureParts[2])
+		inputs := parseContractEventInputs(withoutSolidityComments(signatureParts[2]))
 		stateMutability := signatureParts[4]
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(signatureParts[5])
+		outputs := parseContractReturnTypes(withoutSolidityComments(signatureParts[5]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4856,6 +4857,34 @@ func solidityFunctionBodyEnd(body string) int {
 		offset = end
 	}
 	return -1
+}
+
+func withoutSolidityComments(raw string) string {
+	if !strings.Contains(raw, "//") && !strings.Contains(raw, "/*") {
+		return raw
+	}
+	var cleaned strings.Builder
+	copiedThrough := 0
+	for offset := 0; offset < len(raw); {
+		match := solidityCommentsAndStrings.FindStringIndex(raw[offset:])
+		if match == nil {
+			break
+		}
+		start := offset + match[0]
+		offset += match[1]
+		if raw[start] != '/' {
+			continue
+		}
+		cleaned.WriteString(raw[copiedThrough:start])
+		// A comment separates tokens in the same way as whitespace.
+		cleaned.WriteByte(' ')
+		copiedThrough = offset
+	}
+	if copiedThrough == 0 {
+		return raw
+	}
+	cleaned.WriteString(raw[copiedThrough:])
+	return cleaned.String()
 }
 
 func parseContractReturnTypes(raw string) []string {
