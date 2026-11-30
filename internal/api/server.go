@@ -2521,6 +2521,7 @@ type solidityDeclarations struct {
 	hasRequestedName     bool
 	requestedAbstract    bool
 	unbalancedBraces     bool
+	unterminatedToken    string
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
@@ -2545,13 +2546,18 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		case strings.HasPrefix(source, "/*"):
 			_, rest, found := strings.Cut(source[2:], "*/")
 			if !found {
-				source = ""
-				continue
+				declarations.unterminatedToken = "block comment"
+				return declarations
 			}
 			source = rest
 			continue
 		case source[0] == '"' || source[0] == '\'':
-			source = skipSolidityPreflightString(source)
+			rest, closed := skipSolidityPreflightString(source)
+			if !closed {
+				declarations.unterminatedToken = "string"
+				return declarations
+			}
+			source = rest
 			previous, abstractContract = "", false
 			continue
 		case !solidityIdentifierByte(source[0]):
@@ -2616,17 +2622,17 @@ func solidityIdentifierByte(c byte) bool {
 	return c == '_' || c == '$' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
-func skipSolidityPreflightString(source string) string {
+func skipSolidityPreflightString(source string) (string, bool) {
 	quote := source[0]
 	for i := 1; i < len(source); i++ {
 		switch source[i] {
 		case '\\':
 			i++
 		case quote:
-			return source[i+1:]
+			return source[i+1:], true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func preflightContract(name, source string, checkTarget bool) compileResult {
@@ -2647,6 +2653,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source does not declare the requested contract " + name}
 	case !checkTarget && declarations.requestedAbstract:
 		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
+	case !checkTarget && declarations.unterminatedToken != "":
+		result.Errors = []string{"source has an unterminated Solidity " + declarations.unterminatedToken}
 	case !checkTarget && declarations.unbalancedBraces:
 		result.Errors = []string{"source has unbalanced Solidity braces"}
 	}
