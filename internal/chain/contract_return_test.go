@@ -1476,6 +1476,40 @@ func TestIDEStaticMultiplicationWords(t *testing.T) {
 	}
 }
 
+func TestIDECompiledDivModLoop(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-divmod-loop.json", 1)
+	selector := methods["sumParts(uint256,uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector")
+	}
+	check := func(value *big.Int, divisor, count uint64, want *big.Int) {
+		t.Helper()
+		input := fmt.Sprintf("0x%s%064x%064x%064x", selector, value, divisor, count)
+		got, err := devnet.CallContract(address, input)
+		if err != nil || got.ReturnValue != want.String() ||
+			got.EncodedResult != fmt.Sprintf("0x%064x", want) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("division and remainder loop returned %+v (%v), want %s", got, err, want)
+		}
+	}
+	for _, tc := range []struct {
+		name                        string
+		value, divisor, count, want uint64
+	}{
+		{"small-words", 128, 7, 48, 1164},
+		{"wide-words", 1 << 42, 1 << 40, 48, 1320},
+		{"maximum-uint64", ^uint64(0), 2, 1, 1 << 63},
+		{"zero-divisor", 128, 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check(new(big.Int).SetUint64(tc.value), tc.divisor, tc.count, new(big.Int).SetUint64(tc.want))
+		})
+	}
+	t.Run("above-uint64", func(t *testing.T) {
+		check(new(big.Int).Lsh(big.NewInt(1), 80), 2, 1, new(big.Int).Lsh(big.NewInt(1), 79))
+	})
+}
+
 func TestIDECompiledSubtractionLoop(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-subtraction-loop.json", 1)
 	selector := methods["remainder(uint256,uint256)"]

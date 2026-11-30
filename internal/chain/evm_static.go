@@ -239,6 +239,14 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			if op == 0x04 && dividend.IsUint64() && divisor.IsUint64() {
+				var quotient uint64
+				if denominator := divisor.Uint64(); denominator != 0 {
+					quotient = dividend.Uint64() / denominator
+				}
+				vm.pushIDEUint64(quotient)
+				continue
+			}
 			quotient := new(big.Int)
 			if divisor.Sign() != 0 {
 				if op == 0x05 {
@@ -251,6 +259,14 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			dividend, divisor, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
+			}
+			if op == 0x06 && dividend.IsUint64() && divisor.IsUint64() {
+				var remainder uint64
+				if denominator := divisor.Uint64(); denominator != 0 {
+					remainder = dividend.Uint64() % denominator
+				}
+				vm.pushIDEUint64(remainder)
+				continue
 			}
 			remainder := new(big.Int)
 			if divisor.Sign() != 0 {

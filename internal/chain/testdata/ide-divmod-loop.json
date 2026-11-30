@@ -1,0 +1,39 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c80635036ad1114602a575b5f80fd5b603960353660046074565b604b565b60405190815260200160405180910390f35b5f805b82811015606c5784810184810490859006019190910190600101604e565b509392505050565b5f805f606084860312156085575f80fd5b50508135936020830135935060409092013591905056fea264697066735822122096a01fda7b10d44046385ae6912fb1bbf28b72a74cc9a535930bba91afe5bab264736f6c63430008180033",
+  "methodIdentifiers": {
+    "sumParts(uint256,uint256,uint256)": "5036ad11"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "divisor",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "count",
+          "type": "uint256"
+        }
+      ],
+      "name": "sumParts",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "total",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract DivModPreview {\n    function sumParts(uint256 value, uint256 divisor, uint256 count) external pure returns (uint256 total) {\n        assembly {\n            for { let i := 0 } lt(i, count) { i := add(i, 1) } {\n                let word := add(value, i)\n                total := add(total, add(div(word, divisor), mod(word, divisor)))\n            }\n        }\n    }\n}\n"
+}
