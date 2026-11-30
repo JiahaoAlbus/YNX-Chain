@@ -9,8 +9,13 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive,decodeJsDebugInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+
+test('JavaScript terminal input requires canonical base64 without silently changing bytes',()=>{
+ for(const input of ['A','YR==','YW=J','@@==','YQ='])assert.throws(()=>decodeJsDebugInput(input),/invalid.*input/i);
+ const original=Buffer.from([0,255,128,65]);assert.deepEqual(decodeJsDebugInput(original.toString('base64')),original);assert.deepEqual(decodeJsDebugInput(''),Buffer.alloc(0));
+});
 
 test('current JavaScript supervisor loads with the retained sealed PTY dependency contract',async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-js-old-pty-')),stub=join(root,'legacy.mjs'),url=new URL('./local-js-debug-session.mjs?retained-pty-compat',import.meta.url).href;

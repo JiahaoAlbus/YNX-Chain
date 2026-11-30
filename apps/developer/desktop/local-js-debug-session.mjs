@@ -37,6 +37,10 @@ export const JS_DEBUG_PINS = Object.freeze({
 });
 export const isDebugPathInside = (root,candidate) => { if(typeof root!=='string'||typeof candidate!=='string'||!isAbsolute(root)||!isAbsolute(candidate))return false;const part=relative(root,candidate);return part !== '..' && !part.startsWith('..'+sep) && !isAbsolute(part); };
 const inside = isDebugPathInside;
+export function decodeJsDebugInput(value) {
+  if(typeof value!=='string'||value.length>131072||!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw Error('Invalid JavaScript target input');
+  const bytes=Buffer.from(value,'base64');if(bytes.toString('base64')!==value)throw Error('Invalid JavaScript target input');return bytes;
+}
 export function writeJsDebugInput(entry, bytes) {
   if(entry.inputEnded)throw Error('JavaScript target input is already closed');
   if(entry.consoleMode==='integratedTerminal') {
@@ -198,7 +202,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
         if(guard){if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};await retire(entry);return;}
         if(message.op==='stop'){await retire(entry);return;}
-        if(message.op==='input'){if(typeof message.data!=='string'||message.data.length>131072||!/^[A-Za-z0-9+/]*={0,2}$/.test(message.data))throw Error('Invalid JavaScript target input');writeJsDebugInput(entry,Buffer.from(message.data,'base64'));return;}
+        if(message.op==='input'){writeJsDebugInput(entry,decodeJsDebugInput(message.data));return;}
         if(message.op==='eof'){endJsDebugInput(entry);return;}
         if(message.op==='resize'){if(!Number.isInteger(message.columns)||!Number.isInteger(message.rows)||message.columns<1||message.columns>1000||message.rows<1||message.rows>1000)throw Error('Invalid JavaScript terminal size');if(entry.consoleMode==='integratedTerminal')entry.child.resize(message.columns,message.rows);return;}
         throw Error('Unsupported JavaScript debug request');
