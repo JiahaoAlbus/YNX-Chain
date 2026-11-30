@@ -4805,8 +4805,14 @@ func encodeContractReturn(value string, outputs []string) string {
 		}
 		return zeroWord
 	}
-	width := unsignedABIWidth(outputs[0])
+	width, signed := integerABIType(outputs[0])
 	if width == 0 {
+		return evmHexData(value)
+	}
+	if signed {
+		if encoded, ok := encodeSignedABIWord(value, width); ok {
+			return encoded
+		}
 		return evmHexData(value)
 	}
 	if width <= 64 {
@@ -4829,6 +4835,35 @@ func encodeContractReturn(value string, outputs []string) string {
 	return fmt.Sprintf("0x%064x", word)
 }
 
+func encodeSignedABIWord(value string, width int) (string, bool) {
+	digits, negative := strings.CutPrefix(value, "-")
+	if digits == "" {
+		return "", false
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		digits = "0"
+	}
+	// The magnitude of an int256 fits in 77 decimal digits.
+	if len(digits) > 77 || digits[0] < '0' || digits[0] > '9' {
+		return "", false
+	}
+	word, ok := new(big.Int).SetString(digits, 10)
+	if !ok {
+		return "", false
+	}
+	if negative {
+		minMagnitude := new(big.Int).Lsh(big.NewInt(1), uint(width-1))
+		if word.Cmp(minMagnitude) > 0 {
+			return "", false
+		}
+		word.Neg(word)
+	} else if word.BitLen() >= width {
+		return "", false
+	}
+	return hexWord(word), true
+}
+
 func decodeContractReturn(encoded string, outputs []string) string {
 	if len(outputs) == 0 {
 		return ""
@@ -4841,28 +4876,49 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	if outputs[0] == "bool" {
 		return strconv.FormatBool(word.Sign() != 0)
 	}
-	if unsignedABIWidth(outputs[0]) != 0 {
-		return word.Text(10)
+	width, signed := integerABIType(outputs[0])
+	if width == 0 {
+		return encoded
 	}
-	return encoded
+	if signed {
+		start := 32 - width/8
+		negative := payload[start]&0x80 != 0
+		extension := byte(0)
+		if negative {
+			extension = 0xff
+		}
+		for _, high := range payload[:start] {
+			if high != extension {
+				return encoded
+			}
+		}
+		if negative {
+			word.Sub(word, uint256Mod)
+		}
+	}
+	return word.Text(10)
 }
 
-func unsignedABIWidth(output string) int {
+func integerABIType(output string) (width int, signed bool) {
 	suffix, ok := strings.CutPrefix(output, "uint")
 	if !ok {
-		return 0
+		suffix, ok = strings.CutPrefix(output, "int")
+		if !ok {
+			return 0, false
+		}
+		signed = true
 	}
 	if suffix == "" {
-		return 256
+		return 256, signed
 	}
 	if len(suffix) > 3 || suffix[0] < '1' || suffix[0] > '9' {
-		return 0
+		return 0, false
 	}
 	width, err := strconv.Atoi(suffix)
 	if err != nil || width < 8 || width > 256 || width%8 != 0 {
-		return 0
+		return 0, false
 	}
-	return width
+	return width, signed
 }
 
 func contractFunctionSignatures(functions []ContractFunctionABI) []string {

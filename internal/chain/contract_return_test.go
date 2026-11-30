@@ -39,3 +39,52 @@ func TestContractUnsignedABIReturnWidths(t *testing.T) {
 		}
 	}
 }
+
+func TestContractSignedABIReturnWidths(t *testing.T) {
+	zeroWord := "0x" + strings.Repeat("0", 64)
+	for width := 8; width <= 256; width += 8 {
+		name := "int" + strconv.Itoa(width)
+		t.Run(name, func(t *testing.T) {
+			outputs := []string{name}
+			bound := new(big.Int).Lsh(big.NewInt(1), uint(width-1))
+			max := new(big.Int).Sub(bound, big.NewInt(1)).Text(10)
+			digits := width / 4
+			for _, tc := range []struct{ value, word string }{
+				{max, "0x" + strings.Repeat("0", 64-digits) + "7" + strings.Repeat("f", digits-1)},
+				{"-" + bound.Text(10), "0x" + strings.Repeat("f", 64-digits) + "8" + strings.Repeat("0", digits-1)},
+				{"-1", "0x" + strings.Repeat("f", 64)},
+				{"0", zeroWord},
+			} {
+				if got := encodeContractReturn(tc.value, outputs); got != tc.word {
+					t.Errorf("encode %s: %q, want %q", tc.value, got, tc.word)
+				}
+				if got := decodeContractReturn(tc.word, outputs); got != tc.value {
+					t.Errorf("decode %s: %q, want %q", tc.word, got, tc.value)
+				}
+			}
+			belowMin := "-" + new(big.Int).Add(bound, big.NewInt(1)).Text(10)
+			for _, value := range []string{bound.Text(10), belowMin, "2 ** 4"} {
+				if got, want := encodeContractReturn(value, outputs), evmHexData(value); got != want {
+					t.Errorf("encode unsupported or out-of-range %s: %q, want original fallback %q", value, got, want)
+				}
+			}
+		})
+	}
+	for _, word := range []string{
+		"0x" + strings.Repeat("0", 62) + "80",
+		"0x" + strings.Repeat("f", 62) + "7f",
+	} {
+		if got := decodeContractReturn(word, []string{"int8"}); got != word {
+			t.Errorf("decode word without canonical sign extension: %q, want original %q", got, word)
+		}
+	}
+	for _, name := range []string{"int0", "int016", "int+16", "int7", "int264", "int16[]"} {
+		outputs := []string{name}
+		if got, want := encodeContractReturn("-7", outputs), evmHexData("-7"); got != want {
+			t.Errorf("encode unsupported %s: %q, want original fallback %q", name, got, want)
+		}
+		if got := decodeContractReturn(zeroWord, outputs); got != zeroWord {
+			t.Errorf("decode unsupported %s: %q, want original word %q", name, got, zeroWord)
+		}
+	}
+}
