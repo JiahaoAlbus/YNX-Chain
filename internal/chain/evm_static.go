@@ -62,11 +62,10 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 	if len(callData) < 4 {
 		return evmStateTransitionResult{}, errors.New("local EVM subset requires at least a 4-byte transaction selector")
 	}
-	workingStorage := copyRuntimeStorage(storage)
 	vm := evmSubsetVM{
 		code:     code,
 		calldata: callData,
-		storage:  workingStorage,
+		storage:  storage,
 		memory:   make([]byte, 0, 256),
 		caller:   evmAddressInt(caller),
 		readOnly: false,
@@ -75,13 +74,17 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 	if err != nil {
 		return evmStateTransitionResult{}, err
 	}
+	if len(vm.storageWrites) == 0 {
+		// Successful calls always return independently writable storage.
+		vm.storage = copyRuntimeStorage(vm.storage)
+	}
 	return evmStateTransitionResult{
 		EncodedResult: result.EncodedResult,
 		StepCount:     result.StepCount,
 		StorageWrites: vm.storageWrites,
 		Logs:          vm.executionLogs,
 		LogCount:      vm.logCount,
-		Storage:       workingStorage,
+		Storage:       vm.storage,
 	}, nil
 }
 
@@ -243,8 +246,8 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			key := storageKey(slot)
 			previous := storageValueAtKey(vm.storage, slot, key)
 			encoded := hexWord(value)
-			if vm.storage == nil {
-				vm.storage = map[string]string{}
+			if len(vm.storageWrites) == 0 {
+				vm.storage = copyRuntimeStorage(vm.storage)
 			}
 			vm.storage[key] = encoded
 			vm.storageWrites = append(vm.storageWrites, StorageWrite{

@@ -77,6 +77,11 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 	}
 	delete(large, "0x30")
 	expected := maps.Clone(large)
+	rejected, err := ExecuteBoundedContract(bytecode, "0x00000000", caller, large)
+	if err == nil || err.Error() != "local EVM subset execution reverted" ||
+		rejected.Storage != nil || rejected.StorageWrites != nil || rejected.Logs != nil || !maps.Equal(large, expected) {
+		t.Fatalf("unsupported counter selector exposed state: %+v (%v)", rejected, err)
+	}
 	copied, err := ExecuteBoundedContract("0x00", "0x00000000", caller, large)
 	if err != nil || !maps.Equal(copied.Storage, expected) {
 		t.Fatalf("large storage copy differs from input: %v", err)
