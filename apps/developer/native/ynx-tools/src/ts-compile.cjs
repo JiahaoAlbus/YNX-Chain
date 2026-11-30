@@ -66,6 +66,15 @@ function compile(ts, root, file, output, writerOptions = {}) {
     name = path.resolve(name);
     if (!inside(name, output)) throw Error('Compiler output escaped its run directory.');
     if (outputs.has(name)) throw Error('Compiler produced a duplicate output path.');
+    // TypeScript leaves URL delimiters unescaped in emitted source map names.
+    // Node interprets them as fragment/query separators rather than filename.
+    if (/\.(?:js|mjs|cjs)$/i.test(name)) text = text.replace(/(\/\/# sourceMappingURL=)([^\r\n]+)(\r?\n?)$/, (_match, prefix, url, ending) => prefix + url.replace(/[#?]/g, value => value === '#' ? '%23' : '%3F') + ending);
+    if (/\.(?:js|mjs|cjs)\.map$/i.test(name)) {
+      const map = JSON.parse(text);
+      if (!Array.isArray(map.sources) || map.sources.some(source => typeof source !== 'string')) throw Error('Compiler source map is invalid.');
+      map.sources = map.sources.map(source => encodeURI(source).replace(/[#?]/g, value => value === '#' ? '%23' : '%3F'));
+      text = JSON.stringify(map);
+    }
     outputs.set(name, bom ? '\uFEFF' + text : text);
     if (/\.(?:js|mjs|cjs)$/i.test(name)) for (const source of sources || []) {
       if (!source.isDeclarationFile) runtimeSources.add(source.fileName);

@@ -47,3 +47,22 @@ test('BOM-enabled JSON package imports preserve metadata and run',async()=>{
   assert.equal(JSON.parse((await fs.readFile(path.join(output,'package.json'),'utf8')).replace(/^\uFEFF/,'')).name,'original');
  } finally {await fs.rm(root,{recursive:true,force:true});}
 });
+test('debug source maps preserve spaces, Unicode, hash and percent in project paths',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx map # %-')));
+ try {
+  const file=path.join(root,'résumé #1%?.ts'),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(file,'const value = 42;\nthrow new Error(String(value));\n');
+  const result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);
+ } finally {await fs.rm(root,{recursive:true,force:true});}
+});
+test('debug maps for an imported TypeScript file preserve URL delimiters',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx map imported-')));
+ try {
+  const file=path.join(root,'main.ts'),dependency=path.join(root,'helper #1%?.ts'),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(file,'import { fail } from "./helper #1%?"; fail();\n');
+  await fs.writeFile(dependency,'export function fail() {\n  throw new Error("expected");\n}\n');
+  const result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${dependency}:2:`),run.stderr);
+ } finally {await fs.rm(root,{recursive:true,force:true});}
+});

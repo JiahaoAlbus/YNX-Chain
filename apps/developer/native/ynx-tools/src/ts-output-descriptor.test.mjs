@@ -56,6 +56,12 @@ test('real TypeScript compiler uses the native descriptor writer for normal nest
  const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
  assert.deepEqual([...(await fsp.readFile(program)).subarray(0,3)],[0xef,0xbb,0xbf]);
 }));
+test('native descriptor output maps special-character source names to their original file',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project #1%');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'résumé #1%?.ts');
+ await fsp.writeFile(source,'const value = 42;\nthrow new Error(String(value));\n');
+ const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
+ assert.equal(run.status,1);assert.ok(run.stderr.includes(`${source}:2:`),run.stderr);
+}));
 test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');
  await fsp.writeFile(source,'console.log(42);');
