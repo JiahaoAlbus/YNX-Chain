@@ -32,6 +32,23 @@ test('a delayed busy retry cannot replay a superseding unknown write',async()=>{
  assert.equal(offered,'Retry draft backup');contribution.errors.set(uri,unknown);choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
  assert.equal(attempts,1);assert.equal(contribution.errors.get(uri),unknown);clearTimeout(contribution.tracked.get(uri).timer);
 });
+test('a closed dirty editor can retry its confirmed prewrite busy backup',async()=>{
+ const uri='untitled:closed-busy',busy=Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'}),written=[];let dispose,choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'closed edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){dispose=fn;}};
+ const service={async getBaseline(){return{hash:null};},async upsertSnapshot(entry){attempts++;if(attempts===1)throw busy;written.push(entry.text);return{status:'saved',generation:1};}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},service,{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{ });
+ contribution.track(widget);dispose();await contribution.serial;assert.equal(offered,'Retry draft backup');assert.equal(attempts,1);
+ choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.deepEqual(written,['closed edit']);assert.equal(attempts,2);assert.equal(contribution.detachedCheckpoints.has(uri),false);
+});
+test('a delayed closed-editor retry cannot overwrite a newer detached capture',async()=>{
+ const uri='untitled:closed-newer',busy=Object.assign(Error('drafts busy'),{code:'RECOVERY_BUSY'});let dispose,choose,offered,attempts=0;
+ const document={dirty:true,version:1,getText:()=> 'old edit',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(fn){dispose=fn;}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return{hash:null};},async upsertSnapshot(){attempts++;throw busy;}},{warn(_message,action){offered=action;return new Promise(resolve=>choose=resolve);}},{ });
+ contribution.track(widget);dispose();await contribution.serial;assert.equal(offered,'Retry draft backup');
+ contribution.detachedCheckpoints.get(uri).add({text:'new edit',state:'retry'});choose(offered);await new Promise(resolve=>setImmediate(resolve));await contribution.serial;
+ assert.equal(attempts,1);assert.deepEqual([...contribution.detachedCheckpoints.get(uri)].map(entry=>entry.text),['old edit','new edit']);
+});
 test('the editor retries a busy original draft broker through the recovery API',async()=>{
  const {createHash}=require('node:crypto'),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
  const {WindowsBrokeredDraftStore}=require('../../ynx-workbench/lib/windows-brokered-draft-store.cjs');

@@ -68,17 +68,27 @@ class DraftRecoveryContribution {
     this.warned.add(uri);
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
     const record = this.tracked.get(uri), conflict = isConflictError(error) && record?.document.dirty;
-    const retry = isRetryableError(error) && record?.document.dirty;
+    const detached = [...(this.detachedCheckpoints.get(uri) || [])];
+    const detachedRetry = !record && detached.length && detached.every(entry => entry.state === 'retry' && entry.text === detached[0].text);
+    const retry = isRetryableError(error) && (record?.document.dirty || detachedRetry);
     const action = conflict ? 'Open recovery copy' : retry ? 'Retry draft backup' : undefined;
     try {
-      Promise.resolve(this.messages.warn(`${detail} Save your changes before closing this window.`, ...(action ? [action] : [])))
+      const guidance = detachedRetry ? 'The closed draft remains in memory until its backup is confirmed.' : 'Save your changes before closing this window.';
+      Promise.resolve(this.messages.warn(`${detail} ${guidance}`, ...(action ? [action] : [])))
         .then(choice => {
           if (choice !== action || !action) return;
           if (conflict) return this.recoverOpenConflict(uri);
           // The warning can outlive its original editor or be superseded by
           // an unknown write. Only retry the exact confirmed prewrite failure.
-          if (this.tracked.get(uri) !== record || !record.document.dirty || this.errors.get(uri) !== error || !isRetryableError(error)) return;
-          this.warned.delete(uri); this.checkpoint(uri, record);
+          if (this.errors.get(uri) !== error || !isRetryableError(error)) return;
+          if (record) {
+            if (this.tracked.get(uri) !== record || !record.document.dirty) return;
+            this.warned.delete(uri); this.checkpoint(uri, record);
+          } else {
+            const current = [...(this.detachedCheckpoints.get(uri) || [])];
+            if (this.tracked.has(uri) || current.length !== detached.length || current.some((entry,index) => entry !== detached[index] || entry.state !== 'retry' || entry.text !== detached[0].text)) return;
+            this.warned.delete(uri); this.checkpointDetached(uri, current[current.length - 1]);
+          }
         })
         .catch(error => { try { Promise.resolve(this.messages.error?.(`Could not complete the requested draft action. ${error?.message || 'Keep the original editor open.'}`)).catch(()=>{}); } catch {} });
     } catch {}
