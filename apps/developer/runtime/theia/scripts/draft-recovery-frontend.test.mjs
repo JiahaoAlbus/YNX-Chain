@@ -232,6 +232,18 @@ test('an older workbench cannot remove a newer workbench draft on save',async t=
  const original=(await b.list()).entries[0];await b.upsert({...original,text:'newer draft'});document.dirty=false;document.version++;
  await assert.rejects(contribution.flush(),/changed/);assert.equal((await b.list()).entries[0].text,'newer draft');assert.equal(await readFile(file,'utf8'),'saved');
 });
+test('a stale draft removal preserves another workbench and lets later edits reach conflict handling',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-stale-remove-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved');
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),lease=async(_directory,task)=>task(),a=new DraftRecoveryStore({workspace,profile,processLease:lease}),b=new DraftRecoveryStore({workspace,profile,processLease:lease}),uri=require('node:url').pathToFileURL(file).toString();
+ let dirtyChanged;const warnings=[];const document={dirty:true,version:1,text:'first draft',getText(){return this.text;},onContentChanged(){return{dispose(){}};},onDirtyChanged(fn){dirtyChanged=fn;return{dispose(){}};}};
+ const widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const contribution=new DraftRecoveryContribution({all:[widget]},rpcModule.exports.createDraftApi(a),{warn(...args){warnings.push(args);}},{ });contribution.track(widget);await contribution.flush();
+ const previous=(await b.list()).entries[0];await b.upsert({...previous,text:'newer draft'});
+ document.dirty=false;document.version++;dirtyChanged();await assert.rejects(contribution.flush(),/changed/);assert.equal(contribution.prewriteErrors.has(uri),true);assert.equal(warnings.length,1);assert.equal(warnings[0].length,1);
+ document.dirty=true;document.version++;document.text='later unsaved edit';dirtyChanged();await assert.rejects(contribution.flush(),/changed/);
+ assert.equal(warnings.length,2);assert.equal(warnings[1][1],'Open recovery copy');assert.equal(contribution.prewriteErrors.has(uri),true);assert.equal((await b.list()).entries[0].text,'newer draft');assert.equal(document.text,'later unsaved edit');assert.equal(await readFile(file,'utf8'),'saved');
+});
 test('two workbenches with the same baseline cannot overwrite each other’s drafts',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-draft-write-conflict-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk');

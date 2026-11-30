@@ -212,8 +212,11 @@ class DraftRecoveryContribution {
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
       }
       catch (error) {
+        // A stale snapshot was rejected before mutation. Do not retry this
+        // obsolete removal, but let a later edit reach conflict handling.
+        const stale = isConflictError(error); if (stale) prewriteConflict = true;
         if (this.cleanRemovals.get(uri) === removal) {
-          if (prewriteConflict || isRetryableError(error)) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
+          if (!stale && (prewriteConflict || isRetryableError(error))) removal.state = 'retry'; else this.cleanRemovals.delete(uri);
         }
         throw error;
       }
@@ -346,6 +349,9 @@ class DraftRecoveryContribution {
         record.baseline = readBaseline(); record.retryBaseline = false;
         if (record.hadDirty) { record.hadDirty = false; this.removeClean(uri); }
       } else {
+        // A clean-editor conflict warning has no recovery action. If that
+        // editor becomes dirty, allow the checkpoint conflict to offer one.
+        if (!record.hadDirty && this.prewriteErrors.has(uri) && isConflictError(this.errors.get(uri))) this.warned.delete(uri);
         if (this.cleanRemovals.get(uri)?.state === 'retry') this.cleanRemovals.delete(uri);
         record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200);
       }

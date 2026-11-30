@@ -51,3 +51,25 @@ test('Theia RPC distinguishes a confirmed draft conflict from an unknown write',
   assert.equal(isConflictError(decoded),expected);assert.equal(isRetryableError(decoded),false);
  }
 });
+test('Theia RPC preserves a confirmed stale snapshot removal without calling it an unknown write',async()=>{
+ for(const method of ['removeSnapshot']) {
+  const failure=Object.assign(Error('Original draft changed before removal'),{code:'RECOVERY_STALE'});
+  const factory=new RpcProxyFactory(createDraftApi({async remove(){throw failure;}}));
+  const wire=await factory.onRequest(method,{}).then(()=>{throw Error('expected rejection');},error=>error);
+  const decoded=factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+  assert.equal(isConflictError(decoded),true);assert.equal(isRetryableError(decoded),false);
+ }
+});
+test('a stale removal allows a later edit to reach conflict handling without retrying deletion',async()=>{
+ const uri='file:///project/original.cpp',actions=[],stale=()=>Object.assign(Error('Original draft changed'),{code:'RECOVERY_STALE'});
+ const factory=new RpcProxyFactory(createDraftApi({async remove(){actions.push('remove');throw stale();},async upsertSnapshot(){actions.push('checkpoint');throw stale();}}));
+ const call=method=>(...args)=>Promise.resolve(factory.onRequest(method,...args)).catch(error=>{throw factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(error)));});
+ const document={dirty:false,version:1,text:'old',getText(){return this.text;}},record={document,baseline:Promise.resolve({hash:null})};
+ const recovery=new DraftRecoveryContribution({all:[]},{removeSnapshot:call('removeSnapshot'),upsertSnapshot:call('upsertSnapshot')},{warn(){}},{});
+ recovery.tracked.set(uri,record);recovery.snapshots.set(uri,{entry:{uri,text:'old',baseHash:null},generation:1});
+ recovery.removeClean(uri);await recovery.serial;
+ assert.equal(isConflictError(recovery.errors.get(uri)),true);assert.equal(recovery.prewriteErrors.has(uri),true);assert.equal(recovery.cleanRemovals.has(uri),false);
+ document.dirty=true;document.version++;document.text='later unsaved edit';recovery.checkpoint(uri,record);await recovery.serial;
+ assert.deepEqual(actions,['remove','checkpoint']);assert.equal(isConflictError(recovery.errors.get(uri)),true);assert.equal(recovery.prewriteErrors.has(uri),true);
+ assert.equal(recovery.snapshots.get(uri).entry.text,'old');
+});
