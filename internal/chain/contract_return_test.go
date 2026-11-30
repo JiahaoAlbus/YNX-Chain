@@ -125,6 +125,62 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestIDECompiledMultipleReturns(t *testing.T) {
+	const artifactPath = "ide-multiple-returns.json"
+	fixture, err := os.ReadFile("testdata/" + artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		ABI               json.RawMessage
+		MethodIdentifiers map[string]string
+	}
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	var metadata selectorArtifactMetadata
+	for signature, selector := range compiled.MethodIdentifiers {
+		metadata.Functions = append(metadata.Functions, selectorFunctionMetadata{
+			Signature: signature, Selector: "0x" + selector, BytecodeSelectorMatched: true,
+		})
+	}
+	functions := hardhatABIFunctions(compiled.ABI, metadata)
+	if len(functions) != 4 {
+		t.Fatalf("expected four compiler ABI functions, got %d", len(functions))
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = ContractArtifact{
+		Address: address, ArtifactKind: contractPinnedArtifactKind,
+		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath}, Functions: functions,
+	}
+	zero := strings.Repeat("0", 64)
+	one := zero[:63] + "1"
+	fortyTwo := zero[:62] + "2a"
+	minusSeven := strings.Repeat("f", 63) + "9"
+	for _, tc := range []struct{ name, words, display string }{
+		{"readyAndCount", one + fortyTwo, "0x" + one + fortyTwo},
+		{"countAndReady", fortyTwo + one, "0x" + fortyTwo + one},
+		{"deltaAndReady", minusSeven + zero, "0x" + minusSeven + zero},
+		{"count", fortyTwo, "42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.display || got.EncodedResult != "0x"+tc.words ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want display %q and ABI words %s", got, err, tc.display, tc.words)
+			}
+		})
+	}
+}
+
 func TestIDECompiledCheckedProduct(t *testing.T) {
 	devnet, address, selector := ideProductFixture(t, "ide-checked-product.json")
 	word := func(digits string) string { return strings.Repeat("0", 64-len(digits)) + digits }

@@ -2922,12 +2922,18 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					}
 					staticResult, err := runStaticEVMSubset(bytecode, callData, artifact.RuntimeStorage, true)
 					if err == nil {
+						// The IDE has a single display field. Keep the full ABI data
+						// when it represents multiple outputs.
+						returnValue := staticResult.EncodedResult
+						if len(candidate.Outputs) <= 1 {
+							returnValue = decodeContractReturn(staticResult.EncodedResult, candidate.Outputs)
+						}
 						return ContractCallResult{
 							Address:                 artifact.Address,
 							Function:                candidate.Name,
 							Signature:               candidate.Signature,
 							Selector:                candidate.Selector,
-							ReturnValue:             decodeContractReturn(staticResult.EncodedResult, candidate.Outputs),
+							ReturnValue:             returnValue,
 							EncodedResult:           staticResult.EncodedResult,
 							RuntimeMode:             artifact.RuntimeMode,
 							ArtifactKind:            artifact.ArtifactKind,

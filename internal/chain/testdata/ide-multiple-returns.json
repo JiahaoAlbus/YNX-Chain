@@ -1,0 +1,79 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106044575f3560e01c806306661abd1460485780631abb9e0814605c57806341090815146070578063bf214bb5146089575b5f80fd5b604051602a81526020015b60405180910390f35b6040805160018152602a6020820152016053565b6006195f5b604080519283529015156020830152016053565b602a6001607556fea2646970667358221220af7e6006f00c3c596b9022eb98671f5247e1f0d40a6c22282f0e21ddda6b959764736f6c63430008180033",
+  "methodIdentifiers": {
+    "count()": "06661abd",
+    "countAndReady()": "bf214bb5",
+    "deltaAndReady()": "41090815",
+    "readyAndCount()": "1abb9e08"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "count",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "countAndReady",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "deltaAndReady",
+      "outputs": [
+        {
+          "internalType": "int256",
+          "name": "",
+          "type": "int256"
+        },
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "readyAndCount",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        },
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}
