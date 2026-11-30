@@ -253,7 +253,7 @@ async function createDebugBuildTarget(env, request) {
   } };
 }
 function registerCppRun(vscode, context, env) {
-  const t = translator(vscode), active = new Map();
+  const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map();
   let workspaceEpoch = 0, disposed = false;
   context.subscriptions.push({ dispose() { disposed = true; } });
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { workspaceEpoch++; }));
@@ -601,10 +601,18 @@ function registerCppRun(vscode, context, env) {
   command('ynx.cpp.debugActive', () => operation(true));
   command('ynx.cpp.reconnectOriginalTask', () => restoreOriginalTerminals());
   command('ynx.cpp.acknowledgeRecoveredTask', async () => {
-    const choices = [...recovered.entries()].filter(([, view]) => view.canAcknowledge).map(([request, view]) => ({ label: request, view }));
+    const choices = [...recovered.entries()].filter(([request, view]) => view.canAcknowledge && !acknowledgementAttempts.has(request)).map(([request, view]) => ({ label: request, view }));
     if (!choices.length) { void vscode.window.showInformationMessage(t('noAcknowledgement')); return; }
     const selected = await vscode.window.showQuickPick(choices, { title: t('chooseAcknowledgement') });
-    if (selected && !await selected.view.acknowledge()) throw Error(t('unconfirmedAcknowledgement'));
+    if (!selected) return;
+    if (recovered.get(selected.label) !== selected.view || !selected.view.canAcknowledge || acknowledgementAttempts.has(selected.label)) throw Error(t('unconfirmedAcknowledgement'));
+    // The receipt belongs to the original request, not its transient view.
+    // Keep an attempted operation across view closure and reopening: a lost
+    // reply is not evidence that a second retirement is safe to dispatch.
+    acknowledgementAttempts.set(selected.label, true);
+    const result = selected.view.acknowledge();
+    if (result === false) { acknowledgementAttempts.delete(selected.label); throw Error(t('unconfirmedAcknowledgement')); }
+    if (!await result) throw Error(t('unconfirmedAcknowledgement'));
   });
   void restoreOriginalTerminals(true).catch(error => vscode.window.showErrorMessage(error.message));
   command('ynx.cpp.configureBuildTasks', async () => {
