@@ -5022,20 +5022,19 @@ func encodeContractReturn(value string, outputs []string) string {
 		}
 		return evmHexData(value)
 	}
+	digits, base := solidityIntegerLiteralDigits(value)
+	if digits == "" {
+		return zeroWord
+	}
 	if width <= 64 {
-		word, err := strconv.ParseUint(value, 10, width)
+		word, err := strconv.ParseUint(digits, base, width)
 		if err != nil {
 			return zeroWord
 		}
 		return fmt.Sprintf("0x%064x", word)
 	}
 
-	// An unsigned 256-bit word has at most 78 significant decimal digits.
-	value = strings.TrimLeft(value, "0")
-	if len(value) == 0 || len(value) > 78 || value[0] < '1' || value[0] > '9' {
-		return zeroWord
-	}
-	word, ok := new(big.Int).SetString(value, 10)
+	word, ok := new(big.Int).SetString(digits, base)
 	if !ok || word.BitLen() > width {
 		return zeroWord
 	}
@@ -5043,19 +5042,12 @@ func encodeContractReturn(value string, outputs []string) string {
 }
 
 func encodeSignedABIWord(value string, width int) (string, bool) {
-	digits, negative := strings.CutPrefix(value, "-")
+	magnitude, negative := strings.CutPrefix(value, "-")
+	digits, base := solidityIntegerLiteralDigits(magnitude)
 	if digits == "" {
 		return "", false
 	}
-	digits = strings.TrimLeft(digits, "0")
-	if digits == "" {
-		digits = "0"
-	}
-	// The magnitude of an int256 fits in 77 decimal digits.
-	if len(digits) > 77 || digits[0] < '0' || digits[0] > '9' {
-		return "", false
-	}
-	word, ok := new(big.Int).SetString(digits, 10)
+	word, ok := new(big.Int).SetString(digits, base)
 	if !ok {
 		return "", false
 	}
@@ -5069,6 +5061,33 @@ func encodeSignedABIWord(value string, width int) (string, bool) {
 		return "", false
 	}
 	return hexWord(word), true
+}
+
+// Leave the sign to the caller and preserve decimal interpretation of leading
+// zeros. Only the explicit Solidity hex prefix switches the base.
+func solidityIntegerLiteralDigits(value string) (string, int) {
+	digits, hexLiteral := strings.CutPrefix(value, "0x")
+	base, maxDigits := 10, 78
+	if hexLiteral {
+		base, maxDigits = 16, 64
+	}
+	if digits == "" {
+		return "", 0
+	}
+	if strings.Contains(digits, "_") {
+		if digits[0] == '_' || digits[len(digits)-1] == '_' || strings.Contains(digits, "__") {
+			return "", 0
+		}
+		digits = strings.ReplaceAll(digits, "_", "")
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return "0", base
+	}
+	if len(digits) > maxDigits || digits[0] == '+' || digits[0] == '-' {
+		return "", 0
+	}
+	return digits, base
 }
 
 func decodeContractReturn(encoded string, outputs []string) string {

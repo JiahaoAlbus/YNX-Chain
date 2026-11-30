@@ -38,6 +38,23 @@ func TestContractUnsignedABIReturnWidths(t *testing.T) {
 			t.Errorf("decode non-scalar %s: %q, want the original word", name, got)
 		}
 	}
+	t.Run("numeric-literals", func(t *testing.T) {
+		for _, tc := range []struct{ literal, output, hexDigits string }{
+			{"65_535", "uint16", "ffff"}, {"0x0_Ff", "uint8", "ff"},
+			{"0x1_0000000000000000", "uint128", "10000000000000000"},
+			{"0x" + strings.Repeat("ff_", 31) + "ff", "uint256", strings.Repeat("f", 64)},
+		} {
+			want := "0x" + strings.Repeat("0", 64-len(tc.hexDigits)) + tc.hexDigits
+			if got := encodeContractReturn(tc.literal, []string{tc.output}); got != want {
+				t.Errorf("encode %s as %s: %q, want %q", tc.literal, tc.output, got, want)
+			}
+		}
+		for _, value := range []string{"0x", "0x_FF", "0xFF_", "0XFF", "65__535", "1_", "_1", "0+1", "0x100", "-0x01"} {
+			if got := encodeContractReturn(value, []string{"uint8"}); got != zeroWord {
+				t.Errorf("encode unsupported or out-of-range %s: %q, want %q", value, got, zeroWord)
+			}
+		}
+	})
 }
 
 func TestContractFixedBytesABIReturn(t *testing.T) {
@@ -159,4 +176,21 @@ func TestContractSignedABIReturnWidths(t *testing.T) {
 			t.Errorf("decode unsupported %s: %q, want original word %q", name, got, zeroWord)
 		}
 	}
+	t.Run("numeric-literals", func(t *testing.T) {
+		for _, tc := range []struct{ literal, output, word string }{
+			{"-0x80", "int8", "0x" + strings.Repeat("f", 62) + "80"},
+			{"-1_024", "int16", "0x" + strings.Repeat("f", 60) + "fc00"},
+			{"0x7F", "int8", "0x" + strings.Repeat("0", 62) + "7f"},
+			{"-0x8" + strings.Repeat("0", 63), "int256", "0x8" + strings.Repeat("0", 63)},
+		} {
+			if got := encodeContractReturn(tc.literal, []string{tc.output}); got != tc.word {
+				t.Errorf("encode %s as %s: %q, want %q", tc.literal, tc.output, got, tc.word)
+			}
+		}
+		for _, value := range []string{"-0x_80", "-0x81", "0x80", "-1__2", "-0+1", "-0x"} {
+			if got, want := encodeContractReturn(value, []string{"int8"}), evmHexData(value); got != want {
+				t.Errorf("encode unsupported or out-of-range %s: %q, want %q", value, got, want)
+			}
+		}
+	})
 }

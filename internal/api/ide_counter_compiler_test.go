@@ -710,6 +710,20 @@ contract JoinedHex {
 			}
 		}
 	})
+	t.Run("integer-literal-spelling", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24; contract NumericLiterals {
+    function unsignedValue() public pure returns (uint16) { return 65_535; }
+    function signedValue() public pure returns (int8) { return -0x80; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "NumericLiterals", "source": source,
+		}, http.StatusOK, &result)
+		if !result.OK || len(result.Functions) != 2 ||
+			result.Functions[0].ReturnValue != "65_535" || result.Functions[1].ReturnValue != "-0x80" {
+			t.Fatalf("preflight did not preserve the source literals: %+v", result.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
