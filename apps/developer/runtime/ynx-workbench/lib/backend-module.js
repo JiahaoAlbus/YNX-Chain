@@ -122,6 +122,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   const draftApi = require('./draft-recovery-rpc').createDraftApi(drafts);
   bind(ConnectionHandler).toConstantValue(new RpcConnectionHandler('/services/ynx-draft-recovery', () => draftApi));
   const contextApi = processManager => Object.freeze({ getCppTerminalDevice: require('./cpp-terminal-device').createCppTerminalDevice(processManager, require('@theia/process/lib/node').TerminalProcess),
+    terminateCppTerminal: require('./cpp-terminal-device').createCppTerminalTerminator(processManager, require('@theia/process/lib/node').TerminalProcess),
     getContext: () => require('./local-project-context').localProjectContext(process.env,process.platform) });
   bind(ConnectionHandler).toDynamicValue(context => {
     const api = contextApi(context.container.get(require('@theia/process/lib/node').ProcessManager));

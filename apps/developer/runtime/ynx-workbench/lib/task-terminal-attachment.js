@@ -26,6 +26,7 @@ function closeOwnedTerminal(widget, server, id) {
   }
   return attempts.get(id).outcome;
 }
+function hasOwnedTerminalClose(widget, id) { return ownedCloses.get(widget)?.has(id) === true; }
 function beginInputTracking(widget, current = () => true, finalCheck = () => true) {
   if (!patchedSend.has(widget.sendText) || widget.options?.isPseudoTerminal) return undefined;
   if (activeInput.has(widget)) throw Error('Original terminal input is already being tracked.');
@@ -271,4 +272,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart, beginOwnedTerminalStart };
+module.exports = { install, installOn, setNotification, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, getUncertainTerminalStart, beginOwnedTerminalStart };

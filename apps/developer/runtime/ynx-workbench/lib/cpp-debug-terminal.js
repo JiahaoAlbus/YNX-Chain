@@ -1,5 +1,5 @@
 'use strict';
-const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal-attachment');
+const { closeOwnedTerminal, hasOwnedTerminalClose, beginOwnedTerminalStart } = require('./task-terminal-attachment');
 const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
@@ -40,7 +40,7 @@ class CppDebugTerminalContribution {
   async prepare(id, workspace) {
     if (this.stopped || !UUID.test(id || '') || this.records.has(id)) throw Error('C/C++ terminal request is invalid');
     this.initialize();
-    const record = { workspace, ended: false, preparing: true }; this.records.set(id, record);
+    const record = { requestId: id, workspace, ended: false, preparing: true }; this.records.set(id, record);
     const current = () => !this.stopped && !record.ended && this.records.get(id) === record;
     const ensureProject = async () => {
       if (!current()) throw Error('C/C++ terminal request ended');
@@ -167,8 +167,25 @@ class CppDebugTerminalContribution {
         if (record.startUnknown) throw record.startUnknown;
         if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
           throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
-        if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
-          { record.terminalClosePromise ||= this.boundedCleanup(closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, record.terminal.terminalId), 'C/C++ terminal close timed out; its outcome is unconfirmed.'); await record.terminalClosePromise; record.terminalClosed = true; }
+        if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0) {
+          if (!record.terminalClosePromise) {
+            const terminalId = record.terminal.terminalId;
+            if (hasOwnedTerminalClose(record.terminal, terminalId)) {
+              // A prior framework close may only acknowledge dispatch. It is
+              // not proof that this original process exited.
+              record.terminalClosePromise = this.boundedCleanup(closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, terminalId).then(() => {
+                throw Error('C/C++ terminal exit is unconfirmed after an earlier close.');
+              }), 'C/C++ terminal close timed out; its outcome is unconfirmed.');
+            } else {
+              const server = { close: async value => {
+                const receipt = await this.context.terminateCppTerminal(value, record.requestId, record.workspace);
+                if (!receipt || receipt.exited !== true || receipt.request !== record.requestId) throw Error('C/C++ terminal exit receipt is unconfirmed.');
+              } };
+              record.terminalClosePromise = this.boundedCleanup(closeOwnedTerminal(record.terminal, server, terminalId), 'C/C++ terminal close timed out; its outcome is unconfirmed.');
+            }
+          }
+          await record.terminalClosePromise; record.terminalClosed = true;
+        }
         else if (!record.terminalClosed) { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal?.dispose()); await record.terminalClosePromise; record.terminalClosed = true; }
       } catch (error) { closeFailed = true; closeError = error; }
       if (stopFailed && closeFailed) throw new AggregateError([stopError, closeError], 'C/C++ debug cleanup was not confirmed.', { cause: stopError });

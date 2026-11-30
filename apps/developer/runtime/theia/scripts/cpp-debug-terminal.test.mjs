@@ -5,7 +5,7 @@ import { mkdtemp, realpath, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 const require = createRequire(import.meta.url);
 const { CppDebugTerminalContribution } = require('../../ynx-workbench/lib/cpp-debug-terminal');
-const { createCppTerminalDevice } = require('../../ynx-workbench/lib/cpp-terminal-device');
+const { createCppTerminalDevice, createCppTerminalTerminator } = require('../../ynx-workbench/lib/cpp-terminal-device');
 const id = '12345678-1234-4234-8234-123456789012';
 const projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 function event() { const listeners = new Set(); return { subscribe(fn) { listeners.add(fn); return { dispose() { listeners.delete(fn); } }; }, fire(v) { for (const fn of [...listeners]) fn(v); } }; }
@@ -14,7 +14,7 @@ function setup(autoInitialize = true) {
   const terminal = { terminalId: -1, dispose() { disposed.fire(); }, onTerminalDidClose: fn => closed.subscribe(fn), onDidDispose: fn => disposed.subscribe(fn), async start() { this.terminalId = 2; }, shellTerminalServer: { async close() { close++; closed.fire(); } } };
   class URI { constructor(value) { this.value = value; } withScheme() { return this; } toString() { return 'file://' + this.value; } }
   const terminals = { async newTerminal() { return terminal; }, async open() { opens++; } };
-  const context = { async getContext() { return { mode: 'local', workspace: '/project', projectId }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; } };
+  const context = { async getContext() { return { mode: 'local', workspace: '/project', projectId }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; }, async terminateCppTerminal(terminalId, request) { await terminal.shellTerminalServer.close(terminalId); return { exited: true, request }; } };
   const contribution = new CppDebugTerminalContribution(context, terminals, { debug:{terminateDebugSession:async()=>{}}, onDidCreateDebugSession: fn => created.subscribe(fn), onDidDestroyDebugSession: fn => destroyed.subscribe(fn) }, URI, () => {}); if(autoInitialize)contribution.initialize();
   return { contribution, terminals, terminal, context, created, destroyed, closed, disposed, counts: () => ({close, opens}) };
 }
@@ -43,8 +43,28 @@ test('C++ device lookup rejects a holder changed during workspace resolution',as
   const api=createCppTerminalDevice({get:()=>terminal},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),pending=api(2,id,workspace);mutate(terminal);await assert.rejects(pending,/terminal.*(changed|owned|ended)/i);
  }
 });
+test('C++ backend close waits for the original terminal exit and never sends a second kill',async()=>{
+ const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-termination-'));class TerminalProcess{}const terminal=new TerminalProcess();let exit,kills=0,disposed=0;
+ terminal.options={command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{YNX_CPP_DEBUG_TERMINAL:id}}};terminal.pid=45;terminal.terminal={ptsName:'/dev/ttys001'};terminal.onExit=fn=>{exit=fn;return{dispose(){disposed++;}};};terminal.kill=()=>{kills++;};
+ const terminate=createCppTerminalTerminator({get:()=>terminal},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),first=terminate(2,id,workspace),second=terminate(2,id,workspace);let settled=false;first.then(()=>settled=true,()=>settled=true);
+ for(let i=0;i<100&&!exit;i++)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(kills,1);assert.equal(settled,false);await assert.rejects(terminate(3,id,workspace),/identity changed/);
+ exit({code:0});assert.deepEqual(await first,{exited:true,request:id});assert.deepEqual(await second,{exited:true,request:id});assert.equal(kills,1);assert.equal(disposed,1);
+});
+test('a completed C++ exit receipt cannot acknowledge a replacement using the same terminal id',async()=>{
+ const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-reused-id-'));class TerminalProcess{}let current,exit,kills=0;
+ const make=()=>{const terminal=new TerminalProcess();terminal.options={command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{YNX_CPP_DEBUG_TERMINAL:id}}};terminal.pid=45;terminal.terminal={ptsName:'/dev/ttys001'};terminal.onExit=fn=>{exit=fn;return{dispose(){}};};terminal.kill=()=>{kills++;};return terminal;};
+ current=make();const terminate=createCppTerminalTerminator({get:()=>current},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),first=terminate(2,id,workspace);
+ for(let i=0;i<100&&!exit;i++)await new Promise(resolve=>setTimeout(resolve,2));exit({code:0});await first;current=make();await assert.rejects(terminate(2,id,workspace),/identity changed/i);assert.equal(kills,1);
+});
+test('a C++ exit event after the holder object changes is not accepted as original proof',async()=>{
+ const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-exit-race-'));class TerminalProcess{}const terminal=new TerminalProcess();let exit,kills=0;
+ terminal.options={command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{YNX_CPP_DEBUG_TERMINAL:id}}};terminal.pid=45;terminal.terminal={ptsName:'/dev/ttys001'};terminal.onExit=fn=>{exit=fn;return{dispose(){}};};terminal.kill=()=>{kills++;};
+ const terminate=createCppTerminalTerminator({get:()=>terminal},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),pending=terminate(2,id,workspace);
+ for(let i=0;i<100&&!exit;i++)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(kills,1);terminal.terminal={ptsName:'/dev/ttys001'};exit({code:0});await assert.rejects(pending,/identity changed/i);assert.equal(kills,1);
+});
 test('the actual Theia process manager resolves the genuine C++ holder PTY', {skip:process.platform!=='darwin',timeout:10000},async()=>{
  require('reflect-metadata');const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{ForwardingChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
  const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-live-device-')),logger={debug(){},warn(){},error(){}},manager=new ProcessManager(logger),ring=new MultiRingBuffer({size:4096});
  const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger);
  const exited=new Promise(resolve=>terminal.terminal.onExit(resolve));let stopped=false;
@@ -58,7 +78,13 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
    while(!data.includes('YNX_CPP_DEVICE_INPUT')&&Date.now()<end){try{const result=await input.read(bytes,0,bytes.length,null);data+=bytes.subarray(0,result.bytesRead).toString();}catch(error){if(error.code!=='EAGAIN')throw error;}if(!data.includes('YNX_CPP_DEVICE_INPUT'))await new Promise(resolve=>setTimeout(resolve,10));}
    assert.match(data,/YNX_CPP_DEVICE_INPUT/);
   }finally{await input.close();}
-  terminal.kill();await exited;stopped=true;await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);
+  const h=setup(),terminate=createCppTerminalTerminator(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let left,right;
+  const writer=other=>{const buffer=new Uint8ArrayWriteBuffer();buffer.onCommit(bytes=>other().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return buffer;};
+  left=new ForwardingChannel('backend',()=>{},()=>writer(()=>right));right=new ForwardingChannel('frontend',()=>{},()=>writer(()=>left));
+  const backend=new RpcProxyFactory({getContext:async()=>({mode:'local',workspace,projectId}),getCppTerminalDevice:api,terminateCppTerminal:terminate}),frontend=new RpcProxyFactory();backend.listen(left);frontend.listen(right);const proxy=frontend.createProxy();
+  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);h.terminal.start=async function(){this.terminalId=terminal.id;};
+  assert.equal((await h.contribution.prepare(id,workspace)).device,result.device);await h.contribution.release(id,true);await exited;stopped=true;
+  assert.equal(h.counts().close,0);await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);assert.deepEqual(await terminate(terminal.id,id,workspace),{exited:true,request:id});
  }finally{if(!stopped){terminal.kill();await exited;}terminal.outputStream.destroy();terminal.inputStream.destroy();}
 });
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
@@ -156,6 +182,22 @@ test('session destruction closes only its matching terminal and preserves the wi
   const session = { id:'owned-fixture', configuration:{type:'lldb-dap',__ynxCppRunId:id}, options:{workspaceFolderUri:'file:///project'}, isStopping:true, async stop(){stops++;} };
   h.created.fire(session); h.destroyed.fire({...session}); await Promise.resolve(); assert.equal(h.counts().close,0);
   h.destroyed.fire(session); await h.contribution.release(id); assert.equal(h.counts().close,1); assert.equal(stops,0); assert.equal(h.contribution.records.size,0);
+});
+test('frontend C++ cleanup waits for the backend original-exit receipt',async()=>{
+ const h=setup();let acknowledge,calls=0;h.context.terminateCppTerminal=(_terminalId,request)=>{calls++;return new Promise(resolve=>acknowledge=()=>resolve({exited:true,request}));};
+ await h.contribution.prepare(id,'/project');const closing=h.contribution.release(id,true);let settled=false;closing.then(()=>settled=true,()=>settled=true);
+ for(let i=0;i<100&&!acknowledge;i++)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(calls,1);assert.equal(settled,false);assert.equal(h.contribution.records.has(id),true);
+ acknowledge();await closing;assert.equal(h.contribution.records.has(id),false);
+});
+test('an invalid backend exit receipt retains C++ cleanup and is not replayed',async()=>{
+ const h=setup();let calls=0;h.context.terminateCppTerminal=async()=>{calls++;return{exited:true,request:'replacement'};};await h.contribution.prepare(id,'/project');
+ await assert.rejects(h.contribution.release(id,true),/exit receipt.*unconfirmed/i);await assert.rejects(h.contribution.release(id,true),/exit receipt.*unconfirmed/i);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
+});
+test('an earlier framework close acknowledgement is not treated as original process exit',async()=>{
+ const {closeOwnedTerminal}=require('../../ynx-workbench/lib/task-terminal-attachment'),h=setup();let closes=0,backend=0;
+ h.terminal.shellTerminalServer.close=async()=>{closes++;};h.context.terminateCppTerminal=async()=>{backend++;return{exited:true,request:id};};await h.contribution.prepare(id,'/project');
+ await closeOwnedTerminal(h.terminal,h.terminal.shellTerminalServer,h.terminal.terminalId);await assert.rejects(h.contribution.release(id,true),/exit.*unconfirmed/i);
+ await assert.rejects(h.contribution.release(id,true),/exit.*unconfirmed/i);assert.equal(closes,1);assert.equal(backend,0);assert.equal(h.contribution.records.has(id),true);
 });
 test('a second session cannot replace the original C++ debug owner',async()=>{
  const h=setup(),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(id){terminated.push(id);}};
