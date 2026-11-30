@@ -113,6 +113,13 @@ func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Cont
 		model.Observation.NativeGenesisHash != genesis || model.Observation.CommittedAppHash != hex.EncodeToString(checkpoint.appHash) {
 		t.Fatalf("Wallet Gateway fee model differs from committed Comet state: %s %+v", fee.Result, fee.Error)
 	}
+	persistence := model.Observation.PersistenceObservation
+	if persistence == nil || !persistence.Persistence || persistence.Storage != "block-journal-v2" ||
+		persistence.StateHeight != checkpoint.applicationHeight || persistence.StateAppHash != model.Observation.CommittedAppHash {
+		t.Fatalf("Wallet Gateway omitted or changed the committed application persistence observation: %+v", persistence)
+	}
+	t.Logf("Wallet Gateway application persistence storage=%s height=%d appHash=%s",
+		persistence.Storage, persistence.StateHeight, persistence.StateAppHash)
 	balance := g.read(t, ctx, "eth_getBalance", owner, "latest")
 	if balance.Error == nil || balance.Error.Code != -32602 || !strings.Contains(balance.Error.Message, "expected 4 CometBFT validators, got 1") {
 		t.Fatalf("Wallet Gateway did not preserve the validator prerequisite: %s %+v", balance.Result, balance.Error)
@@ -122,4 +129,33 @@ func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Cont
 		t.Fatalf("Wallet Gateway unexpectedly advertises a durability model: %s %+v", durability.Result, durability.Error)
 	}
 	return fee.Result
+}
+
+func (g *loopbackWalletGateway) checkUnavailablePersistence(t *testing.T, ctx context.Context, journalPath string, checkpoint loopbackCometCheckpoint) {
+	t.Helper()
+	// The fixture is idle and keeps the complete test journal for restoration.
+	heldPath := journalPath + ".held-for-read"
+	if err := os.Rename(journalPath, heldPath); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Rename(heldPath, journalPath); err != nil {
+			t.Errorf("restore the original test journal: %v", err)
+		}
+	}()
+	fee := g.read(t, ctx, "ynx_getFeeModel")
+	var result struct {
+		Observation consensus.EthereumOriginalObservation `json:"ynxBFTObservation"`
+	}
+	if err := json.Unmarshal(fee.Result, &result); err != nil {
+		t.Fatalf("read Wallet Gateway with unavailable test journal: %s %+v", fee.Result, fee.Error)
+	}
+	view := result.Observation
+	persistence := view.PersistenceObservation
+	if consensus.ValidateEthereumOriginalObservation(view, checkpoint.applicationHeight) != nil ||
+		view.CommittedAppHash != hex.EncodeToString(checkpoint.appHash) || persistence == nil ||
+		persistence.Persistence || persistence.PersistenceError != "source_unavailable" {
+		t.Fatalf("Wallet Gateway lost the unavailable checkpoint cause: %+v", persistence)
+	}
+	t.Log("Wallet Gateway retained source_unavailable without confirming persistence")
 }

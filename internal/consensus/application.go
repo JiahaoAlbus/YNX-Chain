@@ -416,7 +416,7 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	if queryPQWalletNativeAccount(response, req, a.committed, a.migration, a.bootstrap) {
 		return response, nil
 	}
-	if queryEthereumOriginalCapability(response, req, a.committed, a.migration, a.bootstrap) {
+	if a.queryEthereumOriginalCapability(response, req) {
 		return response, nil
 	}
 	if queryPQConsensusGenesis(response, req, a.committed, a.migration, a.bootstrap) {

@@ -274,6 +274,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
 		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)
+		walletGateway.checkUnavailablePersistence(t, ctx, options.state, checkpoint)
 	}
 	stop()
 	if accountPQ {
@@ -306,7 +307,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		if !bytes.Equal(walletFeeModel, walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)) {
 			t.Fatal("cold Comet changed the Wallet fee model")
 		}
-		t.Log("normal Wallet Gateway fee model recovered after cold Comet startup, balance requires four validators")
+		t.Log("normal Wallet Gateway fee model and application persistence recovered after cold Comet startup, balance requires four validators")
 		if !bytes.Equal(wholeAccountBytes, readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)) {
 			t.Fatal("cold process changed the read-only CLI account observation")
 		}

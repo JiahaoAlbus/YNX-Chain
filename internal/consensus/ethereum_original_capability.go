@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	abci "github.com/cometbft/cometbft/abci/types"
 )
 
@@ -29,6 +28,8 @@ type EthereumOriginalObservation struct {
 	PolicyEnableAt               uint64 `json:"policyEnableAt,string"`
 	AccountAuthorizationRequired bool   `json:"accountAuthorizationRequired"`
 	IndependentFinality          bool   `json:"independentFinality"`
+	// Node-local checkpoint health observed under the same committed-state lock.
+	PersistenceObservation *ApplicationPersistenceView `json:"persistenceObservation,omitempty"`
 }
 
 func ValidateEthereumOriginalObservation(v EthereumOriginalObservation, queryHeight int64) error {
@@ -40,27 +41,35 @@ func ValidateEthereumOriginalObservation(v EthereumOriginalObservation, queryHei
 			return err
 		}
 	}
+	if persistence := v.PersistenceObservation; persistence != nil {
+		if err := ValidateApplicationPersistenceView(*persistence); err != nil {
+			return err
+		}
+		if persistence.StateHeight != v.CommittedHeight || persistence.StateAppHash != v.CommittedAppHash {
+			return errors.New("application persistence differs from the original Ethereum committed observation")
+		}
+	}
 	return nil
 }
 
-func queryEthereumOriginalCapability(response *abci.ResponseQuery, req *abci.RequestQuery, state CommittedState, migration chain.ConsensusMigrationState, bootstrap *ConsensusBootstrap) bool {
+// Application.Query holds a.mu for the identity and persistence reads.
+func (a *Application) queryEthereumOriginalCapability(response *abci.ResponseQuery, req *abci.RequestQuery) bool {
 	if req.Path != EthereumOriginalCapabilityPath {
 		return false
 	}
 	fail := func(err error) { response.Code, response.Log, response.Value = 1, err.Error(), nil }
+	state := a.committed
 	if req.Prove || len(req.Data) != 0 || req.Height < 0 || req.Height != 0 && req.Height != state.Height {
 		fail(errors.New("original Ethereum capability supports only exact current state without proof/data"))
 		return true
 	}
-	identityResponse := &abci.ResponseQuery{Height: state.Height}
-	queryPQIdentity(identityResponse, &abci.RequestQuery{Path: PQWalletIdentityPath}, state, migration, bootstrap)
-	if identityResponse.Code != 0 || len(identityResponse.Value) == 0 || state.AccountPolicy == nil {
+	if state.AccountPolicy == nil {
 		fail(errors.New("original Ethereum capability requires complete bootstrap identity and account policy"))
 		return true
 	}
-	var identity PQWalletIdentityView
-	if json.Unmarshal(identityResponse.Value, &identity) != nil || ValidatePQWalletIdentityView(identity, state.Height) != nil {
-		fail(errors.New("original Ethereum capability identity is invalid"))
+	identity, err := committedPQWalletIdentity(state, a.migration, a.bootstrap, response.Height)
+	if err != nil {
+		fail(fmt.Errorf("original Ethereum capability identity: %w", err))
 		return true
 	}
 	network, err := hex.DecodeString(identity.NativeGenesisHash)
@@ -68,7 +77,15 @@ func queryEthereumOriginalCapability(response *abci.ResponseQuery, req *abci.Req
 		fail(errors.New("original Ethereum capability account policy differs from native genesis"))
 		return true
 	}
-	observation := EthereumOriginalObservation{Version: EthereumOriginalObservationVersion, Source: "configured-abci-bootstrap", NativeChainID: identity.NativeChainID, NativeGenesisHash: identity.NativeGenesisHash, CometChainID: identity.CometChainID, CometGenesisSHA256: identity.CometGenesisSHA256, MigrationStateHash: identity.MigrationStateHash, CommittedHeight: identity.CurrentStateHeight, CommittedAppHash: identity.CurrentStateAppHash, PolicyEnableAt: state.AccountPolicy.EnableAt, AccountAuthorizationRequired: true, IndependentFinality: false}
+	persistence := a.persistenceViewLocked()
+	observation := EthereumOriginalObservation{
+		Version: EthereumOriginalObservationVersion, Source: "configured-abci-bootstrap",
+		NativeChainID: identity.NativeChainID, NativeGenesisHash: identity.NativeGenesisHash,
+		CometChainID: identity.CometChainID, CometGenesisSHA256: identity.CometGenesisSHA256,
+		MigrationStateHash: identity.MigrationStateHash, CommittedHeight: identity.CurrentStateHeight,
+		CommittedAppHash: identity.CurrentStateAppHash, PolicyEnableAt: state.AccountPolicy.EnableAt,
+		AccountAuthorizationRequired: true, IndependentFinality: false, PersistenceObservation: &persistence,
+	}
 	if err := ValidateEthereumOriginalObservation(observation, response.Height); err != nil {
 		fail(err)
 		return true
