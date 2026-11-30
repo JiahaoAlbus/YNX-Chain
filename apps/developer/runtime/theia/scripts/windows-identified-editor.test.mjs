@@ -79,6 +79,22 @@ test('conflict recovery is user-selected, durably delegated once, and not repeat
  assert.equal(calls.length,0);choose('Open Recovery Copy');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls,[['unsaved','main.cpp']]);
  notifier.notify(uri,'again');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,1);assert.ok(notes.some(value=>value.includes('unconfirmed')));notifier.dispose();
 });
+test('a save-conflict recovery choice cannot target a replacement project at the same path',async()=>{
+ const current={mode:'local',platform:'win32',workspaceUri:'file:///C:/project',projectId:'original'},binding={...current},notes=[];let choose,copies=0;
+ const messages={warn(message,action){notes.push(message);return action?new Promise(resolve=>choose=resolve):Promise.resolve();},info(){}};
+ const notifier=createConflictNotifier(messages,{async createRecoveryCopy(){copies++;}}, {}, {async getContext(){return current;}}),uri=new URI('file:///C:/project/main.cpp');
+ notifier.notify(uri,'unsaved',binding);await new Promise(resolve=>setImmediate(resolve));current.projectId='replacement';choose('Open Recovery Copy');await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(copies,0);assert.ok(notes.some(value=>value.includes('could not be opened')));notifier.dispose();
+});
+test('the identified editor passes its original project to the selected recovery copy',async()=>{
+ const f=fixture(),current={mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project',projectId:'original'},marker=Error('conflict'),calls=[];let choose;
+ const context={async getContext(){return current;}},messages={warn(_message,action){return action?new Promise(resolve=>choose=resolve):Promise.resolve();},info(){}};
+ const notifier=createConflictNotifier(messages,{async createRecoveryCopy(text,name,id,verify){await verify();calls.push([text,name,id]);}}, {},context);
+ const resolver={async resolve(){return f.raw();}},undo=install(resolver,context,{...f.rpc,async save(){throw marker;}},{...helpers,isConflict:error=>error===marker,onConflict:notifier.notify});
+ const resource=await resolver.resolve(new URI('file:///C:/project/main.cpp'));await resource.readContents();await assert.rejects(resource.saveContents('unsaved'),/editor changes remain open/);
+ await new Promise(resolve=>setImmediate(resolve));choose('Open Recovery Copy');await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,[['unsaved','main.cpp','original']]);assert.equal(f.bytes.toString(),'original');resource.dispose();notifier.dispose();undo();
+});
 test('original UTF-16 BOM and encoding survive an identified editor save',async()=>{
  const f=fixture(Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('原文','utf16le')])),r=f.open();assert.equal(await r.readContents(),'原文');
  await r.saveContents('新文');assert.deepEqual(f.bytes,Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('新文','utf16le')]));r.dispose();

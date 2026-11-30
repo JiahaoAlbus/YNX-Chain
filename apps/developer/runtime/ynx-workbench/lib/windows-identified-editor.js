@@ -40,14 +40,19 @@ function base64(bytes) {
 }
 // Only a user-selected action creates a copy. A lost copy receipt stays
 // unknown, and is not automatically repeated for the same original editor.
-function createConflictNotifier(messages, drafts, classify = {}) {
+function createConflictNotifier(messages, drafts, classify = {}, context) {
   const pending = new Map(), unknown = new Set(); let stopped = false;
-  function notify(uri, text) {
+  function notify(uri, text, binding) {
     const key = uri.toString().toLowerCase(); if (stopped || pending.has(key) || unknown.has(key)) return;
     let attempted = false;
     const task = Promise.resolve().then(() => messages.warn('The project file changed. Your current editor remains open with its changes.', 'Open Recovery Copy')).then(async choice => {
       if (stopped || choice !== 'Open Recovery Copy') return;
-      attempted = true; await drafts.createRecoveryCopy(text, uri.path.base);
+      const verifyProject = context ? async () => {
+        const current = await readProjectContext(context, 1000);
+        if (stopped || !binding?.projectId || !current || Object.keys(binding).some(key => current[key] !== binding[key])) throw Error('The original project changed.');
+      } : undefined;
+      if (verifyProject) await verifyProject();
+      attempted = true; await drafts.createRecoveryCopy(text, uri.path.base, binding?.projectId, verifyProject);
       try { void Promise.resolve(messages.info('A recovery copy was backed up and opened. Your original editor remains open.')).catch(() => {}); } catch {}
     }).catch(error => {
       if (attempted && !classify.isRetryableError?.(error) && !classify.isConflictError?.(error)) unknown.add(key);
@@ -109,7 +114,7 @@ function protectResource(resource, relative, rpc, helpers) {
     try {
       if (closed || uncertain || !lease || !digest) throw Error('The original project file must be read before saving.');
       const text = typeof content === 'string' ? content : helpers.readableToString(content);
-      const warnConflict = () => { try { helpers.onConflict?.(resource.uri, text); } catch {} };
+      const warnConflict = () => { try { helpers.onConflict?.(resource.uri, text, helpers.projectBinding); } catch {} };
       if (options?.version && options.version.etag !== resource._version?.etag) { warnConflict(); throw Error('The original editor version changed.'); }
       const wanted = await service.getEncodingForResource(resource.uri, options?.encoding || encoding);
       const outputEncoding = await service.encodingService.toResourceEncoding(wanted, { overwriteEncoding: options?.overwriteEncoding, read: async length => bytes.subarray(0, length) });
@@ -157,11 +162,14 @@ function install(resolver, context, rpc, helpers) {
   const original = resolver.resolve.bind(resolver);
   const wrapped = async uri => {
     if (uri.scheme !== 'file') return original(uri);
-    let relative;
-    try { relative = projectRelative(uri, await readProjectContext(context, 1000)); }
+    let relative, binding;
+    try {
+      const current = await readProjectContext(context, 1000); relative = projectRelative(uri, current);
+      if (relative !== null) binding = { mode: current.mode, platform: current.platform, workspace: current.workspace, workspaceUri: current.workspaceUri, projectId: current.projectId };
+    }
     catch (error) { return blockResource(await original(uri), error); }
     const resource = await original(uri);
-    return relative === null ? resource : protectResource(resource, relative, rpc, helpers);
+    return relative === null ? resource : protectResource(resource, relative, rpc, { ...helpers, projectBinding: binding });
   };
   resolver.resolve = wrapped;
   return () => { if (resolver.resolve === wrapped) resolver.resolve = original; };

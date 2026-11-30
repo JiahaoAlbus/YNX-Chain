@@ -229,7 +229,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
         const isNotFound = error => ApplicationError.is(error) && error.code === IDENTIFIED_NOT_FOUND;
         const isDenied = error => ApplicationError.is(error) && error.code === IDENTIFIED_DENIED;
         const identifiedEditor = require('./windows-identified-editor');
-        conflictNotifier = identifiedEditor.createConflictNotifier(context.container.get(MessageService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'));
+        conflictNotifier = identifiedEditor.createConflictNotifier(context.container.get(MessageService), context.container.get(DraftRecoveryContribution), require('./draft-recovery-rpc'), contextApi);
         uninstall = identifiedEditor.install(context.container.get(FileResourceResolver),
           contextApi, identifiedRpc,
           { BinaryBuffer, BinaryBufferReadable, toStream, readableToString: Readable.toString, onConflict: conflictNotifier.notify, crypto: globalThis.crypto,
