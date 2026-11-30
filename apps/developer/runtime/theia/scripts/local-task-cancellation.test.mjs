@@ -98,6 +98,19 @@ test('a cancellation with an unconfirmed exit never dispatches the original help
   const first=task.kill();await assert.rejects(first,pattern);const second=task.kill();assert.equal(second,first);await assert.rejects(second,pattern);assert.equal(readFileSync(calls,'utf8'),'x');
  }
 });
+for(const mutation of ['process','pid'])test(`cancellation refuses a changed ${mutation} before launching the helper`,async()=>{
+ const app=join(root,`changed-${mutation}`),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit 0\n`,{mode:0o755});
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:30});const task=Object.create(prototype);
+ const original={pid:process.pid,killed:false,onClose(){if(mutation==='process')task.process={pid:process.pid+1,killed:false};else original.pid++;return{dispose(){}};}};task.process=original;task.logger={error(){}};
+ await assert.rejects(task.kill(),/original.*identity.*unavailable/i);assert.throws(()=>readFileSync(calls),{code:'ENOENT'});
+});
+test('a replacement process task event cannot prove the original process closed',async()=>{
+ const app=join(root,'replacement-task-event'),backend=join(app,'lib/backend');mkdirSync(backend,{recursive:true});writeFileSync(join(backend,'ynx-process-tree'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1000});let close,exit,settled=false;
+ const original={pid:process.pid,killed:false,onClose(fn){close=fn;return{dispose(){}};}},task=Object.create(prototype);task.process=original;task.onExit=fn=>(exit=fn,{dispose(){}});task.logger={error(){}};
+ const pending=task.kill().then(()=>{settled=true;});task.process={pid:process.pid+1};exit();await sleep(50);assert.equal(settled,false);close();await pending;assert.equal(settled,true);
+});
 test('a killed flag without the original close event is not a cancellation receipt',async()=>{
  const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:30});let close;
  const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('an exited PID must not be read');},onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};

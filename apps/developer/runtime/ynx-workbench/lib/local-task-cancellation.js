@@ -41,7 +41,7 @@ function install(prototype, options = {}) {
       }
       try {
         subscriptions.push(taskProcess.onClose(() => { if (settled) return; ended.add(this); closed = true; finish(); }));
-        if (typeof this.onExit === 'function') subscriptions.push(this.onExit(() => { if (settled) return; ended.add(this); closed = true; finish(); }));
+        if (typeof this.onExit === 'function') subscriptions.push(this.onExit(() => { if (settled || this.process !== taskProcess) return; ended.add(this); closed = true; finish(); }));
       } catch (error) { failedBeforeSpawn = true; ready = true; finish(error); return; }
       ready = true;
       // No await between checking the live task and starting the helper. Never
@@ -52,6 +52,9 @@ function install(prototype, options = {}) {
         if (!closed) timer = setTimeout(() => { closeWaitTimedOut = true; finish(Error('Task process exit was not confirmed after cancellation.')); }, options.timeoutMs ?? 6000);
         finish(); return;
       }
+      try {
+        if (this.process !== taskProcess || taskProcess.pid !== pid) throw Error('Original task process identity is unavailable.');
+      } catch (error) { failedBeforeSpawn = true; finish(error); return; }
       timer = setTimeout(() => finish(Error('Task process exit was not confirmed after cancellation.')), options.timeoutMs ?? 6000);
       try {
         execFile(join(app, 'lib/backend/ynx-process-tree'), [String(pid), '--force'],
