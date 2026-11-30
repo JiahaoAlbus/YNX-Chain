@@ -53,8 +53,8 @@ async function fixture(task, budget = {}, names = {}) {
   try { await task(f); }
   catch (error) { receipts.push({ case: 'failure', root, message: error.message }); throw error; }
   finally {
-    if (f.expectedCleanupFailure) await assert.rejects(supervisor.stop(), /unverified/); else await supervisor.stop();
-    assert.equal(supervisor.activeSessions(), 0); assert.equal(await ipc.cleanup(), true);
+    if (f.expectedCleanupFailure) { await assert.rejects(supervisor.stop(), /unverified/); assert.equal(supervisor.activeSessions(), 1); }
+    else { await supervisor.stop(); assert.equal(supervisor.activeSessions(), 0); assert.equal(await ipc.cleanup(), true); }
     // Retain source/command/receipt files in the explicitly owned external QA
     // directory; no user launch/tasks files or project content is touched.
   }
@@ -110,12 +110,19 @@ test('debugpy adapter exit reports cleanup failure before closing its transport'
 test('explicit Python debug stop reports cleanup failure before closing its transport', async () => fixture(async f => {
   f.expectedCleanupFailure = true;const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   const error=await until(()=>{const found=rpc.messages.find(message=>message.kind==='error');if(found)return found;if(rpc.socket.destroyed)throw Error('Stop transport closed before reporting cleanup failure');});
-  assert.match(error.message,/cleanup is unverified/i);rpc.close();
+  assert.match(error.message,/cleanup is unverified/i);assert.equal(f.supervisor.activeSessions(),1);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);
+  const other=new Rpc(connect(f.supervisor.path));other.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});assert.match((await other.message('error')).message,/admission refused/i);other.close();rpc.close();
 }, { setupRuntime: async root => {const runtime=join(root,'explicit-stop-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
 test('explicit Python debug stop returns its original result before closing', async () => fixture(async f => {
   const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});rpc.close();await until(()=>f.supervisor.activeSessions()===0);
 }));
+test('Python debug admission waits for the original in-flight stop', async () => fixture(async f => {
+  const original=await admitted(f);original.send({op:'stop'});await until(()=>f.supervisor.sessionStates()[0]?.stopping===true);
+  const blocked=new Rpc(connect(f.supervisor.path));blocked.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});assert.match((await blocked.message('error')).message,/admission refused/i);blocked.close();
+  assert.deepEqual(await original.message('stop-result'),{kind:'stop-result'});original.close();await until(()=>f.supervisor.activeSessions()===0);
+  const next=await admitted(f);next.send({op:'stop'});assert.deepEqual(await next.message('stop-result'),{kind:'stop-result'});next.close();await until(()=>f.supervisor.activeSessions()===0);
+}, { setupRuntime: async root => {const runtime=join(root,'delayed-stop-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\n/bin/sleep 1\nexit 0\n',{mode:0o700});return runtime;} }));
 test('official debugpy integratedTerminal uses real node-pty and same standard launch lifecycle', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }));
 test('official debugpy debugs a Python file in a special-character project path', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc, '.'); rpc.close(); }, {}, { project: '项目 # % space', target: '目标 # %?.py' }));
 test('ordinary host still denies fixed debug ports, bind zero, and session cannot bind or connect another endpoint', async () => fixture(async f => {
@@ -251,7 +258,7 @@ test('cleanup helper rejection and timeout still close owned adapter/listener/so
     const warnings = [];
     await fixture(async f => {
       f.expectedCleanupFailure = true;
-      const rpc = await admitted(f); rpc.close(); await until(() => !f.supervisor.activeSessions());
+      const rpc = await admitted(f); rpc.close(); await until(() => f.supervisor.sessionStates()[0]?.cleanupFailed === true);
       assert.ok(warnings.some(error => /leases retained/.test(error.message)));
       const denied = new Rpc(connect(f.supervisor.path)); denied.send({ op: 'start', credential: f.supervisor.credential, projectId: f.context.id, requestId: randomUUID(), ...f.descriptor }); assert.match((await denied.message('error')).message, /refused/); denied.close();
       await assert.rejects(f.supervisor.stop(), /unverified/); await assert.rejects(readFile(f.supervisor.path), { code: 'ENOENT' });

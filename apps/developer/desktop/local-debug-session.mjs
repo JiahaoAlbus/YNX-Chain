@@ -260,6 +260,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
   let stopped = false, faulted = false, preparing = 0;
   const cleanupErrors = [];
   const reportCleanup = error => { if (!cleanupErrors.includes(error)) { cleanupErrors.push(error); try { warn(error); } catch {} } };
+  const admissionUnavailable = except => stopped || faulted || [...sessions].some(value => value !== except && value.state().stopping);
   const bundledBootstrap = fileURLToPath(new URL('./local-debugpy-bootstrap.py', import.meta.url));
   const inspectBootstrap = bootstrap === bundledBootstrap ? inspectBundledRuntimePathIdentity : inspectWorkspacePathIdentity;
   const bootstrapProof = pathIdentityHelper ? await inspectBootstrap({ helper: pathIdentityHelper, path: bootstrap }) : undefined;
@@ -303,20 +304,20 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
     const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
     async function start(request) {
-      if (stopped || faulted || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
+      if (admissionUnavailable() || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
       opening = true; seen.add(request.requestId); clearTimeout(handshake);
       preparing++;
       let data, allocation;
       try {
-        data = await descriptor(request); if (socket.destroyed || stopped) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
-        if (socket.destroyed || stopped) {
+        data = await descriptor(request); if (socket.destroyed || admissionUnavailable()) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
+        if (socket.destroyed || admissionUnavailable()) {
           try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { faulted = true; reportCleanup(error); throw error; }
           allocation.ports.forEach(port => leased.delete(port));
           throw Error('Debug session was cancelled during endpoint allocation');
         }
       }
       catch (error) { preparing--; if (error?.code === 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN') { faulted = true; reportCleanup(error); } throw error; }
-      let child, terminal, childDone, terminalEnded = false, terminated = false, explicitStop = false, stopPromise, launch, reverse;
+      let child, terminal, childDone, terminalEnded = false, terminated = false, cleanupFailed = false, explicitStop = false, stopPromise, launch, reverse;
       const escape = path => path.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
       const policy = debugSessionPolicy(basePolicy, allocation.ports, bootstrap) + (bootstrapProof ? bootstrapProof.paths.map(path => `\n(allow file-read* (literal "${escape(path)}"))`).join('') + bootstrapProof.ancestors.map(path => `\n(allow file-read-metadata (literal "${escape(path)}"))`).join('') : '');
       async function stop() {
@@ -338,20 +339,20 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
               try { await Promise.race([childDone, new Promise((_, reject) => setTimeout(() => reject(Error('Debug adapter did not confirm exit')), 3000).unref())]); }
               catch (error) { failures.push(error); } finally { clearTimeout(timeout); }
             }
-          } finally {
-            sessions.delete(session);
-            if (!failures.length) allocation.ports.forEach(p => leased.delete(p));
+          } catch (error) { failures.push(error); }
+          finally {
+            if (!failures.length) { sessions.delete(session); allocation.ports.forEach(p => leased.delete(p)); }
           }
-          if (failures.length) { faulted = true; const error = new AggregateError(failures, 'Debug cleanup is unverified; endpoint leases retained and new sessions refused'); reportCleanup(error); throw error; }
+          if (failures.length) { cleanupFailed = true; faulted = true; const error = new AggregateError(failures, 'Debug cleanup is unverified; endpoint leases retained and new sessions refused'); reportCleanup(error); throw error; }
         })(); return stopPromise;
       }
       const timer = setTimeout(() => { send({ kind: 'error', message: 'Local debug session reached its two-hour limit' }); socket.end(); stop().catch(reportCleanup); }, lifetimeMs);
-      session = { id: randomUUID(), ports: allocation.ports, stop, state: () => ({ adapterPid: child?.pid, terminalPid: terminal?.pid, stopping: terminated }) }; sessions.add(session);
+      session = { id: randomUUID(), ports: allocation.ports, stop, state: () => ({ adapterPid: child?.pid, terminalPid: terminal?.pid, stopping: terminated, cleanupFailed }) }; sessions.add(session);
       preparing--;
       try {
         await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release');
         for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
-        if (socket.destroyed || stopped) throw Error('Debug session was cancelled before spawn');
+        if (socket.destroyed || admissionUnavailable(session)) throw Error('Debug session was cancelled before spawn');
         child = spawn('/usr/bin/sandbox-exec', ['-p', policy, data.command, ...data.flags, bootstrap, JSON.stringify({ debugpy: data.debugpy, ports: allocation.ports, args: data.args })], { env: data.env, cwd: data.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
         childDone = new Promise(ok => child.once('close', ok));
         child.once('error', fail);
