@@ -15,6 +15,30 @@ if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
     Console.WriteLine("lease-ready"); Console.Out.Flush(); Console.ReadLine(); return;
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+if (args.Length == 1 && args[0] == "--portable-journal-failure") {
+    // Exercise the production journal decoder, supervisor and frame serializer
+    // without opening Windows handles or changing any user project.
+    var projectId = Guid.NewGuid().ToString("D"); var task = Guid.NewGuid().ToString("D"); const string fixtureWorkspace = "C:\\fixture";
+    var portableRecords = new List<string>(); var portablePrevious = new string('0', 64);
+    void AddFailureFixture(string kind, string id, string? message = null) {
+        var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, projectId, fixtureWorkspace, id, kind, null, null, portablePrevious, message));
+        portableRecords.Add(line); portablePrevious = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
+    }
+    AddFailureFixture("binding", ""); AddFailureFixture("prepare", task); AddFailureFixture("failure", task, "original failure");
+    var decoded = WindowsTaskJournal.Decode(Encoding.UTF8.GetBytes(string.Join("\n", portableRecords) + "\n"), projectId, fixtureWorkspace);
+    Check(decoded.Active == task && decoded.Failures[task] == "original failure", "Original failure was not recovered from the journal.");
+    var journal = new FixtureJournal(); journal.Prepare(task); journal.RecordFailure(task, "original failure"); journal.RecordFailure(task, "later failure");
+    var supervisor = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => throw new Exception("No worker may start."), false);
+    var snapshot = supervisor.Inspect(task, 0);
+    Check(snapshot.Unknown && snapshot.FirstFailure == "original failure", "Original failure was not preserved in the snapshot.");
+    var server = new WindowsTaskSupervisorServer(null!, supervisor); using var stream = new MemoryStream();
+    var method = typeof(WindowsTaskSupervisorServer).GetMethod("DispatchAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    var requestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "inspect", request = task, cursor = 0 }));
+    await (Task)method.Invoke(server, new object[] { stream, requestBytes, CancellationToken.None })!;
+    using var frame = JsonDocument.Parse(stream.ToArray());
+    Check(frame.RootElement.GetProperty("firstFailure").GetString() == "original failure" && frame.RootElement.GetProperty("unknown").GetBoolean(), "Original failure was lost in the owner response.");
+    Console.WriteLine("Portable original task journal, supervisor and response contract passed."); return;
+}
 {
     const string local = "http://127.0.0.1:4321/workbench", foreign = "https://developer.ynxweb4.com/", pickerRequest = "ynx-open-folder:12345678-1234-4123-8123-123456789abc";
     Check(WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, pickerRequest), "Bound local picker request was rejected.");
