@@ -384,8 +384,12 @@ func loadEVMWord(data []byte, offset *big.Int) *big.Int {
 	return new(big.Int).SetBytes(word[:])
 }
 
+// memSlice is read-only and must be consumed before the next memory write.
 func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
 	start := intFromBig(offset)
+	if start <= len(vm.memory) && size <= len(vm.memory)-start {
+		return vm.memory[start : start+size : start+size]
+	}
 	out := make([]byte, size)
 	if start >= len(vm.memory) {
 		return out

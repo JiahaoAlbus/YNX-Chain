@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -166,6 +167,34 @@ func TestEVMWordLoadsPreservePadding(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
+	wordBytes := strings.Repeat("ab", 32)
+	memory := "7f" + wordBytes + "600052"
+	digest := hex.EncodeToString(legacyKeccak256(bytes.Repeat([]byte{0xab}, 32)))
+	for _, tc := range []struct{ name, code, want string }{
+		{"return-full", "60206000f3", wordBytes},
+		{"return-padded", "6004601ef3", "abab0000"},
+		{"return-empty", "60006020f3", ""},
+		{"hash-full", "602060002060005260206000f3", digest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := CallBoundedContract("0x"+memory+tc.code, "0x00000000", nil)
+			if err != nil || got != "0x"+tc.want {
+				t.Fatalf("got %q (%v), want %q", got, err, "0x"+tc.want)
+			}
+		})
+	}
+	t.Run("log-remains-detached", func(t *testing.T) {
+		// Log the word, overwrite it in memory, and then return the new value.
+		code := "0x" + memory + "60206000a0600060005260206000f3"
+		result, err := ExecuteBoundedContract(code, "0x00000000", "0x"+strings.Repeat("1", 40), nil)
+		if err != nil || result.EncodedResult != "0x"+strings.Repeat("00", 32) ||
+			len(result.Logs) != 1 || result.Logs[0].Data != "0x"+wordBytes {
+			t.Fatalf("log or return differs after overwrite: %+v (%v)", result, err)
+		}
+	})
 }
 
 func boundedCounterWriteFixture(t testing.TB) (string, string) {
