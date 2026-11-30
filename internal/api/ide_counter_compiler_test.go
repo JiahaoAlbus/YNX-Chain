@@ -528,6 +528,27 @@ func TestIDEDevnetReadSelfCodeSize(t *testing.T) {
 			"to": artifact.Address, "data": "0x" + methods["size()"],
 		}, "latest"}, fmt.Sprintf("0x%064x", size))
 	})
+	t.Run("complete-bytecode", func(t *testing.T) {
+		var got chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "codeBytes",
+		}, http.StatusOK, &got)
+		if got.ReturnValue != fixture.DeployedBytecode || got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected bytecode preview (%d bytes, status %q)", len(got.ReturnValue)/2-1, got.ExecutionStatus)
+		}
+		selector := methods["codeBytes()"]
+		if len(selector) != 8 {
+			t.Fatal("missing codeBytes compiler selector")
+		}
+		padding := (32 - size%32) % 32
+		abi := fmt.Sprintf("0x%064x%064x%s%s", 32, size, fixture.DeployedBytecode[2:], strings.Repeat("00", padding))
+		if got.EncodedResult != abi {
+			t.Fatal("preview did not retain the complete ABI encoding")
+		}
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + selector,
+		}, "latest"}, abi)
+	})
 }
 
 func TestIDEDevnetReadScalarReturn(t *testing.T) {

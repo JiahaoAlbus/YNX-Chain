@@ -3024,7 +3024,8 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 						}
 					}
 					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMReturnDataBounds) ||
-						errors.Is(err, errEVMIDEActiveMemoryLimit) || errors.Is(err, errEVMIDEExternalCodeUnavailable) {
+						errors.Is(err, errEVMIDEActiveMemoryLimit) || errors.Is(err, errEVMIDEExternalCodeUnavailable) ||
+						errors.Is(err, errEVMIDEExternalCodeCopyLimit) {
 						return ContractCallResult{}, err
 					}
 					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||

@@ -1151,12 +1151,12 @@ func TestIDECompiledReturnDataSize(t *testing.T) {
 
 func TestIDECompiledSelfCodeSize(t *testing.T) {
 	const artifactPath = "ide-self-code-size.json"
-	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 3)
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 5)
 	bytecode, ok := hardhatDeployedBytecode(artifactPath)
 	if !ok || len(bytecode) < 4 {
 		t.Fatal("missing fixture runtime bytecode")
 	}
-	for _, signature := range []string{"size()", "operandSize(uint256)", "otherSize()"} {
+	for _, signature := range []string{"size()", "operandSize(uint256)", "otherSize()", "codeBytes()", "codeSlice(uint256)"} {
 		if len(methods[signature]) != 8 {
 			t.Fatalf("missing compiler selector for %s", signature)
 		}
@@ -1177,6 +1177,52 @@ func TestIDECompiledSelfCodeSize(t *testing.T) {
 			}
 		})
 	}
+	t.Run("copy-self-code", func(t *testing.T) {
+		raw, err := hex.DecodeString(bytecode[2:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := devnet.CallContract(address, "codeBytes")
+		if err != nil || got.ReturnValue != bytecode || got.EncodedResult != encodeABIDynamicBytes(raw) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("compiled copy returned %d displayed bytes (%v), want %d", len(got.ReturnValue)/2-1, err, len(raw))
+		}
+	})
+	t.Run("copy-padding", func(t *testing.T) {
+		for _, tc := range []struct {
+			offset int
+			want   string
+		}{
+			{0, bytecode[:10] + strings.Repeat("0", 56)},
+			{size - 1, "0x" + bytecode[len(bytecode)-2:] + strings.Repeat("0", 62)},
+			{size, abiZeroWord},
+		} {
+			calldata := fmt.Sprintf("0x%s%064x", methods["codeSlice(uint256)"], tc.offset)
+			got, err := devnet.CallContract(address, calldata)
+			if err != nil || got.ReturnValue != tc.want || got.EncodedResult != tc.want {
+				t.Errorf("copy at offset %d returned %+v (%v), want %q", tc.offset, got, err, tc.want)
+			}
+		}
+	})
+	t.Run("copy-scope", func(t *testing.T) {
+		const calldata = "0x12345678"
+		const empty = "0x5f5f5f60023c00"
+		if got, err := runStaticEVMSubset(empty, calldata, nil, true); err != nil || got.EncodedResult != "0x" {
+			t.Errorf("empty copy returned %+v (%v), want an empty successful result", got, err)
+		}
+		const other = "0x60015f5f60023c00"
+		vm := evmSubsetVM{allowIDEOpcodes: true, contractAddress: address}
+		if _, err := vm.runStatic(other, calldata); err == nil || err.Error() != "external contract code is unavailable in local IDE preview" {
+			t.Errorf("copy from another address returned %v", err)
+		}
+		const self = "0x60015f5f60013c00"
+		if _, _, err := CallBoundedContract(self, calldata, nil); err == nil || err.Error() != "unsupported opcode 0x3c in local EVM subset" {
+			t.Errorf("bounded copy returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(self, calldata, address, nil); err == nil || err.Error() != "unsupported opcode 0x3c in local EVM subset" {
+			t.Errorf("stateful copy returned %v", err)
+		}
+	})
 	t.Run("external-context-unavailable", func(t *testing.T) {
 		for _, method := range []string{"otherSize", "0x" + methods["otherSize()"]} {
 			got, err := devnet.CallContract(address, method)

@@ -50,6 +50,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMIDEActiveMemoryLimit = errors.New("MSIZE exceeds local IDE memory limit")
 var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
+var errEVMIDEExternalCodeCopyLimit = errors.New("EXTCODECOPY range exceeds local IDE memory limit")
 var errEVMIDEExternalCodeUnavailable = errors.New("external contract code is unavailable in local IDE preview")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
@@ -558,7 +559,15 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			} else {
 				vm.push(big.NewInt(int64(size)))
 			}
-		case (op == 0x37 || op == 0x39) && vm.allowIDEOpcodes: // CALLDATACOPY, CODECOPY
+		case (op == 0x37 || op == 0x39 || op == 0x3c) && vm.allowIDEOpcodes: // CALLDATACOPY, CODECOPY, EXTCODECOPY
+			var account *big.Int
+			if op == 0x3c {
+				var err error
+				account, err = vm.pop()
+				if err != nil {
+					return evmStaticResult{}, err
+				}
+			}
 			destination, source, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
@@ -570,20 +579,29 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if size.Sign() == 0 {
 				continue
 			}
+			if account != nil {
+				if err := vm.checkIDESelfCodeTarget(account); err != nil {
+					return evmStaticResult{}, err
+				}
+			}
 			if !destination.IsUint64() || destination.Uint64() >= maxIDEMemory ||
 				!size.IsUint64() || size.Uint64() > maxIDEMemory-destination.Uint64() {
-				if op == 0x39 {
+				switch op {
+				case 0x39:
 					return evmStaticResult{}, errors.New("CODECOPY range exceeds local IDE memory limit")
+				case 0x3c:
+					return evmStaticResult{}, errEVMIDEExternalCodeCopyLimit
+				default:
+					return evmStaticResult{}, errors.New("CALLDATACOPY range exceeds local IDE memory limit")
 				}
-				return evmStaticResult{}, errors.New("CALLDATACOPY range exceeds local IDE memory limit")
 			}
 			start := int(destination.Uint64())
 			end := start + int(size.Uint64())
 			vm.growMemory(end)
 			target := vm.memory[start:end]
-			data := calldata
-			if op == 0x39 {
-				data = code
+			data := code
+			if op == 0x37 {
+				data = calldata
 			}
 			copied := 0
 			if source.IsUint64() && source.Uint64() < uint64(len(data)) {
@@ -597,16 +615,8 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			address, err := vm.ideContractAddress()
-			if err != nil {
+			if err := vm.checkIDESelfCodeTarget(target); err != nil {
 				return evmStaticResult{}, err
-			}
-			var word [32]byte
-			target.FillBytes(word[:])
-			// The address is the low 160 bits. The interpreter only has
-			// deployed bytecode for the contract in this frame.
-			if [20]byte(word[len(word)-len(address):]) != address {
-				return evmStaticResult{}, errEVMIDEExternalCodeUnavailable
 			}
 			vm.pushIDEUint64(uint64(len(code)))
 		case op == 0x3d && vm.allowIDEOpcodes: // RETURNDATASIZE
@@ -823,6 +833,21 @@ func (vm *evmSubsetVM) ideContractAddress() ([20]byte, error) {
 		return address, errEVMStaticAddressUnavailable
 	}
 	return address, nil
+}
+
+func (vm *evmSubsetVM) checkIDESelfCodeTarget(target *big.Int) error {
+	address, err := vm.ideContractAddress()
+	if err != nil {
+		return err
+	}
+	var word [32]byte
+	target.FillBytes(word[:])
+	// The address is the low 160 bits. The interpreter only has
+	// deployed bytecode for the contract in this frame.
+	if [20]byte(word[len(word)-len(address):]) != address {
+		return errEVMIDEExternalCodeUnavailable
+	}
+	return nil
 }
 
 func (vm *evmSubsetVM) ideRevertError() error {
