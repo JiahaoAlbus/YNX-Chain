@@ -805,6 +805,21 @@ func TestIDECompiledCustomErrors(t *testing.T) {
 	}
 }
 
+func TestIDEStaticInvalidOpcodeScope(t *testing.T) {
+	const code = "0xfe"
+	const selector = "0x12345678"
+	const unsupported = "unsupported opcode 0xfe in local EVM subset"
+	if _, err := runStaticEVMSubset(code, selector, nil, true); !errors.Is(err, errEVMIDEInvalidOpcode) {
+		t.Errorf("IDE execution returned %v", err)
+	}
+	if _, _, err := CallBoundedContract(code, selector, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary bounded read returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(code, selector, "0x0000000000000000000000000000000000000001", nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful subset returned %v", err)
+	}
+}
+
 func TestIDECompiledRevertReporting(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-revert.json", 2)
 	selector := methods["fails()"]

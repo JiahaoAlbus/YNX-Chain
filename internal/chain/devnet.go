@@ -3057,7 +3057,8 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 							revert.reason = "custom error " + signature
 						}
 					}
-					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMReturnDataBounds) ||
+					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMIDEInvalidOpcode) ||
+						errors.Is(err, errEVMReturnDataBounds) ||
 						errors.Is(err, errEVMIDEActiveMemoryLimit) || errors.Is(err, errEVMIDEExternalCodeUnavailable) ||
 						errors.Is(err, errEVMIDEExternalCodeCopyLimit) || errors.Is(err, errEVMStaticBlockTimeUnavailable) {
 						return ContractCallResult{}, err

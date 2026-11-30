@@ -885,6 +885,44 @@ func TestIDEDevnetReadTransientStorage(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadInvalidOpcode(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-invalid.json", "PreviewInvalid")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+	if len(methods["check(bool)"]) != 8 || len(methods["stop()"]) != 8 {
+		t.Fatal("missing compiler selectors")
+	}
+
+	const fault = "local IDE execution halted on INVALID opcode"
+	check := "0x" + methods["check(bool)"]
+	assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+		"to": artifact.Address, "data": check + fmt.Sprintf("%064x", 0),
+	}, "latest"}, fmt.Sprintf("0x%064x", 7))
+
+	t.Run("named-preview", func(t *testing.T) {
+		var result map[string]any
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "stop",
+		}, http.StatusBadRequest, &result)
+		if len(result) != 1 || result["error"] != fault {
+			t.Fatalf("unexpected named INVALID result: %v", result)
+		}
+	})
+	t.Run("rpc", func(t *testing.T) {
+		var response map[string]any
+		doRPC(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": check + fmt.Sprintf("%064x", 1),
+		}, "latest"}, &response)
+		assertRPCErrorCode(t, response, -32603)
+		rpcErr := response["error"].(map[string]any)
+		_, hasResult := response["result"]
+		_, hasData := rpcErr["data"]
+		if hasResult || hasData || rpcErr["message"] != fault {
+			t.Fatalf("unexpected RPC INVALID result: %v", response)
+		}
+	})
+}
+
 func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-preview-panics.json", "")
 	server := httptest.NewServer(NewServer(d))

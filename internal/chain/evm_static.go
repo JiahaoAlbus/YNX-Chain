@@ -48,6 +48,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 	return "0x" + tail[:end]
 }
 
+var errEVMIDEInvalidOpcode = errors.New("local IDE execution halted on INVALID opcode")
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMIDEActiveMemoryLimit = errors.New("MSIZE exceeds local IDE memory limit")
 var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
@@ -834,6 +835,8 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, vm.ideRevertError()
 			}
 			return evmStaticResult{}, errEVMExecutionReverted
+		case op == 0xfe && vm.allowIDEOpcodes: // INVALID
+			return evmStaticResult{}, errEVMIDEInvalidOpcode
 		default:
 			return evmStaticResult{}, fmt.Errorf("unsupported opcode 0x%02x in local EVM subset", op)
 		}
