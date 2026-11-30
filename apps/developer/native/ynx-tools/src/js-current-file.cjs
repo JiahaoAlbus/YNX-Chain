@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { realpath, lstat, stat } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
 async function fileVersion(file) {
@@ -13,13 +14,39 @@ async function fileVersion(file) {
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.
 function createJsCurrentFile(vscode, environment = process.env, context) {
-  let starting = false, disposed = false, pending;
+  let starting = false, disposed = false, pending, unresolved;
+  const jobs = new Map(), listeners = [];
+  const tracking = typeof vscode.debug.onDidStartDebugSession === 'function' && typeof vscode.debug.onDidTerminateDebugSession === 'function';
+  function releaseListeners() {
+    if (!disposed || jobs.size) return;
+    for (const listener of listeners.splice(0)) listener.dispose();
+  }
+  function warn(job) {
+    if (job.warned) return; job.warned = true;
+    try { Promise.resolve(vscode.window.showWarningMessage?.('The original JavaScript debug session may still be running. Check it before starting another.')).catch(() => {}); } catch {}
+  }
+  if (tracking) {
+    listeners.push(vscode.debug.onDidStartDebugSession(session => {
+      const job = jobs.get(session?.configuration?.ynxJsRequest);
+      if (!job) return;
+      job.sessions.add(session); job.observed = true;
+      if (disposed) warn(job);
+    }), vscode.debug.onDidTerminateDebugSession(session => {
+      const job = jobs.get(session?.configuration?.ynxJsRequest);
+      if (!job || !job.sessions.delete(session)) return;
+      if (job.settled && !job.sessions.size && unresolved !== job) jobs.delete(job.token);
+      releaseListeners();
+    }));
+  }
   context?.subscriptions.push({ dispose() {
     if (disposed) return; disposed = true;
     pending?.abort(Error('JavaScript run owner was retired.'));
+    for (const job of jobs.values()) warn(job);
+    releaseListeners();
   } });
   return async function start(noDebug = false) {
     if (starting || disposed) return false;
+    if (unresolved) throw Error('The original JavaScript debug start is unresolved. Wait for its original session to end.', { cause: unresolved.error });
     starting = true;
     const request = new AbortController(); pending = request;
     try {
@@ -65,11 +92,24 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       validate();
       if (await fileVersion(originalFile) !== savedFileVersion) throw Error('The JavaScript file changed after saving. Save and run it again.');
       validate();
-      const started = await vscode.debug.startDebugging(folder, {
+      const job = tracking ? { token: randomUUID(), sessions: new Set(), settled: false, observed: false } : undefined;
+      if (job) jobs.set(job.token, job);
+      let started;
+      try { started = await vscode.debug.startDebugging(folder, {
         type: 'pwa-node', request: 'launch', name: noDebug ? 'Run JavaScript File' : 'Debug JavaScript File',
         program: originalFile, cwd: folderPath,
-        console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug,
-      }, { noDebug });
+        console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug, ...(job ? { ynxJsRequest: job.token } : {}),
+      }, { noDebug }); } catch (error) {
+        if (job) { job.error = error; unresolved = job; }
+        throw error;
+      } finally {
+        if (job) { job.settled = true; if (job.observed && !job.sessions.size && unresolved !== job) jobs.delete(job.token); releaseListeners(); }
+      }
+      if (disposed) throw Error('JavaScript run owner was retired.');
+      if (!started && job) {
+        if (job.sessions.size) { job.error = Error('JavaScript launch was cancelled or failed.'); unresolved = job; warn(job); }
+        else { jobs.delete(job.token); releaseListeners(); }
+      }
       if (!started) throw Error('JavaScript launch was cancelled or failed. Check the debug output and retry.');
       return true;
     } finally { if (pending === request) pending = undefined; starting = false; }

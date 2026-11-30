@@ -94,6 +94,37 @@ test('late debugger activation after owner disposal never enters the official la
  assert.equal(f.calls.length,0,'disposed owner must not start a new debug/terminal process');
 }));
 
+test('owner disposal during JavaScript debugger launch preserves the uncertain session',()=>fixture(async f=>{
+ let onStart,onEnd,reply,entered,stops=0,configuration;const warnings=[],ready=new Promise(resolve=>entered=resolve),waiting=new Promise(resolve=>reply=resolve);
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){onStart=undefined;}};};
+ f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){onEnd=undefined;}};};
+ f.vscode.debug.stopDebugging=async()=>{stops++;};f.vscode.window.showWarningMessage=message=>warnings.push(message);
+ f.vscode.debug.startDebugging=async(_,config)=>{configuration=config;entered();await waiting;return true;};
+ // Recreate the owner after the event API is available, as in the product.
+ const context={subscriptions:[]},run=createJsCurrentFile(f.vscode,f.environment,context),work=run();await ready;
+ context.subscriptions.forEach(item=>item.dispose());assert.ok(onStart,'the owner must keep its listener while launch is unresolved');
+ const session={configuration};onStart(session);assert.equal(stops,0);assert.match(warnings[0],/may still be running/);reply();await assert.rejects(work,/retired/i);
+ onEnd(session);await new Promise(resolve=>setImmediate(resolve));assert.equal(onStart,undefined);assert.equal(onEnd,undefined);
+}));
+test('lost JavaScript launch reply is not resolved by a token-matching session alone',()=>fixture(async f=>{
+ let onStart,onEnd,configuration,dispatches=0;const failure=Error('launch reply lost');
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
+ f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){}};};
+ f.vscode.debug.startDebugging=async(_,config)=>{dispatches++;configuration=config;throw failure;};
+ const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(run(),error=>error===failure);
+ await assert.rejects(run(),error=>/unresolved/.test(error.message)&&error.cause===failure);assert.equal(dispatches,1);
+ const original={configuration};onStart(original);onEnd({configuration});await assert.rejects(run(),/unresolved/);
+ onEnd(original);await assert.rejects(run(),/unresolved/);assert.equal(dispatches,1);
+}));
+test('JavaScript launch refusal after an observed session remains unresolved',()=>fixture(async f=>{
+ let onStart,onEnd,session;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
+ f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){}};};
+ f.vscode.debug.startDebugging=async(_,configuration)=>{session={configuration};onStart(session);return false;};
+ const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(run(),/cancelled or failed/);
+ assert.match(warnings[0],/may still be running/);onEnd(session);await assert.rejects(run(),/unresolved/);
+}));
+
 for(const [name,change]of [
  ['runtime root',f=>{f.environment.YNX_LOCAL_WORKSPACE=f.root+'-other';}],
  ['project identity',f=>{f.environment.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';}],
