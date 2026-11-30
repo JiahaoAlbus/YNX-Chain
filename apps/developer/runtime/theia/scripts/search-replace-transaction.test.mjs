@@ -115,6 +115,15 @@ test('a swallowed real reference-collection model disposal failure remains uncon
  assert.equal(disposals,1);assert.equal(f.collection.get('a'),f.documents.get('a'));
  assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(disposals,1);
 });
+for(const cleanDuringRelease of [false,true])test(`an unknown second reference release stays unconfirmed when clean=${cleanDuringRelease}`,async()=>{
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
+ const f=fixture(['a']),acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;let acquired=0,first=0,second=0;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri),index=++acquired;return{object:ref.object,dispose(){ref.dispose();if(index===1)first++;else{second++;if(cleanDuringRelease)f.documents.get('a').setDirty(false);throw Error('second release unknown');}}};};
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const initial=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await initial;
+ await isolated.exports.replaceBatch(f.widget,undefined,f.deps);assert.equal(second,1);f.documents.get('a').setDirty(false);assert.equal(first,1);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(second,1);
+});
 test('releasing a retained search reference permits another real editor reference to remain',async()=>{
  const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
  const f=fixture(['a']);f.widget.ynxSearchWorkspace.textModelService._models=f.collection;const other=await f.collection.acquire('a');

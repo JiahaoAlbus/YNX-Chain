@@ -2,29 +2,39 @@
 // extension edits. Saving remains a separate operation; a save error must not
 // discard the search results or pretend that all files reached disk.
 const activeReplacements = new Set(), retainedModels = new Map();
+function releaseModelReference(document, reference, resource, modelService) {
+  reference.dispose();
+  // The retained Theia ReferenceCollection logs exceptions from its final
+  // model disposal instead of throwing them through reference.dispose().
+  // A zero-reference collection still holding the model is not a receipt.
+  const models = modelService?._models;
+  if (models && typeof models.get === 'function' && typeof models.toKey === 'function' && models.get(resource) === document) {
+    const refs = models.references?.get(models.toKey(resource));
+    if (!refs || !Array.isArray(refs.disposables) || refs.disposed || refs.disposables.includes(reference))
+      throw Error('Original search model release was not confirmed.');
+  }
+}
 function releaseCleanModel(record) {
-  if (record.document.dirty !== false || record.releaseDispatched) return;
+  if (record.document.dirty !== false || record.releaseDispatched || record.additionalPending) return;
   // A throwing disposal may already have released the reference. Keep its
   // outcome unknown instead of dispatching that same release a second time.
   record.releaseDispatched = true;
   try {
-    record.reference.dispose();
-    // The retained Theia ReferenceCollection logs exceptions from its final
-    // model disposal instead of throwing them through reference.dispose().
-    // A zero-reference collection still holding the model is not a receipt.
-    const models = record.modelService?._models;
-    if (models && typeof models.get === 'function' && typeof models.toKey === 'function' && models.get(record.resource) === record.document) {
-      const refs = models.references?.get(models.toKey(record.resource));
-      if (!refs || !Array.isArray(refs.disposables) || refs.disposed || refs.disposables.includes(record.reference))
-        throw Error('Original search model release was not confirmed.');
-    }
+    releaseModelReference(record.document, record.reference, record.resource, record.modelService);
   } catch (error) { record.releaseError = error; return; }
+  if (record.additionalReleaseErrors?.length) return;
   retainedModels.delete(record.document);
   try { record.listener?.dispose(); } catch {}
 }
 function retainDirtyModel(reference, resource, modelService) {
   const document = reference.object, prior = retainedModels.get(document);
-  if (prior) { try { reference.dispose(); } catch {} return prior; }
+  if (prior) {
+    prior.additionalPending = (prior.additionalPending || 0) + 1;
+    try { releaseModelReference(document, reference, resource, modelService); }
+    catch (error) { (prior.additionalReleaseErrors ||= []).push(error); }
+    finally { prior.additionalPending--; releaseCleanModel(prior); }
+    return prior;
+  }
   const record = { document, reference, resource, modelService }; retainedModels.set(document, record);
   try { if (typeof document.onDirtyChanged === 'function') record.listener = document.onDirtyChanged(() => releaseCleanModel(record)); } catch {}
   releaseCleanModel(record);
