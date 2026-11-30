@@ -322,7 +322,7 @@ function createCppTaskIntent(env) {
   // This is only a warning predicate. A false result does not establish that
   // the original terminal or its task has completed.
   function terminalInputNeedsReview(request) {
-    try { assertTerminalInputSettled(request); return false; } catch { return true; }
+    try { terminalInputOwner(request); if (!terminalInputIds.has(request)) return true; assertTerminalInputSettled(request); return false; } catch { return true; }
   }
   function listTerminals() {
     const dir = directory(), terminals = join(dir, 'terminals'); let names;

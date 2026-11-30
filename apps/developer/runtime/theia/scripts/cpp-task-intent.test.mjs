@@ -54,6 +54,11 @@ test('another process cannot retire a fully confirmed original terminal',async t
  const other=spawnSync(process.execPath,['-e',source,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(other.status,0);assert.match(other.stdout,/supervisor ownership changed/i);
  journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
+test('another process cannot infer terminal input status from a complete-looking log',async t=>{
+ const env=await fixture(t),request=randomUUID(),input=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,input,false);journal.terminalInputRecord(request,input,true);await fixtureTerminalPublication(env,request);
+ assert.equal(journal.terminalInputNeedsReview(request),false);const source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));process.stdout.write(String(j.terminalInputNeedsReview(process.argv[2])));`;
+ const other=spawnSync(process.execPath,['-e',source,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(other.status,0);assert.equal(other.stdout,'true');assert.throws(()=>journal.assertClear(),/unresolved/i);
+});
 test('a reused supervisor PID without its original process identity cannot retire a terminal',async t=>{
  const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);await fixtureTerminalPublication(env,request);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','supervisor','owner.json'),owner=JSON.parse(await readFile(path,'utf8'));assert.equal(owner.pid,process.pid);owner.ownerNonce='0'.repeat(64);await writeFile(path,JSON.stringify(owner));
