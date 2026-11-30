@@ -83,7 +83,7 @@ func main() {
 	server := &http.Server{Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
 
 	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), cometRPCLogOrigin(*cometRPCURL))
-	if err := serveGatewayHTTP(ctx, server, listener, 5*time.Second); err != nil {
+	if err := serveGatewayHTTP(ctx, stop, server, listener, 5*time.Second); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -97,7 +97,7 @@ func cometRPCLogOrigin(configuredURL string) string {
 	return origin.String()
 }
 
-func serveGatewayHTTP(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+func serveGatewayHTTP(ctx context.Context, stopWatchingSignals context.CancelFunc, server *http.Server, listener net.Listener, timeout time.Duration) error {
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	select {
@@ -105,6 +105,9 @@ func serveGatewayHTTP(ctx context.Context, server *http.Server, listener net.Lis
 		return err
 	case <-ctx.Done():
 	}
+	// The first signal requests a graceful drain. Restore the default signal
+	// behavior before draining so an operator can interrupt it explicitly.
+	stopWatchingSignals()
 
 	// Shutdown closes the listener before waiting for active requests. Wait
 	// here for that drain as well as the listener, so main cannot exit early.

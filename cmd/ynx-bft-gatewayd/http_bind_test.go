@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,8 @@ import (
 	"time"
 )
 
-func TestGatewayProcessReportsBoundListener(t *testing.T) {
+func gatewayBindTestBinary(t *testing.T) string {
+	t.Helper()
 	binary := os.Getenv("YNX_BFT_GATEWAY_STARTUP_TEST_BINARY")
 	if binary == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -26,6 +29,11 @@ func TestGatewayProcessReportsBoundListener(t *testing.T) {
 			t.Fatalf("build normal Gateway: %v\n%s", err, raw)
 		}
 	}
+	return binary
+}
+
+func TestGatewayProcessReportsBoundListener(t *testing.T) {
+	binary := gatewayBindTestBinary(t)
 	const listenLog = "YNX BFT Gateway listening on http://"
 	newProcess := func(ctx context.Context, dir, address string) *exec.Cmd {
 		process := exec.CommandContext(ctx, binary, "--http", address)
@@ -110,4 +118,116 @@ func TestGatewayProcessReportsBoundListener(t *testing.T) {
 			t.Fatalf("Gateway did not stop cleanly after binding: %v", err)
 		}
 	})
+}
+
+func TestGatewayProcessSecondSignalInterruptsHealthDrain(t *testing.T) {
+	binary := gatewayBindTestBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		close(entered)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	dir := t.TempDir()
+	log, err := os.Create(filepath.Join(dir, "gateway.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	process := exec.CommandContext(ctx, binary, "--http", "127.0.0.1:0", "--comet-rpc", upstream.URL)
+	process.Dir, process.Env, process.Stderr = dir, []string{}, log
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- process.Wait(); close(done) }()
+	defer func() { _ = process.Process.Kill(); <-done }()
+
+	const listenLog = "YNX BFT Gateway listening on http://"
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	var address string
+	for address == "" {
+		raw, err := os.ReadFile(log.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, suffix, found := strings.Cut(string(raw), listenLog)
+		if bind, _, complete := strings.Cut(suffix, " with private CometBFT RPC "); found && complete {
+			address = bind
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Gateway exited during startup: %v\n%s", err, raw)
+		case <-ctx.Done():
+			t.Fatal("Gateway did not bind")
+		case <-ticker.C:
+		}
+	}
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		client := &http.Client{Timeout: 8 * time.Second}
+		if reply, err := client.Get("http://" + address + "/health"); err == nil {
+			_ = reply.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-requestDone:
+		t.Fatal("health request exited before reaching the fixture")
+	case <-ctx.Done():
+		t.Fatal("health request did not reach the fixture")
+	}
+	if err := process.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		connection, err := net.DialTimeout("tcp", address, 50*time.Millisecond)
+		if err != nil {
+			break
+		}
+		_ = connection.Close()
+		select {
+		case <-ctx.Done():
+			t.Fatal("first signal did not close the listener")
+		case <-ticker.C:
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("first signal did not leave the admitted health request draining: %v", err)
+	case <-requestDone:
+		t.Fatal("first signal interrupted the admitted health request")
+	default:
+	}
+	if err := process.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("expected the second signal to terminate the draining process: %v", err)
+		}
+		status, ok := exit.Sys().(syscall.WaitStatus)
+		if !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
+			t.Fatalf("process did not exit on the second SIGTERM: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Gateway ignored the second SIGTERM while draining")
+	}
 }
