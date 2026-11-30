@@ -83,7 +83,14 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
   const savedBreakpoints = new Map();
   const listeners = [];
   let changed = false;
-  const dispose = () => { for (const listener of listeners.splice(0)) listener.dispose(); };
+  const dispose = () => {
+    let failed = false, firstFailure;
+    for (const listener of listeners.splice(0)) {
+      try { listener.dispose(); }
+      catch (error) { if (!failed) { failed = true; firstFailure = error; } }
+    }
+    if (failed) throw firstFailure;
+  };
   const assertSavedLoads = () => {
     assertCurrent();
     for (const [manager, record] of savedLoads) if (loads.get(manager) !== record) throw Error('Debug state was restored again during window close. Review it before closing.');
@@ -123,7 +130,10 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
       assertSavedLoads();
     }
     return assertSavedLoads;
-  } catch (error) { dispose(); throw error; }
+  } catch (error) {
+    try { dispose(); } catch { /* Preserve the original persistence failure. */ }
+    throw error;
+  }
 }
 function install() {
   trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);

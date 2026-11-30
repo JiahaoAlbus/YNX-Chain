@@ -19,6 +19,23 @@ const { NativeWindowClose } = module.exports;
 const target = messages => ({ webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => messages.push(value) } } } });
 const requestId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+test('debug persistence disposes every listener and retains the original save failure', async () => {
+ const disposed=[],cleanupFailure=Error('listener disposal failed'),saveFailure=Error('original save failed');
+ class Manager {
+  constructor(name,failSave=false){this.name=name;this.failSave=failSave;}
+  async load(){}
+  onDidChange(){return {dispose:()=>{disposed.push(this.name);if(this.name==='first')throw cleanupFailure;}};}
+  async save(){if(this.failSave)throw saveFailure;}
+ }
+ trackLoad(Manager.prototype);
+ for (const failSave of [false,true]) {
+  disposed.length=0;const first=new Manager('first'),second=new Manager('second',failSave);await first.load();await second.load();
+  if(failSave) await assert.rejects(persistDebugState([first,second]),error=>error===saveFailure);
+  else {const verify=await persistDebugState([first,second]);assert.throws(()=>verify.dispose(),error=>error===cleanupFailure);}
+  assert.deepEqual(disposed,['first','second']);
+ }
+});
+
 test('changing a real watch expression during final flush prevents closing with the old snapshot', async () => {
  let release, entered, flushes = 0;
  const waiting = new Promise(resolve => { entered = resolve; });
