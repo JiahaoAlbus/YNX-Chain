@@ -101,8 +101,8 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
 async function requestFixture(selectedToolchain, actualAdmission=false) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
- const originalFS=require('node:fs/promises'),observedFS={...originalFS,async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
- vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
+ const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
+ vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow,provider;
@@ -1255,7 +1255,54 @@ test('Go recovery: a legacy void cancellation is not reported as acknowledged',a
  }finally{await f.close();}
 });
 test('Go recovery: foreign project task is neither stopped nor treated as current work',async()=>{
- const f=await recoveredTaskFixture({task:{scope:'file:///outside/other-project'}});try{assert.equal(await f.workflow.cancel(),false);await f.workflow.test();assert.equal(f.terminations(),0);assert.deepEqual(f.executions,['test']);}finally{f.end();await f.close();}
+ const f=await recoveredTaskFixture(),other=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-other-project-')));try{f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:other}};assert.equal(await f.workflow.cancel(),false);await f.workflow.test();assert.equal(f.terminations(),0);assert.deepEqual(f.executions,['test']);}finally{f.end();await f.close();await rm(other,{recursive:true,force:true});}
+});
+test('Go recovery does not ignore the current project through a symbolic-link alias',async()=>{
+ const f=await recoveredTaskFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,alias=join(root,'project-alias');await (await import('node:fs/promises')).symlink(root,alias);const execution=f.ext.taskExecutions[0];execution.task.scope={uri:{scheme:'file',fsPath:alias}};
+  assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.test(),/terminal|already running/i);await assert.rejects(f.workflow.cancel(),/terminal|identity/i);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();
+ }finally{await f.close();}
+});
+test('Go recovery blocks external aliases and overlapping project scopes without stopping them',async()=>{
+ const f=await recoveredTaskFixture(),outside=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-alias-')));try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,alias=join(outside,'alias');await (await import('node:fs/promises')).symlink(root,alias);const execution=f.ext.taskExecutions[0];
+  for(const scope of [alias,join(root,'..')]){execution.task.scope={uri:{scheme:'file',fsPath:scope}};await assert.rejects(f.workflow.test(),/terminal|already running/i);await assert.rejects(f.workflow.cancel(),/terminal|identity/i);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);}
+  f.end();
+ }finally{await f.close();await rm(outside,{recursive:true,force:true});}
+});
+test('Go recovery retains an unavailable foreign project scope as unknown',async()=>{
+ const f=await recoveredTaskFixture();try{f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:join(f.environment.YNX_LOCAL_WORKSPACE,'missing')}};assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.test(),/task.*terminal/i);await assert.rejects(f.workflow.cancel(),/task.*terminal/i);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();}finally{await f.close();}
+});
+test('Go recovery rejects a task scope changed while its original path lookup is pending',async()=>{
+ const f=await recoveredTaskFixture(),other=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-lookup-')));let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ try{
+  const execution=f.ext.taskExecutions[0];execution.task.scope={uri:{scheme:'file',fsPath:other}};f.hooks.realpath=async value=>{if(value===other){entered();await gate;}return realpath(value);};
+  const pending=f.workflow.test();await waiting;execution.task.scope={uri:{scheme:'file',fsPath:f.environment.YNX_LOCAL_WORKSPACE}};release();await assert.rejects(pending,/project changed/i);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();
+ }finally{release();await f.close();await rm(other,{recursive:true,force:true});}
+});
+test('cancelling a Go run during foreign scope lookup cannot revive it from a late path result',async()=>{
+ const f=await recoveredTaskFixture(),other=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-lookup-cancel-')));let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ try{
+  f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:other}};f.hooks.realpath=async value=>{if(value===other){entered();await gate;}return realpath(value);};
+  const pending=f.workflow.test();await waiting;assert.equal(f.workflow.cancel(),true);assert.equal((await pending).cancelled,true);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);f.end();
+ }finally{release();await f.close();await rm(other,{recursive:true,force:true});}
+});
+test('Go recovery bounds stuck scope queries and permits a fresh check after one settles',async()=>{
+ const f=await recoveredTaskFixture(),other=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-stalled-scope-'))),releases=[];try{
+  f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:other}};f.hooks.scopeTimeoutMs=20;
+  f.hooks.realpath=value=>value===other?new Promise(resolve=>releases.push(resolve)):realpath(value);
+  for(let i=0;i<3;i++)await assert.rejects(f.workflow.test(),/task.*terminal/i);
+  assert.equal(releases.length,2);assert.deepEqual(f.executions,[]);assert.equal(f.terminations(),0);
+  releases[0](other);await new Promise(resolve=>setImmediate(resolve));f.hooks.realpath=value=>realpath(value);
+  await f.workflow.test();assert.deepEqual(f.executions,['test']);f.end();
+ }finally{for(const release of releases)release(other);await f.close();await rm(other,{recursive:true,force:true});}
+});
+test('a foreign scope retargeted to this project during build blocks program launch',async()=>{
+ const f=await recoveredTaskFixture(),outside=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-scope-switch-')));try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,alias=join(outside,'alias'),other=join(outside,'other');await mkdir(other);await (await import('node:fs/promises')).symlink(other,alias);
+  f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:alias}};let changed=false;f.hooks.afterOutputStat=async()=>{if(changed)return;changed=true;await rm(alias);await (await import('node:fs/promises')).symlink(root,alias);};
+  await assert.rejects(f.workflow.run(),/task.*terminal/i);assert.equal(changed,true);assert.deepEqual(f.executions,['build']);assert.equal(f.terminations(),0);f.end();
+ }finally{await f.close();await rm(outside,{recursive:true,force:true});}
 });
 test('Go recovery: ambiguous identity blocks new work without stopping an unproven task',async()=>{
  for(const task of [{scope:2},{source:'Other extension'},{command:'/unproven/program'},{runId:'not-an-owned-id'}]){const f=await recoveredTaskFixture({task});try{await assert.rejects(f.workflow.test(),/Check its task terminal/);await assert.rejects(f.workflow.cancel(),/Check its task terminal/);assert.equal(f.terminations(),0);assert.deepEqual(f.executions,[]);}finally{f.end();await f.close();}}

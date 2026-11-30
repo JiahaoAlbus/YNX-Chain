@@ -3,9 +3,27 @@ const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=requ
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
+const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
- const recoveredStops=new WeakMap(),menuControllers=new Map();
+ const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),scopeReads=new Set(),menuControllers=new Map();
+ async function resolveForeignScopes(signal) {
+  const executions=api.tasks?.taskExecutions,root=environment.YNX_LOCAL_WORKSPACE;
+  if(!Array.isArray(executions))throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  for(const execution of executions){
+   const task=execution?.task,definition=task?.definition,scope=task?.scope,uri=scope?.uri,file=uri?.fsPath,type=definition?.type,source=task?.source;
+   if((type!=='ynx-go' && source!=='YNX Go') || uri?.scheme!=='file' || typeof file!=='string' || file===root)continue;
+   foreignProofs.delete(execution);
+   if(!path.isAbsolute(file) || scopeReads.size>=2)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+   const original=Promise.resolve().then(()=>fs.realpath(file));scopeReads.add(original);void original.then(()=>scopeReads.delete(original),()=>scopeReads.delete(original));let timer,actual;
+   try{actual=await waitForSignal(()=>Promise.race([original,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Go task project lookup timed out.')),5000);})]),signal);}
+   catch(error){if(signal.aborted)throw error;throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'),{cause:error});}
+   finally{clearTimeout(timer);}
+   const current=api.tasks?.taskExecutions;
+   if(!Array.isArray(current) || !current.includes(execution) || execution.task!==task || task.definition!==definition || definition?.type!==type || task.source!==source || task.scope!==scope || scope?.uri!==uri || uri?.fsPath!==file || uri?.scheme!=='file' || environment.YNX_LOCAL_WORKSPACE!==root)throw Error(t('The Go project changed. Configure or run it again.'));
+   foreignProofs.set(execution,{task,definition,scope,uri,file,root,actual,type,source});
+  }
+ }
  async function verifyRestoration(owner,signal) {
   if(typeof api.commands?.executeCommand!=='function')throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   // The owned workbench command resolves only after the current task snapshot
@@ -15,6 +33,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(!Number.isSafeInteger(generation) || generation<=0)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   if(owner.taskRestorationGeneration!==undefined && owner.taskRestorationGeneration!==generation)throw Error(t('The Go project changed. Configure or run it again.'));
   owner.taskRestorationGeneration=generation;
+  await resolveForeignScopes(signal);
  }
  // Restoration readiness and exact visible execution ownership are independent
  // checks. The former must never turn an unproven handle into a cancellable one.
@@ -30,7 +49,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(!definition || typeof definition!=='object' || Array.isArray(definition)) {unknown=true;continue;}
    if(definition?.type!=='ynx-go' && task?.source!=='YNX Go')continue;
    const uri=task.scope?.uri;
-   if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root)continue;
+   if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root){
+    const proof=foreignProofs.get(execution);
+    if(proof && proof.task===task && proof.definition===definition && proof.scope===task.scope && proof.uri===uri && proof.file===uri.fsPath && proof.root===root && proof.type===definition?.type && proof.source===task.source && typeof proof.actual==='string' && !containsPath(root,proof.actual) && !containsPath(proof.actual,root))continue;
+    unknown=true;continue;
+   }
    if(!root || disposed || environment.YNX_WORKSPACE_MODE!=='local' || environment.YNX_CORE_SESSION_ID || environment.YNX_CORE_WORKSPACE || !/^[a-f0-9-]{36}$/.test(environment.YNX_LOCAL_PROJECT_ID||'') || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length!==1 || folder?.uri?.scheme!=='file' || folder.uri.fsPath!==root || uri?.scheme!=='file' || uri.fsPath!==root) {unknown=true;continue;}
    if(active?.runId && definition?.runId===active.runId) {
     if(active.execution?.current?.()===execution)continue;
@@ -112,7 +135,6 @@ function createGoTasks(api,context,environment,t=text=>text) {
   return value;
  }
  async function configure(request,binding) {
-  assertNoRecoveredTasks();
   if(active && active!==request || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
   configuring=true; const abort=new AbortController(); configurationAbort=abort;
   const restorationOwner=request||{};
@@ -256,7 +278,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    operation.verify=async(allowEditorSwitch=false)=>{
     await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
     for(const [file,identity] of operation.descriptorProofs)if(await descriptorIdentity(file,identity==='absent')!==identity)throw Error(t('Save the Go sources before running.'));
-    operation.assertCurrent(allowEditorSwitch);
+    await resolveForeignScopes(operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    let config=readConfiguration(binding);
