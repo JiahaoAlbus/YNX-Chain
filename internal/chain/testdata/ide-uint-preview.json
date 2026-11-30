@@ -1,0 +1,37 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c806355234ec0146034578063bc1b392d14604c575b5f80fd5b603a6051565b60405190815260200160405180910390f35b5f603a565b5f5a605c9060016061565b905090565b80820180821115607f57634e487b7160e01b5f52601160045260245ffd5b9291505056fea2646970667358221220daa137a8713c6fbeb3033a2c4d41e597adac410fab88f4253037f741d9b3957164736f6c63430008180033",
+  "methodIdentifiers": {
+    "remaining()": "55234ec0",
+    "zero()": "bc1b392d"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "remaining",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "zero",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract UIntPreview {\n    function remaining() external view returns (uint256) {\n        return gasleft() + 1;\n    }\n    function zero() external pure returns (uint256) {\n        return 0;\n    }\n}\n"
+}

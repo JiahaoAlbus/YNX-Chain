@@ -2952,6 +2952,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 			if candidate.StateMutability != "pure" && candidate.StateMutability != "view" {
 				return ContractCallResult{}, errors.New("local devnet runtime only supports pure/view function calls")
 			}
+			var encodedResult string
 			if artifact.ArtifactKind == contractPinnedArtifactKind {
 				if !candidate.BytecodeSelectorMatched {
 					return ContractCallResult{}, errors.New("compiled bytecode selector was not found in local deployed bytecode artifact")
@@ -2966,6 +2967,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if artifact.CompilerArtifact != nil {
 					artifactPath = artifact.CompilerArtifact.ArtifactPath
 				}
+				var runtimeErr error
 				if runtime, ok := readHardhatRuntimeArtifact(artifactPath); ok {
 					callData := candidate.Selector
 					if callSelector != "" {
@@ -3015,10 +3017,19 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 						errors.Is(err, errEVMStaticCallerUnavailable) || errors.Is(err, errEVMStaticChainIDUnavailable)) {
 						return ContractCallResult{}, err
 					}
-					if requiresRuntime {
-						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)
+					runtimeErr = err
+				}
+				if !requiresRuntime && len(candidate.Outputs) == 1 {
+					if width, signed := integerABIType(candidate.Outputs[0]); width != 0 && !signed {
+						var ok bool
+						encodedResult, ok = encodeUnsignedABIWord(candidate.ReturnValue, width)
+						requiresRuntime = !ok
 					}
-				} else if requiresRuntime {
+				}
+				if requiresRuntime {
+					if runtimeErr != nil {
+						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", runtimeErr)
+					}
 					return ContractCallResult{}, errors.New("local deployed bytecode artifact is unavailable")
 				}
 			}
@@ -3026,11 +3037,10 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 			if artifact.ArtifactKind == contractPinnedArtifactKind {
 				executionStatus = "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset"
 			}
-			var encodedResult string
 			if candidate.SourceStringLiteral && artifact.ArtifactKind == contractArtifactKind &&
 				len(candidate.Outputs) == 1 && candidate.Outputs[0] == "string" {
 				encodedResult = encodeABIDynamicBytes([]byte(candidate.ReturnValue))
-			} else {
+			} else if encodedResult == "" {
 				encodedResult = encodeContractReturn(candidate.ReturnValue, candidate.Outputs)
 			}
 			return ContractCallResult{
@@ -5197,23 +5207,29 @@ func encodeContractReturn(value string, outputs []string) string {
 		}
 		return evmHexData(value)
 	}
+	if encoded, ok := encodeUnsignedABIWord(value, width); ok {
+		return encoded
+	}
+	return abiZeroWord
+}
+
+func encodeUnsignedABIWord(value string, width int) (string, bool) {
 	digits, base := solidityIntegerLiteralDigits(value)
 	if digits == "" {
-		return abiZeroWord
+		return "", false
 	}
 	if width <= 64 {
 		word, err := strconv.ParseUint(digits, base, width)
 		if err != nil {
-			return abiZeroWord
+			return "", false
 		}
-		return fmt.Sprintf("0x%064x", word)
+		return fmt.Sprintf("0x%064x", word), true
 	}
-
 	word, ok := new(big.Int).SetString(digits, base)
 	if !ok || word.BitLen() > width {
-		return abiZeroWord
+		return "", false
 	}
-	return fmt.Sprintf("0x%064x", word)
+	return fmt.Sprintf("0x%064x", word), true
 }
 
 func encodeAddressCastABIWord(value string) (string, bool) {
