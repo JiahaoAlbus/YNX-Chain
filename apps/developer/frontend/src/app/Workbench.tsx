@@ -3,6 +3,7 @@ import { applyPackageMetadata, persistTerminalWorkspace, terminalCommonBase, mer
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
+import { applyEditorContent } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -400,16 +401,13 @@ export function Workbench() {
     open(path);
     setEditorLocation({ path, line, column, nonce: Date.now() });
   }, [open]);
-  const update = (value: string | undefined) => {
-    if (collaborationReadOnly) return;
+  const updateFile = (path: string, value: string | undefined) => {
+    if (collaborationReadOnly || packageBusy || projectSourceRef.current.id !== project.id || !Object.hasOwn(projectSourceRef.current.files, path)) return;
     const content = value ?? "";
-    setProject((current) => ({
-      ...current,
-      revision: current.revision + 1,
-      files: { ...current.files, [current.active]: content },
-    }));
-    setDirty((current) => new Set(current).add(project.active));
+    setProject((current) => applyEditorContent(current, project.id, path, content));
+    setDirty((current) => new Set(current).add(path));
   };
+  const update = (value: string | undefined) => updateFile(project.active, value);
   const save = async () => {
     try { await saveProject(project); }
     catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
@@ -1141,13 +1139,7 @@ export function Workbench() {
               splitPath={split ? second : undefined}
               splitContent={second ? project.files[second] : undefined}
               splitLanguage={second ? languageOf(second) : undefined}
-              onSplitChange={(value) =>
-                second &&
-                setProject((current) => ({
-                  ...current,
-                  files: { ...current.files, [second]: value ?? "" },
-                }))
-              }
+              onSplitChange={(value) => { if (second) updateFile(second, value); }}
               diffBase={diff?.base}
               fontSize={editorPreferences.fontSize}
               minimap={editorPreferences.minimap}
