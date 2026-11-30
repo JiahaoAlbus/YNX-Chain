@@ -18,13 +18,15 @@ if (process.argv[2] === '--ynx-watchdog') {
 } else if (process.argv[2] === '--ynx-guardian') {
   const { spawn } = await import('node:child_process');
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>{});
-  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET);channel.setEncoding('utf8');let buffer='',target;
+  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET);channel.setEncoding('utf8');let buffer='',target,targetOffered=false;
   const send=value=>channel.write(JSON.stringify(value)+'\n');
   channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid,outputFenceVersion:1}));
   const stopOriginalTarget=()=>{if(target&&target.exitCode===null&&target.signalCode===null)target.kill('SIGTERM');};
   channel.on('error',stopOriginalTarget);
-  channel.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(message.kind!=='target'||target)continue;
-    const fence=/^[a-f0-9]{64}$/.test(message.outputFence||'')?message.outputFence:undefined;
+  channel.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(message.kind!=='target'||targetOffered)continue;
+    targetOffered=true;
+    if(Object.hasOwn(message,'outputFence')&&(typeof message.outputFence!=='string'||!/^[a-f0-9]{64}$/.test(message.outputFence))){send({op:'target-exit',code:null,signal:null,error:'Invalid JavaScript output fence'});continue;}
+    const fence=message.outputFence;
     target=spawn(message.executable,message.args,{cwd:message.cwd,env:message.env,stdio:fence?['inherit','pipe','pipe']:'inherit'});
     if(fence){process.stdout.on('error',()=>{});process.stderr.on('error',()=>{});target.stdout.pipe(process.stdout,{end:false});target.stderr.pipe(process.stderr,{end:false});}
     let targetError;

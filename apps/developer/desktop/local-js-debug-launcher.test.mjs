@@ -142,6 +142,14 @@ test('fenced guardian preserves signalled and failed original targets',{skip:pro
   finally{if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await guardianDone;for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));}
  }}finally{await rm(root,{recursive:true,force:true});}
 });
+test('guardian rejects a malformed output fence without starting the target',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'bad-fence.sock'),marker=join(root,'must-not-start'),sockets=new Set();let result;
+ const target=`require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`;
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let pending='';socket.on('data',data=>{pending+=data;for(let end;(end=pending.indexOf('\n'))>=0;){const message=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1);if(message.op==='guard'){const original={kind:'target',executable:process.execPath,args:['-e',target],cwd:root,env:{PATH:'/usr/bin:/bin'}};socket.write(JSON.stringify({...original,outputFence:'invalid'})+'\n'+JSON.stringify({...original,outputFence:'a'.repeat(64)})+'\n');}else if(message.op==='target-exit'){result=message;socket.end();}}});});await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
+ const guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',resolve));
+ try{await done;assert.match(result?.error||'',/invalid.*fence/i);await assert.rejects(readFile(marker),error=>error.code==='ENOENT');}
+ finally{if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
 test('fenced guardian shows a short prompt before waiting for target input',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'prompt.sock'),sockets=new Set(),token='c'.repeat(64);let result,complete=false,resolveDone,guardian,output='',sentInput=false;
  const done=new Promise(resolve=>resolveDone=resolve),check=()=>{if(result&&complete)resolveDone();};
