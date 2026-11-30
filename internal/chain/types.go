@@ -1090,6 +1090,7 @@ type ContractFunctionABI struct {
 	Outputs                 []string             `json:"outputs,omitempty"`
 	StateMutability         string               `json:"stateMutability"`
 	ReturnValue             string               `json:"returnValue,omitempty"`
+	SourceStringLiteral     bool                 `json:"sourceStringLiteral,omitempty"`
 }
 
 type ContractCallResult struct {

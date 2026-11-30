@@ -2,6 +2,7 @@ package chain
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
@@ -120,6 +121,66 @@ func TestContractABIDynamicReturn(t *testing.T) {
 			if got, want := encodeContractReturn(expr, []string{"bytes"}), evmHexData(expr); got != want {
 				t.Errorf("encode unsupported byte expression %q = %q, want original fallback %q", expr, got, want)
 			}
+		}
+	})
+}
+
+func TestContractSourceStringLiteralReturn(t *testing.T) {
+	const source = `pragma solidity ^0.8.24; contract LiteralStrings {
+		function plain() external pure returns (string memory) { return "hello"; }
+		function empty() external pure returns (string memory) { return ""; }
+		function single() external pure returns (string memory) { return 'left; right'; }
+		function unicodeText() external pure returns (string memory) { return unicode"你好"; }
+		function expression(string memory text) public pure returns (string memory) { return text; }
+		function escaped() external pure returns (string memory) { return "left\nright"; }
+		function adjacent() external pure returns (string memory) { return "left" 'right'; }
+	}`
+	const address = "0x0000000000000000000000000000000000000001"
+	artifact := AnalyzeContractSource("LiteralStrings", source)
+	artifact.Address = address
+	serialized, err := json.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored ContractArtifact
+	if err := json.Unmarshal(serialized, &restored); err != nil {
+		t.Fatal(err)
+	}
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = restored
+	for _, tc := range []struct{ name, value string }{
+		{"plain", "hello"}, {"empty", ""}, {"single", "left; right"}, {"unicodeText", "你好"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
+			want += strings.Repeat("00", (32-len(tc.value)%32)%32)
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != want ||
+				got.ExecutionStatus != "source_analyzer_literal_return" {
+				t.Fatalf("source call = %+v (%v), want %q and ABI bytes %s", got, err, tc.value, want)
+			}
+		})
+	}
+	t.Run("fallback", func(t *testing.T) {
+		for _, tc := range []struct{ name, value string }{
+			{"expression", "text"}, {"escaped", `left\nright`}, {"adjacent", `left" 'right'`},
+		} {
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != evmHexData(tc.value) {
+				t.Errorf("source fallback = %+v (%v), want original result for %q", got, err, tc.name)
+			}
+		}
+		// A previously saved artifact has no marker that distinguishes a literal from an expression.
+		const oldAddress = "0x0000000000000000000000000000000000000002"
+		devnet.contracts[oldAddress] = ContractArtifact{
+			Address: oldAddress, ArtifactKind: contractArtifactKind,
+			Functions: []ContractFunctionABI{
+				{Name: "plain", StateMutability: "pure", Outputs: []string{"string"}, ReturnValue: "hello"},
+			},
+		}
+		got, err := devnet.CallContract(oldAddress, "plain")
+		if err != nil || got.ReturnValue != "hello" || got.EncodedResult != evmHexData("hello") {
+			t.Errorf("historical artifact returned %+v (%v)", got, err)
 		}
 	})
 }

@@ -22,7 +22,7 @@ func buildContractArtifactFromCompiler(address, deployer, name, source string, v
 	sourceHash := hashParts("source", source)
 	compiler := SolidityCompilerConfig()
 	events := extractContractEvents(source)
-	functions := extractContractFunctions(source)
+	functions := extractContractFunctions(source, !hasCompilerArtifact)
 	storageMatches := publicStateSlotPattern.FindAllStringSubmatch(source, -1)
 	runtimeStorageSlots := runtimeStorageSlotsFromMatches(storageMatches)
 	runtimeStorage := runtimeStorageFromMatches(source, deployer, constructorArgs, storageMatches)

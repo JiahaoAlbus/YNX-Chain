@@ -2947,13 +2947,20 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 			if artifact.ArtifactKind == contractPinnedArtifactKind {
 				executionStatus = "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset"
 			}
+			var encodedResult string
+			if candidate.SourceStringLiteral && artifact.ArtifactKind == contractArtifactKind &&
+				len(candidate.Outputs) == 1 && candidate.Outputs[0] == "string" {
+				encodedResult = encodeABIDynamicBytes([]byte(candidate.ReturnValue))
+			} else {
+				encodedResult = encodeContractReturn(candidate.ReturnValue, candidate.Outputs)
+			}
 			return ContractCallResult{
 				Address:                 artifact.Address,
 				Function:                candidate.Name,
 				Signature:               candidate.Signature,
 				Selector:                candidate.Selector,
 				ReturnValue:             candidate.ReturnValue,
-				EncodedResult:           encodeContractReturn(candidate.ReturnValue, candidate.Outputs),
+				EncodedResult:           encodedResult,
 				RuntimeMode:             artifact.RuntimeMode,
 				ArtifactKind:            artifact.ArtifactKind,
 				ExecutionStatus:         executionStatus,
@@ -4758,7 +4765,7 @@ func parseContractEventInputs(raw string) []ContractEventInput {
 	return inputs
 }
 
-func extractContractFunctions(source string) []ContractFunctionABI {
+func extractContractFunctions(source string, sourcePreview bool) []ContractFunctionABI {
 	functions := []ContractFunctionABI{}
 	for source != "" {
 		var declaration string
@@ -4802,15 +4809,25 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 			types = append(types, input.Type)
 		}
 		signature := fmt.Sprintf("%s(%s)", name, strings.Join(types, ","))
+		expression := extractSimpleReturnExpression(body)
+		returnValue := sourceReturnValue(expression, outputs)
+		stringLiteral := false
+		if sourcePreview && len(outputs) == 1 && outputs[0] == "string" {
+			if literal, ok := simpleSolidityStringLiteral(expression); ok {
+				returnValue = literal
+				stringLiteral = true
+			}
+		}
 		functions = append(functions, ContractFunctionABI{
-			Name:            name,
-			Signature:       signature,
-			Selector:        "0x" + hashParts("evm-selector", signature)[:8],
-			SelectorSource:  "local-deterministic-source-signature",
-			Inputs:          inputs,
-			Outputs:         outputs,
-			StateMutability: stateMutability,
-			ReturnValue:     extractSimpleReturnValue(body, outputs),
+			Name:                name,
+			Signature:           signature,
+			Selector:            "0x" + hashParts("evm-selector", signature)[:8],
+			SelectorSource:      "local-deterministic-source-signature",
+			Inputs:              inputs,
+			Outputs:             outputs,
+			StateMutability:     stateMutability,
+			ReturnValue:         returnValue,
+			SourceStringLiteral: stringLiteral,
 		})
 	}
 	return functions
@@ -4946,10 +4963,8 @@ func parseContractReturnTypes(raw string) []string {
 // become return keywords or statement delimiters.
 var simpleReturnTokens = regexp.MustCompile(solidityCommentOrString + `|[[:alnum:]_$]+|;`)
 
-func extractSimpleReturnValue(body string, outputs []string) string {
-	var value string
+func extractSimpleReturnExpression(body string) string {
 	valueStart := -1
-scan:
 	for offset := 0; offset < len(body); {
 		match := simpleReturnTokens.FindStringIndex(body[offset:])
 		if match == nil {
@@ -4963,12 +4978,15 @@ scan:
 			}
 		case ";":
 			if valueStart >= 0 {
-				value = strings.TrimSpace(withoutSolidityComments(body[valueStart:start]))
-				break scan
+				return strings.TrimSpace(withoutSolidityComments(body[valueStart:start]))
 			}
 		}
 		offset = end
 	}
+	return ""
+}
+
+func sourceReturnValue(value string, outputs []string) string {
 	if len(outputs) == 1 && (strings.HasPrefix(value, `hex"`) || strings.HasPrefix(value, "hex'")) {
 		if outputs[0] == "bytes" {
 			if _, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
@@ -4981,6 +4999,24 @@ scan:
 		}
 	}
 	return strings.Trim(value, `"`)
+}
+
+func simpleSolidityStringLiteral(expression string) (string, bool) {
+	value, unicodeLiteral := strings.CutPrefix(expression, "unicode")
+	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') || value[len(value)-1] != value[0] {
+		return "", false
+	}
+	quote := value[0]
+	value = value[1 : len(value)-1]
+	if strings.IndexByte(value, quote) >= 0 || !utf8.ValidString(value) {
+		return "", false
+	}
+	for _, char := range value {
+		if char == '\\' || char < ' ' || char == 0x7f || (!unicodeLiteral && char > 0x7f) {
+			return "", false
+		}
+	}
+	return value, true
 }
 
 func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {
