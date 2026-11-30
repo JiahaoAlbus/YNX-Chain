@@ -76,7 +76,10 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         const base = authorityKey(watch.relative), candidate = authorityKey(change.path);
         if (base && candidate !== base && !candidate.startsWith(base + '/')) {
           const foldedBase = base.toLowerCase(), foldedCandidate = candidate.toLowerCase();
-          if (foldedCandidate === foldedBase || foldedCandidate.startsWith(foldedBase + '/')) ambiguous = true;
+          // A changed ancestor can remove or replace the watched directory.
+          // Request a refresh rather than silently dropping that event; fold
+          // conservatively because Windows path alias identity is uncertain.
+          if (foldedCandidate === foldedBase || foldedCandidate.startsWith(foldedBase + '/') || foldedBase.startsWith(foldedCandidate + '/')) ambiguous = true;
           continue;
         }
         const tail = base ? change.path.slice(watch.relative.length).replace(/^\//, '') : change.path;

@@ -188,6 +188,12 @@ test('nonrecursive project watches ignore nested paths and preserve direct chang
  const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project/src'),{recursive:false});
  try{await waitFor(()=>events.length);assert.deepEqual(events.map(value=>[value.resource.toString(),value.type]),[[new URI('file:///C:/project/src/direct.cpp').toString(),1]]);}finally{watch.dispose();provider.dispose();}
 });
+test('an ancestor replacement requests a refresh of a nested project watch',async()=>{
+ const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider'),disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\'),onDidChangeCapabilities:()=>({dispose(){}}),onDidChangeFile:()=>({dispose(){}}),onFileWatchError:()=>({dispose(){}})};let polled=false,errors=0;
+ const channel={async watchStart(){},async watchStop(){},async watchPoll(){if(polled)return{overflow:false,changes:[]};polled=true;return{overflow:false,changes:[{path:'src',type:2}]};}};
+ const server=new FileSystemProviderServer();server.provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});server.setClient({notifyDidChangeFile(){},notifyFileWatchError(){errors++;}});server.init();
+ try{await server.watch(1,'file:///C:/project/src/nested',{recursive:true});await waitFor(()=>polled);assert.equal(errors,1);}finally{server.dispose();}
+});
 test('an external project change invalidates an in-flight older read and its save baseline',async()=>{
  const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let finishRead,releasePoll,reads=0,events=0,saves=0;
  const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);},read(){if(++reads===1)return Promise.resolve({content:Buffer.from('old'),sha256:digestOf('old')});return new Promise(resolve=>finishRead=resolve);},async save(){saves++;}};
