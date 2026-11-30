@@ -10,10 +10,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 const require=createRequire(import.meta.url),skip=process.platform==='darwin'?false:'The descriptor helper is currently available only on macOS.';
-const {compile,localWriterOptions,parseOutputIdentity}=require('./ts-compile.cjs'),ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
+const {compile,localWriterOptions,parseOutputIdentity,parseSourceIdentity}=require('./ts-compile.cjs'),ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
 test('local compiler identity requires exact decimal device and inode',()=>{
  assert.deepEqual(parseOutputIdentity('7','42'),{dev:7n,ino:42n});
  for(const values of [[undefined,'1'],['1',''],['-1','2'],['01','2'],['1','2x'],['1'.repeat(33),'2']])assert.throws(()=>parseOutputIdentity(...values),/identity is unavailable/);
+ for(const values of [[undefined,'1'],['1',''],['-1','2'],['01','2'],['1','2x'],['1'.repeat(33),'2']])assert.throws(()=>parseSourceIdentity(...values),/source identity is unavailable/);
 });
 test('unsupported local platforms and missing runtime never fall back to path writes',()=>{
  for(const [env,platform] of [[{YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:'/runtime'},'win32'],[{YNX_WORKSPACE_MODE:'local'},'darwin']])assert.throws(()=>localWriterOptions(env,platform),/unavailable/);
@@ -88,6 +89,12 @@ test('compiler rejects output replaced before the original task begins',{skip},(
  assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedIdentity:{dev:original.dev,ino:original.ino}}),/output directory changed/i);
  assert.deepEqual(await fsp.readdir(old),[]);assert.deepEqual(await fsp.readdir(output),['user-data']);assert.equal(await fsp.readFile(path.join(output,'user-data'),'utf8'),'keep');
 }));
+test('compiler rejects a source replaced before the original task begins',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),original=source+'-original';await fsp.writeFile(source,'console.log(42);');
+ const expected=await fsp.lstat(source,{bigint:true});await fsp.rename(source,original);await fsp.writeFile(source,'console.log(999);');
+ assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);
+ assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');assert.equal(await fsp.readFile(original,'utf8'),'console.log(42);');
+}));
 test('real compiler process binds its original task output and refuses a replacement',{skip,timeout:15000},()=>fixture(async f=>{
  const project=path.join(f.base,'project'),bundle=path.join(f.base,'bundle'),app=path.join(f.base,'app'),source=path.join(project,'main.ts');
  await fsp.mkdir(project);await fsp.writeFile(source,'console.log(42);');await fsp.mkdir(path.join(bundle,'src'),{recursive:true});await fsp.mkdir(path.join(bundle,'runtime'),{recursive:true});await fsp.mkdir(path.join(app,'lib','backend'),{recursive:true});
@@ -95,10 +102,12 @@ test('real compiler process binds its original task output and refuses a replace
  await fsp.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(bundle,'runtime','typescript'));
  await fsp.symlink(f.helper,path.join(app,'lib','backend','ynx-process-tree'));
  const env={...process.env,YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:app};
- const run=(output,id)=>spawnSync(process.execPath,[script,project,source,output,id.dev.toString(),id.ino.toString()],{encoding:'utf8',env});
+ const sourceIdentity=await fsp.lstat(source,{bigint:true});const run=(output,id)=>spawnSync(process.execPath,[script,project,source,output,id.dev.toString(),id.ino.toString(),sourceIdentity.dev.toString(),sourceIdentity.ino.toString()],{encoding:'utf8',env});
  const good=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),identity=await fsp.lstat(good,{bigint:true}),success=run(good,identity);assert.equal(success.status,0,success.stderr);assert.equal(spawnSync(process.execPath,[path.join(good,'main.js')],{encoding:'utf8'}).stdout.trim(),'42');
  const replaced=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),captured=await fsp.lstat(replaced,{bigint:true}),old=replaced+'-original';await fsp.rename(replaced,old);await fsp.mkdir(replaced);await fsp.writeFile(path.join(replaced,'user-data'),'keep');
  const refused=run(replaced,captured);assert.notEqual(refused.status,0);assert.match(refused.stderr,/output directory changed/i);assert.deepEqual(await fsp.readdir(old),[]);assert.deepEqual(await fsp.readdir(replaced),['user-data']);
+ const sourceOld=source+'-original',sourceOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),outputId=await fsp.lstat(sourceOutput,{bigint:true});await fsp.rename(source,sourceOld);await fsp.writeFile(source,'console.log(999);');
+ const sourceRefused=run(sourceOutput,outputId);assert.notEqual(sourceRefused.status,0);assert.match(sourceRefused.stderr,/source changed/i);assert.deepEqual(await fsp.readdir(sourceOutput),[]);assert.equal(await fsp.readFile(sourceOld,'utf8'),'console.log(42);');
 }));
 test('filesystem-root workspace compiles and runs the selected TypeScript through the descriptor owner',{skip},()=>fixture(async f=>{
  const source=path.join(f.base,'main.ts');await fsp.writeFile(source,'console.log(42);');const root=path.parse(f.base).root;

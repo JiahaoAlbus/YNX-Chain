@@ -8,7 +8,7 @@ const { createTsOperationJournal } = require('./ts-operation-journal.cjs');
 async function main(request, env = process.env) {
   const journal = createTsOperationJournal(env), { capability, intent } = journal.claim(request);
   process.on('SIGHUP', () => {});
-  const child = spawn(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), intent.workspace, intent.source, intent.output, String(intent.outputDevice), String(intent.outputInode)], {
+  const child = spawn(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), intent.workspace, intent.source, intent.output, String(intent.outputDevice), String(intent.outputInode), String(intent.sourceDevice), String(intent.sourceInode)], {
     cwd: intent.workspace, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {

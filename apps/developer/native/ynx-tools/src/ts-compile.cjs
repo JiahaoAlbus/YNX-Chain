@@ -12,8 +12,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
   const requestedOutput = fs.lstatSync(output, { bigint: true });
   if (!requestedOutput.isDirectory() || requestedOutput.isSymbolicLink()) throw Error('Compiler output directory is a link or unavailable.');
   if (writerOptions.expectedIdentity && (requestedOutput.dev !== writerOptions.expectedIdentity.dev || requestedOutput.ino !== writerOptions.expectedIdentity.ino)) throw Error('Compiler output directory changed before the original task began.');
+  const requestedSource = writerOptions.expectedSourceIdentity && fs.lstatSync(file, { bigint: true });
+  if (requestedSource && (!requestedSource.isFile() || requestedSource.isSymbolicLink() || requestedSource.dev !== writerOptions.expectedSourceIdentity.dev || requestedSource.ino !== writerOptions.expectedSourceIdentity.ino)) throw Error('Compiler source changed before the original task began.');
   root = fs.realpathSync(root); file = fs.realpathSync(file); output = fs.realpathSync(output);
   if (!inside(file, root) || !inside(output, root) || output === root) throw Error('TypeScript input or output escaped the project.');
+  if (requestedSource) { const source = fs.lstatSync(file, { bigint: true }); if (!source.isFile() || source.isSymbolicLink() || source.dev !== requestedSource.dev || source.ino !== requestedSource.ino) throw Error('Compiler source changed before the original task began.'); }
   const originalOutput = fs.lstatSync(output, { bigint: true });
   if (!originalOutput.isDirectory() || originalOutput.isSymbolicLink() || originalOutput.dev !== requestedOutput.dev || originalOutput.ino !== requestedOutput.ino) throw Error('Compiler output directory changed.');
   let outputFd, outputIdentity;
@@ -170,14 +173,17 @@ function parseOutputIdentity(dev, ino) {
   if (![dev, ino].every(value => typeof value === 'string' && /^(?:0|[1-9][0-9]{0,31})$/.test(value))) throw Error('Original compiler output identity is unavailable.');
   return { dev: BigInt(dev), ino: BigInt(ino) };
 }
+function parseSourceIdentity(dev, ino) {
+  try { return parseOutputIdentity(dev, ino); } catch { throw Error('Original compiler source identity is unavailable.'); }
+}
 if (require.main === module) {
   try {
-    const [root, file, output, dev, ino] = process.argv.slice(2);
+    const [root, file, output, dev, ino, sourceDev, sourceIno] = process.argv.slice(2);
     const ts = require('../runtime/typescript/lib/typescript.js');
     const options = localWriterOptions(process.env, process.platform);
-    if (process.env.YNX_WORKSPACE_MODE === 'local') options.expectedIdentity = parseOutputIdentity(dev, ino);
+    if (process.env.YNX_WORKSPACE_MODE === 'local') { options.expectedIdentity = parseOutputIdentity(dev, ino); options.expectedSourceIdentity = parseSourceIdentity(sourceDev, sourceIno); }
     const result = compile(ts, root, file, output, options);
     console.log(`TypeScript ${ts.version}: ${result}`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { compile, localWriterOptions, parseOutputIdentity };
+module.exports = { compile, localWriterOptions, parseOutputIdentity, parseSourceIdentity };

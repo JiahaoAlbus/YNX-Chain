@@ -210,6 +210,9 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const extension = api.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
       await extension.activate(); validate();
+      const sourceIdentity = await fs.lstat(location.realFile, { bigint: true });
+      if (!sourceIdentity.isFile() || sourceIdentity.isSymbolicLink()) throw Error('Original TypeScript source changed before compilation.');
+      validate();
       const output = await fs.mkdtemp(path.join(location.realWorkspace, '.ynx-ts-run-'));
       const outputIdentity = await fs.lstat(output, { bigint: true });
       if (!outputIdentity.isDirectory() || outputIdentity.isSymbolicLink()) throw Error('Original TypeScript output changed. Existing data was retained.');
@@ -218,7 +221,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       pending = job;
       validate();
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
-        new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output, outputIdentity.dev.toString(), outputIdentity.ino.toString()], { cwd: location.realWorkspace }), ['$tsc']);
+        new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output, outputIdentity.dev.toString(), outputIdentity.ino.toString(), sourceIdentity.dev.toString(), sourceIdentity.ino.toString()], { cwd: location.realWorkspace }), ['$tsc']);
       const expectedType=task.definition.type,expectedSource=task.source,expectedScheme=folder.uri.scheme,expectedFolder=folder.uri.fsPath,expectedProcess=task.execution?.process ?? task.execution?.command,expectedArgs=[...task.execution.args],expectedCwd=task.execution.options?.cwd;
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
       try {
