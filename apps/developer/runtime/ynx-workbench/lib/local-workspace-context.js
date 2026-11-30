@@ -59,7 +59,7 @@ class LocalWorkspaceContext {
       execute: async () => {
         const binding = this.projectBinding, root = this.boundRoot;
         if(this.stopped || !root || !binding) throw Error('The original project window is unavailable.');
-        const current = await this.waitForResult(()=>this.context.getContext(),this.contextTimeoutMs,'Original project verification timed out.');
+        const current = await this.waitForResult(()=>readProjectContext(this.context,this.contextTimeoutMs),this.contextTimeoutMs,'Original project verification timed out.');
         if(this.stopped || this.boundRoot !== root || this.projectBinding !== binding || !current || Object.keys(binding).some(key=>current[key]!==binding[key])) throw Error('The original project changed or is unavailable.');
         return this.workspace.open(root, { preserveWindow: true });
       },
@@ -175,8 +175,11 @@ class LocalWorkspaceContext {
     catch { this.reportVerificationFailure(); return; }
     if (this.stopped) return;
     let current;
-    try { current=await this.waitForResult(()=>this.context.getContext(),this.contextTimeoutMs,'Project context timed out.'); }
-    catch { this.reportVerificationFailure();return; }
+    try { current=await this.waitForResult(()=>readProjectContext(this.context,this.contextTimeoutMs),this.contextTimeoutMs,'Project context timed out.'); }
+    catch (error) {
+      retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.starting).catch(()=>{}).then(()=>{if(!this.stopped)return this.onStart();}));
+      this.reportVerificationFailure();return;
+    }
     if(this.stopped)return;
     if(!current || Object.keys(binding).some(key=>current[key]!==binding[key])) { this.reportVerificationFailure();return; }
     this.boundRoot = boundRoot; this.projectBinding = binding; this.windowsNative = binding.platform === 'win32';

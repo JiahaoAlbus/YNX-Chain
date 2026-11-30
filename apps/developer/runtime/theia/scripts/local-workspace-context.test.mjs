@@ -156,6 +156,28 @@ test('return to project does not open after its context verification resolves af
  await f.contribution.onStart();const returning=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();f.contribution.onStop();release({mode:'local',workspace:boundPath,projectId:'original'});
  await assert.rejects(returning,/original project/i);assert.deepEqual(f.opened,[]);
 });
+test('return to project shares the outstanding context query limit and ignores late replies',async t=>{
+ let calls=0;const pending=[];const f=fixture(t,{contextTimeoutMs:15,getContext(){if(++calls<=2)return Promise.resolve({mode:'local',workspace:boundPath});return new Promise(resolve=>pending.push(resolve));}});
+ await f.contribution.onStart();
+ const operations=Array.from({length:16},()=>f.commands.executeCommand('ynx.workbench.returnToProject').then(()=>null,error=>error));
+ const refused=await f.commands.executeCommand('ynx.workbench.returnToProject').then(()=>null,error=>error);
+ assert.equal(refused?.code,'PROJECT_CONTEXT_PENDING_LIMIT');assert.equal(calls,18);
+ await Promise.all(operations);assert.deepEqual(f.opened,[]);
+ pending[0]({mode:'local',workspace:boundPath});await settle();assert.deepEqual(f.opened,[]);
+ const retry=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();pending.at(-1)({mode:'local',workspace:boundPath});await retry;
+ assert.equal(f.opened.length,1);for(const resolve of pending)resolve({mode:'local',workspace:boundPath});
+});
+test('post-readiness verification retries after shared context capacity returns',async t=>{
+ let calls=0,ready;const pending=[],gate=new Promise(resolve=>ready=resolve);
+ const f=fixture(t,{ready:gate,contextTimeoutMs:20,getContext(){if(++calls===1||calls>17)return Promise.resolve({mode:'local',workspace:boundPath});return new Promise(resolve=>pending.push(resolve));}});
+ const startup=f.contribution.onStart();await settle();
+ const outstanding=Array.from({length:16},()=>readProjectContext(f.contribution.context,1000));
+ ready();await startup;assert.equal(calls,17);assert.equal(f.listeners,0);
+ pending[0]({mode:'local',workspace:'/stale'});await outstanding[0];
+ for(let i=0;i<30&&!f.listeners;i++)await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+ for(const resolve of pending)resolve({mode:'local',workspace:'/stale'});await Promise.all(outstanding);
+});
 test('native Open Folder command posts only the picker action, ignoring untrusted caller path arguments', async t => {
   const f = fixture(t); await f.contribution.onStart();
   assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'), true);
