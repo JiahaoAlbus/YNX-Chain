@@ -82,11 +82,12 @@ function activate(context) {
   register('ynx.chainProjectHistory', () => projectChain().saved());
   register('ynx.trackChainTransaction', () => projectChain().track());
   const jsCurrentFile = require('./js-current-file.cjs').createJsCurrentFile(vscode, process.env, context);
-  register('ynx.js.runActive', () => jsCurrentFile(true));
-  register('ynx.js.debugActive', () => jsCurrentFile(false));
+  const registerRun = (name, action) => context.subscriptions.push(vscode.commands.registerCommand(name, require('./run-command-handler.cjs').createRunCommandHandler(vscode, action, t)));
+  registerRun('ynx.js.runActive', () => jsCurrentFile(true));
+  registerRun('ynx.js.debugActive', () => jsCurrentFile(false));
   const tsCurrentFile = require('./ts-current-file.cjs').createTsCurrentFile(vscode, context, process.env);
-  register('ynx.ts.runActive', () => tsCurrentFile.start(true));
-  register('ynx.ts.debugActive', () => tsCurrentFile.start(false));
+  registerRun('ynx.ts.runActive', () => tsCurrentFile.start(true));
+  registerRun('ynx.ts.debugActive', () => tsCurrentFile.start(false));
   register('ynx.ts.cancel', () => tsCurrentFile.cancel());
   const tsRecovery = require('./ts-operation-recovery.cjs').createTsOperationRecovery(vscode, process.env, { translate: t });
   context.subscriptions.push(vscode.commands.registerCommand('ynx.ts.inspectOriginal', async request => {

@@ -56,6 +56,7 @@ class NativeWorkbenchCommands {
         const command = RUN_COMMANDS.get(commandId) ?? commandId;
         if (!this.commands.getCommand(command) || !this.commands.isEnabled(command)) throw Error('This command is unavailable in the current editor.');
         const value = await this.commands.executeCommand(command);
+        if (RUN_COMMANDS.has(commandId) && value === false) throw Error('The original run was not started.');
         if (commandId === 'core.save' && (value === undefined || value === null || value === false)) throw Error('The original file save was not confirmed.');
         if (commandId === 'core.saveAll' && value !== true) throw Error('The original file saves were not confirmed.');
         result = { action: 'command-result', requestId, accepted: true };

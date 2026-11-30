@@ -8,6 +8,20 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('native run command preserves cancellation and original launch failure through its extension handler',async()=>{
+ const {createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
+ const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
+ const registry=new CommandRegistry({getContributions:()=>[]}),messages=[],failure=Error('Original debugger refused launch');let action=async()=>false;
+ registry.registerCommand({id:'ynx.js.runActive'},{execute:createRunCommandHandler({window:{showErrorMessage:message=>{messages.push(message);return Promise.reject(Error('notification unavailable'));}}},()=>action(),value=>value)});
+ const document={languageId:'javascript'},uri={scheme:'file'};new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ try{
+  const id='fbcf6585-a642-40b7-bc06-57d8f7aff876';assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',id)).accepted,false);
+  action=async()=>{throw failure;};await assert.rejects(registry.executeCommand('ynx.workbench.runCurrentFile'),error=>error===failure);
+  assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',id)).accepted,false);assert.deepEqual(messages,[failure.message,failure.message]);
+  action=async()=>true;assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',id)).accepted,true);
+ }finally{native.onStop();}
+});
 test('Theia debug command retains an ambiguous JavaScript launch after an early session exit',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
  try {
