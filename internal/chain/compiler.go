@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -356,6 +357,17 @@ type discardedHardhatABI struct{}
 // The JSON decoder validates the value before calling UnmarshalJSON.
 func (*discardedHardhatABI) UnmarshalJSON([]byte) error { return nil }
 
+type discardedHardhatCreationCode struct{}
+
+// The decoder validates JSON syntax. Retain the string type check without
+// allocating storage for creation bytecode during runtime artifact reads.
+func (*discardedHardhatCreationCode) UnmarshalJSON(raw []byte) error {
+	if raw[0] == '"' || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	return errors.New("creation bytecode must be a JSON string or null")
+}
+
 type hardhatRuntimeArtifact struct {
 	bytecode string
 	payload  []byte
@@ -375,11 +387,12 @@ func readHardhatRuntimeArtifact(artifactPath string) (hardhatRuntimeArtifact, bo
 	if err != nil {
 		return hardhatRuntimeArtifact{}, false
 	}
-	// Keep the artifact's existing metadata checks while avoiding a copy of
-	// the ABI, which is already available on the registered contract.
+	// Only deployed bytecode is needed to execute the registered contract.
+	// Keep the original payload available for decoding custom errors.
 	var artifact struct {
 		hardhatArtifactFile
-		ABI discardedHardhatABI `json:"abi"`
+		ABI      discardedHardhatABI          `json:"abi"`
+		Bytecode discardedHardhatCreationCode `json:"bytecode"`
 	}
 	if err := json.Unmarshal(payload, &artifact); err != nil || artifact.DeployedBytecode == "" {
 		return hardhatRuntimeArtifact{}, false

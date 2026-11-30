@@ -1261,6 +1261,10 @@ func TestIDEStaticArtifactBytecodeReadCompatibility(t *testing.T) {
 	for _, tc := range []struct{ name, artifact string }{
 		{"compiled", `{"contractName":"Example","sourceName":"contracts/Example.sol","abi":[{"type":"function","name":"value"}],"bytecode":"0x60","deployedBytecode":"0x5f00"}`},
 		{"null-ABI", `{"abi":null,"deployedBytecode":"0x00"}`},
+		{"null-creation-code", `{"bytecode": null,"deployedBytecode":"0x5f00"}`},
+		{"escaped-creation-code", `{"bytecode": "\u0030x60","deployedBytecode":"0x5f00"}`},
+		{"non-string-creation-code", `{"bytecode":{"object":"0x60"},"deployedBytecode":"0x5f00"}`},
+		{"duplicate-invalid-creation-code", `{"BYTECODE":false,"bytecode":"0x60","deployedBytecode":"0x5f00"}`},
 		{"missing-code", `{"abi":[],"bytecode":"0x5f00"}`},
 		{"bad-metadata", `{"deployedBytecode":"0x5f00","sourceName":7}`},
 		{"truncated-file", `{"deployedBytecode":"0x5f00","abi":[`},
