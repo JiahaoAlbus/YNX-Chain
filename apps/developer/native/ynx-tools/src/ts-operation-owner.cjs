@@ -17,10 +17,25 @@ async function main(request, env = process.env) {
     cwd: intent.workspace, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
-    output.on('error', () => { input.unpipe(output); input.resume(); });
+    let blocked = false, omitted = false, closed = false;
+    output.on('error', () => { closed = true; });
+    output.on('drain', () => {
+      if (closed) return;
+      blocked = false; omitted = false;
+    });
     input.on('error', () => log.fail());
-    input.on('data', chunk => log.write(chunk));
-    input.pipe(output, { end: false });
+    input.on('data', chunk => {
+      log.write(chunk);
+      if (closed || output.destroyed) return;
+      if (blocked) {
+        if (!omitted) {
+          omitted = true;
+          output.write('\n[Live compiler output omitted while the client was not reading; inspect the original task log if available.]\n');
+        }
+        return;
+      }
+      blocked = !output.write(chunk);
+    });
   }
   return new Promise((resolve, reject) => {
     let spawnError;

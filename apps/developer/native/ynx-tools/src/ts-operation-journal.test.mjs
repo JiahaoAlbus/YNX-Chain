@@ -134,6 +134,19 @@ test('the original owner retains compiler output after its client pipes close',{
   const proof=f.journal.readRequest(id);assert.equal(proof.state,'exited');assert.equal(proof.end.log.status,'complete');const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(proof.intent,{...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},proof.end.log);assert.equal(log.status,'available');assert.match(log.text,/original stdout/);assert.match(log.text,/original stderr/);
  }finally{await fs.writeFile(release,'go').catch(()=>{});if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}
 }));
+test('the original compiler finishes and retains output when its client stops reading',{skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.',timeout:15000},()=>fixture(async f=>{
+ const id=randomUUID(),src=path.join(f.base,'extension','src'),backend=path.join(f.base,'app','lib/backend');await fs.mkdir(src,{recursive:true});await fs.mkdir(backend,{recursive:true});f.journal.prepare(id,f.output,f.source);
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ await fs.writeFile(path.join(src,'ts-compile.cjs'),"process.stdout.write(Buffer.alloc(1024*1024,65));");
+ const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const owner=spawn(process.execPath,[path.join(src,'ts-operation-owner.cjs'),id],{env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},stdio:['ignore','pipe','pipe']}),exited=once(owner,'exit');
+ try{
+  let proof;for(let i=0;i<300;i++){proof=f.journal.readRequest(id);if(proof.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,10));}
+  assert.equal(proof.state,'exited','an unconsumed client pipe must not prevent the original compiler from finishing');
+  const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(proof.intent,{...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},proof.end.log);assert.equal(log.status,'available');assert.equal(Buffer.byteLength(log.text),1024*1024);
+  let live='';owner.stdout.setEncoding('utf8');owner.stdout.on('data',chunk=>{live+=chunk;});owner.stdout.resume();const [code]=await exited;assert.equal(code,0);assert.match(live,/Live compiler output omitted/);
+ }finally{owner.stdout.destroy();owner.stderr.destroy();if(owner.exitCode===null&&owner.signalCode===null){await Promise.race([exited,new Promise(resolve=>setTimeout(resolve,1000))]);if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}}
+}));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
  const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);
