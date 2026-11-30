@@ -13,7 +13,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 )
 
-func TestIDEDevnetEthCallAcceptsCopiedAddress(t *testing.T) {
+func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
 	const deployer = "ynx_test_ide_copied_address"
@@ -39,6 +39,33 @@ func TestIDEDevnetEthCallAcceptsCopiedAddress(t *testing.T) {
 			assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": tc.to, "data": selector}, "latest"}, want)
 		})
 	}
+	t.Run("data-alias", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			fields map[string]any
+			err    string
+		}{
+			{name: "input-only", fields: map[string]any{"input": selector}},
+			{name: "both-match", fields: map[string]any{"data": selector, "input": selector}},
+			{name: "both-differ", fields: map[string]any{"data": selector, "input": "0x00000000"}, err: "eth_call data and input differ"},
+			{name: "input-type", fields: map[string]any{"input": 123}, err: "eth_call input must be a non-empty string"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tc.fields["to"] = artifact.Address
+				params := []any{tc.fields, "latest"}
+				if tc.err == "" {
+					assertRPCResultValue(t, server.URL, "eth_call", params, want)
+					return
+				}
+				var response map[string]any
+				doRPC(t, server.URL, "eth_call", params, &response)
+				rpcError, ok := response["error"].(map[string]any)
+				if response["result"] != nil || !ok || rpcError["code"] != float64(-32602) || rpcError["message"] != tc.err {
+					t.Fatalf("unexpected response: %v, want invalid params %q", response, tc.err)
+				}
+			})
+		}
+	})
 	t.Run("missing", func(t *testing.T) {
 		var response map[string]any
 		doRPC(t, server.URL, "eth_call", []any{map[string]string{"to": "0x" + strings.Repeat("0", 40), "data": selector}, "latest"}, &response)

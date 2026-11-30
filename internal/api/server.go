@@ -1946,7 +1946,21 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			if ok {
 				to := strings.TrimSpace(fmt.Sprint(call["to"]))
 				data := strings.TrimSpace(fmt.Sprint(call["data"]))
-				if to != "" && data != "" && data != "<nil>" {
+				if data == "<nil>" {
+					data = ""
+				}
+				if rawInput, present := call["input"]; present {
+					input, ok := rawInput.(string)
+					input = strings.TrimSpace(input)
+					if !ok || input == "" {
+						return nil, rpcInvalidParams("eth_call input must be a non-empty string")
+					}
+					if data != "" && data != input {
+						return nil, rpcInvalidParams("eth_call data and input differ")
+					}
+					data = input
+				}
+				if to != "" && data != "" {
 					result, err := s.devnet.CallContract(to, data)
 					if err != nil {
 						return nil, err
