@@ -65,6 +65,17 @@ test('a recovery view closed during creation does not prevent reopening its orig
  await f.commands.get('ynx.cpp.reconnectOriginalTask')();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,3,'an open original view is not duplicated');
  current.close();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,4,'the closed original view can be reopened');current.close();assert.equal(journal.listTerminals().length,1);
 });
+test('a delayed Windows task list cannot open recovery after the original project changes',async t=>{
+ for(const change of ['none','folder','folder path','trust','project identity','profile'])await t.test(change,async()=>{
+  const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),commands=new Map(),errors=[];let release,views=0,queried;
+  const listed=new Promise(resolve=>{queried=resolve;}),pending=new Promise(resolve=>{release=resolve;});
+  const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder]},debug:{},window:{createTerminal(){views++;return{show(){}};},showInformationMessage(){},showErrorMessage:value=>errors.push(value)},commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};},executeCommand:(_id,frame)=>{assert.equal(frame.op,'list');queried();return pending;}}};
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
+  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+  await listed;if(change==='folder')vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];else if(change==='folder path')folder.uri.fsPath='/private/tmp/other';else if(change==='trust')vscode.workspace.isTrusted=false;else if(change==='project identity')env.YNX_LOCAL_PROJECT_ID=randomUUID();else if(change==='profile')env.YNX_LOCAL_PROFILE='/private/tmp/other-profile';
+  release({op:'list',active:request,unreviewed:{}});await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(views,change==='none'?1:0);assert.equal(errors.length,0);
+ });
+});
 test('default debug output is exclusive to request and rejects foreign, reused or replaced directories', async () => {
  const f = await fixture(), request = randomUUID();
  const output = await createDebugBuildTarget(f.env, request); await output.validate();

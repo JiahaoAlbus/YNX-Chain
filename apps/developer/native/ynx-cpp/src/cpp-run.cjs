@@ -269,15 +269,20 @@ function registerCppRun(vscode, context, env) {
     recovered.set(request, view); return true;
   }
   async function restoreOriginalTerminals(quiet = false) {
-    if (env.YNX_WORKSPACE_MODE !== 'local' || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0].uri?.fsPath !== cppProjectRoot(env) || !vscode.EventEmitter || typeof vscode.window.createTerminal !== 'function' || !env.YNX_LOCAL_PROFILE) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
+    if (env.YNX_WORKSPACE_MODE !== 'local' || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || !cppProjectRoot(env) || vscode.workspace.workspaceFolders[0].uri?.scheme !== 'file' || vscode.workspace.workspaceFolders[0].uri.fsPath !== cppProjectRoot(env) || !vscode.EventEmitter || typeof vscode.window.createTerminal !== 'function' || !env.YNX_LOCAL_PROFILE) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
+    const folder = vscode.workspace.workspaceFolders[0], root = cppProjectRoot(env), projectId = env.YNX_LOCAL_PROJECT_ID, profile = env.YNX_LOCAL_PROFILE;
+    const current = () => env.YNX_WORKSPACE_MODE === 'local' && vscode.workspace.isTrusted && vscode.workspace.workspaceFolders?.length === 1 && vscode.workspace.workspaceFolders[0] === folder && folder.uri?.scheme === 'file' && folder.uri.fsPath === root && cppProjectRoot(env) === root && env.YNX_LOCAL_PROJECT_ID === projectId && env.YNX_LOCAL_PROFILE === profile;
+    const assertCurrent = () => { if (!current()) throw Error(t('project')); };
     if (windows) {
       const state = await taskIntent.list(), requests = [...new Set([...(state.active ? [state.active] : []), ...Object.keys(state.unreviewed)])]; let opened = 0;
-      for (const request of requests) if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, taskIntent, request, { onClose }))) opened++;
+      if (!current()) { if (!quiet) assertCurrent(); return; }
+      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, taskIntent, request, { onClose }))) opened++; }
       if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered')); return;
     }
     if (!existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
     const controls = taskIntent.listTerminals(); let opened = 0;
     for (const control of controls) {
+      assertCurrent();
       if (openRecovered(control.request, onClose => createRecoveredTerminal(vscode, taskIntent, control, { onClose }))) opened++;
     }
     if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered'));
