@@ -410,14 +410,18 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		return queryFeeHistory(height, events, req.Data)
 	}
-	if rawAddress, detail := strings.CutPrefix(req.Path, "/ide/contracts/"); detail {
-		address := strings.TrimSpace(rawAddress)
+	if rawAddress, detail := strings.CutPrefix(req.Path, "/ide/contracts/"); detail || req.Path == "/ide/contracts" {
 		// Sealing deep-copies each contract's storage and arguments. Capture
-		// that committed record together with its height before encoding.
+		// that committed collection and its height before encoding.
 		a.mu.RLock()
 		height, contracts := a.committed.Height, a.committed.Contracts
 		a.mu.RUnlock()
+		if !detail {
+			value, _ := json.Marshal(contracts)
+			return &abcitypes.ResponseQuery{Height: height, Value: value}, nil
+		}
 
+		address := strings.TrimSpace(rawAddress)
 		index, ok := bftContractIndex(contracts, address)
 		if !ok {
 			return &abcitypes.ResponseQuery{Code: 1, Height: height, Log: "IDE contract not found"}, nil
@@ -786,9 +790,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		return queryPayRecord(response, strings.TrimPrefix(req.Path, "/governance/executions/"), a.committed.GovernanceExecutions, func(v BFTGovernanceExecution) string { return v.ProposalID }, "governance execution")
 	case req.Path == "/governance/execution-audit":
 		response.Value, _ = json.Marshal(a.committed.GovernanceExecutionAudit)
-		return response, nil
-	case req.Path == "/ide/contracts":
-		response.Value, _ = json.Marshal(a.committed.Contracts)
 		return response, nil
 	case strings.HasPrefix(req.Path, "/ide/verifier/"):
 		address := strings.TrimPrefix(req.Path, "/ide/verifier/")
