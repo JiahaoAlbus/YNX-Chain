@@ -88,9 +88,10 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
 		return
 	}
-	path := "/ide/call/" + input.Address + "/" + input.Calldata
-	var caller string
-	if input.Caller != nil {
+	var path, caller string
+	if input.Caller == nil {
+		path = "/ide/call/" + input.Address + "/" + input.Calldata
+	} else {
 		caller = strings.ToLower(strings.TrimSpace(*input.Caller))
 		if !consensus.IsNativeAddress(caller) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical caller address is required"})
