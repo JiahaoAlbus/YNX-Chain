@@ -2915,7 +2915,11 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if len(candidate.Inputs) > 0 && callSelector == "" {
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
-				if bytecode, ok := hardhatDeployedBytecode(artifact.CompilerArtifact.ArtifactPath); ok {
+				artifactPath := ""
+				if artifact.CompilerArtifact != nil {
+					artifactPath = artifact.CompilerArtifact.ArtifactPath
+				}
+				if bytecode, ok := hardhatDeployedBytecode(artifactPath); ok {
 					callData := candidate.Selector
 					if callSelector != "" {
 						callData = normalizedCallData
@@ -2950,6 +2954,8 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					if callSelector != "" || len(candidate.Inputs) > 0 {
 						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)
 					}
+				} else if callSelector != "" {
+					return ContractCallResult{}, errors.New("local deployed bytecode artifact is unavailable")
 				}
 			}
 			executionStatus := "source_analyzer_literal_return"

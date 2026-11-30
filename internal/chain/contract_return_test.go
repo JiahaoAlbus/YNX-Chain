@@ -321,6 +321,60 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledMissingBytecode(t *testing.T) {
+	const artifactPath = "ide-bytes-echo.json"
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 1)
+	selector := methods["echo(bytes)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for echo(bytes)")
+	}
+	want := fmt.Sprintf("0x%064x%064x", 32, 0)
+	calldata := "0x" + selector + want[2:]
+	checkCall := func() {
+		t.Helper()
+		got, err := devnet.CallContract(address, calldata)
+		if err != nil || got.ReturnValue != "0x" || got.EncodedResult != want ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("compiled echo returned %+v (%v), want %s", got, err, want)
+		}
+	}
+	checkCall()
+	const backup = artifactPath + ".saved"
+	if err := os.Rename(artifactPath, backup); err != nil {
+		t.Fatal(err)
+	}
+	checkUnavailable := func() {
+		t.Helper()
+		got, err := devnet.CallContract(address, calldata)
+		if err == nil || err.Error() != "local deployed bytecode artifact is unavailable" ||
+			got.EncodedResult != "" || got.ExecutionStatus != "" {
+			t.Errorf("call with unavailable bytecode returned %+v (%v), want an unavailable artifact error", got, err)
+		}
+	}
+	t.Run("missing-file", func(t *testing.T) {
+		checkUnavailable()
+	})
+	t.Run("missing-bytecode", func(t *testing.T) {
+		if err := os.WriteFile(artifactPath, []byte(`{"deployedBytecode":""}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkUnavailable()
+	})
+	if err := os.Rename(backup, artifactPath); err != nil {
+		t.Fatal(err)
+	}
+	checkCall()
+	t.Run("missing-compiler-metadata", func(t *testing.T) {
+		original := devnet.contracts[address]
+		withoutMetadata := original
+		withoutMetadata.CompilerArtifact = nil
+		devnet.contracts[address] = withoutMetadata
+		t.Cleanup(func() { devnet.contracts[address] = original })
+		checkUnavailable()
+	})
+	checkCall()
+}
+
 func TestIDECompiledRevertReporting(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-revert.json", 2)
 	selector := methods["fails()"]
