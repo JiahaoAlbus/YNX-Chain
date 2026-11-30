@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -104,7 +104,11 @@ class LocalJsDebugTerminalContribution {
             confirmed = true;
           } finally { endInputTracking(terminal, input, confirmed); }
           if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
-          result = { processId: await terminal.processId };
+          let pidTimer;
+          try { result = { processId: await Promise.race([terminal.processId, new Promise((_, reject) => {
+            pidTimer = setTimeout(() => reject(Error('Original JavaScript terminal PID timed out; its outcome is unconfirmed.')), owner.pidTimeoutMs);
+          })]) }; } finally { clearTimeout(pidTimer); }
+          await ensureProject();
           if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
           if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
         } catch (error) {

@@ -254,6 +254,26 @@ test('a stalled process-info read cannot hang launch or send its command after t
  if(outcome==='hung')release({});assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/timed out/i);assert.equal(closes,1);
  await assert.rejects(value.runInTerminal(request),/unresolved/);release({});await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(closes,1);contribution.onStop();
 });
+test('a lost shell PID reply settles a launched JavaScript terminal without replay',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let release,writes=0,closes=0,created=0;
+ contribution.pidTimeoutMs=10;const pid=new Promise(resolve=>release=resolve);class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:pid,start:async()=>{},executeCommand:async function(){this.sendText('original command');},
+  waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
+ value.terminalServer={async newTerminal(){created++;return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')release(123);assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/PID.*timed out/i);assert.equal(writes,1);assert.equal(closes,1);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);release(123);await new Promise(resolve=>setImmediate(resolve));assert.equal(created,1);assert.equal(writes,1);contribution.onStop();
+});
+test('a JavaScript terminal PID cannot be returned to a replaced same-path project',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),context={mode:'local',workspace:'/project',projectId};
+ let release,entered,writes=0,closes=0;const pid=new Promise(resolve=>release=resolve),sent=new Promise(resolve=>entered=resolve);contribution.context.getContext=async()=>context;
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:pid,start:async()=>{},executeCommand:async function(){this.sendText('original command');},
+  waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;entered();return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request);await sent;context.projectId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';release(123);
+ await assert.rejects(pending,/project.*changed/i);assert.equal(writes,1);assert.equal(closes,1);await assert.rejects(value.runInTerminal(request),/project.*changed|unresolved/i);contribution.onStop();
+});
 test('ending the original session during Theia process-info lookup prevents terminal input',async()=>{
  const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),{TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
  let release,entered,writes=0,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
