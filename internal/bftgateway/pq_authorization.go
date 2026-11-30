@@ -43,8 +43,13 @@ func (g *Gateway) queryPQWalletJSON(ctx context.Context, path string, out any) (
 	if err != nil || height < 0 || strconv.FormatInt(height, 10) != response.Height {
 		return 0, errors.New("invalid PQ Wallet ABCI response height")
 	}
-	payload, err := base64.StdEncoding.DecodeString(response.Value)
-	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxPQWalletQueryBytes || base64.StdEncoding.EncodeToString(payload) != response.Value {
+	if len(response.Value) > base64.StdEncoding.EncodedLen(consensus.MaxPQWalletQueryBytes) {
+		return 0, errors.New("invalid bounded PQ Wallet ABCI value")
+	}
+	payload, err := base64.StdEncoding.Strict().DecodeString(response.Value)
+	// The exact encoded length excludes CR and LF ignored by the decoder.
+	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxPQWalletQueryBytes ||
+		base64.StdEncoding.EncodedLen(len(payload)) != len(response.Value) {
 		return 0, errors.New("invalid bounded PQ Wallet ABCI value")
 	}
 	if err := strictPQJSON(payload, out); err != nil {
