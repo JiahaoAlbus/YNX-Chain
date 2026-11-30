@@ -9,6 +9,10 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a
 function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive = false }) {
   const entries = new Map(), boundTasks = new WeakSet();
   const root = env.YNX_WORKSPACE_MODE === 'local' ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
+  function sameProcess(entry,task) {
+    try { return !!entry.process && task?.process===entry.process && entry.process.pid===entry.pid && entry.process.id===entry.terminal; }
+    catch { return false; }
+  }
   function admit(config) {
     let scope;try { scope = typeof config?._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
     const request=config?.[requestKey];
@@ -16,7 +20,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
       throw Error(`Original ${label} task identity is unavailable.`);
     // Reservation is synchronous and precedes the original server dispatch.
     // A pending reservation remains busy until the exact owned task exits.
-    if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running' || entry.state==='ended' && entry.managerBound && !entry.runSettled)) {
+    if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running' || entry.state==='ended' && entry.managerBound && (!entry.runSettled || !sameProcess(entry,entry.task)))) {
       entries.set(request,{state:'not-started',reason:'busy'});
       throw Error(`An ${label} task is already running or awaiting confirmation.`);
     }
@@ -25,7 +29,8 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
   }
   function observe(event,task,ended,server) {
     const config=task?.options?.config,request=config?.[requestKey],entry=entries.get(request);
-    if(!entry || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && (entry.task!==task || entry.config!==config || entry.manager!==server?.taskManager)) return;
+    if(!entry || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && (entry.task!==task || entry.config!==config || entry.manager!==server?.taskManager) || exclusive && entry.managerBound && !sameProcess(entry,task)) return;
+    if(exclusive && !entry.managerBound)return;
     // RPC callers can serialize lookalike event objects. Only the exact task
     // object already owned by the original task manager may establish a start;
     // an exit is proof only after that exact object has been observed.
@@ -36,25 +41,28 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
   function query(request) {
     if(!uuid(request)) throw Error(`Invalid ${label} task identity.`);
     const entry=entries.get(request);
-    if(!entry || entry.state==='pending' || entry.state==='ended' && entry.managerBound && !entry.runSettled) return {request,status:'unknown'};
+    if(!entry || entry.state==='pending' || entry.state==='ended' && entry.managerBound && (!entry.runSettled || !sameProcess(entry,entry.task))) return {request,status:'unknown'};
     if(entry.state==='not-started') return {request,status:'not-started',reason:entry.reason};
     return {request,status:entry.state,taskId:entry.taskId};
   }
   function bindManagerTask(manager,task,id) {
     const config=task?.options?.config,entry=entries.get(config?.[requestKey]);
     if(!entry || config?.type!==type || config._source!=='YNX' || config[markerKey]!==entry.marker || !Number.isSafeInteger(id) || id<0 || task.id!==id || manager?.get?.(id)!==task || boundTasks.has(task) || typeof task.onExit!=='function')return;
+    const process=task.process,pid=process?.pid,terminal=process?.id;
+    if(exclusive && (!process || typeof process!=='object' || !Number.isSafeInteger(pid) || pid<=1 || !Number.isSafeInteger(terminal) || terminal<0))return;
+    if(exclusive) { entry.process=process; entry.pid=pid; entry.terminal=terminal; }
     boundTasks.add(task);entry.managerBound=true;observe({taskId:id},task,false,{taskManager:manager});
     let subscription;subscription=task.onExit(event=>{try{observe(event,task,true,{taskManager:manager});}finally{subscription?.dispose();}});
   }
   function noteForwarded(event,task) {
     const entry=entries.get(task?.options?.config?.[requestKey]);
-    if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId)entry.forwarded=true;
+    if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId && (!exclusive || !entry.managerBound || sameProcess(entry,task)))entry.forwarded=true;
   }
   async function cancel(request) {
     if(!exclusive || !uuid(request))throw Error(`Original ${label} task identity is unavailable.`);
     const entry=entries.get(request);if(entry?.cancelPromise)return entry.cancelPromise;
     const task=entry?.task,manager=entry?.manager,id=entry?.taskId,kill=task?.kill;
-    const current=()=>entry?.state==='running' && Number.isSafeInteger(id) && id>=0 && task?.id===id && manager?.get?.(id)===task && task?.options?.config===entry.config && entry.config?.type===type && entry.config._source==='YNX' && entry.config._scope===entry.scope && entry.config[requestKey]===request && entry.config[markerKey]===entry.marker && task.kill===kill && typeof kill==='function';
+    const current=()=>entry?.state==='running' && Number.isSafeInteger(id) && id>=0 && task?.id===id && manager?.get?.(id)===task && task?.process===entry.process && entry.process?.pid===entry.pid && entry.process?.id===entry.terminal && Number.isSafeInteger(entry.pid) && entry.pid>1 && Number.isSafeInteger(entry.terminal) && entry.terminal>=0 && task?.options?.config===entry.config && entry.config?.type===type && entry.config._source==='YNX' && entry.config._scope===entry.scope && entry.config[requestKey]===request && entry.config[markerKey]===entry.marker && task.kill===kill && typeof kill==='function';
     if(!current())throw Error(`Original ${label} task identity is unavailable.`);
     let dispatched=false;
     const attempt=Promise.resolve().then(()=>{if(!current())throw Error(`Original ${label} task identity is unavailable.`);dispatched=true;const result=kill.call(task);if(!result || typeof result.then!=='function')throw Error(`Original ${label} cancellation acknowledgement is unavailable.`);return result;}).then(()=>({request,status:'requested'})).catch(error=>{if(!dispatched && entry.cancelPromise===attempt)entry.cancelPromise=undefined;throw error;});
@@ -65,7 +73,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     if(!exclusive || !entry || result?.taskId!==entry.taskId)return;
     if(entry.state!=='ended') { entry.runSettled=true; return; }
     if(entry.forwarded) { entry.runSettled=true; return; }
-    if(entry.replaying || !event || event.taskId!==entry.taskId || server.taskManager?.get?.(entry.taskId)!==task)return;
+    if(entry.replaying || !event || event.taskId!==entry.taskId || server.taskManager?.get?.(entry.taskId)!==task || entry.managerBound && !sameProcess(entry,task))return;
     // The runner returned after the original Task had already emitted exit,
     // before TaskServer subscribed. Replay that exact event only after the
     // server's normal created event, and retire only its still-owned object.
