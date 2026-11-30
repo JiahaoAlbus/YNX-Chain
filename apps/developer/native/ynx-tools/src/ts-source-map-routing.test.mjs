@@ -712,6 +712,15 @@ test('debug source maps preserve spaces, Unicode, hash and percent in project pa
   assert.equal(run.status,1);assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);
  } finally {await fs.rm(root,{recursive:true,force:true});}
 });
+for(const encoded of ['%20','%23','%25'])test(`debug source maps preserve a literal ${encoded} filename`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-literal-percent-')));
+ try{
+  const file=path.join(root,`literal${encoded}name.ts`),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(file,'const value = 42;\nthrow new Error(String(value));\n');
+  const result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('debug maps for an imported TypeScript file preserve URL delimiters',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx map imported-')));
  try {
