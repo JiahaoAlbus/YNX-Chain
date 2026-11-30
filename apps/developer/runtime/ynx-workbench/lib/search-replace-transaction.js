@@ -36,9 +36,9 @@ function assertNoPendingSearchReplacements() {
   if (activeReplacements.size || retainedModels.size) throw Error('Search replacement has unsaved or unconfirmed files. Open them from the search results and save or revert before closing.');
 }
 function collectMatches(nodes, isFile, isLine) {
-  const rows = [];
+  const rows = [], seen = new Set();
   const visit = node => {
-    if (isLine(node)) rows.push(node);
+    if (isLine(node)) { if (!seen.has(node)) { seen.add(node); rows.push(node); } }
     else if (isFile(node) || Array.isArray(node?.children)) for (const child of node.children || []) visit(child);
   };
   for (const node of nodes) visit(node);
@@ -166,10 +166,10 @@ async function openSearchResult(widget, original, args) {
 }
 async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
-  const nodes = node ? [node] : Array.from(widget.resultTree.values());
+  const selection = Array.isArray(node), nodes = selection ? node : node ? [node] : Array.from(widget.resultTree.values());
   const rows = collectMatches(nodes, dependencies.isFile, dependencies.isLine);
-  if (!rows.length) return dependencies.original.call(widget, node);
-  const explicitRow = !!node && dependencies.isLine(node), explicitFile = !!node && dependencies.isFile(node), explicitEditor = explicitRow || explicitFile;
+  if (!rows.length) return selection ? undefined : dependencies.original.call(widget, node);
+  const explicitRow = !selection && !!node && dependencies.isLine(node), explicitFile = !selection && !!node && dependencies.isFile(node), explicitEditor = explicitRow || explicitFile;
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;
@@ -178,7 +178,7 @@ async function replaceBatch(widget, node, dependencies) {
     const options = JSON.stringify(widget.searchOptions ?? null), searchOptions = JSON.parse(options);
     const snapshots = rows.map(searchRowSnapshot);
     const assertSearchCurrent = () => {
-      const current = collectMatches(node ? [node] : Array.from(widget.resultTree.values()), dependencies.isFile, dependencies.isLine);
+      const current = collectMatches(selection ? nodes : node ? [node] : Array.from(widget.resultTree.values()), dependencies.isFile, dependencies.isLine);
       if (widget.searchTerm !== query || widget._replaceTerm !== replacement || JSON.stringify(widget.searchOptions ?? null) !== options ||
           current.length !== rows.length || current.some((row, index) => row !== rows[index]) ||
           !rows.every((row, index) => isCurrentSearchRow(widget, row) && sameSearchRow(row, snapshots[index])))
@@ -218,6 +218,16 @@ async function replaceBatch(widget, node, dependencies) {
     // confirmed; the in-memory replacement remains available to the user.
     for (const [resource, document] of documents) if (document.dirty !== false || models.get(resource).getVersionId() !== appliedVersions.get(resource))
       throw Error('Some replacements could not be confirmed as saved or changed during saving. Review the open files and search results.');
+    if (selection) {
+      // Other matches in a selected file can move when only part of that file
+      // was replaced. Recompute the search rather than shifting stale nodes.
+      if (widget.searchTerm === query && widget._replaceTerm === replacement && JSON.stringify(widget.searchOptions ?? null) === options &&
+          rows.every((row, index) => isCurrentSearchRow(widget, row) && sameSearchRow(row, snapshots[index]))) {
+        try { await widget.search(query, searchOptions); }
+        catch (error) { throw Error('Replacement was saved, but search results could not be refreshed. Search again.', { cause: error }); }
+      }
+      return;
+    }
     if (explicitRow) {
       // Recompute the file's matches from its actual document. Shifting only
       // same-line columns misses multiline edits, regex lengths and previews.
@@ -256,6 +266,7 @@ async function replaceBatch(widget, node, dependencies) {
 }
 function install() {
   const { inject } = require('@theia/core/shared/inversify');
+  const { SelectableTreeNode } = require('@theia/core/lib/browser');
   const { MonacoWorkspace } = require('@theia/monaco/lib/browser/monaco-workspace');
   const { MessageService } = require('@theia/core/lib/common/message-service');
   const { MEMORY_TEXT } = require('@theia/core/lib/common');
@@ -291,6 +302,14 @@ function install() {
     });
   Widget.prototype.replace = function (node) {
     return replaceBatch(this, node, dependenciesFor(this));
+  };
+  Widget.prototype.doReplace = function (node, event) {
+    const selected = SelectableTreeNode.isSelected(node) ? this.selectionService.selection : [node];
+    event.stopPropagation();
+    const operation = selected.length > 1 ? replaceBatch(this, selected, dependenciesFor(this)) : this.replace(selected[0] ?? node);
+    return Promise.resolve(operation).catch(error => {
+      try { Promise.resolve(this.ynxSearchMessages.error(error?.message || 'The workspace replacement could not be completed.')).catch(() => {}); } catch {}
+    });
   };
   Widget.prototype.createReplacePreview = function (node) {
     return createReplacementPreview(this, node, dependenciesFor(this));

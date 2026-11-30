@@ -147,6 +147,14 @@ test('single result replacement recomputes later matches in the real edited Mona
  const dependencies={isFile:node=>node===file,isLine:node=>node===row,uri:value=>URI.parse(value),range:(match,end)=>new Range(match.line,match.character,end.line+1,end.character+1),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version})};
  await replaceBatch(widget,row,dependencies);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['longer old']);assert.deepEqual(matches,[8]);await h.undoRedo.undo(uri);assert.deepEqual(h.values(),['old old']);
 });
+test('multi-selected results in real Monaco files replace and undo as one workspace operation',async t=>{
+ const {replaceBatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['old old','old old']),errors=[];
+ const documents=new Map(h.resources.map(uri=>[uri.toString(),{textEditorModel:h.models.get(uri.toString()),dirty:false}])),root={folderUri:'project',children:[]},rows=[];
+ for(const uri of h.resources){const file={parent:root,children:[]},row={fileUri:uri.toString(),line:1,character:1,length:3,lineText:'old old',parent:file};file.children.push(row);root.children.push(file);rows.push(row);}
+ let refresh=0;const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'old',searchOptions:{useRegExp:false},_replaceTerm:'new',confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:3}),search:async()=>refresh++,ynxSearchWorkspace:{textModelService:{async createModelReference(uri){return{object:documents.get(uri.toString()),dispose(){}};}},async applyBulkEdit(edits){await applyTextTransaction(h.workspace,edits,h.dependencies);return{isApplied:true};},async saveAll(){}},ynxSearchMessages:{error:message=>errors.push(message)}};
+ const dependencies={isFile:node=>Array.isArray(node.children),isLine:node=>!!node.fileUri,uri:value=>URI.parse(value),range:(row,end)=>new Range(row.line,row.character,end.line+1,end.character+1),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version})};
+ await replaceBatch(widget,rows,dependencies);assert.deepEqual(errors,[]);assert.equal(refresh,1);assert.deepEqual(h.values(),['new old','new old']);await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['old old','old old']);
+});
 test('real retained Monaco models and workspace undo stacks restore every text edit, EOL and UTF-16 span from any caller',async t=>{
  const h=fixture(t),before=h.values();const changes=h.edits();changes[0].textEdit.eol=0;
  assert.deepEqual(await applyTextTransaction(h.workspace,changes,h.dependencies),{totalEdits:4,totalFiles:4});

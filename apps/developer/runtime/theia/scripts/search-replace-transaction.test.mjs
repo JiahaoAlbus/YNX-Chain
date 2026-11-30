@@ -47,6 +47,9 @@ test('installed Theia preview uses the current model and its normal in-memory UR
  const model={getVersionId:()=>1,getValueInRange:()=> 'old',validateRange:range=>range,getOffsetAt:position=>position.column-1,getValue:()=> 'old',getEOL:()=> '\n'};
  let disposed=0;const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'old',searchOptions:{useRegExp:false},_replaceTerm:'new',findEndCharacterPosition:()=>({line:0,character:3}),ynxSearchWorkspace:{textModelService:{async createModelReference(){return{object:{textEditorModel:model},dispose(){disposed++;}};}}}};
  const result=await SearchInWorkspaceResultTreeWidget.prototype.createReplacePreview.call(widget,file);assert.equal(result.scheme,'mem-txt');assert.equal(result.query,'new');assert.equal(disposed,1);
+ const file2={id:'file2',fileUri:'file:///project/other.txt',path:'/project',parent:root,selected:false,expanded:true,children:[]},row2={id:'match2',fileUri:file2.fileUri,line:1,character:1,length:3,lineText:'old',parent:file2,selected:true};file2.children.push(row2);root.children.push(file2);row.selected=true;
+ let applied=0,refreshed=0,stopped=0;widget.selectionService={selection:[row,row2]};widget.confirmReplaceAll=async()=>true;widget.ynxSearchMessages={error:message=>assert.fail(message)};widget.ynxSearchWorkspace.applyBulkEdit=async edits=>{applied=edits.length;return{isApplied:true};};widget.ynxSearchWorkspace.saveAll=async()=>{};widget.ynxSearchWorkspace.textModelService.createModelReference=async()=>({object:{textEditorModel:model,dirty:false},dispose(){}});widget.search=async()=>{refreshed++;};
+ await SearchInWorkspaceResultTreeWidget.prototype.doReplace.call(widget,row,{stopPropagation(){stopped++;}});assert.equal(stopped,1);assert.equal(applied,2);assert.equal(refreshed,1);
 });
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
@@ -75,6 +78,22 @@ test('multi-file replacement reports errors without waiting for notification dis
 test('unchanged multi-file replacement applies and saves its original matches',async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:2,removed:2});assert.deepEqual(f.errors,[]);
+});
+test('selected results across files form one transaction and refresh their search',async()=>{
+ const f=fixture(),nodes=f.rows.slice();let refresh=0;f.widget.search=async(query)=>{assert.equal(query,'old');refresh++;};
+ const pending=replaceBatch(f.widget,nodes,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.equal(refresh,1);assert.deepEqual(f.errors,[]);
+});
+test('overlapping selected file and result nodes replace each result only once',async()=>{
+ const f=fixture(),nodes=[f.rows[0].parent,f.rows[0],f.rows[1]];let edits;f.widget.ynxSearchWorkspace.applyBulkEdit=async value=>{edits=value;for(const doc of f.documents.values())doc.dirty=true;return{isApplied:true};};f.widget.search=async()=>{};
+ const pending=replaceBatch(f.widget,nodes,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(edits.length,2);assert.deepEqual(f.errors,[]);
+});
+test('a multi-selection with an unconfirmed save retains its results and dirty models',async()=>{
+ const f=fixture(),nodes=f.rows.slice();let refresh=0;f.widget.search=async()=>refresh++;f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=replaceBatch(f.widget,nodes,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(refresh,0);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);
+ for(const doc of f.documents.values())doc.setDirty(false);
 });
 test('replace all with one matching file confirms and uses the verified save path',async()=>{
  const f=fixture(['a']);let confirms=0;f.widget.confirmReplaceAll=async()=>{confirms++;return true;};
