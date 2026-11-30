@@ -100,6 +100,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         }
         else if (frame?.op === 'input-accepted' && attached && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence) { inputPending.phase = 'confirmation'; if (send({ op: 'input-observed', sequence: frame.sequence })) armInputTimeout(); else markInputUnknown(); }
         else if (frame?.op === 'input-confirmed' && attached && inputPending?.phase === 'confirmation' && frame.sequence === inputPending.sequence) { clearTimeout(inputTimer); inputTimer = undefined; inputBytes -= inputPending.bytes; inputPending = undefined; sendNextInput(); }
+        else if (frame?.op === 'input-rejected' && attached && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence && frame.reason === 'capacity') { clearTimeout(inputTimer); inputTimer = undefined; inputPending = undefined; inputQueue.length = 0; inputBytes = 0; pendingHigh = ''; inputOverflow = true; write('\r\n[Terminal input history is full; the rejected and queued input was not sent.]\r\n'); }
         else if (frame?.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; settleAck(true); write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
         else if (frame?.op === 'error' && attached) { if(frame.controlUnknown===true)markInputUnknown();if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else { socket.destroy(); return; }

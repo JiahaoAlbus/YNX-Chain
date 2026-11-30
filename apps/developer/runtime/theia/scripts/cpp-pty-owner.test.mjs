@@ -63,6 +63,13 @@ test('original terminal input is journaled before write and confirmed before its
   }finally{onExit({exitCode:0});await owner.shutdown();}
  });
 });
+test('confirmed input capacity refusal sends no input and preserves normal retirement',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-input-limit-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,retired=0,writes=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){writes++;},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(){},onExit(){},onInput(){throw Object.assign(Error('full'),{code:'YNX_TERMINAL_INPUT_LIMIT'});},onInputObserved(){},onAcknowledge(){retired++;}});await owner.start();
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',sequence:1,data:'not sent'});await waitFor(()=>session.frames.some(frame=>frame.op==='input-rejected'));assert.deepEqual(session.frames.find(frame=>frame.op==='input-rejected'),{op:'input-rejected',sequence:1,reason:'capacity'});assert.equal(writes,0);onExit({exitCode:0});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='acknowledged'));assert.equal(retired,1);session.socket.destroy();}
+ finally{if(!owner.exited)onExit({exitCode:0});await owner.shutdown();}
+});
 test('legacy input cannot bypass a pending receipt on the same controller',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-receipt-mixed-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit;const writes=[];
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){writes.push(value);},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket});await owner.start();

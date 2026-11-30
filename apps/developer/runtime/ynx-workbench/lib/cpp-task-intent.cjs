@@ -244,7 +244,8 @@ function createCppTaskIntent(env) {
     privateDirectory(join(dir, 'terminal-input')); privateDirectory(join(dir, 'terminal-input', request));
     const ids = terminalInputIds.get(request);
     if (!ids) throw retained('Original terminal input journal was not initialized by this supervisor.');
-    if (!confirmed && (ids.has(id) || ids.size >= MAX_TERMINAL_INPUT_RECORDS)) throw retained('Terminal input history is full or its identity was reused; the input was not sent.');
+    if (!confirmed && ids.has(id)) throw retained('Terminal input identity was reused; the input was not sent.');
+    if (!confirmed && ids.size >= MAX_TERMINAL_INPUT_RECORDS) throw Object.assign(retained('Terminal input history is full; the input was not sent.'), { code: 'YNX_TERMINAL_INPUT_LIMIT' });
     const value = { version: 1, projectId, workspace, request, inputId: id };
     if (confirmed) {
       const path = join(dir, 'terminal-input', request, `${id}.json`), original = readTerminalInput(path, request, id);

@@ -129,6 +129,13 @@ test('a full terminal input queue drops the partial sequence and rejects later i
   assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);
  }finally{f.close();}
 });
+test('a confirmed input journal limit reports unsent input and permits the original exit acknowledgement',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('first');runtime.stdin.write('queued');await new Promise(resolve=>setImmediate(resolve));
+  bridge.emit('data',JSON.stringify({op:'input-rejected',sequence:1,reason:'capacity'})+'\n');runtime.stdin.write('later');bridge.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');await new Promise(resolve=>setImmediate(resolve));
+  const frames=bridge.writes.map(value=>JSON.parse(value));assert.deepEqual(frames.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);assert.equal(frames.filter(frame=>frame.op==='ack').length,1);assert.match(f.getOutputText(),/history is full.*not sent/i);assert.doesNotMatch(f.getOutputText(),/outcome is unknown/i);
+ }finally{f.close();}
+});
 test('terminal input overflow still observes the already dispatched original input',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
   bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('sent');

@@ -231,6 +231,14 @@ test('lost terminal input receipt prevents acknowledgement after the original ta
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
  await waitFor(()=>connections===1);await new Promise(resolve=>setTimeout(resolve,30));view.pty.handleInput('original');await waitFor(()=>connections===2&&view.ended);assert.match(text,/input outcome is unknown/i);assert.deepEqual(inputs,['original']);assert.equal(view.canAcknowledge,false);assert.equal(view.acknowledge(),false);assert.equal(acks,0);
 });
+test('a confirmed capacity refusal is shown as unsent and permits review of the original exit',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-limit-view-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let onExit,writes=0,retired=0,text='';
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){writes++;},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:base,env:{},request,token,socket,onStarted(){},onExit(){},onInput(){throw Object.assign(Error('full'),{code:'YNX_TERMINAL_INPUT_LIMIT'});},onInputObserved(){},onAcknowledge(){retired++;}});await owner.start();
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();if(!owner.exited)onExit({exitCode:0});await owner.shutdown();await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>owner.attached);view.pty.handleInput('not sent');await waitFor(()=>text.includes('history is full'));view.pty.handleInput('also not sent');assert.equal(writes,0);onExit({exitCode:0});await waitFor(()=>view.ended);assert.equal(view.canAcknowledge,true);assert.equal(await view.acknowledge(),true);assert.equal(retired,1);
+});
 test('a legacy owner without input receipts does not permit new input after a disconnected write', { timeout: 5000 }, async t => {
  const base=await mkdtemp('/private/tmp/ynxpty-legacy-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0;const inputs=[];
  const server=createServer(client=>{const number=++connections;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n');else if(frame.op==='input'){inputs.push(frame.data);if(number===1)client.destroy();}}});});
