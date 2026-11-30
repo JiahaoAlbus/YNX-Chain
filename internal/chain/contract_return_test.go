@@ -1502,7 +1502,9 @@ func TestIDECompiledSignedDivModLoop(t *testing.T) {
 		{"wide-words", 1 << 42, 1 << 40, 48, 1320},
 		{"negative-dividend", -256, 7, 48, -1716},
 		{"negative-divisor", 13, -3, 1, -3},
+		{"both-negative", -13, -3, 1, 3},
 		{"zero-divisor", 128, 0, 1, 0},
+		{"negative-with-zero-divisor", -128, 0, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check(big.NewInt(tc.value), big.NewInt(tc.divisor), tc.count, big.NewInt(tc.want))
@@ -1510,6 +1512,16 @@ func TestIDECompiledSignedDivModLoop(t *testing.T) {
 	}
 	t.Run("above-signed-64", func(t *testing.T) {
 		check(new(big.Int).SetUint64(^uint64(0)), big.NewInt(2), 1, new(big.Int).SetUint64(1<<63))
+	})
+	t.Run("minimum-int64-divided-by-minus-one", func(t *testing.T) {
+		check(big.NewInt(-1<<63), big.NewInt(-1), 1, new(big.Int).SetUint64(1<<63))
+	})
+	t.Run("below-int64", func(t *testing.T) {
+		value := new(big.Int).Sub(big.NewInt(-1<<63), big.NewInt(1))
+		check(value, big.NewInt(2), 1, big.NewInt((-1<<62)-1))
+	})
+	t.Run("large-positive-with-negative-divisor", func(t *testing.T) {
+		check(new(big.Int).SetUint64(^uint64(0)), big.NewInt(-2), 1, big.NewInt((-1<<63)+2))
 	})
 }
 

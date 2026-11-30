@@ -2,6 +2,7 @@ package chain
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -248,6 +249,9 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				vm.pushIDEUint64(quotient)
 				continue
 			}
+			if op == 0x05 && vm.pushSignedDivMod64(dividend, divisor, false) {
+				continue
+			}
 			quotient := new(big.Int)
 			if divisor.Sign() != 0 {
 				if op == 0x05 {
@@ -267,6 +271,9 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 					remainder = dividend.Uint64() % denominator
 				}
 				vm.pushIDEUint64(remainder)
+				continue
+			}
+			if op == 0x07 && vm.pushSignedDivMod64(dividend, divisor, true) {
 				continue
 			}
 			remainder := new(big.Int)
@@ -745,6 +752,58 @@ func (vm *evmSubsetVM) pushIDEUint64(value uint64) {
 		return
 	}
 	vm.stack = append(vm.stack, new(big.Int).SetUint64(value))
+}
+
+// pushSignedDivMod64 handles operands that fit int64 exactly.
+func (vm *evmSubsetVM) pushSignedDivMod64(dividend, divisor *big.Int, remainder bool) bool {
+	numerator, ok := evmWordInt64(dividend)
+	if !ok {
+		return false
+	}
+	denominator, ok := evmWordInt64(divisor)
+	if !ok {
+		return false
+	}
+	if denominator == 0 {
+		vm.pushIDEUint64(0)
+		return true
+	}
+	if !remainder && numerator == -1<<63 && denominator == -1 {
+		vm.pushIDEUint64(1 << 63)
+		return true
+	}
+	var result int64
+	if remainder {
+		result = numerator % denominator
+	} else {
+		result = numerator / denominator
+	}
+	if result >= 0 {
+		vm.pushIDEUint64(uint64(result))
+		return true
+	}
+	var word [32]byte
+	for i := range word[:24] {
+		word[i] = 0xff
+	}
+	binary.BigEndian.PutUint64(word[24:], uint64(result))
+	vm.stack = append(vm.stack, new(big.Int).SetBytes(word[:]))
+	return true
+}
+
+func evmWordInt64(value *big.Int) (int64, bool) {
+	if value.IsInt64() {
+		return value.Int64(), true
+	}
+	if value.BitLen() != 256 {
+		return 0, false
+	}
+	var word [32]byte
+	value.FillBytes(word[:])
+	if word[24] < 0x80 || bytes.Count(word[:24], []byte{0xff}) != 24 {
+		return 0, false
+	}
+	return int64(binary.BigEndian.Uint64(word[24:])), true
 }
 
 func (vm *evmSubsetVM) pushBool(value bool) {
