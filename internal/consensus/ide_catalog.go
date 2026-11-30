@@ -53,7 +53,8 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		return contracts[i].Address > query.After && contracts[i].Address >= query.Prefix
 	})
 	page := IDEContractPage{Contracts: make([]IDEContractSummary, 0, min(query.Limit, len(contracts)-start))}
-	for _, contract := range contracts[start:] {
+	for i := start; i < len(contracts); i++ {
+		contract := &contracts[i]
 		if !strings.HasPrefix(contract.Address, query.Prefix) {
 			break
 		}
