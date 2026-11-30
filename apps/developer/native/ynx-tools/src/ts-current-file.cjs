@@ -289,7 +289,16 @@ function createTsCurrentFile(api, context, environment = process.env) {
         }
         throw error;
       }
-      if (!started) { sessions.delete(job.token); throw Error('TypeScript launch failed or was cancelled. Retry from the source file.'); }
+      if (!started) {
+        const error = Error('TypeScript launch failed or was cancelled. Retry from the source file.');
+        // A refusal cannot retire a session already observed from this launch.
+        // Keep its original listener and output until that exact session ends.
+        if (job.session && !job.ended) {
+          job.startError = error; job.unresolvedPhase = 'debug'; unresolved = job;
+          try { await stop(job); } catch (cleanup) { throw new AggregateError([error, cleanup], 'TypeScript debug start and original session stop failed.', { cause: error }); }
+        } else sessions.delete(job.token);
+        throw error;
+      }
       if (disposed || generation !== epoch) {
         if (job.session) await stop(job);
         throw Error('TypeScript run was cancelled.');
