@@ -52,6 +52,13 @@ function isCurrentSearchRow(widget, row) {
   const file = row.parent, root = file?.parent;
   return !!root && widget.resultTree.get(root.folderUri) === root && !!root.children?.includes(file) && !!file.children?.includes(row);
 }
+function searchRowSnapshot(row) {
+  return [row.fileUri, row.line, row.character, row.length, typeof row.lineText === 'string' ? row.lineText : row.lineText?.text,
+    typeof row.lineText === 'string' ? undefined : row.lineText?.character];
+}
+function sameSearchRow(row, snapshot) {
+  return searchRowSnapshot(row).every((value, index) => value === snapshot[index]);
+}
 function matchesCurrentSearch(document, range, query, options, defaultWordSeparators) {
   const model = document?.textEditorModel;
   if (typeof query !== 'string' || typeof model?.findNextMatch !== 'function' || !range ||
@@ -86,10 +93,12 @@ async function replaceBatch(widget, node, dependencies) {
   const references = [], retained = []; let dispatched = false, failed = false, failure;
   try {
     const options = JSON.stringify(widget.searchOptions ?? null), searchOptions = JSON.parse(options);
+    const snapshots = rows.map(searchRowSnapshot);
     const assertSearchCurrent = () => {
       const current = collectMatches(node ? [node] : Array.from(widget.resultTree.values()), dependencies.isFile, dependencies.isLine);
       if (widget.searchTerm !== query || widget._replaceTerm !== replacement || JSON.stringify(widget.searchOptions ?? null) !== options ||
-          current.length !== rows.length || current.some((row, index) => row !== rows[index]) || !rows.every(row => isCurrentSearchRow(widget, row)))
+          current.length !== rows.length || current.some((row, index) => row !== rows[index]) ||
+          !rows.every((row, index) => isCurrentSearchRow(widget, row) && sameSearchRow(row, snapshots[index])))
         throw Error('Search or replacement changed. Review the results again.');
     };
     const targets = rows.map(row => ({ row, resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: searchOptions?.multiline ? undefined : dependencies.range(row, widget.findEndCharacterPosition(row)) }));
@@ -138,10 +147,10 @@ async function replaceBatch(widget, node, dependencies) {
       throw Error('Some replacements could not be confirmed as saved or changed during saving. Review the open files and search results.');
     // Remove the precise old matches, rather than a root which a new search
     // may have populated while the save was pending.
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       // Theia removes an empty root by URI, not by identity. An old detached
       // root with the same URI must never remove a newer search result tree.
-      if (isCurrentSearchRow(widget, row)) widget.removeNode(row);
+      if (isCurrentSearchRow(widget, row) && sameSearchRow(row, snapshots[index])) widget.removeNode(row);
     }
   } catch (error) {
     failed = true; failure = error;

@@ -32,6 +32,20 @@ for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement re
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.equal(f.counts().disposals,2);assert.match(f.errors[0],/changed/i);assert.equal(f.widget.ynxReplacing,false);
 });
+for(const [field,value] of [['line',2],['character',2],['length',2],['lineText','new'],['fileUri','different']])test(`multi-file replacement refuses a mutated result ${field} while documents open`,async()=>{
+ const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.rows[0][field]=value;f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/changed/i);
+});
+test('multi-file replacement refuses an in-place preview update while documents open',async()=>{
+ const f=fixture();f.rows[0].lineText={text:'old',character:1};const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.rows[0].lineText.text='new';f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.match(f.errors[0],/changed/i);
+});
+test('a result changed in place during save is retained for review',async()=>{
+ const f=fixture();let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),removed=[];
+ f.widget.removeNode=row=>removed.push(row);f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;for(const document of f.documents.values())document.dirty=false;};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await saving;f.rows[0].character=2;release();await pending;
+ assert.deepEqual(removed,[f.rows[1]]);assert.deepEqual(f.errors,[]);
+});
 test('multi-file replacement reports errors without waiting for notification dismissal',async()=>{
  const f=fixture();f.widget.ynxSearchMessages.error=message=>{f.errors.push(message);return new Promise(()=>{});};
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget._replaceTerm='different';f.gate.release();
