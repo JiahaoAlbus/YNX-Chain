@@ -364,6 +364,14 @@ func TestIDERevertReasonFallback(t *testing.T) {
 		}
 		return data
 	}
+	panicWord := func(code byte) []byte {
+		var data [36]byte
+		copy(data[:4], []byte{0x4e, 0x48, 0x7b, 0x71})
+		data[35] = code
+		return data[:]
+	}
+	widePanic := panicWord(0x11)
+	widePanic[4] = 1
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -371,7 +379,11 @@ func TestIDERevertReasonFallback(t *testing.T) {
 	}{
 		{"empty", nil, ""},
 		{"empty-string", reason(""), ""},
-		{"unknown-selector", []byte{0x4e, 0x48, 0x7b, 0x71}, ""},
+		{"unknown-selector", []byte{0xde, 0xad, 0xbe, 0xef}, ""},
+		{"truncated-panic", panicWord(0x11)[:35], ""},
+		{"oversized-panic", append(panicWord(0x11), 0), ""},
+		{"wide-panic-code", widePanic, ""},
+		{"unknown-panic-code", panicWord(0xff), ""},
 		{"truncated", reason("preview stopped")[:68], ""},
 		{"invalid-utf8", reason("\xff"), ""},
 		{"quoted-unicode", reason("检查\n失败"), strconv.Quote("检查\n失败")},
@@ -396,6 +408,13 @@ func TestIDERevertReasonFallback(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ordinary-static-call", func(t *testing.T) {
+		// Store Panic(0x11) followed by its argument and revert with that data.
+		const code = "0x634e487b7160e01b5f52601160045260245ffd"
+		if _, _, err := CallBoundedContract(code, "0x12345678", nil); err != errEVMExecutionReverted {
+			t.Fatalf("ordinary static call returned %v, want the generic revert error", err)
+		}
+	})
 }
 
 func TestIDECompiledCodeSize(t *testing.T) {
@@ -842,14 +861,15 @@ func TestIDECompiledSignedDivision(t *testing.T) {
 		{"negative-divisor", word(10), word(-3), word(-3), "-3"},
 		{"both-negative", word(-10), word(-3), word(3), "3"},
 		{"minimum-by-one", minimum, word(1), minimum, "-57896044618658097711785492504343953926634992332820282019728792003956564819968"},
-		{"minimum-by-minus-one", minimum, word(-1), "", ""},
-		{"zero-divisor", word(1), word(0), "", ""},
+		{"minimum-by-minus-one", minimum, word(-1), "", "Panic(0x11): arithmetic overflow or underflow"},
+		{"zero-divisor", word(1), word(0), "", "Panic(0x12): division or modulo by zero"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := devnet.CallContract(address, "0x"+selector+tc.left+tc.right)
 			if tc.encoded == "" {
-				if err == nil || !strings.Contains(err.Error(), "execution reverted") {
-					t.Fatalf("compiled call returned %+v (%v), want revert", got, err)
+				if !errors.Is(err, errEVMExecutionReverted) || !strings.HasSuffix(err.Error(), tc.display) ||
+					got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Fatalf("compiled call returned %+v (%v), want %s", got, err, tc.display)
 				}
 				return
 			}
