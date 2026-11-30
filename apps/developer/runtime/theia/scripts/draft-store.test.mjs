@@ -316,6 +316,16 @@ test('a substituted workspace identity marker cannot rebind an existing fresh ar
   await rm(f.workspace,{recursive:true});await rename(original,f.workspace);await writeFile(marker,markerBefore);assert.equal((await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list()).entries[0].text,'original unsaved draft');
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+for(const kind of ['changed','replaced with equal contents'])test(`a ${kind} workspace identity marker cannot be silently crossed by an in-flight checkpoint`,async()=>{
+ const f=await fixture(),marker=join(f.archive,'workspace-identity.json'),io=createRequire(import.meta.url)('node:fs/promises'),open=io.open;let raced=false;
+ try {
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original draft'},null);const first=await f.store.list();await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'second draft'},{entry:first.entries[0],generation:first.generation});
+  const snapshot=await f.store.list(),archive=join(f.archive,'a.json'),before=await readFile(archive),otherBefore=await readFile(join(f.archive,'b.json')),markerBefore=await readFile(marker);
+  io.open=async function(path,...args){const handle=await open.call(this,path,...args);if(typeof path==='string'&&path.includes('/.pending-')&&!raced){raced=true;if(kind==='changed')await writeFile(marker,JSON.stringify({schema:1,device:'0',inode:'0'}));else{const substitute=marker+'-replacement';await writeFile(substitute,markerBefore,{mode:0o600});await rename(substitute,marker);}}return handle;};
+  await assert.rejects(f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'new draft'},{entry:snapshot.entries[0],generation:snapshot.generation}),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.deepEqual(await readFile(archive),before);assert.deepEqual(await readFile(join(f.archive,'b.json')),otherBefore);
+  await writeFile(marker,markerBefore);const recovered=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(recovered.status,'read-only');assert.ok(recovered.entries.some(entry=>entry.text==='new draft'));assert.equal(await readFile(f.path,'utf8'),f.original);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
 test('an earlier marker-bound archive remains readable without embedded workspace identity',async()=>{
  const f=await fixture();try{
   await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'earlier marker-bound draft'},null);const archive=join(f.archive,'a.json'),envelope=JSON.parse(await readFile(archive,'utf8'));

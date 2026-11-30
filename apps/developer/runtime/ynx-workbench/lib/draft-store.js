@@ -106,7 +106,7 @@ class DraftRecoveryStore {
     const identity = scope.identities[0];
     if (binding?.schema !== 1 || typeof binding.device !== 'string' || typeof binding.inode !== 'string' || !/^[0-9]+$/.test(binding.device) || !/^[0-9]+$/.test(binding.inode) || binding.device !== String(identity.dev) || binding.inode !== String(identity.ino))
       throw fault('RECOVERY_SCOPE', 'Draft workspace identity changed. Existing backups were kept.');
-    return binding;
+    return { ...binding, markerIdentity: Object.fromEntries(['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].map(key => [key, stat[key]])) };
   }
   async load() {
     const scope = await this.scope(), valid = [], damaged = [];
@@ -169,6 +169,7 @@ class DraftRecoveryStore {
     if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
     const scope = await this.scope(), generation = state.generation + 1;
     const createBinding = !state.binding && state.generation === 0;
+    let binding = state.binding;
     const identity = scope.identities[0];
     const data = { schema: 1, workspaceHash: scope.workspaceHash, generation, entries, ...(state.binding || createBinding ? { workspaceIdentityRequired: true, workspaceIdentity: { device: String(identity.dev), inode: String(identity.ino) } } : {}) };
     const serialized = JSON.stringify({ data, sha256: hash(JSON.stringify(data)) });
@@ -179,11 +180,17 @@ class DraftRecoveryStore {
       try { await handle.writeFile(JSON.stringify({ schema: 1, device: String(identity.dev), inode: String(identity.ino) })); await handle.sync(); } finally { await handle.close(); }
       const directory = await fs.open(scope.directory, 'r');
       try { await directory.sync(); } catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; } finally { await directory.close(); }
-      if (!await this.workspaceBinding(scope)) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
+      binding = await this.workspaceBinding(scope);
+      if (!binding) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
     }
     const target = join(scope.directory, generation % 2 ? 'a.json' : 'b.json'), temporary = join(scope.directory, `.pending-${randomUUID()}`);
     const handle = await fs.open(temporary, 'wx', 0o600);
     try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
+    // Preserve the completed pending snapshot if the project or its binding
+    // changed while writing; do not replace either committed archive.
+    const observed = await this.workspaceBinding(await this.scope());
+    if (!!binding !== !!observed || binding && (binding.device !== observed.device || binding.inode !== observed.inode || Object.keys(binding.markerIdentity).some(key => binding.markerIdentity[key] !== observed.markerIdentity[key])))
+      throw fault('RECOVERY_SCOPE', 'Draft workspace identity changed. Existing backups were kept.');
     await fs.rename(temporary, target);
     const directory = await fs.open(scope.directory, 'r');
     try { await directory.sync(); } catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; } finally { await directory.close(); }
