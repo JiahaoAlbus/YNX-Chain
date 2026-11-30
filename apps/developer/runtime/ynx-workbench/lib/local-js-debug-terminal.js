@@ -108,7 +108,7 @@ class LocalJsDebugTerminalContribution {
             openTimer = setTimeout(() => { record.inputFailed = true; reject(Error('Original JavaScript terminal open timed out; its outcome is unconfirmed.')); }, owner.openTimeoutMs);
           })]); } finally { clearTimeout(openTimer); }
           await ensureProject(); ensureTerminal();
-          const input = beginInputTracking(terminal, async () => { await ensureProject(); ensureTerminal(); return true; });
+          const input = beginInputTracking(terminal, async () => { await ensureProject(); ensureTerminal(); return true; }, () => { ensureTerminal(); return true; });
           if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
           let confirmed = false;
           try {

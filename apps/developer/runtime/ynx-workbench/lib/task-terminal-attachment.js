@@ -26,10 +26,10 @@ function closeOwnedTerminal(widget, server, id) {
   }
   return attempts.get(id).outcome;
 }
-function beginInputTracking(widget, current = () => true) {
+function beginInputTracking(widget, current = () => true, finalCheck = () => true) {
   if (!patchedSend.has(widget.sendText) || widget.options?.isPseudoTerminal) return undefined;
   if (activeInput.has(widget)) throw Error('Original terminal input is already being tracked.');
-  const ticket = { sequence: lastInput.get(widget)?.sequence || 0, current }; activeInput.set(widget, ticket); return ticket;
+  const ticket = { sequence: lastInput.get(widget)?.sequence || 0, current, finalCheck }; activeInput.set(widget, ticket); return ticket;
 }
 function endInputTracking(widget, ticket, confirmed = false) {
   if (!ticket) return;
@@ -80,7 +80,14 @@ function installOn(prototype, timeoutMs = 10000) {
     const outcome = pending.promise.then(async connection => {
       if (ticket && !(await ticket.current())) throw Error('Original terminal input connection is unavailable.');
       if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket?.cancelled) throw Error('Original terminal input connection is unavailable.');
-      try { connection.getWriteBuffer().writeString(text).commit(); }
+      try {
+        const buffer = connection.getWriteBuffer().writeString(text);
+        // No await may separate the final identity check and committing the
+        // buffered input to the original channel.
+        if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket?.cancelled || ticket && !ticket.finalCheck())
+          throw Error('Original terminal input identity is unavailable.');
+        buffer.commit();
+      }
       catch (error) {
         // Other callbacks can already be queued on this same connection.
         // Mark it before they run, even though reporting happens below.

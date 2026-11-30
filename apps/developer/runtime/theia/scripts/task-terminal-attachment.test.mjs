@@ -231,6 +231,18 @@ test('missing task attachment opens no invalid channel, settles input and permit
  assert.deepEqual(f.paths,['/services/terminals/17']);assert.deepEqual(f.attachments,[17]);assert.deepEqual(f.writes,['valid-retry']);
 });
 function textFixture(){class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=actualSendText;installOn(Widget.prototype);const widget=new Widget();widget.options={};return widget;}
+test('tracked input rechecks terminal identity at the synchronous write boundary',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];widget.terminalId=456;widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget,async()=>{queueMicrotask(()=>{widget.terminalId=789;});return true;},()=>widget.terminalId===456);
+ widget.sendText('original');widget.waitForConnection.resolve({getWriteBuffer(){let value;return{writeString(text){value=text;return this;},commit(){sent.push(value);}};}});
+ try{await assert.rejects(confirmTrackedInput(widget,ticket),/identity|unavailable/i);assert.deepEqual(sent,[]);}finally{endInputTracking(widget,ticket);}
+});
+test('a connection replaced while preparing input is never committed',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget);widget.sendText('original');
+ widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(){widget.waitForConnection=new Deferred();return this;},commit(){sent.push('committed');}};}});
+ try{await assert.rejects(confirmTrackedInput(widget,ticket),/identity|unavailable/i);assert.deepEqual(sent,[]);}finally{endInputTracking(widget,ticket);}
+});
 test('a failed original terminal write prevents subsequent queued text on that connection',async()=>{
  const {Deferred}=require('@theia/core/lib/common/promise-util'),widget=textFixture(),writes=[];
  widget.waitForConnection=new Deferred();widget.sendText('first');widget.sendText('second');
