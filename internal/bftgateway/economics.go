@@ -8,9 +8,29 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
+
+// Keep the field order of the original map-based JSON response.
+type feeHistoryReply struct {
+	AsOf          *time.Time              `json:"asOf"`
+	Coverage      feeHistoryCoverage      `json:"coverage"`
+	Events        []consensus.BFTFeeEvent `json:"events"`
+	Failure       bool                    `json:"failure"`
+	NextBefore    string                  `json:"nextBefore,omitempty"`
+	SchemaVersion int                     `json:"schemaVersion"`
+	Source        string                  `json:"source"`
+	Version       int                     `json:"version"`
+}
+
+type feeHistoryCoverage struct {
+	Complete bool `json:"complete"`
+	Matched  int  `json:"matched"`
+	Returned int  `json:"returned"`
+	Total    int  `json:"total"`
+}
 
 func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	params, err := url.ParseQuery(r.URL.RawQuery)
@@ -62,9 +82,21 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid ABCI fee history response", "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
-	result := map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": page.AsOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": page.Total, "matched": page.Matched, "returned": len(page.Events), "complete": page.Matched <= limit}, "failure": false, "events": page.Events}
+	result := feeHistoryReply{
+		AsOf: page.AsOf,
+		Coverage: feeHistoryCoverage{
+			Complete: page.Matched <= limit,
+			Matched:  page.Matched,
+			Returned: len(page.Events),
+			Total:    page.Total,
+		},
+		Events:        page.Events,
+		NextBefore:    page.NextBefore,
+		SchemaVersion: 1,
+		Source:        "ynx-consensus-abci",
+		Version:       consensus.FeePolicyVersion,
+	}
 	if page.NextBefore != "" {
-		result["nextBefore"] = page.NextBefore
 		next := url.Values{"before": {page.NextBefore}, "limit": {strconv.Itoa(query.Limit)}}
 		if query.Payer != "" {
 			next.Set("payer", query.Payer)
