@@ -153,7 +153,7 @@ func identityJSONShape(raw json.RawMessage, kind string) error {
 	case "info-response":
 		allowed = "data version app_version last_block_height last_block_app_hash"
 	case "query-response":
-		allowed = "code log info index key value proof_ops height codespace"
+		allowed = "code log info index key value proofOps proof_ops height codespace"
 	case "/status":
 		allowed, children = "node_info sync_info validator_info", []child{{"node_info", "node-info", false}, {"sync_info", "sync-info", false}, {"validator_info", "validator-info", false}}
 	case "node-info":
@@ -205,10 +205,17 @@ func identityJSONShape(raw json.RawMessage, kind string) error {
 			return errors.New("unknown identity RPC field")
 		}
 	}
-	// This read never requests an ABCI proof. Do not accept an opaque proof
-	// subtree that this identity contract neither interprets nor verifies.
-	if kind == "query-response" && len(fields["proof_ops"]) != 0 && !bytes.Equal(fields["proof_ops"], []byte("null")) {
-		return errors.New("unexpected identity ABCI proof")
+	// Comet's protobuf JSON encoder emits proofOps, while the Go struct tag
+	// uses proof_ops. An unproved read can carry one null marker.
+	if kind == "query-response" {
+		proof, cometField := fields["proofOps"]
+		legacyProof, legacyField := fields["proof_ops"]
+		if legacyField {
+			proof = legacyProof
+		}
+		if cometField && legacyField || len(proof) != 0 && !bytes.Equal(proof, []byte("null")) {
+			return errors.New("unexpected identity ABCI proof")
+		}
 	}
 	for _, c := range children {
 		value, exists := fields[c.field]

@@ -1,7 +1,6 @@
 package bftgateway
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,10 @@ import (
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+	abci "github.com/cometbft/cometbft/abci/types"
+	cmtjson "github.com/cometbft/cometbft/libs/json"
+	cryptoproto "github.com/cometbft/cometbft/proto/tendermint/crypto"
+	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 )
 
 func TestWalletCommittedAccountObservation(t *testing.T) {
@@ -27,22 +30,24 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 	view := consensus.PQWalletNativeAccountView{Identity: identity, Owner: owner, Balance: &balance, Nonce: &nonce}
 
 	for _, tc := range []struct {
-		name, height, pin, key string
-		validators             int
-		want, queries          int
+		name, pin, key string
+		height         int64
+		validators     int
+		want, queries  int
 	}{
-		{"exact-snapshot", "5", identity.NativeGenesisHash, owner, 4, 200, 1},
-		{"bound-absence", "5", identity.NativeGenesisHash, owner, 4, 200, 1},
-		{"unbound-absence", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
-		{"absence-at-other-height", "6", identity.NativeGenesisHash, owner, 4, 502, 1},
-		{"absence-with-values", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
-		{"absence-with-success-code", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
-		{"absent-pin", "5", "", owner, 4, 400, 0},
-		{"one-validator", "5", identity.NativeGenesisHash, owner, 1, 502, 0},
-		{"height-changed", "6", identity.NativeGenesisHash, owner, 4, 502, 1},
-		{"wrong-genesis", "5", strings.Repeat("05", 32), owner, 4, 502, 1},
-		{"noncanonical-pin", "5", " " + identity.NativeGenesisHash, owner, 4, 400, 0},
-		{"wrong-owner-key-from-node", "5", identity.NativeGenesisHash, "other", 4, 502, 1},
+		{"exact-snapshot", identity.NativeGenesisHash, owner, 5, 4, 200, 1},
+		{"bound-absence", identity.NativeGenesisHash, owner, 5, 4, 200, 1},
+		{"unexpected-proof", identity.NativeGenesisHash, owner, 5, 4, 502, 1},
+		{"unbound-absence", identity.NativeGenesisHash, owner, 5, 4, 502, 1},
+		{"absence-at-other-height", identity.NativeGenesisHash, owner, 6, 4, 502, 1},
+		{"absence-with-values", identity.NativeGenesisHash, owner, 5, 4, 502, 1},
+		{"absence-with-success-code", identity.NativeGenesisHash, owner, 5, 4, 502, 1},
+		{"absent-pin", "", owner, 5, 4, 400, 0},
+		{"one-validator", identity.NativeGenesisHash, owner, 5, 1, 502, 0},
+		{"height-changed", identity.NativeGenesisHash, owner, 6, 4, 502, 1},
+		{"wrong-genesis", strings.Repeat("05", 32), owner, 5, 4, 502, 1},
+		{"noncanonical-pin", " " + identity.NativeGenesisHash, owner, 5, 4, 400, 0},
+		{"wrong-owner-key-from-node", identity.NativeGenesisHash, "other", 5, 4, 502, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var queries atomic.Int32
@@ -67,7 +72,7 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 						t.Error("account query did not use the current height and requested owner")
 					}
 					account := view
-					code, log := 0, ""
+					code, log := uint32(0), ""
 					switch tc.name {
 					case "bound-absence", "absence-at-other-height", "absence-with-values", "unbound-absence":
 						code, log = consensus.PQWalletNativeAccountAbsentCode, consensus.PQWalletNativeAccountAbsentLog
@@ -83,11 +88,19 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					row := map[string]any{"height": tc.height, "code": code, "log": log}
+					query := abci.ResponseQuery{Height: tc.height, Code: code, Log: log}
 					if tc.name != "unbound-absence" {
-						row["key"], row["value"] = []byte(tc.key), base64.StdEncoding.EncodeToString(raw)
+						query.Key, query.Value = []byte(tc.key), raw
 					}
-					result = map[string]any{"response": row}
+					if tc.name == "unexpected-proof" {
+						query.ProofOps = &cryptoproto.ProofOps{}
+					}
+					wire, err := cmtjson.Marshal(&coretypes.ResultABCIQuery{Response: query})
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					result = json.RawMessage(wire)
 				default:
 					t.Errorf("unexpected Comet route %q", r.URL.Path)
 					http.NotFound(w, r)
@@ -109,6 +122,9 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 				t.Fatalf("unexpected HTTP %d after %d account reads: %s", response.Code, queries.Load(), response.Body)
 			}
 			if tc.want != 200 {
+				if tc.name == "unexpected-proof" && !strings.Contains(response.Body.String(), "unexpected identity ABCI proof") {
+					t.Fatalf("unexpected rejection for an unrequested proof: %s", response.Body)
+				}
 				if strings.Contains(response.Body.String(), `"balance"`) || strings.Contains(response.Body.String(), `"nonce"`) {
 					t.Fatalf("failed observation returned account values: %s", response.Body)
 				}
