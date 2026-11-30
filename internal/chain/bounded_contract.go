@@ -18,6 +18,7 @@ type BoundedContractTransition struct {
 
 // CallBoundedContractAs simulates a read-only call with the supplied caller.
 // The caller is an observation input and does not authorize a transaction.
+// Storage is read for the duration of the call.
 func CallBoundedContractAs(deployedBytecode, calldata, caller string, storage map[string]string) (string, int, error) {
 	if len(caller) != 42 || !strings.HasPrefix(caller, "0x") || caller != strings.ToLower(caller) {
 		return "", 0, errors.New("canonical caller address required")
@@ -25,7 +26,7 @@ func CallBoundedContractAs(deployedBytecode, calldata, caller string, storage ma
 	if _, err := hex.DecodeString(caller[2:]); err != nil {
 		return "", 0, errors.New("canonical caller address required")
 	}
-	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, copyRuntimeStorage(storage), evmAddressInt(caller))
+	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, storage, evmAddressInt(caller))
 	if err != nil {
 		return "", 0, err
 	}
@@ -103,8 +104,9 @@ func ExecuteBoundedContract(deployedBytecode, calldata, caller string, storage m
 	}, nil
 }
 
+// CallBoundedContract reads storage without modifying it during a static call.
 func CallBoundedContract(deployedBytecode, calldata string, storage map[string]string) (encoded string, steps int, err error) {
-	result, err := runStaticEVMSubset(deployedBytecode, calldata, copyRuntimeStorage(storage))
+	result, err := runStaticEVMSubset(deployedBytecode, calldata, storage)
 	if err != nil {
 		return "", 0, err
 	}

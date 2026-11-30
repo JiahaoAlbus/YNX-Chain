@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -115,6 +116,51 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 				t.Fatalf("EVM receipt query for %q got %v, want %v", id, got, want)
 			}
 		}
+	}
+
+	staticReads := []struct {
+		path string
+		want string
+		log  string
+	}{
+		{"/ide/call/" + address + "/0x06661ABD", "0x" + strings.Repeat("0", 63) + "c", ""},
+		{"/ide/call-as/" + address + "/" + signer + "/0x06661abd", "0x" + strings.Repeat("0", 63) + "c", ""},
+		{"/ide/call-as/" + address + "/invalid/0x06661abd", "", "IDE call requires contract, canonical caller and calldata"},
+		{"/ide/call/" + address + "/" + callData, "", "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
+	}
+	for _, read := range staticReads {
+		req := &abcitypes.RequestQuery{Path: read.path}
+		live, err := app.Query(ctx, req)
+		if err != nil || live.Height != height+1 {
+			t.Fatalf("live static call returned %v %v", live, err)
+		}
+		if read.log != "" {
+			if live.Code != 1 || live.Log != read.log || len(live.Value) != 0 {
+				t.Fatalf("unexpected static call rejection: %v", live)
+			}
+		} else {
+			var result struct {
+				EncodedResult string `json:"encodedResult"`
+				Steps         int    `json:"opcodeStepCount"`
+			}
+			if live.Code != 0 || json.Unmarshal(live.Value, &result) != nil || result.EncodedResult != read.want || result.Steps <= 0 {
+				t.Fatalf("unexpected static call result: %v", live)
+			}
+		}
+		coldRead, err := restarted.Query(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveBytes, liveErr := live.Marshal()
+		coldBytes, coldErr := coldRead.Marshal()
+		if liveErr != nil || coldErr != nil || !bytes.Equal(liveBytes, coldBytes) {
+			t.Fatalf("cold static call response differs for %s", read.path)
+		}
+		t.Logf("static response sha256=%x", sha256.Sum256(liveBytes))
+	}
+	if !bytes.Equal(mustJSON(t, restored), mustJSON(t, contractAfterQuery(t, app, address))) ||
+		!bytes.Equal(mustJSON(t, restored), mustJSON(t, contractAfterQuery(t, restarted, address))) {
+		t.Fatal("static execution changed committed runtime storage")
 	}
 
 	// Both compound contract records and missing results retain the exact
