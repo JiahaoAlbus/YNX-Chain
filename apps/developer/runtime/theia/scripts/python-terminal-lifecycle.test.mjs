@@ -209,6 +209,22 @@ async function asyncPythonAdapterFixture(options={}) {
 }
 const flushPythonCallbacks=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
+test('actual Python lifecycle rejection stops the adapter before it creates or starts a terminal',async()=>{
+ for(const reason of ['replacement','timeout']){
+  const owner=fixture();owner.lifecycle.contextTimeoutMs=20;let release,entered;const waiting=new Promise(resolve=>entered=resolve);
+  owner.lifecycle.context.getContext=()=>{entered();return new Promise(resolve=>release=resolve);};
+  const f=await asyncPythonAdapterFixture({command(id,args){if(id===COMMANDS.prepare)return owner.lifecycle.prepare(...args);}});
+  try{
+   const run=await f.open({id:'one',configuration:{type:'debugpy',request:'launch',console:'integratedTerminal'}});let terminated;const ended=new Promise(resolve=>terminated=resolve),messages=[];
+   run.adapter.onDidSendMessage(value=>{messages.push(value);if(value.event==='terminated')terminated();});run.request();await waiting;
+   if(reason==='replacement'){owner.sessions.set('one',{...owner.sessions.get('one')});release({mode:'local',workspace:'/private/tmp/project'});}
+   await ended;if(reason==='timeout')release({mode:'local',workspace:'/private/tmp/project'});await flushPythonCallbacks();
+   assert.equal(owner.lifecycle.entries.size,0);assert.equal(f.calls.some(value=>['createTerminal','showTerminal','terminal'].includes(value.id)),false);
+   assert.equal(f.calls.filter(value=>value.id==='stop').length,1);assert.ok(messages.some(value=>value.event==='output'&&/session|timed out/i.test(value.body.output)));
+  }finally{f.dispose();owner.lifecycle.onStop();}
+ }
+});
+
 test('Python PTY opening waits for the original frontend binding before dispatch',async()=>{
  let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='55555555-5555-4555-8555-555555555555';
  const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.bind){entered();return new Promise(resolve=>release=resolve);}}});
