@@ -61,6 +61,13 @@ func TestGatewayFeeListPreservesReplyContract(t *testing.T) {
 			if r.Code != tc.status {
 				t.Fatalf("HTTP status %d, expected %d: %s", r.Code, tc.status, r.Body)
 			}
+			wantLink := ""
+			if tc.next != "" {
+				wantLink = "</economics/fees?before=" + tc.next + `&limit=1>; rel="next"`
+			}
+			if link := r.Header().Get("Link"); link != wantLink {
+				t.Fatalf("Link = %q, want %q", link, wantLink)
+			}
 			var result struct {
 				Failure    bool
 				Error      string

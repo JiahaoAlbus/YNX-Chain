@@ -65,6 +65,11 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": page.AsOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": page.Total, "matched": page.Matched, "returned": len(page.Events), "complete": page.Matched <= limit}, "failure": false, "events": page.Events}
 	if page.NextBefore != "" {
 		result["nextBefore"] = page.NextBefore
+		next := url.Values{"before": {page.NextBefore}, "limit": {strconv.Itoa(query.Limit)}}
+		if query.Payer != "" {
+			next.Set("payer", query.Payer)
+		}
+		w.Header().Set("Link", `</economics/fees?`+next.Encode()+`>; rel="next"`)
 	}
 	writeJSON(w, http.StatusOK, result)
 }

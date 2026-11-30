@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -83,7 +84,11 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 	newer, newest := submit(0), submit(0)
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	getPath := func(path string, wantStatus int) []byte {
+	type feeResponse struct {
+		body []byte
+		link string
+	}
+	getPath := func(path string, wantStatus int) feeResponse {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gatewayURL+path, nil)
 		if err != nil {
@@ -98,9 +103,9 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		if err != nil || resp.StatusCode != wantStatus {
 			t.Fatalf("fees HTTP %d (expected %d): %s (%v)", resp.StatusCode, wantStatus, raw, err)
 		}
-		return raw
+		return feeResponse{body: raw, link: resp.Header.Get("Link")}
 	}
-	get := func(query string, wantStatus int) []byte {
+	get := func(query string, wantStatus int) feeResponse {
 		t.Helper()
 		return getPath("/economics/fees?"+query, wantStatus)
 	}
@@ -127,27 +132,36 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		return result
 	}
 	filter := url.Values{"payer": {payers[0]}, "limit": {"2"}}.Encode()
-	first := decode(get(filter, http.StatusOK))
+	firstResponse := get(filter, http.StatusOK)
+	first := decode(firstResponse.body)
 	if !reflect.DeepEqual(hashes(first), []string{newer, newest}) || first.NextBefore != first.Events[0].ID ||
 		first.Coverage.Matched != 4 || first.Coverage.Total != 5 {
 		t.Fatalf("unexpected first page: %+v", first)
 	}
-	otherPage := decode(get(url.Values{"payer": {payers[1]}, "limit": {"1"}}.Encode(), http.StatusOK))
+	otherPage := decode(get(url.Values{"payer": {payers[1]}, "limit": {"1"}}.Encode(), http.StatusOK).body)
 	if !reflect.DeepEqual(hashes(otherPage), []string{other}) {
 		t.Fatalf("unexpected other-payer page: %+v", otherPage)
 	}
 	submit(1)
-	continuation := filter + "&before=" + url.QueryEscape(first.NextBefore)
-	oldPage := get(continuation, http.StatusOK)
-	paged := decode(oldPage)
+	nextQuery := url.Values{"before": {first.NextBefore}, "limit": {"2"}, "payer": {payers[0]}}.Encode()
+	wantLink := "</economics/fees?" + nextQuery + `>; rel="next"`
+	if firstResponse.link != wantLink {
+		t.Fatalf("fee continuation Link = %q, want %q", firstResponse.link, wantLink)
+	}
+	continuation := strings.TrimSuffix(strings.TrimPrefix(firstResponse.link, "<"), `>; rel="next"`)
+	oldPage := getPath(continuation, http.StatusOK)
+	paged := decode(oldPage.body)
 	if !reflect.DeepEqual(hashes(paged), []string{oldest, older}) || paged.NextBefore != "" ||
-		paged.Coverage.Matched != 2 || paged.Coverage.Total != 6 {
+		paged.Coverage.Matched != 2 || paged.Coverage.Total != 6 || oldPage.link != "" {
 		t.Fatalf("unexpected continuation: %+v", paged)
 	}
 	get(filter+"&before="+url.QueryEscape(otherPage.Events[0].ID), http.StatusBadRequest)
 	recentPage := get(filter, http.StatusOK)
+	if recentPage.link != wantLink {
+		t.Fatalf("fee continuation Link changed after another payer's transaction: %q", recentPage.link)
+	}
 	detailPath := "/economics/fees/" + first.Events[0].ID
-	detail := getPath(detailPath, http.StatusOK)
+	detail := getPath(detailPath, http.StatusOK).body
 	var reply struct {
 		Event consensus.BFTFeeEvent
 	}
@@ -164,18 +178,21 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		Source  string
 		Failure bool
 	}
-	if err := json.Unmarshal(get(filter, http.StatusBadGateway), &unavailable); err != nil ||
-		unavailable.Error != "fee history lookup unavailable" || unavailable.Source != "ynx-consensus-abci" || !unavailable.Failure {
+	offline := get(filter, http.StatusBadGateway)
+	if err := json.Unmarshal(offline.body, &unavailable); err != nil ||
+		unavailable.Error != "fee history lookup unavailable" || unavailable.Source != "ynx-consensus-abci" || !unavailable.Failure || offline.link != "" {
 		t.Fatalf("unexpected offline fee response: %+v (%v)", unavailable, err)
 	}
 	stack.stopABCI()
 	stack.restart(lastHeight)
 
-	if !bytes.Equal(recentPage, get(filter, http.StatusOK)) ||
-		!bytes.Equal(oldPage, get(continuation, http.StatusOK)) {
+	reopenedPage := get(filter, http.StatusOK)
+	reopenedContinuation := getPath(continuation, http.StatusOK)
+	if !bytes.Equal(recentPage.body, reopenedPage.body) || recentPage.link != reopenedPage.link ||
+		!bytes.Equal(oldPage.body, reopenedContinuation.body) || oldPage.link != reopenedContinuation.link {
 		t.Fatal("cold restart changed the fee page or continuation response")
 	}
-	if !bytes.Equal(detail, getPath(detailPath, http.StatusOK)) {
+	if !bytes.Equal(detail, getPath(detailPath, http.StatusOK).body) {
 		t.Fatal("cold restart changed the fee detail response")
 	}
 	getPath(missingPath, http.StatusNotFound)
