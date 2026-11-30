@@ -115,6 +115,31 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 	}
 }
 
+func TestEVMWordLoadsPreservePadding(t *testing.T) {
+	const returnWord = "60005260206000f3"
+	fullWord := strings.Repeat("ab", 32)
+	zeroWord := strings.Repeat("00", 32)
+	memory := "7f" + fullWord + "600052"
+	for _, tc := range []struct {
+		name, code, calldata, want string
+	}{
+		{"calldata-full", "600135", "0x00" + fullWord + "01", fullWord},
+		{"calldata-partial", "600235", "0xaabbcdef", "cdef" + strings.Repeat("00", 30)},
+		{"calldata-end", "600435", "0xaabbcdef", zeroWord},
+		{"memory-full", memory + "600051", "0x00000000", fullWord},
+		{"memory-partial", memory + "601e51", "0x00000000", "abab" + strings.Repeat("00", 30)},
+		{"memory-end", memory + "602051", "0x00000000", zeroWord},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "0x" + tc.code + returnWord
+			got, _, err := CallBoundedContract(code, tc.calldata, nil)
+			if err != nil || got != "0x"+tc.want {
+				t.Fatalf("word read got %q (%v), want %q", got, err, "0x"+tc.want)
+			}
+		})
+	}
+}
+
 func boundedCounterWriteFixture(t testing.TB) (string, string) {
 	t.Helper()
 	raw, err := os.ReadFile("../../artifacts/contracts/devtools/SampleEVMWriteCounter.sol/SampleEVMWriteCounter.json")

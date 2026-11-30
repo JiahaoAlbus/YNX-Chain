@@ -206,7 +206,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(bytes32ToInt(vm.calldataSlice(offset, 32)))
+			vm.push(loadEVMWord(vm.calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			vm.push(big.NewInt(int64(len(vm.calldata))))
 		case op == 0x50: // POP
@@ -218,7 +218,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(bytes32ToInt(vm.memSlice(offset, 32)))
+			vm.push(loadEVMWord(vm.memory, offset))
 		case op == 0x52: // MSTORE
 			offset, value, err := vm.pop2()
 			if err != nil {
@@ -369,14 +369,18 @@ func (vm *evmSubsetVM) jump(dest *big.Int) error {
 	return nil
 }
 
-func (vm *evmSubsetVM) calldataSlice(offset *big.Int, size int) []byte {
+func loadEVMWord(data []byte, offset *big.Int) *big.Int {
 	start := intFromBig(offset)
-	out := make([]byte, size)
-	if start >= len(vm.calldata) {
-		return out
+	if start >= len(data) {
+		return new(big.Int)
 	}
-	copy(out, vm.calldata[start:min(start+size, len(vm.calldata))])
-	return out
+	data = data[start:]
+	if len(data) >= 32 {
+		return new(big.Int).SetBytes(data[:32])
+	}
+	var word [32]byte
+	copy(word[:], data)
+	return new(big.Int).SetBytes(word[:])
 }
 
 func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
