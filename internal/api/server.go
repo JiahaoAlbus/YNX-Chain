@@ -1965,7 +1965,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 					if !ok || input == "" {
 						return nil, rpcInvalidParams("eth_call input must be a non-empty string")
 					}
-					if data != "" && data != input {
+					if data != "" && data != input && !sameIDEHexCalldata(data, input) {
 						return nil, rpcInvalidParams("eth_call data and input differ")
 					}
 					data = input
@@ -2075,6 +2075,23 @@ func evmTx(tx chain.Transaction) map[string]any {
 		result["blockNumber"] = hexQuantity(tx.BlockNum)
 	}
 	return result
+}
+
+// sameIDEHexCalldata compares explicit, complete hexadecimal call data.
+func sameIDEHexCalldata(a, b string) bool {
+	const selectorHexLength = len("0x") + 2*4
+	if len(a) < selectorHexLength || len(a) != len(b) || len(a)%2 != 0 ||
+		!strings.EqualFold(a[:2], "0x") || !strings.EqualFold(a, b) {
+		return false
+	}
+	for i := 2; i < len(a); i++ {
+		digit := a[i]
+		lower := digit | 0x20
+		if (digit < '0' || digit > '9') && (lower < 'a' || lower > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 type rpcMethodError struct {

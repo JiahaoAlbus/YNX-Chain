@@ -47,6 +47,9 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 		}{
 			{name: "input-only", fields: map[string]any{"input": selector}},
 			{name: "both-match", fields: map[string]any{"data": selector, "input": selector}},
+			{name: "same-hex-different-case", fields: map[string]any{"data": selector, "input": strings.ToUpper(selector)}},
+			{name: "non-hex-case-difference", fields: map[string]any{"data": "0x0000000g", "input": "0X0000000G"}, err: "eth_call data and input differ"},
+			{name: "odd-length-case-difference", fields: map[string]any{"data": selector + "f", "input": strings.ToUpper(selector) + "F"}, err: "eth_call data and input differ"},
 			{name: "both-differ", fields: map[string]any{"data": selector, "input": "0x00000000"}, err: "eth_call data and input differ"},
 			{name: "input-type", fields: map[string]any{"input": 123}, err: "eth_call input must be a non-empty string"},
 		} {
