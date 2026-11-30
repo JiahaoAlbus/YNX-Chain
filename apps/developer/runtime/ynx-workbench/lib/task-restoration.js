@@ -38,7 +38,7 @@ function createTaskRestoration(options = {}) {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Map(), earlyTaskEnds: new Set(), earlyTaskEvidence: new Map(), rawProcessEnds: new Map(), rawTaskEnds: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), knownGoProcessEnds: new Map(), observedGoEnds: new Map(), earlyProcessEnds: new Map(), earlyTaskEnds: new Set(), earlyTaskEvidence: new Map(), rawProcessEnds: new Map(), rawTaskEnds: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       // The framework's plugin bridge strips the backend configuration from
       // process-exit events. Capture it while still on the original watcher;
@@ -80,15 +80,25 @@ function createTaskRestoration(options = {}) {
         const observed={id,task:JSON.parse(early.identity)};confirmIdentity(observed);
         const receipt=await Promise.race([proxy.$ynxDeliverObservedGoExit(observed,early.values[0]),retired]);current();
         if(receipt?.execution!==observed.task.__ynxGoExecution)throw Error('Original Go task exit acknowledgement is unresolved.');
+        record.observedGoEnds.set(id,{identity:early.identity,code:early.values[0],processId:early.processId,terminalId:early.terminalId});
         record.earlyProcessEnds.delete(id);record.earlyTaskEnds.delete(id);record.earlyTaskEvidence.delete(id);
         record.processEnded.set(id,stableJson(early.values));record.ended.add(id);
       };
       const deliver = async (key, values) => {
         current();
+        let completedGo;
         const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
         const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
         const raw = key === '$onDidEndTaskProcess' ? record.rawProcessEnds.get(id) : undefined;
         if (key === '$onDidEndTaskProcess') record.rawProcessEnds.delete(id);
+        if (key === '$onDidEndTaskProcess' && !record.known.has(id) && record.ended.has(id) && record.observedGoEnds.has(id)) {
+          const observed=record.observedGoEnds.get(id);
+          if (!record.earlyTaskEnds.has(id) && raw && raw.identity === observed.identity && raw.code === observed.code &&
+              values[0] === observed.code && raw.processId === observed.processId && raw.terminalId === observed.terminalId) return;
+          // A different or unattributable exit after completion may belong to
+          // a reused numeric task ID. It cannot be delivered or discarded.
+          record.earlyProcessEnds.set(id,{values,identity:undefined});record.earlyTaskEnds.add(id);record.earlyTaskEvidence.set(id,{ambiguous:true});return;
+        }
         if (key === '$onDidEndTaskProcess' && !record.known.has(id) && record.ended.has(id) && record.earlyTaskEnds.has(id)) {
           const previous=record.earlyProcessEnds.get(id);
           const early=previous ? {values,identity:undefined} : {values,identity:raw && raw.code===values[0] ? raw.identity : undefined,processId:raw?.processId,terminalId:raw?.terminalId};
@@ -98,6 +108,14 @@ function createTaskRestoration(options = {}) {
         }
         if (key === '$onDidEndTask') {
           const taskExit=record.rawTaskEnds.get(id);record.rawTaskEnds.delete(id);
+          const knownProcess=record.knownGoProcessEnds.get(id);
+          if (record.known.has(id) && matchingExit(knownProcess,taskExit)) completedGo=knownProcess;
+          const observed=record.observedGoEnds.get(id);
+          // A duplicate can be ignored only when every piece of the original
+          // backend evidence matches the already acknowledged execution.
+          if (!record.known.has(id) && record.ended.has(id) && !record.earlyTaskEnds.has(id) && !record.earlyProcessEnds.has(id) && observed && taskExit &&
+              taskExit.identity === observed.identity && taskExit.code === observed.code &&
+              taskExit.processId === observed.processId && taskExit.terminalId === observed.terminalId) return;
           // A second bare numeric event cannot resolve the identity of a
           // previously unidentified process exit. Keep both until the
           // original task configuration can be matched.
@@ -144,7 +162,12 @@ function createTaskRestoration(options = {}) {
         await Promise.race([session.rpc.rpc.sendRequest(key,[session.id,...values]),record.retired]);current();
         if (execution) record.known.add(id);
         if (seen) seen.set(id,signature);
-        if (key === '$onDidEndTask') record.known.delete(id);
+        if (key === '$onDidEndTaskProcess' && raw && raw.identity && raw.identity === record.identities.get(id) && raw.code === values[0])
+          record.knownGoProcessEnds.set(id,{values,identity:raw.identity,processId:raw.processId,terminalId:raw.terminalId});
+        if (key === '$onDidEndTask') {
+          record.known.delete(id);record.knownGoProcessEnds.delete(id);
+          if (completedGo) record.observedGoEnds.set(id,{identity:completedGo.identity,code:completedGo.values[0],processId:completedGo.processId,terminalId:completedGo.terminalId});
+        }
         if (execution && record.earlyProcessEnds.has(id)) {
           const early=record.earlyProcessEnds.get(id);record.earlyProcessEnds.delete(id);
           await deliver('$onDidEndTaskProcess',early.values);

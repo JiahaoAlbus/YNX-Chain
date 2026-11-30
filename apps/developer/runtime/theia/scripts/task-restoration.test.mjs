@@ -260,6 +260,29 @@ test('matching original Go process and task exit events restore the result witho
  assert.deepEqual(f.trace,['exit:7','end:fast Go']);assert.equal(f.ext.taskExecutions.length,0);
  f.client.onTaskCreated({taskId:234,config:task,terminalId:123});await f.restoration.wait(generation);assert.deepEqual(f.trace,['exit:7','end:fast Go']);
 });
+test('a duplicate matching Go task end after confirmed recovery does not block the next operation',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('completed duplicate',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:251,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);assert.deepEqual(f.trace,['exit:7','end:completed duplicate']);
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['exit:7','end:completed duplicate']);
+});
+test('a known Go task also ignores matching duplicate exit evidence after its normal completion',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('known completed',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:254,code:7,processId:123,terminalId:123,config:task};
+ f.client.onTaskCreated({taskId:254,config:task,terminalId:123});await f.restoration.wait(generation);f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);
+ assert.deepEqual(f.trace,['start:known completed','exit:7','end:known completed']);f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);
+ assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['start:known completed','exit:7','end:known completed']);
+});
+for(const field of ['processId','terminalId','code','config'])test(`a conflicting later Go process exit ${field} remains unresolved`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('completed process conflict',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:253,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);
+ const conflict={...event,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:event[field]+1};f.client.onDidEndTaskProcess(conflict);f.client.onTaskExit(event);
+ await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,['exit:7','end:completed process conflict']);
+});
+for(const field of ['processId','terminalId','code','config'])test(`a conflicting later Go task end ${field} is not treated as a duplicate`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('completed conflict',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:252,code:7,processId:123,terminalId:123,config:task};
+ f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);await f.restoration.wait(generation);
+ const conflict={...event,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:event[field]+1};f.client.onTaskExit(conflict);
+ await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,['exit:7','end:completed conflict']);
+});
 test('matching Go task end before process exit restores the original result without a start notification',async t=>{
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('fast Go reverse',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:243,code:7,processId:123,terminalId:123,config:task};
  f.client.onTaskExit(event);f.client.onDidEndTaskProcess(event);assert.equal(await f.restoration.wait(generation),generation);
