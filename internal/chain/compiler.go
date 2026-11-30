@@ -23,16 +23,17 @@ const (
 	migratedCounterSource         = "contracts/devtools/SampleEVMWriteCounter.sol"
 )
 
+var solidityCompilerConfigHash = hashParts(
+	"solidity-compiler",
+	contractCompilerVersion,
+	contractCompilerPackage,
+	contractCompilerConfigPath,
+	"preferWasm=true",
+	"optimizer=true",
+	"runs=200",
+)
+
 func SolidityCompilerConfig() ContractCompilerConfig {
-	configHash := hashParts(
-		"solidity-compiler",
-		contractCompilerVersion,
-		contractCompilerPackage,
-		contractCompilerConfigPath,
-		"preferWasm=true",
-		"optimizer=true",
-		"runs=200",
-	)
 	return ContractCompilerConfig{
 		ID:                        "solidity-" + contractCompilerVersion,
 		Language:                  "Solidity",
@@ -44,7 +45,7 @@ func SolidityCompilerConfig() ContractCompilerConfig {
 		OptimizerEnabled:          true,
 		OptimizerRuns:             200,
 		Pinned:                    true,
-		ConfigHash:                configHash,
+		ConfigHash:                solidityCompilerConfigHash,
 		ArtifactKind:              contractArtifactKind,
 		CompilerMode:              contractCompilerMode,
 		VerifierMode:              contractVerifierMode,
