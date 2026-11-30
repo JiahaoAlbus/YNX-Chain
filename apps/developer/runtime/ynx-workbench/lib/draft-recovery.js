@@ -29,8 +29,9 @@ class DraftRecoveryContribution {
   remember(entry,receipt,expected = null) { this.confirmSave(receipt,expected); this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt.generation}); }
   // Preserve a new recovery copy before opening it. A failed receipt is not
   // retried: the copy may already be present in the original draft store.
-  createRecoveryCopy(text, name, projectId) {
+  createRecoveryCopy(text, name, projectId, verifyProject) {
     if (typeof text !== 'string' || typeof name !== 'string') return Promise.reject(Error('Invalid recovery copy.'));
+    if (verifyProject !== undefined && typeof verifyProject !== 'function') return Promise.reject(Error('Invalid recovery project binding.'));
     let uri;
     for (let attempt = 0; attempt < 16; attempt++) {
       const candidate = URI.fromComponents({ scheme: 'untitled', path: `Recovered-${generateUuid()}-${name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'file'}` });
@@ -40,6 +41,7 @@ class DraftRecoveryContribution {
     const entry = { uri: uri.toString(), text, baseHash: null };
     const task = this.serial.then(async () => {
       await this.whenRestored();
+      if (verifyProject) await verifyProject();
       let receipt;
       try {
         receipt = projectId === undefined ? await this.service.upsertSnapshot(entry, null) : await this.service.upsertProjectRecoveryCopy(entry, projectId);
@@ -47,7 +49,9 @@ class DraftRecoveryContribution {
       }
       catch (error) { if (!isRetryableError(error) && !isConflictError(error)) this.errors.set(entry.uri, error); throw error; }
       this.remember(entry, receipt);
+      if (verifyProject) await verifyProject();
       const widget = await this.editors.open(uri, { mode: 'reveal', preview: false });
+      if (verifyProject) await verifyProject();
       if (widget.editor.document.dirty) throw Error('The recovery copy is already open with unsaved changes.');
       widget.editor.document.applySnapshot({ value: text });
       return entry.uri;

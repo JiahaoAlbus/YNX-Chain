@@ -79,7 +79,11 @@ class WindowsSaveRecovery {
       const stillBound = await readProjectContext(this.context, 1000);
       if (!this.matches(stillBound, workspace, projectId)) throw Error('The original local project changed.');
       attempted = true;
-      await this.drafts.createRecoveryCopy(text, selected.Path.split('/').pop(), projectId);
+      const verifyProject = async () => {
+        const current = await readProjectContext(this.context, 1000);
+        if (!this.matches(current, workspace, projectId)) throw Error('The original local project changed. The recovery copy, if saved, remains in the original draft store.');
+      };
+      await this.drafts.createRecoveryCopy(text, selected.Path.split('/').pop(), projectId, verifyProject);
       this.copyAttempts.delete(selected.Id); attempted = false;
       return await this.messages.info(`A recovery copy was backed up and opened (${encoding.toUpperCase()} source). Check the encoding when saving the copy. The interrupted save and its original backup remain unchanged.`);
     } catch (error) {

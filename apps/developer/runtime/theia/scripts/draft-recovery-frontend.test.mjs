@@ -161,6 +161,20 @@ test('a project-bound recovery copy fails closed if an older draft service lacks
  contribution.restoration=Promise.resolve('ready');await assert.rejects(contribution.createRecoveryCopy('original','main.cpp','original-project'));
  assert.equal(writes,0);
 });
+for (const stage of ['write', 'editor']) test(`project replacement during recovery ${stage} retains the backup without displaying it`,async()=>{
+ const {WindowsSaveRecovery}=require('../../ynx-workbench/lib/windows-save-recovery');
+ const current={mode:'local',platform:'win32',workspace:'C:\\project',projectId:'original'},row={Id:'a'.repeat(32),Path:'src/main.cpp',OriginalSha256:'b'.repeat(64),State:'missing'};
+ let release,started,opens=0,applied=0,saved;const ready=new Promise(resolve=>started=resolve),notices=[];
+ const wait=()=>new Promise(resolve=>{release=resolve;started();});
+ const drafts=new DraftRecoveryContribution({async open(){opens++;if(stage==='editor')await wait();return{editor:{document:{dirty:false,applySnapshot(){applied++;}}}};}},
+  {async upsertProjectRecoveryCopy(entry,id){assert.equal(id,'original');saved=entry;if(stage==='write')await wait();return{status:'saved',generation:1};}}, {}, {});
+ drafts.restoration=Promise.resolve('ready');
+ const view=new WindowsSaveRecovery({async getContext(){return current;}},{async list(){return[row];},async backup(){return btoa('original text');}},
+  {warn:value=>notices.push(value),info:value=>notices.push(value)},{async show(items){return items[0];}},drafts);
+ await view.initialize();const opening=view.openCopy();await ready;current.projectId='replacement';release();await opening;
+ assert.equal(applied,0);assert.equal(opens,stage==='editor'?1:0);assert.equal(saved.text,'original text');assert.equal(drafts.snapshots.get(saved.uri).entry.text,'original text');
+ assert.match(notices.at(-1),/project changed/i);assert.equal(view.copyAttempts.has(row.Id),true);
+});
 test('selected interrupted save backup becomes a durable original draft through the real recovery owner',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-save-backup-recovery-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
