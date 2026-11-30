@@ -122,6 +122,8 @@ function installOn(prototype, timeoutMs = 10000) {
       if (key !== 'onAttachAttempted') return Reflect.get(target, key, target);
       return async id => {
         attachmentStarted = true;
+        const ownsProcess = typeof args[0] !== 'number' || creationDispatched;
+        if (!ownsProcess && id !== -1 && args[0] !== id) throw Error('Original terminal attachment identity changed.');
         let timer, disposeListener;
         let firstFailure, connectionFailed = false;
         const cleanupFailures = [];
@@ -145,15 +147,15 @@ function installOn(prototype, timeoutMs = 10000) {
           reportFailure(pending);
           // An attachment to an existing process is not ownership of that
           // process. Only this start's freshly created shell can be closed.
-          if ((typeof args[0] !== 'number' || args[0] !== id) && Number.isSafeInteger(id) && id >= 0) {
+          if (ownsProcess && Number.isSafeInteger(id) && id >= 0) {
             try { await closeOwnedTerminal(widget, server, id); } catch (cleanup) { cleanupFailures.push(cleanup); }
           }
         } finally {
           clearTimeout(timer);
           try { disposeListener?.dispose(); } catch (cleanup) { cleanupFailures.push(cleanup); }
-          // Even failed attachment must release retained exited tasks. The
-          // error propagates, so a failed connection is never called success.
-          try { await server.onAttachAttempted(id); } catch (cleanup) { cleanupFailures.push(cleanup); }
+          // Existing tasks retain their output until a channel actually
+          // connects. A failed attachment does not own or retire that task.
+          if (!connectionFailed || ownsProcess) try { await server.onAttachAttempted(id); } catch (cleanup) { cleanupFailures.push(cleanup); }
         }
         if (connectionFailed && cleanupFailures.length) {
           const error = new AggregateError([firstFailure, ...cleanupFailures], 'Terminal connection failed and cleanup was not fully confirmed.', { cause: firstFailure });

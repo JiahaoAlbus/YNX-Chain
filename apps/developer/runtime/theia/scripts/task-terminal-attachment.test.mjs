@@ -13,9 +13,10 @@ const begin=source.indexOf('    async start(id) {'),end=source.indexOf('    asyn
 const actualStart=vm.runInNewContext('({'+source.slice(begin,end)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).start;
 const createBegin=source.indexOf('    async createTerminal() {'),createEnd=source.indexOf('    processMessage(',createBegin);
 const actualCreate=vm.runInNewContext('({'+source.slice(createBegin,createEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).createTerminal;
-function fixture({patch=true,connect=true,kind='task',timeout=100}={}) {
- const records=new Map(),terminal=Object.create(TaskTerminalProcess.prototype),ring=new MultiRingBuffer({size:4096}),events=[];
- terminal.id=17;terminal.exited=true;terminal.unregisterProcess=()=>{events.push('unregister');records.delete(17);};ring.enq('Hello C++ 42\r\n');terminal.createOutputStream=()=>ring.getStream();records.set(17,terminal);
+function fixture({patch=true,connect=true,kind='task',timeout=100,existing}={}) {
+ const records=existing?.records || new Map(),events=existing?.events || [];
+ if(!existing){const terminal=Object.create(TaskTerminalProcess.prototype),ring=new MultiRingBuffer({size:4096});
+ terminal.id=17;terminal.exited=true;terminal.unregisterProcess=()=>{events.push('unregister');records.delete(17);};ring.enq('Hello C++ 42\r\n');terminal.createOutputStream=()=>ring.getStream();records.set(17,terminal);}
  const server=new BaseTerminalServer({get:id=>records.get(id),onDelete:()=>({dispose(){}})},{warn(){}});
  class Widget{}Widget.prototype.start=actualStart;if(patch)installOn(Widget.prototype,timeout);
  const widget=new Widget(),listeners=new Set();let open;
@@ -27,9 +28,24 @@ test('actual framework start loses short-task ring before delayed channel withou
  const old=fixture({patch:false});await old.widget.start(17);await new Promise(r=>setTimeout(r,30));assert.deepEqual(old.events,['unregister']);
  const fixed=fixture();await fixed.widget.start(17);await new Promise(r=>setTimeout(r,30));assert.ok(fixed.events.includes('Hello C++ 42\r\n'));assert.equal(fixed.records.size,0);
 });
-test('task connection timeout and terminal disposal reject and release retained exited task',async()=>{
- const timeout=fixture({connect:false,timeout:10});await assert.rejects(timeout.widget.start(17),/timed out/);assert.equal(timeout.records.size,0);
- const closed=fixture({connect:false});const pending=closed.widget.start(17);await Promise.resolve();closed.close();await assert.rejects(pending,/closed/);assert.equal(closed.records.size,0);
+test('task connection failure retains original output for another attachment',async()=>{
+ for(const mode of ['timeout','closed']){
+  const original=fixture({connect:false,timeout:10}),pending=original.widget.start(17);if(mode==='closed'){await Promise.resolve();original.close();}
+  await assert.rejects(pending,mode==='closed'?/closed/:/timed out/);assert.equal(original.records.size,1);assert.ok(!original.events.includes('unregister'));
+  const retry=fixture({existing:original});await retry.widget.start(17);await new Promise(resolve=>setTimeout(resolve,30));
+  assert.ok(retry.events.includes('Hello C++ 42\r\n'));assert.equal(retry.records.size,0);
+ }
+});
+test('a mismatched attachment response never closes or releases an unowned process',async()=>{
+ const f=fixture({connect:false,timeout:10}),calls=[];f.widget.attachTerminal=async()=>18;
+ f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
+ await assert.rejects(f.widget.start(17),/attachment identity changed/);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
+});
+test('a new shell created by the framework after a missing attachment remains owned',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10}),calls=[];
+ f.widget.shellTerminalServer.create=async()=>18;f.widget.attachTerminal=async()=>f.widget.shellTerminalServer.create({});
+ f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
+ await assert.rejects(f.widget.start(17),/timed out/);assert.deepEqual(calls,[['close',18],['release',18]]);assert.equal(f.records.size,1);
 });
 test("interactive and debug shells wait for connection; existing attachment timeout does not close process",async()=>{for(const kind of ["user","debug"]){const f=fixture({kind,connect:false,timeout:10});let closes=0;f.widget.shellTerminalServer.close=async()=>{closes++;};await assert.rejects(f.widget.start(17),/timed out/);assert.equal(closes,0);const good=fixture({kind});await good.widget.start(17);assert.ok(good.events.includes("Hello C++ 42\r\n"));}});
 test('new shell timeout closes only own process and late connection cannot continue run',async()=>{
