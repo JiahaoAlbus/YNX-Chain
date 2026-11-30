@@ -4799,32 +4799,34 @@ func encodeContractReturn(value string, outputs []string) string {
 	if len(outputs) == 0 {
 		return "0x"
 	}
-	switch outputs[0] {
-	case "uint256", "uint":
-		// An unsigned 256-bit word has at most 78 significant decimal digits.
-		value = strings.TrimLeft(value, "0")
-		if len(value) == 0 || len(value) > 78 || value[0] < '1' || value[0] > '9' {
-			return zeroWord
-		}
-		word, ok := new(big.Int).SetString(value, 10)
-		if !ok || word.BitLen() > 256 {
-			return zeroWord
-		}
-		return fmt.Sprintf("0x%064x", word)
-	case "uint64", "uint32", "uint8":
-		parsed, err := strconv.ParseUint(value, 10, 64)
-		if err != nil {
-			return zeroWord
-		}
-		return fmt.Sprintf("0x%064x", parsed)
-	case "bool":
+	if outputs[0] == "bool" {
 		if strings.EqualFold(value, "true") {
 			return "0x" + strings.Repeat("0", 63) + "1"
 		}
 		return zeroWord
-	default:
+	}
+	width := unsignedABIWidth(outputs[0])
+	if width == 0 {
 		return evmHexData(value)
 	}
+	if width <= 64 {
+		word, err := strconv.ParseUint(value, 10, width)
+		if err != nil {
+			return zeroWord
+		}
+		return fmt.Sprintf("0x%064x", word)
+	}
+
+	// An unsigned 256-bit word has at most 78 significant decimal digits.
+	value = strings.TrimLeft(value, "0")
+	if len(value) == 0 || len(value) > 78 || value[0] < '1' || value[0] > '9' {
+		return zeroWord
+	}
+	word, ok := new(big.Int).SetString(value, 10)
+	if !ok || word.BitLen() > width {
+		return zeroWord
+	}
+	return fmt.Sprintf("0x%064x", word)
 }
 
 func decodeContractReturn(encoded string, outputs []string) string {
@@ -4836,14 +4838,31 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		return ""
 	}
 	word := new(big.Int).SetBytes(payload[:32])
-	switch outputs[0] {
-	case "uint256", "uint", "uint64", "uint32", "uint16", "uint8":
-		return word.Text(10)
-	case "bool":
+	if outputs[0] == "bool" {
 		return strconv.FormatBool(word.Sign() != 0)
-	default:
-		return encoded
 	}
+	if unsignedABIWidth(outputs[0]) != 0 {
+		return word.Text(10)
+	}
+	return encoded
+}
+
+func unsignedABIWidth(output string) int {
+	suffix, ok := strings.CutPrefix(output, "uint")
+	if !ok {
+		return 0
+	}
+	if suffix == "" {
+		return 256
+	}
+	if len(suffix) > 3 || suffix[0] < '1' || suffix[0] > '9' {
+		return 0
+	}
+	width, err := strconv.Atoi(suffix)
+	if err != nil || width < 8 || width > 256 || width%8 != 0 {
+		return 0
+	}
+	return width
 }
 
 func contractFunctionSignatures(functions []ContractFunctionABI) []string {

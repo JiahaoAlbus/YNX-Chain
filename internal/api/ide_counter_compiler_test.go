@@ -358,7 +358,7 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		}
 	})
-	t.Run("uint256-abi-result", func(t *testing.T) {
+	t.Run("unsigned-abi-result", func(t *testing.T) {
 		const deployer = "ynx_ide_uint256_fixture"
 		const source = `pragma solidity ^0.8.24;
 contract WideResult {
@@ -367,6 +367,8 @@ contract WideResult {
     function max() public pure returns (uint256) { return 115792089237316195423570985008687907853269984665640564039457584007913129639935; }
     function small() public pure returns (uint256) { return 7; }
     function smallUint64() public pure returns (uint64) { return 7; }
+    function narrow() public pure returns (uint16) { return 65535; }
+    function wide() public pure returns (uint128) { return 340282366920938463463374607431768211455; }
     function outsideAnalyzer() public pure returns (uint256) { return 2 ** 128; }
 }`
 		if _, err := devnet.Faucet(deployer, 100); err != nil {
@@ -382,6 +384,8 @@ contract WideResult {
 			{"max", "115792089237316195423570985008687907853269984665640564039457584007913129639935", strings.Repeat("f", 64)},
 			{"small", "7", strings.Repeat("0", 63) + "7"},
 			{"smallUint64", "7", strings.Repeat("0", 63) + "7"},
+			{"narrow", "65535", strings.Repeat("0", 60) + "ffff"},
+			{"wide", "340282366920938463463374607431768211455", strings.Repeat("0", 32) + strings.Repeat("f", 32)},
 			{"outsideAnalyzer", "2 ** 128", strings.Repeat("0", 64)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
