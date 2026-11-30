@@ -701,6 +701,12 @@ for(const identified of [false,true])test(`a later running snapshot cannot silen
  if(identified)f.client.onTaskCreated({taskId:153,terminalId:8,config:task});f.client.onTaskExit({taskId:153});await f.restoration.wait(generation);
  snapshot=[{taskId:153,config:task}];await assert.rejects(f.restoration.wait(generation),/task identity is unresolved/i);assert.deepEqual(f.ext.taskExecutions,[]);
 });
+test('a refresh waits for an already queued task exit before classifying its snapshot',async t=>{
+ let snapshot=[];const pty=deferred(),f=fixture({query:()=>Promise.resolve(snapshot)});t.after(f.close);const generation=await f.restoration.wait();
+ f.ext.customExecutionFunctions.set('queued-end-custom',()=>pty.promise);const task=config('queued original',{executionType:'customExecution',executionId:'queued-end-custom'});
+ f.client.onTaskCreated({taskId:154,terminalId:8,config:task});await tick();f.client.onTaskExit({taskId:154});snapshot=[{taskId:154,config:task}];
+ const barrier=f.restoration.wait(generation);await tick();pty.resolve({});await assert.rejects(barrier,/task identity is unresolved/i);assert.deepEqual(f.ext.taskExecutions,[]);
+});
 test('absence from a later running snapshot never proves an original task ended',async t=>{
  let visible=true;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:113,config:config('original running')}]:[])});t.after(f.close);
  const generation=await f.restoration.wait();visible=false;await f.restoration.wait(generation);assert.deepEqual([...f.ext.executions.keys()],[113]);

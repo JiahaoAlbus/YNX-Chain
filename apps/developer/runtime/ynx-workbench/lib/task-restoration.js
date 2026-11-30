@@ -187,11 +187,17 @@ function createTaskRestoration(options = {}) {
       };
       record.refresh = async () => {
         try {
+          // Classify the snapshot only after notifications already queued by
+          // the original session have finished and their exits are recorded.
+          for (;;) {
+            const tail=record.liveTail;await Promise.race([tail,retired]);current();
+            if(record.liveTail===tail)break;
+          }
           // After the first barrier, an ID already retired before this query
           // might have been reused. The initial hydration still has its own
           // stale-snapshot ambiguity and is not proof of identity here.
           const endedBeforeQuery=record.initialBarrierComplete ? new Set(record.ended) : new Set();
-          const snapshot=await Promise.race([Promise.resolve().then(()=>query.call(host)),retired]);current();
+          const snapshot=await Promise.race([Promise.resolve(query.call(host)),retired]);current();
           if(!Array.isArray(snapshot))throw Error('Task restoration did not return a running-task snapshot.');
           const pending=record.liveTail.then(async()=>{
             current();const additions=[],adding=new Set();
