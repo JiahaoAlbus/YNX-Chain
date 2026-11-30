@@ -10,7 +10,10 @@ test('native close deadline gate preserves an interactive decision and invalidat
  const source=await readFile(sourceUrl,'utf8'),begin=source.indexOf('// YNX_CLOSE_GATE_BEGIN'),end=source.indexOf('// YNX_CLOSE_GATE_END',begin);assert.ok(begin>=0&&end>begin);
  const directory=await mkdtemp(join(tmpdir(),'ynx-close-gate-'));t.after(()=>rm(directory,{recursive:true,force:true}));const file=join(directory,'gate.c'),binary=join(directory,'gate');
  const program=`#include <assert.h>\n#include <stdbool.h>\n#include <stdint.h>\n${source.slice(begin,end)}\nint main(void){YNXLocalCloseGate g={0};uint64_t first=YNXCloseGateBegin(&g),next=0;assert(YNXCloseGateExpired(&g,first));assert(YNXCloseGateInteractive(&g));assert(!YNXCloseGateExpired(&g,first));uint64_t interactive=g.epoch;assert(YNXCloseGateInteractive(&g)&&g.epoch==interactive);assert(YNXCloseGateBackground(&g,&next));assert(next!=first&&YNXCloseGateExpired(&g,next));uint64_t same=next;assert(!YNXCloseGateBackground(&g,&next)&&next==same);YNXCloseGateEnd(&g);assert(!YNXCloseGateExpired(&g,same));uint64_t second=YNXCloseGateBegin(&g);assert(second!=same&&!YNXCloseGateExpired(&g,same)&&YNXCloseGateExpired(&g,second));YNXCloseGateEnd(&g);assert(!YNXCloseGateInteractive(&g));return 0;}\n`;
- await writeFile(file,program);const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk','-Wall','-Wextra','-Werror',file,'-o',binary],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ await writeFile(file,program);
+ // xcrun resolves either the selected Xcode toolchain or Command Line Tools;
+ // do not require a separate Command Line Tools installation on build hosts.
+ const built=spawnSync('xcrun',['--sdk','macosx','clang','-std=c17','-Wall','-Wextra','-Werror',file,'-o',binary],{encoding:'utf8'});assert.equal(built.status,0,built.stderr||built.error?.message);
  const run=spawnSync(binary,[],{encoding:'utf8',timeout:5000});assert.equal(run.status,0,run.stderr);
 });
 test('native close messages bind the current document and request before granting interaction',async()=>{
