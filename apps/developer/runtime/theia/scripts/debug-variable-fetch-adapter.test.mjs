@@ -120,3 +120,13 @@ test('a successful setVariable response can replace the old display with an empt
  assert.equal(variable.value,'old');await variable.setValue('""');assert.equal(variable.value,'');assert.equal(changes,1);
  assert.equal(requests.length,1);assert.equal(requests[0].command,'setVariable');assert.equal(requests[0].args.variablesReference,3);
 });
+test('the production adapter install wires empty values and variable resolution together', async () => {
+ const classes=loadExpressions(),module={exports:{}};
+ const source=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');
+ vm.runInNewContext(source,{module,require:id=>{assert.equal(id,'@theia/debug/lib/browser/console/debug-console-items');return classes;}});
+ module.exports.install();module.exports.install();
+ const session={async sendRequest(command){return command==='variables'?{body:{variables:[{name:'text',value:'old',variablesReference:0}]}}:{body:{value:'',variablesReference:0}};},fireDidChange(){}};
+ const parent=new classes.ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,namedVariables:1});
+ const variables=await parent.doResolve();assert.equal(variables.length,1);assert.equal(variables[0].value,'old');
+ await variables[0].setValue('""');assert.equal(variables[0].value,'');
+});
