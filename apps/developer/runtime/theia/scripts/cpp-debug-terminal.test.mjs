@@ -35,6 +35,13 @@ test('real terminal endpoint is scoped to the current owned non-pseudo process',
   terminal.options.options.env.YNX_CPP_DEBUG_TERMINAL = 'different'; await assert.rejects(api(2,id,workspace)); terminal.options.options.env.YNX_CPP_DEBUG_TERMINAL = id;
   terminal.terminal.ptsName = '/dev/ttys001; evil'; await assert.rejects(api(2,id,workspace));
 });
+test('C++ device lookup rejects a holder changed during workspace resolution',async()=>{
+ const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-device-race-'));class TerminalProcess{}
+ for(const mutate of [t=>{t.options.options.env.YNX_CPP_DEBUG_TERMINAL='different';},t=>{t.pid=46;},t=>{t.terminal.ptsName='/dev/ttys002';},t=>{t.terminal={ptsName:'/dev/ttys001'};}]){
+  const terminal=new TerminalProcess();terminal.options={command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{YNX_CPP_DEBUG_TERMINAL:id}}};terminal.pid=45;terminal.terminal={ptsName:'/dev/ttys001'};
+  const api=createCppTerminalDevice({get:()=>terminal},TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),pending=api(2,id,workspace);mutate(terminal);await assert.rejects(pending,/terminal.*(changed|owned|ended)/i);
+ }
+});
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
   const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminals.newTerminal = () => { entered(); return new Promise(r => resolve = r); };
   const preparing = h.contribution.prepare(id,'/project'); await started;
