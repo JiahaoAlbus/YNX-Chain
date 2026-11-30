@@ -434,8 +434,10 @@ class DraftRecoveryContribution {
           if (same) this.checkpointDetached(uri, captured[captured.length - 1]);
         }
       }
-      const pending = this.serial;
-      await pending;
+      // A restoration retry may have appended the original checkpoint while
+      // this barrier was waiting. Drain it before evaluating stale errors.
+      let pending=this.serial;
+      for(;;) { await pending;if(pending===this.serial)break;pending=this.serial; }
       if (this.errors.size) throw this.errors.values().next().value;
       // A model can change before its notification reaches this contribution.
       // Do not close on a stale clean/dirty decision or obsolete version.
