@@ -69,7 +69,26 @@ test('Windows picker busy or missing acknowledgement is not reported as success'
  for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:id,status:'unavailable'}});
  assert.match((await busy).message,/unavailable/);assert.match((await duplicate).message,/unavailable/);
  const unknown=await f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);
- assert.match(unknown.message,/unconfirmed/);assert.equal(f.webListeners.size,0);
+ assert.match(unknown.message,/unconfirmed/);assert.equal(f.webListeners.size,1);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/unconfirmed/);assert.equal(f.posted.length,2);
+ const last=f.posted[1].slice('ynx-open-folder:'.length);for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:id,status:'accepted'}});
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/unconfirmed/);assert.equal(f.posted.length,2);
+ for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:last,status:'unavailable'}});
+ assert.equal(f.webListeners.size,0);const retry=f.commands.executeCommand('ynx.workbench.openFolder');await settle();assert.equal(f.posted.length,3);
+ const retryId=f.posted[2].slice('ynx-open-folder:'.length);for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:retryId,status:'accepted'}});assert.deepEqual(await retry,{status:'accepted'});
+});
+test('stopping after an unconfirmed picker removes its original response listener',async t=>{
+ const f=fixture(t,{windows:true,autoAck:false,pickerTimeoutMs:10,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/unconfirmed/);
+ assert.equal(f.webListeners.size,1);f.contribution.onStop();assert.equal(f.webListeners.size,0);assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);assert.equal(f.posted.length,1);
+});
+test('a WebView send exception after dispatch retains the original picker request',async t=>{
+ const f=fixture(t,{windows:true,autoAck:false,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();const view=f.contribution.target.chrome.webview,post=view.postMessage;view.postMessage=value=>{post(value);throw Error('send interrupted');};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/unconfirmed/);assert.equal(f.posted.length,1);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/unconfirmed/);assert.equal(f.posted.length,1);
+ const id=f.posted[0].slice('ynx-open-folder:'.length);for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:id,status:'accepted'}});assert.equal(f.webListeners.size,0);
+ view.postMessage=post;const retry=f.commands.executeCommand('ynx.workbench.openFolder');await settle();const next=f.posted[1].slice('ynx-open-folder:'.length);for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:next,status:'unavailable'}});await assert.rejects(retry,/unavailable/);
 });
 test('Windows picker listener setup failure does not dispatch and can recover',async t=>{
  const f=fixture(t,{windows:true,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});

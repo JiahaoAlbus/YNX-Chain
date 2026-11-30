@@ -6,6 +6,7 @@ class LocalWorkspaceContext {
   canOpenFolder() { return !this.stopped && (!!this.target.webkit?.messageHandlers?.ynxLocalWorkbench || this.windowsNative && !!this.boundRoot && typeof this.target.chrome?.webview?.postMessage === 'function'); }
   openWindowsFolder() {
     if (this.pendingPicker) return this.pendingPicker;
+    if (this.unknownPicker) return Promise.reject(Error('The original project picker request is unconfirmed. Wait for its original response before retrying.'));
     const webview = this.target.chrome?.webview, id = this.target.crypto?.randomUUID?.();
     if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id || '') || typeof webview?.addEventListener !== 'function' || typeof webview?.removeEventListener !== 'function') throw Error('The original project picker is unavailable.');
     let resolve, reject, timer, settled = false;
@@ -13,22 +14,27 @@ class LocalWorkspaceContext {
     const listener = event => {
       const value = event?.data;
       if (!value || Object.keys(value).sort().join(',') !== 'action,requestId,status' || value.action !== 'folder-picker' || value.requestId !== id || !['accepted', 'unavailable'].includes(value.status)) return;
+      if (this.unknownPicker === id) { cleanup(); return; }
       finish(value.status === 'accepted' ? undefined : Error('The original project picker is unavailable.'));
     };
-    const finish = error => {
-      if (settled) return; settled = true; clearTimeout(timer);
+    const cleanup = () => {
       try { webview.removeEventListener('message', listener); } catch {}
-      if (this.pendingPicker === pending) this.pendingPicker = undefined;
+      if (this.unknownPicker === id) this.unknownPicker = undefined;
       if (this.cancelPicker === cancel) this.cancelPicker = undefined;
+    };
+    const finish = (error, uncertain = false) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      if (this.pendingPicker === pending) this.pendingPicker = undefined;
+      if (uncertain && !this.stopped) this.unknownPicker = id; else cleanup();
       error ? reject(error) : resolve({ status: 'accepted' });
     };
-    const cancel = () => finish(Error('The original project picker request is unconfirmed.'));
+    const cancel = () => { if (this.unknownPicker === id) cleanup(); else finish(Error('The original project picker request is unconfirmed.')); };
     this.pendingPicker = pending;
     this.cancelPicker = cancel;
     // Do not dispatch if there is no listener for the original receipt.
-    try { webview.addEventListener('message', listener); timer = setTimeout(cancel, this.pickerTimeoutMs); }
+    try { webview.addEventListener('message', listener); timer = setTimeout(() => finish(Error('The original project picker request is unconfirmed.'), true), this.pickerTimeoutMs); }
     catch (error) { finish(error); return pending; }
-    try { webview.postMessage('ynx-open-folder:' + id); } catch (error) { finish(error); }
+    try { webview.postMessage('ynx-open-folder:' + id); } catch (error) { finish(Error('The original project picker request is unconfirmed.', { cause: error }), true); }
     return pending;
   }
   registerCommands(registry) {
