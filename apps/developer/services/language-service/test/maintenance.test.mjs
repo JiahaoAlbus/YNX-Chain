@@ -33,15 +33,15 @@ function syntheticChild() {
 const input = { files: { "main.cpp": "int main(){}" }, activePath: "main.cpp", operation: "documentSymbols" };
 const config = { language: "cpp", label: "C++", extensions: new Set([".cpp"]), serverName: "synthetic-lsp", languageId: () => "cpp" };
 
-for (const publishEmpty of [false, true]) test(`diagnostic notification ${publishEmpty ? "confirms empty results" : "absence is not reported as clean"}`, async () => {
-  const script = `let b=Buffer.alloc(0);const send=m=>{const r=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(r)+'\\r\\n\\r\\n'+r)};process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return;const n=Number(/Content-Length:\\s*(\\d+)/i.exec(b.subarray(0,i).toString())[1]);if(b.length<i+4+n)return;const m=JSON.parse(b.subarray(i+4,i+4+n));b=b.subarray(i+4+n);if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{capabilities:{}}:null});if(${publishEmpty}&&m.method==='textDocument/didOpen')send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,diagnostics:[]}});if(m.method==='exit')process.exit(0);}});`;
+for (const scenario of ["absent", "empty", "exited", "tail"]) test(`diagnostic notification ${scenario}`, async () => {
+  const script = `let b=Buffer.alloc(0);const send=(m,done)=>{const r=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(r)+'\\r\\n\\r\\n'+r,done)};process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return;const n=Number(/Content-Length:\\s*(\\d+)/i.exec(b.subarray(0,i).toString())[1]);if(b.length<i+4+n)return;const m=JSON.parse(b.subarray(i+4,i+4+n));b=b.subarray(i+4+n);if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{capabilities:{}}:null});if(${scenario === "empty" || scenario === "tail"}&&m.method==='textDocument/didOpen')send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,diagnostics:[]}},${scenario === "tail"}?()=>process.exit(0):undefined);if(${scenario === "exited"}&&m.method==='textDocument/didOpen')process.exit(7);if(m.method==='exit')process.exit(0);}});`;
   let child;
   const job = runStdioLanguageRequest({ ...input, operation: "diagnostics" }, config, { processFactory: async () => {
     child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
     return { child, visibleRoot: "/synthetic", executable: process.execPath, sandbox: { kind: "fixture" } };
   } });
-  if (publishEmpty) assert.deepEqual((await job).result, []);
-  else await assert.rejects(job, { code: "language_notification_timeout" });
+  if (scenario === "empty" || scenario === "tail") assert.deepEqual((await job).result, []);
+  else await assert.rejects(job, { code: scenario === "exited" ? "language_server_exited" : "language_notification_timeout" });
   assert.ok(child.exitCode !== null || child.signalCode !== null);
 });
 
