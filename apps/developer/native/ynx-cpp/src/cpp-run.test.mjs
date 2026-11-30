@@ -65,38 +65,39 @@ test('a recovery view closed during creation does not prevent reopening its orig
  await f.commands.get('ynx.cpp.reconnectOriginalTask')();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,3,'an open original view is not duplicated');
  current.close();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,4,'the closed original view can be reopened');current.close();assert.equal(journal.listTerminals().length,1);
 });
-test('a macOS recovered task cannot receive controls after switching away and back', {skip:process.platform!=='darwin'}, async t=>{
- for(const ended of [false,true])await t.test(ended?'acknowledgement':'input',async t=>{
+test('a macOS recovered task cannot receive controls after switching projects or extension disposal', {skip:process.platform!=='darwin'}, async t=>{
+ for(const variant of ['input','acknowledgement','input after disposal','acknowledgement after disposal'])await t.test(variant,async t=>{
+  const ended=variant.startsWith('acknowledgement');
   const f=await fixture(),request=randomUUID(),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socketPath=join(f.env.TMPDIR,socketName),token=randomBytes(32).toString('hex'),frames=[],clients=new Set(),changed=emitter();let pty,attached;
   const ready=new Promise(resolve=>{attached=resolve;}),server=createServer(client=>{clients.add(client);client.on('close',()=>clients.delete(client));let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);frames.push(frame);if(frame.op==='attach'){client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n'+(ended?JSON.stringify({op:'exit',code:0,signal:null})+'\n':''));attached();}}});});
   await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));t.after(async()=>{pty?.close();for(const client of clients)client.destroy();await new Promise(resolve=>server.close(resolve));});
   const journal=require('./cpp-task-intent.cjs').createCppTaskIntent(f.env);journal.prepare(request);journal.claimSupervisor(request);journal.publishTerminal(request,{ipc:f.env.TMPDIR,socketName,token});
   f.vscode.workspace.onDidChangeWorkspaceFolders=changed.event;f.vscode.EventEmitter=function(){return {...emitter(),dispose(){}};};f.vscode.window.createTerminal=options=>{pty=options.pty;return{show(){pty.open();}};};f.vscode.window.showQuickPick=async items=>items[0];
-  registerCppRun(f.vscode,{subscriptions:[]},f.env);await ready;await new Promise(resolve=>setTimeout(resolve,40));f.vscode.workspace.workspaceFolders=[];changed.fire({});f.vscode.workspace.workspaceFolders=[f.folder];changed.fire({});
+  const context={subscriptions:[]};registerCppRun(f.vscode,context,f.env);await ready;await new Promise(resolve=>setTimeout(resolve,40));if(variant.endsWith('after disposal'))for(const subscription of context.subscriptions)subscription.dispose();else{f.vscode.workspace.workspaceFolders=[];changed.fire({});f.vscode.workspace.workspaceFolders=[f.folder];changed.fire({});}
   if(ended)await f.commands.get('ynx.cpp.acknowledgeRecoveredTask')();else{pty.handleInput('must not dispatch');await new Promise(resolve=>setTimeout(resolve,40));}
   assert.equal(frames.filter(frame=>frame.op===(ended?'ack':'input')).length,0);assert.equal(journal.listTerminals().length,1);
  });
 });
 test('a delayed Windows task list cannot open recovery after the original project changes',async t=>{
- for(const change of ['none','folder','folder path','round trip','trust','project identity','profile'])await t.test(change,async()=>{
+ for(const change of ['none','folder','folder path','round trip','trust','project identity','profile','disposal'])await t.test(change,async()=>{
   const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),commands=new Map(),errors=[],changed=emitter();let release,views=0,queried;
   const listed=new Promise(resolve=>{queried=resolve;}),pending=new Promise(resolve=>{release=resolve;});
   const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders:changed.event},debug:{},window:{createTerminal(){views++;return{show(){}};},showInformationMessage(){},showErrorMessage:value=>errors.push(value)},commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};},executeCommand:(_id,frame)=>{assert.equal(frame.op,'list');queried();return pending;}}};
-  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
-  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
-  await listed;if(change==='folder')vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];else if(change==='folder path')folder.uri.fsPath='/private/tmp/other';else if(change==='round trip'){vscode.workspace.workspaceFolders=[];changed.fire({});vscode.workspace.workspaceFolders=[folder];changed.fire({});}else if(change==='trust')vscode.workspace.isTrusted=false;else if(change==='project identity')env.YNX_LOCAL_PROJECT_ID=randomUUID();else if(change==='profile')env.YNX_LOCAL_PROFILE='/private/tmp/other-profile';
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform,context={subscriptions:[]};
+  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,context,env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+  await listed;if(change==='folder')vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];else if(change==='folder path')folder.uri.fsPath='/private/tmp/other';else if(change==='round trip'){vscode.workspace.workspaceFolders=[];changed.fire({});vscode.workspace.workspaceFolders=[folder];changed.fire({});}else if(change==='trust')vscode.workspace.isTrusted=false;else if(change==='project identity')env.YNX_LOCAL_PROJECT_ID=randomUUID();else if(change==='profile')env.YNX_LOCAL_PROFILE='/private/tmp/other-profile';else if(change==='disposal')for(const subscription of context.subscriptions)subscription.dispose();
   release({op:'list',active:request,unreviewed:{}});await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(views,change==='none'?1:0);assert.equal(errors.length,0);
  });
 });
 test('an open Windows recovery view cannot send input or acknowledge after its project changes',async t=>{
- for(const variant of ['input','acknowledgement','input after return','acknowledgement after return'])await t.test(variant,async()=>{
+ for(const variant of ['input','acknowledgement','input after return','acknowledgement after return','input after disposal','acknowledgement after disposal'])await t.test(variant,async()=>{
   const ended=variant.startsWith('acknowledgement'),roundTrip=variant.endsWith('after return');
   const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),commands=new Map(),frames=[],errors=[],changed=emitter();let pty,inspected;
   const ready=new Promise(resolve=>{inspected=resolve;});
   const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders:changed.event},debug:{},window:{createTerminal(options){pty=options.pty;return{show(){pty.open();}};},showInformationMessage(){},showErrorMessage:value=>errors.push(value),showQuickPick:async items=>items[0]},commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};},executeCommand:async(_id,frame)=>{frames.push(frame);if(frame.op==='list')return{op:'list',active:request,unreviewed:{}};if(frame.op==='inspect'){inspected();return{op:'snapshot',request,first:0,next:0,output:[],ended,unknown:false,outputUnavailable:false,...(ended?{code:0}:{})};}return frame.op==='ack'?{op:'acknowledged',request}:{op:'control-accepted',request};}}};
-  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
-  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
-  await ready;await new Promise(resolve=>setImmediate(resolve));vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];changed.fire({});if(roundTrip){vscode.workspace.workspaceFolders=[folder];changed.fire({});}
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform,context={subscriptions:[]};
+  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,context,env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+  await ready;await new Promise(resolve=>setImmediate(resolve));if(variant.endsWith('after disposal'))for(const subscription of context.subscriptions)subscription.dispose();else{vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];changed.fire({});if(roundTrip){vscode.workspace.workspaceFolders=[folder];changed.fire({});}}
   if(ended)await commands.get('ynx.cpp.acknowledgeRecoveredTask')();else{pty.handleInput('must not reach other project');await new Promise(resolve=>setImmediate(resolve));}
   assert.equal(frames.filter(frame=>frame.op===(ended?'ack':'input')).length,0);pty.close();
  });
