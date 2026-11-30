@@ -3,6 +3,11 @@ const { fileURLToPath } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const installed = new WeakSet();
+function reportFailure(server, message, error) {
+  // Logging must not replace the original launch failure or prevent its
+  // terminal event from reaching clients. Theia loggers may reject later.
+  try { void Promise.resolve(server.logger?.error?.(message, error)).catch(() => {}); } catch (_) {}
+}
 
 // The backend observes its own Task's exit before notifying plugin hosts. If a
 // host has disappeared, this is still the original task's terminal event; it
@@ -67,23 +72,23 @@ function install(prototype, options = {}) {
     if (typeof request !== 'string') return originalRun.call(this, config, ...args);
     if (config.__ynxCppSupervision === 1 || config.__ynxCppCustomWitness === 1) {
       try { return await originalRun.call(this, config, ...args); }
-      catch (error) { try { if (typeof config._scope === 'string' && fileURLToPath(config._scope) === root) journal.recordBackendFailure(request, error); } catch (failure) { this.logger?.error?.('C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); } throw error; }
+      catch (error) { try { if (typeof config._scope === 'string' && fileURLToPath(config._scope) === root) journal.recordBackendFailure(request, error); } catch (failure) { reportFailure(this, 'C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); } throw error; }
     }
     const entry = state(this, request); entry.pending++;
     try { const result = await originalRun.call(this, config, ...args); if (Number.isSafeInteger(result?.taskId)) entry.launched.add(result.taskId); else entry.failed = true; return result; }
     catch (error) {
       entry.failed = true;
       try { if (typeof config?._scope === 'string' && fileURLToPath(config._scope) === root) journal.recordBackendFailure(request, error); }
-      catch (failure) { this.logger?.error?.('C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); }
+      catch (failure) { reportFailure(this, 'C/C++ backend launch failure could not be persisted; the original record remains blocked.', failure); }
       throw error;
     }
-    finally { entry.pending--; try { finalize(this, request, entry); } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); } }
+    finally { entry.pending--; try { finalize(this, request, entry); } catch (error) { reportFailure(this, 'C/C++ original task exit could not be persisted; the record remains blocked.', error); } }
   };
   prototype.fireTaskExitedEvent = function (event, task) {
     try {
       const config = event?.config, request = config?.__ynxExecutionRequest;
       if (config?.__ynxCppSupervision !== 1 && config?.__ynxCppCustomWitness !== 1 && typeof request === 'string' && typeof config?._scope === 'string' && fileURLToPath(config._scope) === root && Number.isSafeInteger(event.taskId)) { const entry = state(this, request); entry.ended.add(event.taskId); finalize(this, request, entry); }
-    } catch (error) { this.logger?.error?.('C/C++ original task exit could not be persisted; the record remains blocked.', error); }
+    } catch (error) { reportFailure(this, 'C/C++ original task exit could not be persisted; the record remains blocked.', error); }
     return original.call(this, event, task);
   };
 }

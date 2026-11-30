@@ -97,6 +97,16 @@ test('an unreadable original record never suppresses the backend task-end notifi
  prototype.fireTaskExitedEvent.call({logger:{error(){logged++;}},taskManager:{getTasks:()=>[]}},{taskId:1,config:{_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request}},{});
  assert.equal(forwarded,1);assert.equal(logged,1);assert.throws(()=>journal.assertClear(),/unresolved/);
 });
+for(const kind of ['throw','reject'])for(const supervised of [false,true])test(`a diagnostic ${kind} preserves the original ${supervised?'supervised':'ordinary'} task failure and end notification`,async t=>{
+ const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
+ await writeFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','intent.json'),'{');
+ const original=Error('original launch failed'),logs=[],prototype={async run(){throw original;},fireTaskExitedEvent(){logs.push('forwarded');}};install(prototype,{env});
+ const server=Object.assign(Object.create(prototype),{logger:{error(){logs.push('logged');if(kind==='throw')throw Error('diagnostic failed');return Promise.reject(Error('diagnostic failed'));}},taskManager:{getTasks:()=>[]}});
+ const config={_scope:pathToFileURL(env.YNX_LOCAL_WORKSPACE).toString(),__ynxExecutionRequest:request,...(supervised?{__ynxCppSupervision:1}:{})};
+ await assert.rejects(server.run(config),error=>error===original);
+ server.fireTaskExitedEvent({taskId:1,config:{...config,__ynxCppSupervision:undefined}},{});await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(logs,supervised?['logged','logged','forwarded']:['logged','forwarded']);assert.throws(()=>journal.assertClear(),/unresolved/);
+});
 test('the backend keeps the original record while a duplicate request is still running',async t=>{
  const {install}=require('../../ynx-workbench/lib/cpp-task-end-reconciliation.js'),env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);
  let running=[{options:{config:{__ynxExecutionRequest:request}}}],forwarded=0;
