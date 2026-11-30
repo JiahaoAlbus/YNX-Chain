@@ -110,7 +110,12 @@ async function replaceBatch(widget, node, dependencies) {
       throw Error('Some replacements could not be confirmed as saved or changed during saving. Review the open files and search results.');
     // Remove the precise old matches, rather than a root which a new search
     // may have populated while the save was pending.
-    for (const row of rows) if (row.parent?.children?.includes(row)) widget.removeNode(row);
+    for (const row of rows) {
+      const file = row.parent, root = file?.parent;
+      // Theia removes an empty root by URI, not by identity. An old detached
+      // root with the same URI must never remove a newer search result tree.
+      if (root && widget.resultTree.get(root.folderUri) === root && root.children?.includes(file) && file.children?.includes(row)) widget.removeNode(row);
+    }
   } catch (error) {
     failed = true; failure = error;
   } finally {

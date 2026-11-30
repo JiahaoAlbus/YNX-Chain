@@ -12,19 +12,20 @@ const { replaceBatch } = require('../../ynx-workbench/lib/search-replace-transac
 const { ReferenceCollection } = require('@theia/core/lib/common/reference');
 const { Emitter } = require('@theia/core/lib/common/event');
 function fixture(resources=['a','b']) {
-  const rows=resources.map(fileUri=>({fileUri,lineText:'old',character:1,length:3}));
+  const rows=resources.map(fileUri=>({kind:'line',fileUri,lineText:'old',character:1,length:3}));
   const gate={};gate.started=new Promise(resolve=>gate.entered=resolve);gate.wait=new Promise(resolve=>gate.release=resolve);
   let reads=0,applies=0,saves=0,disposals=0,removed=0;const errors=[];
   const models=new Map(rows.map(row=>[row.fileUri,{getVersionId:()=>1,getValueInRange:()=> 'old'}]));
   const documents=new Map(rows.map(row=>{const events=new Emitter();const document={textEditorModel:models.get(row.fileUri),dirty:false,version:1,getText:()=> 'new',onContentChanged:events.event,onDirtyChanged:events.event,dispose(){disposals++;events.dispose();},setDirty(value){this.dirty=value;events.fire();}};return [row.fileUri,document];}));
-  const collection=new ReferenceCollection(async uri=>documents.get(uri));for(const row of rows)row.parent={children:[row]};
-  const widget={resultTree:new Map(rows.map(row=>[row.fileUri,row])),searchTerm:'old',_replaceTerm:'new',
+  const collection=new ReferenceCollection(async uri=>documents.get(uri)),root={folderUri:'project',children:[]};
+  for(const row of rows){const file={kind:'file',fileUri:row.fileUri,parent:root,children:[row]};row.parent=file;root.children.push(file);}
+  const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'old',_replaceTerm:'new',
     confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:3}),removeNode(){removed++;},
     ynxSearchMessages:{error:message=>{errors.push(message);}},
     ynxSearchWorkspace:{textModelService:{async createModelReference(uri){if(++reads===1){gate.entered();await gate.wait;}return collection.acquire(uri);}},
       async applyBulkEdit(){applies++;for(const document of documents.values())document.dirty=true;return {isApplied:true};},async saveAll(){saves++;for(const document of documents.values())document.dirty=false;}},
   };
-  const deps={isFile:()=>false,isLine:row=>!!row.fileUri,range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),original(){assert.fail('must use multi-file path');}};
+  const deps={isFile:node=>node.kind==='file',isLine:node=>node.kind==='line',range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),original(){assert.fail('must use multi-file path');}};
   return {widget,deps,gate,errors,documents,models,rows,collection,counts:()=>({applies,saves,disposals,removed})};
 }
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{
@@ -40,6 +41,37 @@ test('multi-file replacement reports errors without waiting for notification dis
 test('unchanged multi-file replacement applies and saves its original matches',async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:2,removed:2});assert.deepEqual(f.errors,[]);
+});
+test('a newer search result tree survives the older replacement save',async()=>{
+ const f=fixture();let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;for(const document of f.documents.values())document.dirty=false;};
+ f.widget.removeNode=row=>{const file=row.parent,root=file.parent;file.children.splice(file.children.indexOf(row),1);if(!file.children.length)root.children.splice(root.children.indexOf(file),1);if(!root.children.length)f.widget.resultTree.delete(root.folderUri);};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await saving;
+ const newer={folderUri:'project',children:[{id:'new-result'}]};f.widget.resultTree.set('project',newer);release();await pending;
+ assert.equal(f.widget.resultTree.get('project'),newer);assert.deepEqual(newer.children,[{id:'new-result'}]);
+});
+test('the retained Theia tree removal cannot delete a newer same-root search',async()=>{
+ await import('./python-terminal-test-fixture.mjs');require('reflect-metadata');
+ const {SearchInWorkspaceResultTreeWidget}=require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),f=fixture();
+ const tree=Object.create(SearchInWorkspaceResultTreeWidget.prototype);tree.resultTree=f.widget.resultTree;tree.refreshModelChildren=()=>{};
+ const root=tree.resultTree.get('project');Object.assign(root,{id:'project',path:'/project',parent:{},selected:false,expanded:true});
+ for(const [index,file] of root.children.entries()){Object.assign(file,{id:`project::${file.fileUri}`,path:'/project',selected:false,expanded:true});Object.assign(f.rows[index],{id:`match-${index}`,line:1,selected:false});}
+ f.widget.removeNode=row=>tree.removeNode(row);let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;for(const document of f.documents.values())document.dirty=false;};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await saving;
+ const newer={id:'project',folderUri:'project',path:'/project',parent:{},selected:false,expanded:true,children:[]};tree.resultTree.set('project',newer);release();await pending;
+ assert.equal(tree.resultTree.get('project'),newer);
+ // Confirm the retained upstream removal itself would delete the newer root
+ // if given these detached nodes; the guard above must prevent those calls.
+ tree.removeNode(f.rows[0]);tree.removeNode(f.rows[1]);assert.equal(tree.resultTree.has('project'),false);
+});
+test('a replacement file node in the same root survives an older save',async()=>{
+ const f=fixture();let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;for(const document of f.documents.values())document.dirty=false;};
+ let touchedOld=false;f.widget.removeNode=row=>{if(row===f.rows[0])touchedOld=true;};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await saving;
+ const root=f.widget.resultTree.get('project'),newer={kind:'file',fileUri:'a',parent:root,children:[{kind:'line',fileUri:'a'}]};root.children[0]=newer;release();await pending;
+ assert.equal(touchedOld,false);assert.equal(root.children[0],newer);
 });
 test('literal trailing spaces remain replaceable when disk-search previews trim them',async()=>{
  const f=fixture();f.widget.searchTerm='   ';f.widget.searchOptions={useRegExp:false};
