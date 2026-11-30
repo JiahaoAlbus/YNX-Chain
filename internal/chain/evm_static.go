@@ -383,6 +383,8 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				copied = copy(target, data[int(source.Uint64()):])
 			}
 			clear(target[copied:])
+		case op == 0x38 && vm.allowIDEOpcodes: // CODESIZE
+			vm.stack = append(vm.stack, big.NewInt(int64(len(code))))
 		case op == 0x50: // POP
 			if _, err := vm.pop(); err != nil {
 				return evmStaticResult{}, err

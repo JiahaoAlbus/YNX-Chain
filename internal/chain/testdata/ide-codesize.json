@@ -1,0 +1,36 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c80634cd84005146034578063949d225d146058575b5f80fd5b603a6065565b6040516001600160f81b031990911681526020015b60405180910390f35b604051388152602001604f565b5f60018038035f39505f519056fea2646970667358221220a751c89951fc7ba944b869715816540a4f540f1dad68289c8c677d8658c3265264736f6c63430008180033",
+  "methodIdentifiers": {
+    "lastByte()": "4cd84005",
+    "size()": "949d225d"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "lastByte",
+      "outputs": [
+        {
+          "internalType": "bytes1",
+          "name": "output",
+          "type": "bytes1"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "size",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "output",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}

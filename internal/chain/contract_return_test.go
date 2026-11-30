@@ -320,6 +320,47 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledCodeSize(t *testing.T) {
+	const artifactPath = "ide-codesize.json"
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 2)
+	bytecode, ok := hardhatDeployedBytecode(artifactPath)
+	if !ok || len(bytecode) < 4 {
+		t.Fatal("missing fixture bytecode")
+	}
+	size := (len(bytecode) - 2) / 2
+	last := bytecode[len(bytecode)-2:]
+	for _, tc := range []struct{ method, display, encoded string }{
+		{"size()", strconv.Itoa(size), fmt.Sprintf("0x%064x", size)},
+		{"lastByte()", "0x" + last, "0x" + last + strings.Repeat("00", 31)},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			selector := methods[tc.method]
+			if len(selector) != 8 {
+				t.Fatalf("missing compiler selector for %s", tc.method)
+			}
+			got, err := devnet.CallContract(address, "0x"+selector)
+			if err != nil || got.ReturnValue != tc.display || got.EncodedResult != tc.encoded ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %s / %s", got, err, tc.display, tc.encoded)
+			}
+		})
+	}
+	t.Run("existing-runtimes", func(t *testing.T) {
+		const calldata = "0x12345678"
+		const code = "0x3860005260206000f3"
+		const unsupported = "unsupported opcode 0x38 in local EVM subset"
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("ordinary static call returned %v", err)
+		}
+		if _, _, err := CallBoundedContractAs(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("static call with caller returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledCodeCopy(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-codecopy.json", 1)
 	selector := methods["word(uint256)"]
