@@ -56,10 +56,12 @@ def verify_comet_process_events(raw):
         raise ValueError(f"Comet process evidence: {error}") from error
 
 
-def inspect_bundle(path, directory):
+def inspect_bundle(path, directory, *, expected_archive_sha256=None):
     digests, contents = {}, {}
     with path.open("rb") as source:
         archive_digest = sha256_stream(source)
+        if expected_archive_sha256 is not None and archive_digest != expected_archive_sha256:
+            raise ValueError(f"archive SHA-256 mismatch: expected {expected_archive_sha256}, archive has {archive_digest}")
         source.seek(0)
         with tarfile.open(fileobj=source, mode="r|gz") as archive:
             for member in archive:
@@ -151,15 +153,13 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="ynx-comet-buildinfo-") as scratch:
             directory = Path(scratch)
-            bundle = inspect_bundle(args.bundle, directory)
+            bundle = inspect_bundle(args.bundle, directory, expected_archive_sha256=args.archive_sha256)
             expected = {
                 "commit": (bundle["commit"], args.commit),
                 "tree": (bundle["tree"], args.tree),
                 "GOOS": (bundle["target"]["GOOS"], args.goos),
                 "GOARCH": (bundle["target"]["GOARCH"], args.goarch),
             }
-            if args.archive_sha256 is not None:
-                expected["archive SHA-256"] = (bundle["archiveSHA256"], args.archive_sha256)
             for field, (actual, wanted) in expected.items():
                 if actual != wanted:
                     raise ValueError(f"{field} mismatch: expected {wanted}, archive has {actual}")

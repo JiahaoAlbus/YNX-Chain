@@ -130,6 +130,16 @@ class NormalCometStartupBundle(unittest.TestCase):
         self.assertEqual((status, stdout), (1, ''))
         self.assertIn('archive SHA-256 mismatch', error)
 
+    def test_wrong_archive_pin_refuses_before_unpacking(self):
+        # A download can complete with an error page in place of the archive.
+        downloaded = b'<!doctype html><title>Download unavailable</title>\n'
+        (self.root / 'startup.tar.gz').write_bytes(downloaded)
+        wanted = 'a' * 64
+        actual = hashlib.sha256(downloaded).hexdigest()
+        status, stdout, error = self.run_verifier('--archive-sha256', wanted)
+        self.assertEqual((status, stdout), (1, ''))
+        self.assertEqual(error, f'archive SHA-256 mismatch: expected {wanted}, archive has {actual}\n')
+
     def test_stale_or_incomplete_receipt_is_rejected(self):
         self.inspect(encode(process_events()))
         status, original, error = self.run_verifier()
