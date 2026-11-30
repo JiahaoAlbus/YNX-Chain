@@ -39,6 +39,19 @@ test('project changes and unsupported Windows never query a task record',async()
  const pendingProfile=recovery.inspect();env.YNX_LOCAL_PROFILE='/other-profile';answer(randomUUID());await assert.rejects(pendingProfile,/original trusted local project/);assert.equal(reads,0);env.YNX_LOCAL_PROFILE='/profile';
  await assert.rejects(createTsOperationRecovery(api,env,{...options,platform:'win32'}).inspect(randomUUID()),/not available yet/);assert.equal(reads,0);
 });
+test('switching away and back while entering an operation ID never queries the old project',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let reads=0,answer,changed,disposals=0;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(fn){changed=fn;return{dispose(){disposals++;}};}},window:{showInputBox:()=>new Promise(resolve=>answer=resolve),showInformationMessage(){}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({read:()=>({state:'no_record'}),readRequest(){reads++;return{state:'no_record'};}})}),pending=recovery.inspect();
+ api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];changed({});api.workspace.workspaceFolders=[folder];changed({});answer(request);
+ await assert.rejects(pending,/original trusted local project/i);assert.equal(reads,0);assert.equal(disposals,1);
+});
+test('recovery releases the project listener after success and prompt cancellation',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let disposed=0,reads=0;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(){return{dispose(){disposed++;}};}},window:{showInputBox:async()=>undefined,showInformationMessage(){}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({read:()=>({state:'no_record'}),readRequest(){reads++;return{state:'no_record'};}})});
+ assert.equal((await recovery.inspect(request)).state,'no_record');assert.equal(await recovery.inspect(),undefined);assert.equal(reads,1);assert.equal(disposed,2);
+});
 test('the recovery command can read an original exit while the workspace is temporarily unavailable',{skip},async()=>{
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-unavailable-inspect-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID(),moved=workspace+'-held';let renamed=false;
  try {
