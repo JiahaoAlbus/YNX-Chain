@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -78,7 +78,14 @@ class LocalJsDebugTerminalContribution {
         // again to executeCommand serializes credentials into visible shell text.
         if (record.ended) throw Error('Local JavaScript terminal launch has ended');
         const { title, cwd, args, env } = request.arguments;
-        const terminal = await this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false });
+        let creationTimer, abandoned = false;
+        const creation = Promise.resolve().then(() => this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false }));
+        void creation.then(terminal => { if (abandoned) (record.unconfirmedTerminals ||= new Set()).add(terminal); }, () => {});
+        let terminal;
+        try { terminal = await Promise.race([creation, new Promise((_, reject) => {
+          creationTimer = setTimeout(() => reject(Error('Original JavaScript terminal creation timed out; its outcome is unconfirmed.')), owner.creationTimeoutMs);
+        })]); } catch (error) { abandoned = true; record.inputFailed = true; throw error; }
+        finally { clearTimeout(creationTimer); }
         if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
         try { await ensureProject(); } catch (error) { terminal.dispose?.(); throw error; }
         retainTerminalOutput(terminal);

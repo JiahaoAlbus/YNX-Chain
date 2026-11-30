@@ -121,6 +121,15 @@ test('destroy during terminal creation prevents start; destroy during start clos
  if(phase==='create'){assert.equal(started,0);assert.equal(disposed,1)}else assert.ok(closes>=1);contribution.onStop();
  }
 });
+test('a lost terminal widget creation reply never starts or replaces its late widget',async()=>{
+ const {manager,contribution}=fixture(),value=session();let release,created=0,started=0,commands=0,disposed=0;contribution.creationTimeoutMs=10;
+ value.terminalServer={newTerminal(){created++;return new Promise(resolve=>release=resolve);},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ const late={dispose(){disposed++;},async start(){started++;},async executeCommand(){commands++;}};
+ if(outcome==='hung')release(late);assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/creation.*timed out/i);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);release(late);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(created,1);assert.equal(started,0);assert.equal(commands,0);assert.equal(disposed,0);contribution.onStop();
+});
 test('destroy while the debug terminal is opening never executes its original command',async()=>{
  const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
