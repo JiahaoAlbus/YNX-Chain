@@ -40,8 +40,9 @@ class LocalWorkbenchStorageStore {
     let envelope;try{envelope=JSON.parse(bytes);}catch{throw fail('Saved local layout is damaged.');}
     const data=envelope?.data;
     if(data?.schemaVersion!==1||data.projectId!==this.projectId||data.workspace!==this.workspace||!data.entries||typeof data.entries!=='object'||Array.isArray(data.entries)||sha(JSON.stringify(data))!==envelope.sha256||Object.keys(data.entries).length>MAX_KEYS)throw fail('Saved local layout is damaged or belongs to another project.');
+    if(data.workspaceIdentity!==undefined&&(!data.workspaceIdentity||data.workspaceIdentity.device!==String(this.identities[0].dev)||data.workspaceIdentity.inode!==String(this.identities[0].ino)))throw fail('Saved local layout workspace identity changed.');
     for(const [key,value] of Object.entries(data.entries)){this.key(key);if(Buffer.byteLength(JSON.stringify(value))>MAX_VALUE)throw fail('Saved local layout exceeds its limit.');}
-    return {entries:data.entries,previous:sha(bytes)};
+    return {entries:data.entries,previous:sha(bytes),workspaceIdentity:data.workspaceIdentity};
   }
   operation(task,mutating=false){const key=this.profile,previous=profileOperations.get(key)||Promise.resolve();const result=previous.then(async()=>{if(profileFailures.has(key))throw profileFailures.get(key);if(!this.processLease)return task();await this.scope();
     for(let attempt=0;;attempt++){
@@ -56,7 +57,8 @@ class LocalWorkbenchStorageStore {
     const path=await this.scope();this.key(key);const state=await this.load(path), entries=Object.assign(Object.create(null),state.entries);
     if(remove)delete entries[key];else{const serialized=JSON.stringify(value);if(serialized===undefined||Buffer.byteLength(serialized)>MAX_VALUE)throw fail('Local layout value exceeds its limit.');entries[key]=JSON.parse(serialized);}
     if(Object.keys(entries).length>MAX_KEYS)throw fail('Local layout contains too many entries.');
-    const data={schemaVersion:1,projectId:this.projectId,workspace:this.workspace,entries};const bytes=JSON.stringify({data,sha256:sha(JSON.stringify(data))});if(Buffer.byteLength(bytes)>MAX_FILE)throw fail('Local layout archive exceeds its limit.');
+    const workspaceIdentity=state.previous===null?{device:String(this.identities[0].dev),inode:String(this.identities[0].ino)}:state.workspaceIdentity;
+    const data={schemaVersion:1,projectId:this.projectId,workspace:this.workspace,entries,...(workspaceIdentity?{workspaceIdentity}:{})};const bytes=JSON.stringify({data,sha256:sha(JSON.stringify(data))});if(Buffer.byteLength(bytes)>MAX_FILE)throw fail('Local layout archive exceeds its limit.');
     const pending=join(this.profile,`.ynx-ui-pending-${randomUUID()}`);let started=false;
     try{const handle=await fs.open(pending,'wx',0o600);started=true;try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
     await this.scope();let current=null;try{current=sha(await this.readRegular(path));}catch(e){if(e.code!=='ENOENT')throw e;}

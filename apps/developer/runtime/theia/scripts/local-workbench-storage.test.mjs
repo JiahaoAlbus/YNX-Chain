@@ -16,6 +16,15 @@ test('live project layout refuses a replacement workspace at the original path',
  await assert.rejects(store.getData('layout'),/directory.*changed/i);await assert.rejects(store.setData('layout',{tabs:['replacement.cpp']}),/directory.*changed/i);assert.deepEqual(await readFile(archive),before);
  await rm(workspace,{recursive:true});await rename(original,workspace);assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['original.cpp']}});
 }));
+test('new project layout refuses a replacement workspace after backend restart',async()=>fixture(async({store,env,workspace,profile})=>{
+ await store.setData('layout',{tabs:['original.cpp']});await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),original=workspace+'-original';assert.ok(JSON.parse(before).data.workspaceIdentity);await rename(workspace,original);await mkdir(workspace,{mode:0o700});
+ const restarted=new LocalWorkbenchStorageStore(env);await assert.rejects(restarted.getData('layout'),/workspace identity/i);await assert.rejects(restarted.setData('layout',{tabs:['replacement.cpp']}),/workspace identity/i);assert.deepEqual(await readFile(archive),before);
+ await rm(workspace,{recursive:true});await rename(original,workspace);assert.deepEqual(await new LocalWorkbenchStorageStore(env).getData('layout'),{found:true,value:{tabs:['original.cpp']}});
+}));
+test('legacy project layout remains readable without assigning unproved workspace identity',async()=>fixture(async({env,workspace,profile})=>{
+ const data={schemaVersion:1,projectId:env.YNX_LOCAL_PROJECT_ID,workspace,entries:{layout:{tabs:['legacy.cpp']}}},file=join(profile,'ynx-workbench-ui-v1.json');await writeFile(file,JSON.stringify({data,sha256:createHash('sha256').update(JSON.stringify(data)).digest('hex')}),{mode:0o600});
+ const store=new LocalWorkbenchStorageStore(env);assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['legacy.cpp']}});await store.setData('layout',{tabs:['edited.cpp']});assert.equal(JSON.parse(await readFile(file,'utf8')).data.workspaceIdentity,undefined);
+}));
 test('live project layout refuses a replacement profile with copied binding and layout',async()=>fixture(async({store,profile})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),binding=await readFile(join(profile,'ynx-local-project.json')),original=profile+'-original';await rename(profile,original);await mkdir(profile,{mode:0o700});
  await writeFile(join(profile,'ynx-local-project.json'),binding,{mode:0o600});await writeFile(archive,before,{mode:0o600});
