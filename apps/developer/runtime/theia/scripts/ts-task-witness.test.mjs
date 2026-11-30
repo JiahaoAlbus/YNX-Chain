@@ -42,7 +42,7 @@ test('EVM product task survives the real Theia extension task converter',async()
  const workspace=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-converter-'))),folder={uri:types.URI.file(workspace)},subscriptions=[];
  const witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let admitted;
  const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
-  tasks:{onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task);const {scope,source,...common}=dto;admitted=witness.admit({...common,_scope:scope,_source:source});return {task,terminate(){}};}}};
+  commands:{executeCommand:async name=>{assert.equal(name,'ynx.workbench.awaitTaskRestoration');return 1;}},tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task);const {scope,source,...common}=dto;admitted=witness.admit({...common,_scope:scope,_source:source});return {task,terminate(){}};}}};
  const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
  try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();assert.equal(admitted.type,'ynx-evm');assert.equal(admitted._source,'YNX');assert.equal(admitted._scope,folder.uri.toString());assert.equal(witness.query(admitted.ynxEvmRequest).status,'unknown');}
  finally{app.cancel();await rm(workspace,{recursive:true,force:true});}
@@ -57,8 +57,8 @@ test('EVM product dispatch reconciles a lost receipt against the real task serve
  server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
  server.runnerRegistry={getRunner:()=>({run:async config=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:75,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config,command:'node',context:'test',label:'build'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
  const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
-  commands:{executeCommand:async(name,token)=>{assert.equal(name,'ynx.internal.evmTaskWitness');return witness.query(token);}},
-  tasks:{onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{dispatches++;const dto=converter.fromTask(task),{scope,source,...common}=dto;await server.run({...common,_scope:scope,_source:source},'test');throw Error('simulated lost receipt');}}};
+  commands:{executeCommand:async(name,token)=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(name,'ynx.internal.evmTaskWitness');return witness.query(token);}},
+  tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{dispatches++;const dto=converter.fromTask(task),{scope,source,...common}=dto;await server.run({...common,_scope:scope,_source:source},'test');throw Error('simulated lost receipt');}}};
  const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
  try{
   await writeFile(join(workspace,'foundry.toml'),'');await assert.rejects(app.build(),/simulated lost receipt/);await assert.rejects(app.build(),/unresolved/);assert.equal(dispatches,1);

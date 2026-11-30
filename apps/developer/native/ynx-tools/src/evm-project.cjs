@@ -2,6 +2,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
+const { waitForSignal } = require('./capture-cancellation.cjs');
+const pendingRestorationQueries = new WeakMap();
+const pendingScopeQueries = new WeakMap();
 // Consume mature project tools through the existing task/terminal lifecycle.
 // No package installation, endpoint, credential or transaction is supplied here.
 function createEvmProject(api, context, environment, t = value => value) {
@@ -55,16 +58,53 @@ function createEvmProject(api, context, environment, t = value => value) {
   async function present(file) {
     try { return (await fs.lstat(file)).isFile(); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
   }
-  function assertNoExistingTask(project) {
+  async function assertNoExistingTask(project, request) {
     // This is a positive live-task observation only. An empty snapshot does
     // not prove that a task from an earlier backend has ended.
     const executions = api.tasks.taskExecutions;
-    if (!Array.isArray(executions)) return;
-    if (executions.some(execution => {
-      const task = execution?.task;
-      return task?.definition?.type === 'ynx-evm' && task.source === 'YNX'
-        && task.scope?.uri?.scheme === 'file' && task.scope.uri.fsPath === project.folder.uri.fsPath;
-    })) throw Error(t('An existing EVM task for this project is still running. Wait for it to end.'));
+    if (!Array.isArray(executions)) throw Error(t('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'));
+    for (const execution of executions) {
+      const task = execution?.task, type = task?.definition?.type;
+      if (!task || typeof task !== 'object' || typeof type !== 'string')
+        throw Error(t('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'));
+      if (type !== 'ynx-evm') continue;
+      if (task.source !== 'YNX' || task.scope?.uri?.scheme !== 'file' || typeof task.scope.uri.fsPath !== 'string' || !path.isAbsolute(task.scope.uri.fsPath))
+        throw Error(t('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'));
+      if (task.scope.uri.fsPath === project.folder.uri.fsPath)
+        throw Error(t('An existing EVM task for this project is still running. Wait for it to end.'));
+      // A different spelling can still be a symlink to this project. Only a
+      // confirmed disjoint project may be ignored; a failed read is UNKNOWN.
+      const definition = task.definition, scope = task.scope, uri = scope.uri, file = uri.fsPath, commands = api.commands;
+      let reads = pendingScopeQueries.get(commands); if (!reads) { reads = new Set(); pendingScopeQueries.set(commands, reads); }
+      if (reads.size >= 2) throw Error(t('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'));
+      const original = Promise.resolve().then(() => fs.realpath(file)); reads.add(original);
+      void original.then(() => reads.delete(original), () => reads.delete(original));
+      let timer, actual;
+      try { actual = await waitForSignal(() => Promise.race([original, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('EVM task scope lookup timed out.')), 5000); })]), request.cancelController.signal); }
+      catch (error) { if (request.cancelController.signal.aborted) throw error; throw Error(t('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'), { cause: error }); }
+      finally { clearTimeout(timer); }
+      const current = api.tasks.taskExecutions;
+      if (!Array.isArray(current) || current.length !== executions.length || executions.some(entry => !current.includes(entry)) || execution.task !== task || task.scope !== scope || scope.uri !== uri || uri.fsPath !== file || task.definition !== definition || definition.type !== type || task.source !== 'YNX')
+        throw Error(t('The EVM task snapshot changed. Wait for task restoration before retrying.'));
+      const overlaps = (a,b) => { const relative = path.relative(a,b); return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
+      if (overlaps(project.root, actual) || overlaps(actual, project.root))
+        throw Error(t('An existing EVM task for this project is still running. Wait for it to end.'));
+    }
+  }
+  async function verifyRestoration(request) {
+    const commands = api.commands, signal = request.cancelController.signal;
+    if (!commands || typeof commands.executeCommand !== 'function') throw Error(t('EVM task restoration is unavailable. Wait for the original task state before retrying.'));
+    let pendingQueries = pendingRestorationQueries.get(commands);
+    if (!pendingQueries) { pendingQueries = new Set(); pendingRestorationQueries.set(commands, pendingQueries); }
+    if (pendingQueries.size >= 2) throw Error(t('EVM task restoration is unavailable. Wait for the original task state before retrying.'));
+    const original = Promise.resolve().then(() => { signal.throwIfAborted(); return commands.executeCommand('ynx.workbench.awaitTaskRestoration', request.restorationGeneration); });
+    pendingQueries.add(original); void original.then(() => pendingQueries.delete(original), () => pendingQueries.delete(original));
+    let timer, generation;
+    try { generation = await waitForSignal(() => Promise.race([original, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('EVM task restoration timed out.')), 5000); })]), signal); }
+    finally { clearTimeout(timer); }
+    if (!Number.isSafeInteger(generation) || generation <= 0) throw Error(t('EVM task restoration is unavailable. Wait for the original task state before retrying.'));
+    if (request.restorationGeneration !== undefined && request.restorationGeneration !== generation) throw Error(t('The EVM task restoration session changed. Run the command again.'));
+    request.restorationGeneration = generation;
   }
   async function tools(project) {
     const result = [];
@@ -93,7 +133,7 @@ function createEvmProject(api, context, environment, t = value => value) {
       throw Error(t('An EVM task is already running or its start is unresolved. Wait for the original task to end.'), { cause: unresolved.startError });
     }
     if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'), { cause: active && terminationFailures.get(active) });
-    const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
+    const request = { epoch: ++generation, saved: [], cancelController: new AbortController() }, epoch = request.epoch;
     pending = request;
     let toolOperation = false, openedListener, trackingInputs = false;
     const within = (file, root) => {
@@ -138,7 +178,7 @@ function createEvmProject(api, context, environment, t = value => value) {
         .then(result => finish(undefined, result), error => finish(error));
     });
     try {
-      const project = await scope(); assertNoExistingTask(project);
+      const project = await scope(); await verifyRestoration(request); current(); await assertNoExistingTask(project, request); current();
       const available = await tools(project); current();
       request.project = project; request.folderPath = project.folder.uri.fsPath;
       const selected = available.length === 1 ? available[0] : await api.window.showQuickPick(available, { title: t('Select EVM project tool'), ignoreFocusOut: true });
@@ -182,8 +222,8 @@ function createEvmProject(api, context, environment, t = value => value) {
       toolOperation = false;
       const ready = await scope();
       if (ready.root !== project.root || ready.identity !== project.identity || ready.folder !== project.folder) throw Error(t('The EVM project changed. Run the command again.'));
-      current();
-      assertNoExistingTask(project);
+      current(); await verifyRestoration(request); current(); await checkProject(project);
+      await assertNoExistingTask(project, request); current();
       request.token = randomUUID();
       const task = new api.Task({ type: 'ynx-evm', action, tool: selected.kind, ynxEvmRequest: request.token }, project.folder,
         `${selected.label}: ${action}`, 'YNX', execution, []);
@@ -219,7 +259,7 @@ function createEvmProject(api, context, environment, t = value => value) {
       if (pending === request) pending = undefined;
     }
   }
-  function cancel() { generation++; pending?.cancelSave?.(); stopExecution(active); }
+  function cancel() { generation++; pending?.cancelController?.abort(Error(t('The EVM task was cancelled.'))); pending?.cancelSave?.(); stopExecution(active); }
   context.subscriptions.push(api.tasks.onDidEndTask(event => {
     const execution = event?.execution;
     if (!execution || typeof execution !== 'object') return;

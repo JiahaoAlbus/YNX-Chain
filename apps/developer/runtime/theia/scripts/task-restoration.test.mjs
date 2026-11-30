@@ -2,7 +2,7 @@ import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, Module } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { mkdtemp,realpath,rm } from 'node:fs/promises';
+import { mkdtemp,realpath,rm,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import vm from 'node:vm';
@@ -645,6 +645,14 @@ test('the real Go workflow refuses duplicate dispatch when a refreshed snapshot 
  const {createGoTasks}=require('../../../native/ynx-go/src/go-tasks.cjs'),workflow=createGoTasks(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001'});t.after(()=>workflow.dispose());
  visible=true;await assert.rejects(workflow.run(),/already running/);assert.equal(dispatches,0);assert.deepEqual([...f.ext.executions.keys()],[115]);
  visible=false;f.client.onTaskExit({taskId:115});await f.restoration.wait();assert.equal(workflow.status().running,false);assert.equal(dispatches,0);
+});
+test('the real EVM workflow refuses duplicate dispatch when task restoration finds the original',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-restoration-live-')));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(join(root,'foundry.toml'),'');
+ const task=config('original EVM build',{type:'ynx-evm',_source:'YNX',_scope:'file://'+root,ynxEvmRequest:'11111111-2222-4333-8444-555555555555',command:'forge',args:['build','--offline'],options:{cwd:root}});let visible=false,dispatches=0;
+ const f=fixture({query:()=>Promise.resolve(visible?[{taskId:125,config:task}]:[])});t.after(f.close);await f.restoration.wait();
+ const folder={uri:{scheme:'file',fsPath:root}},api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[]},window:{},commands:{executeCommand:(_id,expected)=>f.restoration.wait(expected)},tasks:{get taskExecutions(){return f.ext.taskExecutions;},onDidEndTask:f.ext.onDidEndTask,executeTask(){dispatches++;throw Error('unexpected duplicate');}}};
+ const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs'),workflow=createEvmProject(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root});
+ visible=true;await assert.rejects(workflow.build(),/existing EVM task/);assert.equal(dispatches,0);assert.deepEqual([...f.ext.executions.keys()],[125]);
 });
 test('the real C/C++ restoration guard blocks a task found after its start event was lost',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-restoration-live-')));t.after(()=>rm(root,{recursive:true,force:true}));
