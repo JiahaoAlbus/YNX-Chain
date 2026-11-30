@@ -354,6 +354,16 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if body := request(http.MethodGet, catalog+"?namePrefix=sampleEVM", "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
 		t.Fatalf("case-sensitive name prefix returned %s", body)
 	}
+	disjointNames := catalog + "?name=" + name + "&namePrefix=Other"
+	disjointBody, disjointHeaders := requestWithHeaders(http.MethodGet, disjointNames, "", http.StatusOK)
+	if string(bytes.TrimSpace(disjointBody)) != `{"contracts":[]}` || disjointHeaders.Get("Link") != "" {
+		t.Fatalf("disjoint name filters returned %s %q", disjointBody, disjointHeaders.Get("Link"))
+	}
+	combinedBody, combinedHeaders := requestWithHeaders(http.MethodGet, namePrefixPath+"&name="+name, "", http.StatusOK)
+	combinedLink := strings.Replace(namePrefixLink, "&namePrefix=", "&name="+name+"&namePrefix=", 1)
+	if !bytes.Equal(combinedBody, namePrefixFirst) || combinedHeaders.Get("Link") != combinedLink {
+		t.Fatalf("compatible name filters returned %s %q", combinedBody, combinedHeaders.Get("Link"))
+	}
 	request(http.MethodGet, catalog+"?namePrefix=%20", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?namePrefix="+strings.Repeat("s", 65), "", http.StatusBadRequest)
 
@@ -438,6 +448,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
+	}
+	coldDisjoint, coldDisjointHeaders := requestWithHeaders(http.MethodGet, disjointNames, "", http.StatusOK)
+	if !bytes.Equal(coldDisjoint, disjointBody) || coldDisjointHeaders.Get("Link") != "" {
+		t.Fatal("cold restart changed the disjoint-name empty page")
 	}
 	coldNamePrefix, coldNamePrefixHeaders := requestWithHeaders(http.MethodGet, namePrefixPath, "", http.StatusOK)
 	if !bytes.Equal(coldNamePrefix, namePrefixFirst) || coldNamePrefixHeaders.Get("Link") != namePrefixLink ||
