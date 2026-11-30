@@ -419,21 +419,51 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			if !shift.IsUint64() || shift.Uint64() >= 256 {
-				vm.push(big.NewInt(0))
+			distance := shift.Uint64()
+			if !shift.IsUint64() || distance >= 256 {
+				if vm.allowIDEOpcodes {
+					vm.pushIDEUint64(0)
+				} else {
+					vm.push(big.NewInt(0))
+				}
 				continue
 			}
-			vm.pushArithmetic(new(big.Int).Lsh(value, uint(shift.Uint64())))
+			if vm.allowIDEOpcodes {
+				if distance == 0 {
+					vm.stack = append(vm.stack, value)
+					continue
+				}
+				if value.BitLen() <= 64-int(distance) {
+					vm.pushIDEUint64(value.Uint64() << distance)
+					continue
+				}
+			}
+			vm.pushArithmetic(new(big.Int).Lsh(value, uint(distance)))
 		case op == 0x1c: // SHR
 			shift, value, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			if !shift.IsUint64() || shift.Uint64() >= 256 {
-				vm.push(big.NewInt(0))
+			distance := shift.Uint64()
+			if !shift.IsUint64() || distance >= 256 {
+				if vm.allowIDEOpcodes {
+					vm.pushIDEUint64(0)
+				} else {
+					vm.push(big.NewInt(0))
+				}
 				continue
 			}
-			vm.stack = append(vm.stack, new(big.Int).Rsh(value, uint(shift.Uint64())))
+			if vm.allowIDEOpcodes {
+				if distance == 0 {
+					vm.stack = append(vm.stack, value)
+					continue
+				}
+				if value.IsUint64() {
+					vm.pushIDEUint64(value.Uint64() >> distance)
+					continue
+				}
+			}
+			vm.stack = append(vm.stack, new(big.Int).Rsh(value, uint(distance)))
 		case op == 0x1d && vm.allowIDEOpcodes: // SAR
 			shift, value, err := vm.pop2()
 			if err != nil {

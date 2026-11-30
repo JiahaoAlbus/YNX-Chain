@@ -2181,6 +2181,44 @@ func TestIDECompiledBitmask(t *testing.T) {
 	})
 }
 
+func TestIDECompiledLogicalShift(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-logical-shift.json", 2)
+	top := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ method, name, value, distance, want string }{
+		{"left", "small", "a", "1", "14"},
+		{"left", "zero-distance", top, "0", top},
+		{"left", "last-uint64-bit", "1", "3f", "8000000000000000"},
+		{"left", "first-bit-above-uint64", "1", "40", "10000000000000000"},
+		{"left", "wrap-256", top, "1", "0"},
+		{"left", "last-bit", "1", "ff", top},
+		{"left", "above-width", "1", "100", "0"},
+		{"right", "small", "28", "2", "a"},
+		{"right", "zero-distance", top, "0", top},
+		{"right", "wide-word", top, "1", "4" + top[1:]},
+		{"right", "last-bit", top, "ff", "1"},
+		{"right", "word-width", "ffffffffffffffff", "40", "0"},
+		{"right", "wide-distance", top, "10000000000000000", "0"},
+	} {
+		t.Run(tc.method+"/"+tc.name, func(t *testing.T) {
+			selector := methods[tc.method+"(uint256,uint256)"]
+			if len(selector) != 8 {
+				t.Fatal("missing compiler selector")
+			}
+			calldata := fmt.Sprintf("0x%s%064s%064s", selector, tc.value, tc.distance)
+			want := fmt.Sprintf("0x%064s", tc.want)
+			decimal, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			got, err := devnet.CallContract(address, calldata)
+			if err != nil || got.EncodedResult != want || got.ReturnValue != decimal.String() ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled shift returned %+v (%v), want %s", got, err, want)
+			}
+		})
+	}
+}
+
 func TestIDECompiledSignedShift(t *testing.T) {
 	const artifactPath = "ide-signed-shift.json"
 	const signature = "sample(int256,uint256)"
