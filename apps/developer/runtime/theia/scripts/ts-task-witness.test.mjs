@@ -72,6 +72,28 @@ test('an early EVM exit never retires a replacement task with the same id',async
  witness.bindManagerTask(manager,task,7);listener({taskId:7,code:0});manager.current=replacement;
  witness.afterRun({taskManager:manager,fireTaskExitedEvent(){notifications++;}},request,{taskId:7});assert.equal(deletions,0);assert.equal(notifications,0);assert.equal(manager.current,replacement);
 });
+test('EVM cancellation calls only the original manager-owned task once',async()=>{
+ const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
+ let listener,kills=0,resolve;const task={id:7,options:{config},onExit(fn){listener=fn;return{dispose(){}};},kill(){kills++;return new Promise(ok=>resolve=ok);}},manager={current:task,get(){return this.current;}};
+ witness.bindManagerTask(manager,task,7);const first=witness.cancel(request),second=witness.cancel(request);await new Promise(ok=>setImmediate(ok));assert.equal(kills,1);
+ resolve();assert.deepEqual(await first,{request,status:'requested'});assert.deepEqual(await second,{request,status:'requested'});listener({taskId:7,code:0});
+});
+test('EVM cancellation never kills a replacement with the same task id',async()=>{
+ const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
+ let kills=0;const task={id:7,options:{config},onExit(){return{dispose(){}};},kill(){kills++;}},manager={current:task,get(){return this.current;}};
+ witness.bindManagerTask(manager,task,7);manager.current={id:7};await assert.rejects(witness.cancel(request),/original.*unavailable/i);assert.equal(kills,0);
+});
+test('EVM cancellation refuses a replaced task configuration even with the same marker',async()=>{
+ const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
+ let kills=0;const task={id:7,options:{config},onExit(){return{dispose(){}};},kill(){kills++;}},manager={get(){return task;}};
+ witness.bindManagerTask(manager,task,7);task.options.config={...config};await assert.rejects(witness.cancel(request),/original.*unavailable/i);assert.equal(kills,0);
+});
+test('EVM cancellation rechecks original ownership immediately before dispatch',async()=>{
+ const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
+ let kills=0;const task={id:7,options:{config},onExit(){return{dispose(){}};},kill(){kills++;return Promise.resolve();}},manager={current:task,get(){return this.current;}};
+ witness.bindManagerTask(manager,task,7);const pending=witness.cancel(request);manager.current={id:7};await assert.rejects(pending,/original.*unavailable/i);assert.equal(kills,0);
+ manager.current=task;assert.deepEqual(await witness.cancel(request),{request,status:'requested'});assert.equal(kills,1);
+});
 test('EVM product task survives the real Theia extension task converter',async()=>{
  const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');
  const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
@@ -103,6 +125,22 @@ test('EVM product dispatch reconciles a lost receipt against the real task serve
   api.tasks.executeTask=async task=>{dispatches++;return {task,terminate(){}};};await app.build();assert.equal(dispatches,2);
  }finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();app.cancel();await rm(workspace,{recursive:true,force:true});}
 });
+test('EVM product stop reaches only its real backend task and observes child exit',async()=>{
+ const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters'),{createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
+ const workspace=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-stop-'))),folder={uri:types.URI.file(workspace)},subscriptions=[],witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype);
+ installManager(mp,witness,'ynx-evm');install(sp,witness,'ynx-evm');Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
+ let child,returned,onEnd,finish,request,genericStops=0;const exited=new Promise(resolve=>finish=resolve);
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){onEnd?.({execution:returned});finish();}}];
+ server.runnerRegistry={getRunner:()=>({run:async config=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:77,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config,command:'node',context:'test',label:'build'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
+  commands:{executeCommand:async(name,token)=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;if(name==='ynx.internal.evmTaskCancel')return witness.cancel(token);throw Error('unexpected command');}},
+  tasks:{taskExecutions:[],onDidEndTask:fn=>{onEnd=fn;return{dispose(){}};},executeTask:async task=>{const dto=converter.fromTask(task),{scope,source,...common}=dto;request=common.ynxEvmRequest;await server.run({...common,_scope:scope,_source:source},'test');returned={task:converter.toTask(dto),terminate(){genericStops++;}};return returned;}}};
+ const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
+ try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();app.cancel();await exited;assert.equal(child.signalCode,'SIGTERM');assert.equal(genericStops,0);assert.equal(witness.query(request).status,'ended');}
+ finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();app.cancel();await rm(workspace,{recursive:true,force:true});}
+});
 test('real Theia task server witnesses its original child start and exit',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createTsTaskWitness(env),request=randomUUID();
@@ -120,6 +158,6 @@ test('real Theia task server witnesses an EVM task independently of TypeScript',
  server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{spawned++;child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:74,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'build'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
  try{const input={type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request,executionType:'process',command:process.execPath,args:[],label:'build'},info=await server.run(input,'test');assert.deepEqual(witness.query(request),{request,status:'running',taskId:info.taskId});
   const second=randomUUID();await assert.rejects(server.run({...input,ynxEvmRequest:second},'test'),/already running/i);assert.equal(spawned,1);assert.deepEqual(witness.query(second),{request:second,status:'not-started',reason:'busy'});
-  child.kill('SIGTERM');await ended;assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.equal(exitEvents,1);}
+  const cancelled=witness.cancel(request);await ended;assert.deepEqual(await cancelled,{request,status:'requested'});assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.equal(child.signalCode,'SIGTERM');assert.equal(exitEvents,1);}
  finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();}
 });

@@ -5,13 +5,21 @@ const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
 const pendingRestorationQueries = new WeakMap();
 const pendingScopeQueries = new WeakMap();
+function awaitCancellation(operation) {
+  let timer;
+  // Allow the local task owner's six-second close check to finish first.
+  return Promise.race([Promise.resolve(operation), new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original EVM cancellation acknowledgement is unavailable.')),8000);})])
+    .finally(()=>clearTimeout(timer));
+}
 // Consume mature project tools through the existing task/terminal lifecycle.
 // No package installation, endpoint, credential or transaction is supplied here.
 function createEvmProject(api, context, environment, t = value => value) {
-  let active, pending, unresolved, generation = 0, disposed = false;
+  let active, pending, unresolved, recoveredCancellation, generation = 0, disposed = false;
   const ended = new WeakSet();
   const stopping = new WeakSet();
   const terminationFailures = new WeakMap();
+  const executionRequests = new WeakMap();
+  const recoveredStops = new WeakMap();
   function reconcileOriginal(request) {
     if (unresolved !== request || typeof api.commands?.executeCommand !== 'function') return;
     if (request.proofPending) { request.proofDirty = true; return; }
@@ -44,7 +52,13 @@ function createEvmProject(api, context, environment, t = value => value) {
       };
       // A failed termination is not proof that no signal was sent. Keep the
       // original execution active and do not dispatch a second termination.
-      try { Promise.resolve(task.terminate()).catch(failed); } catch (error) { failed(error); }
+      try {
+        const request = executionRequests.get(task);
+        if (!request || typeof api.commands?.executeCommand !== 'function') throw Error('Original EVM cancellation authority is unavailable.');
+        awaitCancellation(api.commands.executeCommand('ynx.internal.evmTaskCancel', request)).then(receipt => {
+          if (receipt?.request !== request || receipt.status !== 'requested') throw Error('Original EVM cancellation acknowledgement is unavailable.');
+        }).catch(failed);
+      } catch (error) { failed(error); }
     }
   }
   async function scope() {
@@ -132,7 +146,7 @@ function createEvmProject(api, context, environment, t = value => value) {
       reconcileOriginal(unresolved);
       throw Error(t('An EVM task is already running or its start is unresolved. Wait for the original task to end.'), { cause: unresolved.startError });
     }
-    if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'), { cause: active && terminationFailures.get(active) });
+    if (pending || active || recoveredCancellation) throw Error(t('An EVM task is already running. Stop it before starting another.'), { cause: active && terminationFailures.get(active) });
     const request = { epoch: ++generation, saved: [], cancelController: new AbortController() }, epoch = request.epoch;
     pending = request;
     let toolOperation = false, openedListener, trackingInputs = false;
@@ -244,6 +258,7 @@ function createEvmProject(api, context, environment, t = value => value) {
             returned.scope?.uri?.scheme !== expected.scheme || returned.scope?.uri?.fsPath !== expected.folder || !process || (process.process ?? process.command) !== expected.command ||
             !Array.isArray(process.args) || process.args.length !== expected.args.length || process.args.some((value,index) => value !== expected.args[index]) || process.options?.cwd !== expected.cwd)
           throw Error('Original EVM task receipt does not match the requested task.');
+        executionRequests.set(started, request.token);
       } catch (error) {
         request.startError = error;
         unresolved = request;
@@ -267,7 +282,55 @@ function createEvmProject(api, context, environment, t = value => value) {
       if (pending === request) pending = undefined;
     }
   }
-  function cancel() { generation++; pending?.cancelController?.abort(Error(t('The EVM task was cancelled.'))); pending?.cancelSave?.(); stopExecution(active); }
+  function cancelRecovered() {
+    if (recoveredCancellation) return recoveredCancellation.promise;
+    const owner = { cancelController: new AbortController() }; recoveredCancellation = owner;
+    owner.promise = (async () => {
+      const project = await scope(); await verifyRestoration(owner); owner.cancelController.signal.throwIfAborted();
+      const executions = api.tasks.taskExecutions;
+      if (!Array.isArray(executions)) throw Error('Original EVM task identity is unavailable.');
+      const candidates = [];
+      for (const execution of executions) {
+        const task=execution?.task, definition=task?.definition;
+        if (definition?.type !== 'ynx-evm') continue;
+        const uri=task.scope?.uri;
+        if (task.source !== 'YNX' || uri?.scheme !== 'file' || typeof uri.fsPath !== 'string' || !path.isAbsolute(uri.fsPath)) throw Error('Original EVM task identity is unavailable.');
+        if (uri.fsPath !== project.folder.uri.fsPath) continue;
+        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(definition.ynxEvmRequest || '')) throw Error('Original EVM task identity is unavailable.');
+        candidates.push({execution,task,definition,scope:task.scope,uri,token:definition.ynxEvmRequest});
+      }
+      if (!candidates.length) return false;
+      if (candidates.length !== 1) throw Error('Original EVM task identity is unavailable.');
+      const selected=candidates[0]; await verifyRestoration(owner);const current=await scope();owner.cancelController.signal.throwIfAborted();
+      const snapshot=api.tasks.taskExecutions;
+      if (current.root!==project.root || current.identity!==project.identity || current.folder!==project.folder || !Array.isArray(snapshot) || !snapshot.includes(selected.execution) || selected.execution.task!==selected.task || selected.task.definition!==selected.definition || selected.task.scope!==selected.scope || selected.scope.uri!==selected.uri || selected.uri.fsPath!==project.folder.uri.fsPath || selected.definition.ynxEvmRequest!==selected.token)
+        throw Error('Original EVM task identity is unavailable.');
+      let original=recoveredStops.get(selected.execution);
+      if (!original) {
+        let dispatched=false;
+        original=Promise.resolve().then(()=>{
+          owner.cancelController.signal.throwIfAborted();const live=api.tasks.taskExecutions;
+          if(disposed || !api.workspace.isTrusted || environment.YNX_WORKSPACE_MODE!=='local' || environment.YNX_LOCAL_WORKSPACE!==project.root || api.workspace.workspaceFolders?.length!==1 || api.workspace.workspaceFolders[0]!==project.folder || !Array.isArray(live) || !live.includes(selected.execution) || selected.execution.task!==selected.task || selected.task.definition!==selected.definition || selected.task.scope!==selected.scope || selected.scope.uri!==selected.uri || selected.uri.scheme!=='file' || selected.uri.fsPath!==project.folder.uri.fsPath || selected.task.source!=='YNX' || selected.definition.type!=='ynx-evm' || selected.definition.ynxEvmRequest!==selected.token)
+            throw Error('Original EVM task identity is unavailable.');
+          dispatched=true;return awaitCancellation(api.commands.executeCommand('ynx.internal.evmTaskCancel',selected.token));
+        }).then(receipt=>{
+          if(receipt?.request!==selected.token || receipt.status!=='requested')throw Error('Original EVM cancellation acknowledgement is unavailable.');return true;
+        }).catch(error=>{if(!dispatched && recoveredStops.get(selected.execution)===original)recoveredStops.delete(selected.execution);throw error;});recoveredStops.set(selected.execution,original);
+      }
+      return original;
+    })().finally(()=>{if(recoveredCancellation===owner)recoveredCancellation=undefined;});
+    return owner.promise;
+  }
+  function cancel() {
+    generation++;const request=pending;request?.cancelController?.abort(Error(t('The EVM task was cancelled.')));request?.cancelSave?.();
+    if (active) { stopExecution(active); return true; }
+    if (disposed) { recoveredCancellation?.cancelController.abort(Error(t('The EVM task was cancelled.'))); return false; }
+    if (request) return true;
+    if (recoveredCancellation) return recoveredCancellation.promise;
+    if (!Array.isArray(api.tasks.taskExecutions)) return Promise.reject(Error('The EVM task snapshot is unavailable. Wait for task restoration before retrying.'));
+    if (!api.tasks.taskExecutions.some(execution=>execution?.task?.definition?.type==='ynx-evm')) return false;
+    return cancelRecovered();
+  }
   context.subscriptions.push(api.tasks.onDidEndTask(event => {
     const execution = event?.execution;
     if (!execution || typeof execution !== 'object') return;

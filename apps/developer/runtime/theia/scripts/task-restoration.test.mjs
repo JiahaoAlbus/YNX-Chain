@@ -654,6 +654,14 @@ test('the real EVM workflow refuses duplicate dispatch when task restoration fin
  const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs'),workflow=createEvmProject(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root});
  visible=true;await assert.rejects(workflow.build(),/existing EVM task/);assert.equal(dispatches,0);assert.deepEqual([...f.ext.executions.keys()],[125]);
 });
+test('the real EVM workflow stops a restored handle through original backend authority',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-restored-stop-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const token='11111111-2222-4333-8444-555555555555',task=config('original EVM build',{type:'ynx-evm',_source:'YNX',_scope:'file://'+root,ynxEvmRequest:token,command:'forge',args:['build','--offline'],options:{cwd:root}});
+ const f=fixture({query:()=>Promise.resolve([{taskId:126,config:task}])});t.after(f.close);await f.restoration.wait();let cancellations=0;
+ const folder={uri:{scheme:'file',fsPath:root}},api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[]},window:{},commands:{executeCommand:async(name,value)=>{if(name==='ynx.workbench.awaitTaskRestoration')return f.restoration.wait(value);assert.equal(name,'ynx.internal.evmTaskCancel');assert.equal(value,token);cancellations++;return{request:token,status:'requested'};}},tasks:{get taskExecutions(){return f.ext.taskExecutions;},onDidEndTask:f.ext.onDidEndTask}};
+ const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs'),workflow=createEvmProject(api,{subscriptions:[]},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root});
+ assert.equal(await workflow.cancel(),true);assert.equal(cancellations,1);assert.deepEqual([...f.ext.executions.keys()],[126]);
+});
 test('the real C/C++ restoration guard blocks a task found after its start event was lost',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-restoration-live-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const task=config('original C++ build',{type:'cppbuild',_source:'YNX C/C++',_scope:'file://'+root,__ynxExecutionRequest:'11111111-2222-4333-8444-555555555555'});let visible=false;

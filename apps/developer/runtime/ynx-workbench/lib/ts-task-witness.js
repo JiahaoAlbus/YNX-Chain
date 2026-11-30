@@ -20,17 +20,17 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
       entries.set(request,{state:'not-started',reason:'busy'});
       throw Error(`An ${label} task is already running or awaiting confirmation.`);
     }
-    const marker=randomUUID();entries.set(request,{marker,state:'pending'});
+    const marker=randomUUID();entries.set(request,{marker,state:'pending',scope:config._scope});
     return {...config,[markerKey]:marker};
   }
   function observe(event,task,ended,server) {
     const config=task?.options?.config,request=config?.[requestKey],entry=entries.get(request);
-    if(!entry || config?.type!==type || config._source!=='YNX' || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && entry.task!==task) return;
+    if(!entry || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && (entry.task!==task || entry.config!==config || entry.manager!==server?.taskManager)) return;
     // RPC callers can serialize lookalike event objects. Only the exact task
     // object already owned by the original task manager may establish a start;
     // an exit is proof only after that exact object has been observed.
     if(!entry.task && (ended || server?.taskManager?.get?.(task.id)!==task)) return;
-    entry.task=task;entry.taskId=task.id;
+    entry.task=task;entry.taskId=task.id;entry.config=config;entry.manager ||= server?.taskManager;
     if(ended) { entry.state='ended'; entry.exitEvent=event; } else if(entry.state!=='ended') entry.state='running';
   }
   function query(request) {
@@ -50,6 +50,16 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     const entry=entries.get(task?.options?.config?.[requestKey]);
     if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId)entry.forwarded=true;
   }
+  async function cancel(request) {
+    if(!exclusive || !uuid(request))throw Error(`Original ${label} task identity is unavailable.`);
+    const entry=entries.get(request);if(entry?.cancelPromise)return entry.cancelPromise;
+    const task=entry?.task,manager=entry?.manager,id=entry?.taskId,kill=task?.kill;
+    const current=()=>entry?.state==='running' && Number.isSafeInteger(id) && id>=0 && task?.id===id && manager?.get?.(id)===task && task?.options?.config===entry.config && entry.config?.type===type && entry.config._source==='YNX' && entry.config._scope===entry.scope && entry.config[requestKey]===request && entry.config[markerKey]===entry.marker && task.kill===kill && typeof kill==='function';
+    if(!current())throw Error(`Original ${label} task identity is unavailable.`);
+    let dispatched=false;
+    const attempt=Promise.resolve().then(()=>{if(!current())throw Error(`Original ${label} task identity is unavailable.`);dispatched=true;const result=kill.call(task);if(!result || typeof result.then!=='function')throw Error(`Original ${label} cancellation acknowledgement is unavailable.`);return result;}).then(()=>({request,status:'requested'})).catch(error=>{if(!dispatched && entry.cancelPromise===attempt)entry.cancelPromise=undefined;throw error;});
+    entry.cancelPromise=attempt;return attempt;
+  }
   function afterRun(server,request,result) {
     const entry=entries.get(request),event=entry?.exitEvent,task=entry?.task;
     if(!exclusive || !entry || result?.taskId!==entry.taskId)return;
@@ -62,7 +72,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     entry.replaying=true;server.taskManager.delete(task);server.fireTaskExitedEvent(event,task);
     server.removedCachedProblemCollector?.(event.ctx || '',event.taskId);server.disposeByTaskId?.(event.taskId);entry.runSettled=true;
   }
-  return {admit,observe,query,bindManagerTask,noteForwarded,afterRun};
+  return {admit,observe,query,cancel,bindManagerTask,noteForwarded,afterRun};
 }
 function createTsTaskWitness(env=process.env) { return createTaskWitness(env,{type:'ynx-typescript',requestKey:'ynxTsRequest',markerKey:'__ynxTsWitness',label:'TypeScript'}); }
 function createEvmTaskWitness(env=process.env) { return createTaskWitness(env,{type:'ynx-evm',requestKey:'ynxEvmRequest',markerKey:'__ynxEvmWitness',label:'EVM',exclusive:true}); }

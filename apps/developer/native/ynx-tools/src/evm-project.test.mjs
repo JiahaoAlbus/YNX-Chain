@@ -11,10 +11,10 @@ async function fixture(fn){
  const document={uri:{scheme:'file',fsPath:join(root,'Counter.sol')},version:1,isDirty:false,save:async()=>true};await writeFile(document.uri.fsPath,'contract Counter {}');
  class ProcessExecution{constructor(command,args,options){Object.assign(this,{command,args,options});}}
  class Task{constructor(definition,scope,name,source,execution){Object.assign(this,{definition,scope,name,source,execution});}}
- const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[document],saveAll:async()=>true},window:{showQuickPick:async options=>options[0]},commands:{executeCommand:async name=>{assert.equal(name,'ynx.workbench.awaitTaskRestoration');return 1;}},ProcessExecution,Task,TaskRevealKind:{Always:1},TaskPanelKind:{Dedicated:2},tasks:{taskExecutions:[],onDidEndTask:fn=>{onEnd=fn;return{dispose(){}};},executeTask:async task=>{const execution={task,terminated:0,terminate(){this.terminated++;}};calls.push(execution);return execution;}}};
+ const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[document],saveAll:async()=>true},window:{showQuickPick:async options=>options[0]},commands:{executeCommand:async(name,token)=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(name,'ynx.internal.evmTaskCancel');const execution=calls.find(value=>value.task.definition.ynxEvmRequest===token);assert.ok(execution);await execution.terminate();return{request:token,status:'requested'};}},ProcessExecution,Task,TaskRevealKind:{Always:1},TaskPanelKind:{Dedicated:2},tasks:{taskExecutions:[],onDidEndTask:fn=>{onEnd=fn;return{dispose(){}};},executeTask:async task=>{const execution={task,terminated:0,terminate(){this.terminated++;}};calls.push(execution);return execution;}}};
  const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root});
  async function hardhat(version='3.0.0'){await writeFile(join(root,'hardhat.config.ts'),'export default {};');const dir=join(root,'node_modules/hardhat');await mkdir(dir,{recursive:true});await writeFile(join(dir,'package.json'),JSON.stringify({name:'hardhat',version,bin:{hardhat:'cli.cjs'}}));await writeFile(join(dir,'cli.cjs'),'');}
- try{await fn({root,api,app,calls,document,hardhat,end:execution=>onEnd({execution}),dispose:()=>subscriptions.forEach(s=>s.dispose())});}finally{app.cancel();await rm(root,{recursive:true,force:true});}
+ try{await fn({root,api,app,calls,document,hardhat,end:execution=>onEnd({execution}),dispose:()=>subscriptions.forEach(s=>s.dispose())});}finally{api.tasks.taskExecutions=[];app.cancel();await rm(root,{recursive:true,force:true});}
 }
 test('Foundry uses owned terminal task, offline flag, preserves configuration, allows repeat after exit',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'[profile.default]\n');await mkdir(join(f.root,'.vscode'));const file=join(f.root,'.vscode/tasks.json');await writeFile(file,'{"tasks":[]}');
@@ -37,6 +37,31 @@ test('existing same-project EVM execution prevents duplicate dispatch after exte
  await f.app.build();assert.equal(f.calls.length,1);
  } finally {await rm(other,{recursive:true,force:true});}
 }));
+test('EVM stop after extension reload requests cancellation only through the original backend',()=>fixture(async f=>{
+ const folder=f.api.workspace.workspaceFolders[0],token='11111111-2222-4333-8444-555555555555';let generic=0,calls=0;
+ const existing={task:{definition:{type:'ynx-evm',ynxEvmRequest:token},source:'YNX',scope:folder},terminate(){generic++;}};f.api.tasks.taskExecutions=[existing];
+ f.api.commands.executeCommand=async(name,value)=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(name,'ynx.internal.evmTaskCancel');assert.equal(value,token);calls++;return{request:token,status:'requested'};};
+ const first=f.app.cancel(),second=f.app.cancel();assert.equal(await first,true);assert.equal(await second,true);assert.equal(calls,1);assert.equal(generic,0);
+ f.api.tasks.taskExecutions=[];
+}));
+test('EVM stop after reload refuses an invalid original task identity',()=>fixture(async f=>{
+ const folder=f.api.workspace.workspaceFolders[0];let calls=0;f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm',ynxEvmRequest:'invalid'},source:'YNX',scope:folder},terminate(){throw Error('must not terminate');}}];
+ f.api.commands.executeCommand=async name=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;calls++;};
+ await assert.rejects(f.app.cancel(),/original EVM task identity/i);assert.equal(calls,0);f.api.tasks.taskExecutions=[];
+}));
+test('EVM restored stop with a lost acknowledgement is never dispatched twice',()=>fixture(async f=>{
+ const folder=f.api.workspace.workspaceFolders[0],token='11111111-2222-4333-8444-555555555555',failure=Error('stop receipt lost');let calls=0;
+ f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm',ynxEvmRequest:token},source:'YNX',scope:folder},terminate(){throw Error('must not terminate');}}];
+ f.api.commands.executeCommand=async name=>{if(name==='ynx.workbench.awaitTaskRestoration')return 1;calls++;throw failure;};
+ await assert.rejects(f.app.cancel(),error=>error===failure);await assert.rejects(f.app.cancel(),error=>error===failure);assert.equal(calls,1);f.api.tasks.taskExecutions=[];
+}));
+test('EVM restored stop times out without redispatching its original request',()=>fixture(async f=>{
+ const folder=f.api.workspace.workspaceFolders[0],token='11111111-2222-4333-8444-555555555555';let calls=0,reply;
+ f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm',ynxEvmRequest:token},source:'YNX',scope:folder},terminate(){throw Error('must not terminate');}}];
+ f.api.commands.executeCommand=name=>name==='ynx.workbench.awaitTaskRestoration'?Promise.resolve(1):(calls++,new Promise(resolve=>reply=resolve));
+ try{await assert.rejects(f.app.cancel(),/acknowledgement is unavailable/);await assert.rejects(f.app.cancel(),/acknowledgement is unavailable/);assert.equal(calls,1);reply({request:token,status:'requested'});}
+ finally{reply?.({request:token,status:'requested'});f.api.tasks.taskExecutions=[];}
+}));
 test('EVM waits for the original task restoration before saving or dispatching',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');let reply,entered,saves=0;const ready=new Promise(resolve=>entered=resolve);
  f.api.tasks.taskExecutions=[];f.api.commands={executeCommand:()=>{entered();return new Promise(resolve=>reply=resolve);}};f.document.save=async()=>{saves++;return true;};
@@ -45,7 +70,7 @@ test('EVM waits for the original task restoration before saving or dispatching',
 }));
 test('EVM cannot start on an unavailable restoration snapshot',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');f.api.commands={executeCommand:async()=>1};delete f.api.tasks.taskExecutions;
- await assert.rejects(f.app.build(),/task restoration|task snapshot/i);assert.equal(f.calls.length,0);
+ await assert.rejects(f.app.build(),/task restoration|task snapshot/i);await assert.rejects(f.app.cancel(),/task snapshot/i);assert.equal(f.calls.length,0);
 }));
 test('a malformed restored EVM execution cannot be treated as an empty snapshot',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm'},source:'YNX'}}];

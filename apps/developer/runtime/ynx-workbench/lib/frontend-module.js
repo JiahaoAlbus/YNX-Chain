@@ -279,6 +279,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
     const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-evm-task-witness');
     commands.registerCommand({ id: 'ynx.internal.evmTaskWitness' }, { execute: request => rpc.query(request) });
+    commands.registerCommand({ id: 'ynx.internal.evmTaskCancel' }, { execute: request => rpc.cancel(request) });
   } }));
   bind(CommandContribution).toDynamicValue(context => ({ registerCommands(commands) {
     const rpc = WebSocketConnectionProvider.createProxy(context.container, '/services/ynx-public-chain');
