@@ -269,7 +269,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   if (emitted.emitSkipped || emitted.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error(format(emitted.diagnostics));
   // Follow literal local JS dependencies without executing them or running
   // package scripts. Already-emitted files retain their compiler output.
-  const visitedRuntimeFiles=new Set(),visitedRuntimeDirectories=new Set(),runtimeJsEdits=new Map();
+  const visitedRuntimeFiles=new Set(),visitedRuntimeDirectories=new Set(),runtimeJsEdits=new Map(),runtimeJsOriginals=new Map();
   for(let index=0;index<runtimeReferences.length;index++) {
     const reference=runtimeReferences[index];if(reference.name.endsWith('/'))continue;
     const base=path.resolve(path.dirname(reference.from),reference.name);
@@ -306,6 +306,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
       if(!visitedRuntimeFiles.has(candidate)) {
         visitedRuntimeFiles.add(candidate);outputs.set(target,text);
         if(!candidate.endsWith('.json')) {
+          runtimeJsOriginals.set(candidate,text);
           runtimeSources.add(candidate);
           const js=ts.createSourceFile(candidate,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
           // Bind only this JS file, without resolving imports or loading libs,
@@ -353,6 +354,74 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const target=path.join(output,path.relative(root,source));let text=outputs.get(target);
     for(const edit of edits.sort((a,b)=>b.start-a.start))text=text.slice(0,edit.start)+edit.text+text.slice(edit.end);
     outputs.set(target,text);
+  }
+  for(const [source,original] of runtimeJsOriginals) {
+    const target=path.join(output,path.relative(root,source)),text=outputs.get(target),edits=[...(runtimeJsEdits.get(source)||[])].sort((a,b)=>a.start-b.start);
+    const generatedStarts=ts.computeLineStarts(text),originalStarts=ts.computeLineStarts(original),positions=new Set(generatedStarts);
+    const directives=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,original);let directive;
+    for(let token=directives.scan();token!==ts.SyntaxKind.EndOfFileToken;token=directives.scan())if(token===ts.SyntaxKind.SingleLineCommentTrivia || token===ts.SyntaxKind.MultiLineCommentTrivia) {
+      const match=/^(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL\s*=\s*([^\s*]+)/.exec(directives.getTokenText());if(match)directive=match[1];
+    }
+    if(directive!==undefined) {
+      const {pathToFileURL,fileURLToPath}=require('node:url');let url,mapText,base;
+      try { url=new URL(directive,pathToFileURL(source)); } catch { continue; }
+      if(url.protocol==='data:') {
+        const match=/^data:application\/json(?:;charset=[^;,]+)?(;base64)?,(.*)$/i.exec(directive);
+        if(!match)continue;
+        try { mapText=match[1]?Buffer.from(match[2],'base64').toString('utf8'):decodeURIComponent(match[2]);base=pathToFileURL(source); } catch { continue; }
+      } else if(url.protocol==='file:') {
+        let mapPath;try { mapPath=fileURLToPath(url); } catch { continue; }
+        if((!inside(mapPath,root) || !host.fileExists(mapPath)) && /[#?]/.test(directive)) {
+          try { const escaped=new URL(directive.replace(/[#?]/g,character=>character==='#'?'%23':'%3F'),pathToFileURL(source)),file=fileURLToPath(escaped);
+            if(inside(file,root) && host.fileExists(file)){url=escaped;mapPath=file;}
+          } catch {}
+        }
+        if(!inside(mapPath,root) || !host.fileExists(mapPath))continue;
+        mapText=host.readFile(mapPath);base=url;
+      } else continue;
+      let map;try { map=JSON.parse(mapText); } catch { continue; }
+      if(map?.version!==3 || !Array.isArray(map.sources) || map.sources.some(value=>typeof value!=='string') || typeof map.mappings!=='string' || map.sections || map.sourceRoot!==undefined && typeof map.sourceRoot!=='string' ||
+          map.names!==undefined && (!Array.isArray(map.names) || map.names.some(value=>typeof value!=='string')) || map.sourcesContent!=null && !Array.isArray(map.sourcesContent))continue;
+      const generator=ts.createSourceMapGenerator({getCurrentDirectory:()=>root,getCanonicalFileName:name=>name},path.basename(target),'',root,{});let indices;
+      try {
+        const resolveMapReference=(value,parent,directory=false)=>{
+          const standard=new URL(value,parent);
+          if(!/^[a-z][a-z0-9+.-]*:/i.test(value) && /[#?%]/.test(value)) {
+            const escaped=new URL(encodeURI(value).replace(/[#?]/g,character=>character==='#'?'%23':'%3F'),parent);
+            const exists=url=>{try{if(url.protocol!=='file:')return false;const file=fileURLToPath(url);return inside(file,root) && (directory?host.directoryExists(file):host.fileExists(file));}catch{return false;}};
+            if(!exists(standard) && exists(escaped))return escaped;
+          }
+          return standard;
+        };
+        const parent=map.sourceRoot?resolveMapReference(map.sourceRoot.endsWith('/')?map.sourceRoot:map.sourceRoot+'/',new URL('.',base),true):new URL('.',base);
+        indices=map.sources.map((name,index)=>{const id=generator.addSource(resolveMapReference(name,parent).href);if(typeof map.sourcesContent?.[index]==='string')generator.setSourceContent(id,map.sourcesContent[index]);return id;});
+      } catch { continue; }
+      const names=Array.isArray(map.names)?map.names.map(name=>generator.addName(name)):[],decoder=ts.decodeMappings(map.mappings);let valid=true,editIndex=0,delta=0;
+      for(let item=decoder.next();!item.done;item=decoder.next()) {
+        const mapping=item.value,start=originalStarts[mapping.generatedLine],end=originalStarts[mapping.generatedLine+1]??original.length;
+        if(start===undefined || mapping.generatedCharacter>end-start || mapping.sourceIndex!==undefined && indices[mapping.sourceIndex]===undefined || mapping.nameIndex!==undefined && names[mapping.nameIndex]===undefined){valid=false;break;}
+        const position=start+mapping.generatedCharacter;
+        while(editIndex<edits.length && position>=edits[editIndex].end){const edit=edits[editIndex++];delta+=edit.text.length-(edit.end-edit.start);}
+        const edit=edits[editIndex],mapped=edit && position>=edit.start?edit.start+delta+Math.min(position-edit.start,edit.text.length):position+delta;
+        const generated=ts.computeLineAndCharacterOfPosition(generatedStarts,mapped);
+        generator.addMapping(generated.line,generated.character,mapping.sourceIndex===undefined?undefined:indices[mapping.sourceIndex],mapping.sourceLine,mapping.sourceCharacter,mapping.nameIndex===undefined?undefined:names[mapping.nameIndex]);
+      }
+      if(!valid || decoder.error)continue;
+      outputs.set(target,text+'\n//# sourceMappingURL=data:application/json;base64,'+Buffer.from(generator.toString()).toString('base64')+'\n');
+      continue;
+    }
+    const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,text);
+    while(scanner.scan()!==ts.SyntaxKind.EndOfFileToken)positions.add(scanner.getTokenPos());
+    const generator=ts.createSourceMapGenerator({getCurrentDirectory:()=>root,getCanonicalFileName:name=>name},path.basename(target),'',root,{});
+    const sourceIndex=generator.addSource(require('node:url').pathToFileURL(source).href);generator.setSourceContent(sourceIndex,original);
+    let editIndex=0,delta=0;
+    for(const position of [...positions].sort((a,b)=>a-b)) {
+      while(editIndex<edits.length && position>=edits[editIndex].start+delta+edits[editIndex].text.length){const edit=edits[editIndex++];delta+=edit.text.length-(edit.end-edit.start);}
+      const edit=edits[editIndex],start=edit?edit.start+delta:0,mapped=edit && position>=start?edit.start+Math.min(position-start,edit.end-edit.start):position-delta;
+      const generated=ts.computeLineAndCharacterOfPosition(generatedStarts,position),actual=ts.computeLineAndCharacterOfPosition(originalStarts,mapped);
+      generator.addMapping(generated.line,generated.character,sourceIndex,actual.line,actual.character);
+    }
+    outputs.set(target,text+'\n//# sourceMappingURL=data:application/json;base64,'+Buffer.from(generator.toString()).toString('base64')+'\n');
   }
   for (const [original,text] of runtimeJsonInputs) {
     const target=path.join(output,path.relative(root,original));

@@ -105,6 +105,27 @@ test('native descriptor output runs a JavaScript dependency and its JSON resourc
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
 }));
+test('native descriptor output maps JavaScript errors to the original project file',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project # %');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service #1%?.js');
+ await fsp.writeFile(source,'declare function require(id: string): any; require("./service #1%?.js").fail();\n');await fsp.writeFile(dependency,'exports.fail = function() {\n  throw new Error("expected");\n};\n');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
+ assert.equal(run.status,1);assert.ok(run.stderr.includes(`${dependency}:2:9`),run.stderr);
+}));
+test('native descriptor output retains an existing JavaScript source map',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),origin=path.join(project,'original.ts'),dependency=path.join(project,'service.js');
+ const text='export function fail() {\n  throw new Error("expected");\n}\n',generated=ts.transpileModule(text,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});
+ await fsp.writeFile(origin,text);await fsp.writeFile(dependency,generated.outputText.replace('original.js.map','service.js.map'));await fsp.writeFile(dependency+'.map',generated.sourceMapText);await fsp.writeFile(source,'declare function require(id: string): any; require("./service").fail();\n');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
+ assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
+}));
+test('a JavaScript source map changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),origin=path.join(project,'original.ts'),dependency=path.join(project,'service.js'),map=dependency+'.map',wrapper=path.join(f.base,'change-map');
+ const text='export const value = 42;\n',generated=ts.transpileModule(text,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});
+ await fsp.writeFile(origin,text);await fsp.writeFile(dependency,generated.outputText.replace('original.js.map','service.js.map'));await fsp.writeFile(map,generated.sourceMapText);await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');
+ const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
+ await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'changed' > ${quote(map)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.equal(await fsp.readFile(map,'utf8'),'changed');
+}));
 test('native descriptor output preserves package data shared by TypeScript and JavaScript',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(src,'main.ts');
  await fsp.writeFile(path.join(project,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3',imports:{'#helper':'./dist/helper.js'}}));

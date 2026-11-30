@@ -158,6 +158,78 @@ test('TypeScript CommonJS runs a project JavaScript dependency and its local res
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fs.readFile(path.join(root,'service.js'),'utf8'),'module.exports = {value: require("./lib/settings.json").value + require("./lib/util").offset};\n');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('stack traces for project JavaScript dependencies map back to the original file',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-map #%-')));
+ try{
+  const file=path.join(root,'main.ts'),dependency=path.join(root,'service #1%?.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; require("./service #1%?.js").fail();\n');
+  await fs.writeFile(dependency,'exports.fail = function() {\n  throw new Error("expected");\n};\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${dependency}:2:`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('JavaScript stack columns remain mapped after package data references are relocated',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-map-edit-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts'),dependency=path.join(src,'service.js');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; require("./service").fail(value);\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');const js='const pkg = require("../package.json"); const pkg2 = require("../package.json"); exports.fail = value => { throw new Error(String(value) + pkg.type + pkg2.type); };\n';await fs.writeFile(dependency,js);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${dependency}:1:${js.indexOf('new Error')+1}`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+for(const inline of [false,true])test(`an existing ${inline?'inline':'external'} JavaScript source map resolves to its original project source`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-existing-map-')));
+ try{
+  const file=path.join(root,'main.ts'),origin=path.join(root,'original.ts'),dependency=path.join(root,'service.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  const source='export function fail() {\n  throw new Error("expected");\n}\n';await fs.writeFile(origin,source);
+  const generated=ts.transpileModule(source,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:!inline,inlineSourceMap:inline,inlineSources:true}});
+  await fs.writeFile(dependency,generated.outputText.replace('original.js.map','service.js.map'));if(!inline)await fs.writeFile(dependency+'.map',generated.sourceMapText);
+  await fs.writeFile(file,'declare function require(id: string): any; require("./service").fail();\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('an existing JavaScript source map handles unescaped special characters in its source name',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-map-special-')));
+ try{
+  const file=path.join(root,'main.ts'),origin=path.join(root,'original #1%?.ts'),dependency=path.join(root,'service.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  const source='export function fail() {\n  throw new Error("expected");\n}\n';await fs.writeFile(origin,source);
+  const generated=ts.transpileModule(source,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});
+  await fs.writeFile(dependency,generated.outputText.replace(/sourceMappingURL=[^\r\n]+/,'sourceMappingURL=service.js.map'));await fs.writeFile(dependency+'.map',generated.sourceMapText);
+  await fs.writeFile(file,'declare function require(id: string): any; require("./service").fail();\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('an existing JavaScript source map filename can contain hash and question marks',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-map-name-special-')));
+ try{
+  const file=path.join(root,'main.ts'),origin=path.join(root,'service #1%?.ts'),dependency=path.join(root,'service #1%?.js');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  const source='export function fail() {\n  throw new Error("expected");\n}\n';await fs.writeFile(origin,source);
+  const generated=ts.transpileModule(source,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});
+  await fs.writeFile(dependency,generated.outputText);await fs.writeFile(dependency+'.map',generated.sourceMapText);
+  await fs.writeFile(file,'declare function require(id: string): any; require("./service #1%?.js").fail();\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('existing JavaScript source maps retain source columns after package reference relocation',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-existing-map-edit-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts'),origin=path.join(src,'original.ts'),dependency=path.join(src,'service.js');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},files:['src/main.ts','src/helper.ts']}));
+  const source='declare function require(id: string): any;\nconst pkg = require("../package.json"); export function fail(value: number) { throw new Error(pkg.version + value); }\n';await fs.writeFile(origin,source);
+  const generated=ts.transpileModule(source,{fileName:origin,compilerOptions:{module:ts.ModuleKind.CommonJS,sourceMap:true,inlineSources:true}});
+  await fs.writeFile(dependency,generated.outputText.replace('original.js.map','service.js.map'));await fs.writeFile(dependency+'.map',generated.sourceMapText);
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; require("./service").fail(value);\n');await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'}),column=source.split('\n')[1].indexOf('new Error')+1;
+  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${origin}:2:${column}`),run.stderr);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('JavaScript dependency distinguishes a local require parameter from Node require',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-shadow-scope-')));
  try{
