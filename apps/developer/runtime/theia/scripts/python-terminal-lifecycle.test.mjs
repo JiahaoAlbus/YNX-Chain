@@ -157,6 +157,24 @@ test('terminal replacement during Python exit client lookup cannot receive the o
  try{assert.throws(()=>f.lifecycle.finish(cap,0),/identity|stale/i);assert.equal(delivered,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
  finally{widget._terminalId=original;widget.dispose();f.lifecycle.onStop();}
 });
+test('reentrant Python exit during client lookup does not deliver twice',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),client=f.watcher.getTerminalClient.bind(f.watcher);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ let entered=false,delivered=0,reentrant;f.watcher.getTerminalClient=()=>{if(!entered){entered=true;try{f.lifecycle.finish(cap,0);}catch(error){reentrant=error;}}return{onTerminalExitChanged(event){delivered++;client().onTerminalExitChanged(event);}};};
+ try{assert.equal(f.lifecycle.finish(cap,0),true);assert.match(reentrant?.message||'',/stale|progress/i);assert.equal(delivered,1);assert.equal(f.lifecycle.status(cap,0),true);}
+ finally{widget.dispose();f.lifecycle.onStop();}
+});
+test('a Python terminal cannot be abandoned while its exit delivery is being prepared',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),client=f.watcher.getTerminalClient.bind(f.watcher);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ let failure;f.watcher.getTerminalClient=()=>{try{f.lifecycle.abandon(cap);}catch(error){failure=error;}return client();};
+ try{assert.equal(f.lifecycle.finish(cap,0),true);assert.match(failure?.message||'',/progress/i);assert.equal(widget.isDisposed,false);assert.equal(f.lifecycle.status(cap,0),true);}
+ finally{widget.dispose();f.lifecycle.onStop();}
+});
+test('shutdown during Python exit client lookup preserves the terminal without delivering',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);let deliveries=0;
+ f.watcher.getTerminalClient=()=>{f.lifecycle.onStop();return{onTerminalExitChanged(){deliveries++;}};};
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/identity|stale/i);assert.equal(deliveries,0);assert.equal(widget.isDisposed,false);assert.equal(f.lifecycle.entries.has(cap),true);}
+ finally{widget.dispose();}
+});
 test('a Python exit delivered before terminal replacement remains unconfirmed',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),client=f.watcher.getTerminalClient.bind(f.watcher);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
  const original=widget._terminalId;let delivered=0;f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){delivered++;client().onTerminalExitChanged(event);widget._terminalId=original+1;}});

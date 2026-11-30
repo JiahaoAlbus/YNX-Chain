@@ -149,17 +149,23 @@ class PythonTerminalLifecycle {
       widget.ownedPythonCreation === capability && !entry.terminalIdentityChanged && Number.isSafeInteger(entry.terminalId) && entry.terminalId >= 0 && widget.terminalId === entry.terminalId;
     if (entry?.phase !== 'running' || !current() ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
-    const client = this.watcher.getTerminalClient();
-    if (!current()) throw Error('Python terminal identity is stale.');
     // The session may have just ended normally. Its established creation binding
     // survives that ordering, but cannot be reused after widget close or finish.
     entry.phase = 'finishing';
+    let dispatched = false;
     try {
+      const client = this.watcher.getTerminalClient();
+      if (!current()) throw Error('Python terminal identity is stale.');
+      dispatched = true;
       client.onTerminalExitChanged({ terminalId: entry.terminalId, code, reason: 2, attached: false });
       if (!current()) throw Error('Python terminal identity changed while delivering its exit.');
       if (widget.exitStatus?.code !== code || widget.exitStatus?.reason !== 2) throw Error('The native Python terminal did not accept its exit status.');
       widget.sealOwnedPythonResult(capability); entry.completedCode = code; entry.phase = 'completed'; return true;
-    } catch (error) { entry.phase = 'finish-unknown'; entry.finishError = error; throw error; }
+    } catch (error) {
+      if (dispatched) { entry.phase = 'finish-unknown'; entry.finishError = error; }
+      else if (entry.phase === 'finishing') entry.phase = 'running';
+      throw error;
+    }
   }
   status(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
@@ -176,6 +182,7 @@ class PythonTerminalLifecycle {
     // Disposing it can issue a second backend close, especially for code 0.
     // Keep the original widget and error until its own disposal resolves it.
     if (entry.phase === 'finish-unknown') throw entry.finishError;
+    if (entry.phase === 'finishing') throw Error('Python terminal exit delivery is in progress.');
     const widget = entry.widget;
     this.release(capability);
     if (entry.phase !== 'completed' && widget && !widget.isDisposed) widget.dispose();
@@ -183,7 +190,7 @@ class PythonTerminalLifecycle {
   onStop() {
     this.stopped = true; this.creationListener?.dispose();
     for (const session of [...this.threadLifecycles.keys()]) this.releaseThreadLifecycle(session);
-    for (const [capability, entry] of this.entries) if (entry.phase !== 'finish-unknown') this.abandon(capability);
+    for (const [capability, entry] of this.entries) if (entry.phase !== 'finish-unknown' && entry.phase !== 'finishing') this.abandon(capability);
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 }
