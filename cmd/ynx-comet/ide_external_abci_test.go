@@ -271,6 +271,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if string(bytes.TrimSpace(secondPageBody)) != wantSecond || firstAddress == lastAddress {
 		t.Fatalf("wrong final catalog page: %s", secondPageBody)
 	}
+	copiedCursorPath := firstPagePath + "&after=%200X" + strings.ToUpper(firstAddress[2:]) + "%20"
+	if got := request(http.MethodGet, copiedCursorPath, "", http.StatusOK); !bytes.Equal(got, secondPageBody) {
+		t.Fatalf("copied address cursor returned a different page: %s", got)
+	}
 	const missingNamePath = catalog + "?limit=1&name=MissingCounter"
 	if body := request(http.MethodGet, missingNamePath, "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
 		t.Fatalf("name filter returned unrelated contracts: %s", body)
@@ -304,6 +308,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	request(http.MethodGet, catalog+"?prefix=0xg", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?after=unknown", "", http.StatusBadRequest)
+	request(http.MethodGet, catalog+"?after=%20", "", http.StatusBadRequest)
 	malformed := request(http.MethodGet, catalog+"?limit=%", "", http.StatusBadRequest)
 	if string(bytes.TrimSpace(malformed)) != `{"error":"invalid IDE contract list query"}` {
 		t.Fatalf("malformed contract catalog query: %s", malformed)
@@ -394,6 +399,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||
+		!bytes.Equal(secondPageBody, request(http.MethodGet, copiedCursorPath, "", http.StatusOK)) ||
 		!bytes.Equal(prefixBody, request(http.MethodGet, prefixPath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||

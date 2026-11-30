@@ -2,6 +2,7 @@ package bftgateway
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -130,6 +131,29 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 					t.Fatalf("status = %d, body = %s, want %d %s", response.Code, response.Body, tc.status, want)
 				}
 			})
+		}
+	})
+	t.Run("catalog-cursor-address", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			document, err := hex.DecodeString(strings.TrimPrefix(r.URL.Query().Get("data"), "0x"))
+			var got consensus.IDEContractPageQuery
+			if err != nil || json.Unmarshal(document, &got) != nil || got.After != address || got.Limit != 1 {
+				t.Errorf("unexpected page query: %s (%v)", document, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			encoded := base64.StdEncoding.EncodeToString([]byte(`{"contracts":[]}`))
+			fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, encoded)
+		}))
+		defer upstream.Close()
+		gateway, err := New(Config{CometRPCURL: upstream.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=1&after=0X"+strings.ToUpper(address[2:]), nil))
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"contracts":[]}` || response.Header().Get("Link") != "" {
+			t.Fatalf("address cursor returned %d %s", response.Code, response.Body)
 		}
 	})
 	t.Run("catalog-bad-query", func(t *testing.T) {

@@ -131,7 +131,11 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") || params.Has("deployer") {
-		query := consensus.IDEContractPageQuery{Limit: 50, After: params.Get("after")}
+		rawAfter := params.Get("after")
+		query := consensus.IDEContractPageQuery{
+			Limit: 50,
+			After: strings.ToLower(strings.TrimSpace(rawAfter)),
+		}
 		if params.Has("deployer") {
 			query.Deployer = strings.ToLower(strings.TrimSpace(params.Get("deployer")))
 			if !consensus.IsNativeAddress(query.Deployer) {
@@ -161,7 +165,7 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 			}
 			query.Limit = limit
 		}
-		if query.After != "" && !consensus.IsNativeAddress(query.After) {
+		if rawAfter != "" && !consensus.IsNativeAddress(query.After) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "after must be a canonical contract address"})
 			return
 		}
