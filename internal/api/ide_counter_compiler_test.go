@@ -227,6 +227,14 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			t.Fatalf("empty source result: %+v", result)
 		}
 	})
+	t.Run("deploy-still-requires-contract", func(t *testing.T) {
+		for _, source := range []string{"interface Example {}", "library Example {}"} {
+			result := preflightContract("Example", "pragma solidity ^0.8.24; "+source, false)
+			if result.OK || !reflect.DeepEqual(result.Errors, []string{"source must contain a Solidity contract declaration"}) {
+				t.Fatalf("deployment preflight accepted %q: %+v", source, result)
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
@@ -244,6 +252,13 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			{"case-sensitive-name", "pragma solidity ^0.8.24; contract " + body, "spacingdemo", "spacingdemo", []string{"source does not declare the requested name spacingdemo"}},
 			{"explicit-interface", "pragma solidity ^0.8.24; interface Example { function get() external view returns (uint256); } contract " + body, "Example", "Example", nil},
 			{"explicit-library", "pragma solidity ^0.8.24; contract " + body + " library Example {}", "Example", "Example", nil},
+			{"standalone-interface-explicit", "pragma solidity ^0.8.24; interface Example { function get() external view returns (uint256); }", "Example", "Example", nil},
+			{"standalone-interface-inferred", "pragma solidity ^0.8.24; interface Example { function get() external view returns (uint256); }", "", "Example", nil},
+			{"standalone-library-explicit", "pragma solidity ^0.8.24; library Example {}", "Example", "Example", nil},
+			{"standalone-library-inferred", "pragma solidity ^0.8.24; library Example {}", "", "Example", nil},
+			{"standalone-library-stale-name", "pragma solidity ^0.8.24; library Example {}", "OldName", "OldName", []string{"source does not declare the requested name OldName"}},
+			{"multiple-non-contracts", "pragma solidity ^0.8.24; interface Example {} library Helpers {}", "", "", []string{"source declares multiple interfaces or libraries. Provide a name for a targeted artifact lookup."}},
+			{"standalone-library-before-contract", "pragma solidity ^0.8.24; library Example {} contract " + body, "", "SpacingDemo", nil},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				var result compileResult

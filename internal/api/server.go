@@ -2292,10 +2292,12 @@ type compileResult struct {
 }
 
 type solidityDeclarations struct {
-	firstContract     string
-	hasPragma         bool
-	multipleContracts bool
-	hasRequestedName  bool
+	firstContract        string
+	firstNonContract     string
+	multipleContracts    bool
+	multipleNonContracts bool
+	hasPragma            bool
+	hasRequestedName     bool
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
@@ -2335,17 +2337,24 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			end++
 		}
 		word := source[:end]
-		if previous == "contract" && (word[0] < '0' || word[0] > '9') {
-			if declarations.firstContract == "" {
-				declarations.firstContract = word
-			} else {
-				declarations.multipleContracts = true
-			}
-		}
-		if checkTarget && word == requestedName && (word[0] < '0' || word[0] > '9') {
+		if word[0] < '0' || word[0] > '9' {
 			switch previous {
-			case "contract", "interface", "library":
-				declarations.hasRequestedName = true
+			case "contract":
+				if declarations.firstContract == "" {
+					declarations.firstContract = word
+				} else {
+					declarations.multipleContracts = true
+				}
+				declarations.hasRequestedName = declarations.hasRequestedName || checkTarget && word == requestedName
+			case "interface", "library":
+				if checkTarget {
+					if declarations.firstNonContract == "" {
+						declarations.firstNonContract = word
+					} else {
+						declarations.multipleNonContracts = true
+					}
+					declarations.hasRequestedName = declarations.hasRequestedName || word == requestedName
+				}
 			}
 		}
 		declarations.hasPragma = declarations.hasPragma || previous == "pragma" && word == "solidity"
@@ -2379,10 +2388,14 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 	trimmed := strings.TrimSpace(source)
 	findUniqueName := checkTarget && name == ""
 	declarations := solidityPreflightDeclarations(trimmed, name, checkTarget)
+	inferredName, ambiguous := declarations.firstContract, declarations.multipleContracts
+	if inferredName == "" && checkTarget {
+		inferredName, ambiguous = declarations.firstNonContract, declarations.multipleNonContracts
+	}
 	switch {
 	case trimmed == "":
 		result.Errors = []string{"source is required"}
-	case declarations.firstContract == "":
+	case inferredName == "":
 		result.Errors = []string{"source must contain a Solidity contract declaration"}
 	}
 	if len(result.Errors) != 0 {
@@ -2393,10 +2406,13 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
 	if findUniqueName {
-		if declarations.multipleContracts {
+		switch {
+		case !ambiguous:
+			name, result.Name = inferredName, inferredName
+		case declarations.firstContract != "":
 			result.Warnings = append(result.Warnings, "source declares multiple contracts. Provide a contract name for a targeted artifact lookup.")
-		} else {
-			name, result.Name = declarations.firstContract, declarations.firstContract
+		default:
+			result.Warnings = append(result.Warnings, "source declares multiple interfaces or libraries. Provide a name for a targeted artifact lookup.")
 		}
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)
