@@ -95,6 +95,33 @@ test('compiler rejects a source replaced before the original task begins',{skip}
  assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);
  assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');assert.equal(await fsp.readFile(original,'utf8'),'console.log(42);');
 }));
+for(const kind of ['in-place','replacement'])test(`compiler retains source data when it changes ${kind} during compilation`,{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),original=source+'-original';await fsp.writeFile(source,'console.log(42);');
+ const expected=await fsp.lstat(source,{bigint:true});let changed=false;
+ const compiler={...ts,createProgram(...args){const program=ts.createProgram(...args);if(kind==='replacement'){fs.renameSync(source,original);fs.writeFileSync(source,'console.log(999);');}else fs.writeFileSync(source,'console.log(999);');changed=true;return program;}};
+ assert.throws(()=>compile(compiler,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);
+ assert.equal(changed,true);assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');if(kind==='replacement')assert.equal(await fsp.readFile(original,'utf8'),'console.log(42);');
+}));
+test('source changed during descriptor output never reports successful compilation',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),wrapper=path.join(f.base,'change-source');await fsp.writeFile(source,'console.log(42);');
+ const expected=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
+ await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'console.log(999);' > ${quote(source)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);
+ assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');assert.ok((await fsp.readdir(output)).length>0);
+}));
+test('descriptor source preserves TypeScript BOM decoding for UTF-8 and UTF-16',{skip,timeout:15000},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),source=path.join(project,'main.ts');await fsp.mkdir(project);const text='console.log(42);';
+ for(const bytes of [Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(text)]),Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(text,'utf16le')]),Buffer.concat([Buffer.from([0xfe,0xff]),Buffer.from(text,'utf16le').swap16()])]){
+  await fsp.writeFile(source,bytes);const identity=await fsp.lstat(source,{bigint:true}),output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-'));
+  const program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }
+}));
+test('an in-place change during descriptor source reading is rejected',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');await fsp.writeFile(source,'console.log(42);');
+ const expected=await fsp.lstat(source,{bigint:true});let sourceFd,changed=false;const fakeFs={...fs,openSync(name,...args){const fd=fs.openSync(name,...args);if(name===source)sourceFd=fd;return fd;},readSync(fd,...args){const count=fs.readSync(fd,...args);if(fd===sourceFd&&!changed){changed=true;fs.writeFileSync(source,'console.log(999);');}return count;}};
+ const module={exports:{}},sourceCode=await fsp.readFile(new URL('./ts-compile.cjs',import.meta.url),'utf8');vm.runInNewContext(sourceCode,{module,require:name=>name==='node:fs'?fakeFs:require(name),process,Buffer});
+ assert.throws(()=>module.exports.compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);assert.equal(changed,true);assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');
+}));
 test('real compiler process binds its original task output and refuses a replacement',{skip,timeout:15000},()=>fixture(async f=>{
  const project=path.join(f.base,'project'),bundle=path.join(f.base,'bundle'),app=path.join(f.base,'app'),source=path.join(project,'main.ts');
  await fsp.mkdir(project);await fsp.writeFile(source,'console.log(42);');await fsp.mkdir(path.join(bundle,'src'),{recursive:true});await fsp.mkdir(path.join(bundle,'runtime'),{recursive:true});await fsp.mkdir(path.join(app,'lib','backend'),{recursive:true});

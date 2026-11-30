@@ -19,7 +19,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   if (requestedSource) { const source = fs.lstatSync(file, { bigint: true }); if (!source.isFile() || source.isSymbolicLink() || source.dev !== requestedSource.dev || source.ino !== requestedSource.ino) throw Error('Compiler source changed before the original task began.'); }
   const originalOutput = fs.lstatSync(output, { bigint: true });
   if (!originalOutput.isDirectory() || originalOutput.isSymbolicLink() || originalOutput.dev !== requestedOutput.dev || originalOutput.ino !== requestedOutput.ino) throw Error('Compiler output directory changed.');
-  let outputFd, outputIdentity;
+  let outputFd, outputIdentity, sourceFd;
   if (writerOptions.helper) {
     const expected = fs.lstatSync(output, { bigint: true });
     if (!expected.isDirectory() || expected.isSymbolicLink() || expected.dev !== originalOutput.dev || expected.ino !== originalOutput.ino) throw Error('Compiler output directory changed.');
@@ -30,6 +30,28 @@ function compile(ts, root, file, output, writerOptions = {}) {
     } catch (error) { fs.closeSync(outputFd); throw error; }
   }
   try {
+  let sourceText, sourceVersion;
+  const sameSource = (a, b) => a.isFile() && !a.isSymbolicLink() && ['dev','ino','mode','size','mtimeNs','ctimeNs'].every(key => a[key] === b[key]);
+  if (requestedSource) {
+    sourceFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    sourceVersion = fs.fstatSync(sourceFd, { bigint: true });
+    if (!sameSource(sourceVersion, requestedSource)) throw Error('Compiler source changed before reading.');
+    const length = Number(sourceVersion.size), max = require('node:buffer').constants.MAX_LENGTH;
+    if (!Number.isSafeInteger(length) || length < 0 || length >= max) throw Error('Compiler source is too large to read safely.');
+    const buffer = Buffer.allocUnsafe(length + 1); let used = 0;
+    while (used < buffer.length) { const count = fs.readSync(sourceFd, buffer, used, buffer.length - used, used); if (!count) break; used += count; }
+    if (used !== length || !sameSource(fs.fstatSync(sourceFd, { bigint: true }), sourceVersion)) throw Error('Compiler source changed while reading.');
+    const bytes = buffer.subarray(0, length);
+    if (length >= 2 && bytes[0] === 254 && bytes[1] === 255) sourceText = Buffer.from(bytes.subarray(0, length & ~1)).swap16().toString('utf16le', 2);
+    else if (length >= 2 && bytes[0] === 255 && bytes[1] === 254) sourceText = bytes.toString('utf16le', 2);
+    else if (length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) sourceText = bytes.toString('utf8', 3);
+    else sourceText = bytes.toString('utf8');
+  }
+  function verifySource() {
+    if (!sourceVersion) return;
+    let current; try { current = fs.lstatSync(file, { bigint: true }); } catch { throw Error('Compiler source changed during compilation.'); }
+    if (!sameSource(fs.fstatSync(sourceFd, { bigint: true }), sourceVersion) || !sameSource(current, sourceVersion) || fs.realpathSync(file) !== file) throw Error('Compiler source changed during compilation.');
+  }
   const compilerRoot = fs.realpathSync(path.dirname(ts.getDefaultLibFilePath({})));
   function permitted(candidate) {
     try { const real = fs.realpathSync(candidate); return inside(real, root) || inside(real, compilerRoot); }
@@ -37,7 +59,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   const host = {
     ...ts.sys,
-    readFile: name => permitted(name) ? ts.sys.readFile(name) : undefined,
+    readFile: name => sourceVersion && path.resolve(name) === file ? sourceText : permitted(name) ? ts.sys.readFile(name) : undefined,
     fileExists: name => permitted(name) && ts.sys.fileExists(name),
     directoryExists: name => permitted(name) && ts.sys.directoryExists(name),
     readDirectory: (...args) => permitted(args[0]) ? ts.sys.readDirectory(...args).filter(permitted) : [],
@@ -95,6 +117,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // not all compiler inputs; no run files are written before those checks pass.
   const emitted = program.emit();
   if (emitted.emitSkipped || emitted.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error(format(emitted.diagnostics));
+  verifySource();
   const suffix = /\.mts$/i.test(file) ? '.mjs' : /\.cts$/i.test(file) ? '.cjs' : '.js';
   const result = path.join(output, path.relative(root, file).replace(/\.(?:tsx?|mts|cts)$/i, suffix));
   if (!outputs.has(result)) throw Error('The compiler did not emit the selected file.');
@@ -133,6 +156,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     for (const [name, text] of outputs) invoke('--ts-output-write-fd', name, text);
     const current = fs.lstatSync(output, { bigint: true });
     if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== outputIdentity.dev || current.ino !== outputIdentity.ino || fs.realpathSync(output) !== output) throw Error('Compiler output directory changed. Original output was retained.');
+    verifySource();
     return result;
   }
   const directories = new Map();
@@ -161,8 +185,9 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const fd = fs.openSync(name, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o666);
     try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
   }
+  verifySource();
   return result;
-  } finally { if (outputFd !== undefined) fs.closeSync(outputFd); }
+  } finally { try { if (sourceFd !== undefined) fs.closeSync(sourceFd); } finally { if (outputFd !== undefined) fs.closeSync(outputFd); } }
 }
 function localWriterOptions(env, platform) {
   if (env.YNX_WORKSPACE_MODE !== 'local') return {};
