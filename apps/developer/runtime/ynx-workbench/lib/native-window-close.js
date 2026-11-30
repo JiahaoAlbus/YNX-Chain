@@ -62,7 +62,7 @@ class NativeWindowClose {
         entry.pause = () => { clearTimeout(entry.timer); entry.timer = undefined; };
         entry.arm = () => { entry.pause(); entry.timer = setTimeout(entry.expire, this.closeTimeoutMs); };
         entry.operation = (async () => {
-        let committed = false;
+        let committed = false, verifyDebugState;
         try {
           const current=()=>{if(this.stopped || entry.expired)throw Error('The original window close is no longer active.');};
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
@@ -86,7 +86,7 @@ class NativeWindowClose {
           }
           current();
           if (!safe) return false;
-          const verifyDebugState = await this.persistDebugState?.(current); current();
+          verifyDebugState = await this.persistDebugState?.(current); current();
           const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
           if (this.initialized) { await this.layout?.storeLayout(application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
@@ -96,6 +96,7 @@ class NativeWindowClose {
           return true;
         } catch { return false; }
         finally {
+          verifyDebugState?.dispose?.();
           // DefaultWindowService consumes its veto permission on approval.
           // Persistence is part of this same close transaction: if it fails,
           // continued editing must receive the ordinary dirty-file veto again.

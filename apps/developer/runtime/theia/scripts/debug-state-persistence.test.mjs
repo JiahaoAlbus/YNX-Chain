@@ -19,6 +19,25 @@ const { NativeWindowClose } = module.exports;
 const target = messages => ({ webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => messages.push(value) } } } });
 const requestId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+test('changing a real watch expression during final flush prevents closing with the old snapshot', async () => {
+ let release, entered, flushes = 0;
+ const waiting = new Promise(resolve => { entered = resolve; });
+ const watch = new DebugWatchManager(), writes = [];
+ watch.storage = { async getData() { return { expressions: [] }; }, setData(_key, data) { writes.push(data); } };
+ trackLoad(DebugWatchManager.prototype); await watch.load(); watch.addWatchExpression('first');
+ const messages = [], ui = target(messages);
+ const storage = { flush() { if (++flushes === 2) { entered(); return new Promise(resolve => { release = resolve; }); } return Promise.resolve(); } };
+ const close = new NativeWindowClose({ isSafeToShutDown: async () => true }, ui, undefined, storage, current => persistDebugState([watch], current));
+ try {
+  close.onStart({}); const closing = ui.__ynxLocalWorkbenchClose(requestId); await waiting;
+  assert.deepEqual(writes[0].expressions, ['first']); watch.addWatchExpression('second'); release();
+  assert.equal(await closing, false); assert.equal(messages.at(-1).accepted, false);
+  assert.deepEqual([...watch.watchExpressions].map(([, expression]) => expression), ['first', 'second']);
+  assert.equal(await ui.__ynxLocalWorkbenchClose(requestId), true);
+  assert.deepEqual(writes.at(-1).expressions, ['first', 'second']);
+ } finally { release?.(); close.onStop(); }
+});
+
 test('clearing the last debug configuration persists an empty selection across restart', async () => {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-empty-')));
  try {

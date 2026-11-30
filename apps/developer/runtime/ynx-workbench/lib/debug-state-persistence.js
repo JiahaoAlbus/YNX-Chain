@@ -67,27 +67,38 @@ function trackConfigurationSave(prototype) {
 }
 async function persistDebugState(managers, assertCurrent = () => {}) {
   const savedLoads = new Map();
+  const listeners = [];
+  let changed = false;
+  const dispose = () => { for (const listener of listeners.splice(0)) listener.dispose(); };
   const assertSavedLoads = () => {
     assertCurrent();
     for (const [manager, record] of savedLoads) if (loads.get(manager) !== record) throw Error('Debug state was restored again during window close. Review it before closing.');
+    if (changed) throw Error('Debug state changed during window close. Review it before closing.');
   };
-  for (const manager of managers) {
-    assertSavedLoads();
-    let record = loads.get(manager);
-    // Closing before this contribution started must preserve its saved state.
-    if (!record) { savedLoads.set(manager, undefined); continue; }
-    while (record) {
-      await record.promise;
-      assertCurrent();
-      if (record === loads.get(manager)) break;
-      record = loads.get(manager);
+  assertSavedLoads.dispose = dispose;
+  try {
+    for (const manager of managers) {
+      assertSavedLoads();
+      let record = loads.get(manager);
+      // Closing before this contribution started must preserve its saved state.
+      if (!record) { savedLoads.set(manager, undefined); continue; }
+      while (record) {
+        await record.promise;
+        assertCurrent();
+        if (record === loads.get(manager)) break;
+        record = loads.get(manager);
+      }
+      assertSavedLoads();
+      savedLoads.set(manager, record);
+      // Theia serializes these managers synchronously, but the following storage
+      // flush and session shutdown are asynchronous. Keep the saved snapshot
+      // valid until the host is actually allowed to close the window.
+      if (typeof manager.onDidChange === 'function') listeners.push(manager.onDidChange(() => { changed = true; }));
+      await manager.save();
+      assertSavedLoads();
     }
-    assertSavedLoads();
-    savedLoads.set(manager, record);
-    await manager.save();
-    assertSavedLoads();
-  }
-  return assertSavedLoads;
+    return assertSavedLoads;
+  } catch (error) { dispose(); throw error; }
 }
 function install() {
   trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);
