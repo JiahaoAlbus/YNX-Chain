@@ -86,9 +86,9 @@ async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
   const rows = collectMatches(nodes, dependencies.isFile, dependencies.isLine);
-  // Explicit file/row actions keep Theia's editor-opening and position-update
-  // behavior. Replace-all uses the verified save path even for one file.
-  if (!rows.length || node && (dependencies.isFile(node) || dependencies.isLine(node))) return dependencies.original.call(widget, node);
+  // Individual matches retain Theia's position updates for other results.
+  if (!rows.length || node && dependencies.isLine(node)) return dependencies.original.call(widget, node);
+  const explicitFile = !!node && dependencies.isFile(node);
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;
@@ -104,13 +104,18 @@ async function replaceBatch(widget, node, dependencies) {
         throw Error('Search or replacement changed. Review the results again.');
     };
     const targets = rows.map(row => ({ row, resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: searchOptions?.multiline ? undefined : dependencies.range(row, widget.findEndCharacterPosition(row)) }));
-    if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
+    if (!explicitFile && !await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
     assertSearchCurrent();
+    // Theia opens a selected file before replacing its results. Keep that
+    // interaction, and ensure the visible editor is the model being edited.
+    const opened = explicitFile ? await widget.doOpen(rows[0]) : undefined;
+    if (explicitFile) assertSearchCurrent();
     const models = new Map(), documents = new Map(), versions = new Map();
     for (const target of targets) {
       if (!models.has(target.resource)) {
         const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(target.resource));
         references.push({ ref, resource: target.resource }); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
+        if (explicitFile && opened?.editor?.document !== ref.object) throw Error('The original search editor changed. Review the results again.');
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);

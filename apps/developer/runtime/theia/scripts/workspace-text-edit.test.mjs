@@ -86,6 +86,14 @@ test('replace all handles a single real Monaco file with a trimmed multiline pre
  const dependencies={isFile:()=>false,isLine:node=>!!node.fileUri,uri:value=>URI.parse(value),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version}),resolveMultilineMatch:(doc,match,query,options)=>resolveMultilineMatch(doc,match,query,options,'')};
  await replaceBatch(widget,undefined,dependencies);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['prefix Xsuffix']);await h.undoRedo.undo(uri);assert.deepEqual(h.values(),['prefix A\nB\nsuffix']);
 });
+test('file action replaces a trimmed multiline match in the opened real Monaco model',async t=>{
+ const {replaceBatch,resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['prefix A\nB\nsuffix']),uri=h.resources[0],errors=[];
+ const row={fileUri:uri.toString(),line:1,character:8,length:4,lineText:'prefix A\nB'},root={folderUri:'project',children:[]},file={parent:root,children:[row]};row.parent=file;root.children.push(file);
+ const document={textEditorModel:h.models.get(uri.toString()),dirty:false};let opened;
+ const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'A\nB\n',searchOptions:{useRegExp:false,multiline:true},_replaceTerm:'X',async doOpen(value){opened=value;return{editor:{document}};},ynxSearchWorkspace:{textModelService:{async createModelReference(){return{object:document,dispose(){}};}},async applyBulkEdit(edits){await applyTextTransaction(h.workspace,edits,h.dependencies);return{isApplied:true};},async saveAll(){}},ynxSearchMessages:{error:message=>errors.push(message)},removeNode(){}};
+ const dependencies={isFile:node=>node===file,isLine:node=>node===row,uri:value=>URI.parse(value),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version}),resolveMultilineMatch:(doc,match,query,options)=>resolveMultilineMatch(doc,match,query,options,'')};
+ await replaceBatch(widget,file,dependencies);assert.equal(opened,row);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['prefix Xsuffix']);await h.undoRedo.undo(uri);assert.deepEqual(h.values(),['prefix A\nB\nsuffix']);
+});
 test('real retained Monaco models and workspace undo stacks restore every text edit, EOL and UTF-16 span from any caller',async t=>{
  const h=fixture(t),before=h.values();const changes=h.edits();changes[0].textEdit.eol=0;
  assert.deepEqual(await applyTextTransaction(h.workspace,changes,h.dependencies),{totalEdits:4,totalFiles:4});

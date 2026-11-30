@@ -67,11 +67,27 @@ test('replace all with one matching file keeps its result when persistence is un
  assert.equal(f.counts().applies,1);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);
  for(const document of f.documents.values())document.setDirty(false);
 });
-test('explicit file and result actions retain their existing editor behavior',async()=>{
- for(const select of [f=>f.rows[0],f=>f.rows[0].parent]){
-  const f=fixture(['a']),node=select(f);let received;f.deps.original=function(value){received=[this,value];return 'original';};
-  assert.equal(await replaceBatch(f.widget,node,f.deps),'original');assert.deepEqual(received,[f.widget,node]);assert.equal(f.counts().applies,0);
+test('explicit result actions retain their existing editor behavior',async()=>{
+ const f=fixture(['a']),node=f.rows[0];let received;f.deps.original=function(value){received=[this,value];return 'original';};
+ assert.equal(await replaceBatch(f.widget,node,f.deps),'original');assert.deepEqual(received,[f.widget,node]);assert.equal(f.counts().applies,0);
+});
+test('explicit file replacement opens the original editor and verifies saving without a confirmation',async()=>{
+ const f=fixture(['a']),node=f.rows[0].parent;let opened,confirmations=0;f.widget.doOpen=async row=>{opened=row;return{editor:{document:f.documents.get('a')}};};f.widget.confirmReplaceAll=async()=>{confirmations++;return true;};
+ const pending=replaceBatch(f.widget,node,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(opened,f.rows[0]);assert.equal(confirmations,0);assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:1,removed:1});assert.deepEqual(f.errors,[]);
+});
+test('explicit file replacement refuses a changed or mismatched editor before applying',async()=>{
+ for(const change of ['editor','search']){
+  const f=fixture(['a']),node=f.rows[0].parent;f.widget.doOpen=async()=>{if(change==='search')f.widget.searchTerm='changed';return{editor:{document:change==='editor'?{}:f.documents.get('a')}};};
+  const pending=replaceBatch(f.widget,node,f.deps);const entered=await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]);if(entered)f.gate.release();await pending;
+  assert.equal(f.counts().applies,0);assert.match(f.errors[0],/changed|original/i);
  }
+});
+test('explicit file replacement retains the original editor and results after an unconfirmed save',async()=>{
+ const f=fixture(['a']),node=f.rows[0].parent;f.widget.doOpen=async()=>({editor:{document:f.documents.get('a')}});f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=replaceBatch(f.widget,node,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(f.counts().removed,0);assert.equal(f.collection.get('a'),f.documents.get('a'));assert.match(f.errors[0],/could not be confirmed/i);
+ f.documents.get('a').setDirty(false);
 });
 test('a newer search result tree survives the older replacement save',async()=>{
  const f=fixture();let entered,release;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
