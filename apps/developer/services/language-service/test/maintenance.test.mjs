@@ -50,6 +50,18 @@ test("a broken language server input reports its original I/O error and reaps th
   await assert.rejects(job, error => error.code === "language_server_io_error" && error.cause === cause);
   assert.equal(killed, 1);
 });
+for (const stream of ["stdout", "stderr"]) test(`a broken language server ${stream} reports its original error`, async () => {
+  const child = syntheticChild(), cause = Object.assign(Error(`original ${stream} failure`), { code: "EIO" }), controller = new AbortController(); let killed = 0;
+  child.kill = () => { if (killed++) return; queueMicrotask(() => { child.emit("exit", null); child.emit("close", null); }); };
+  const job = runStdioLanguageRequest(input, config, { signal: controller.signal, processFactory: async () => ({ child, visibleRoot: "/synthetic", sandbox: { kind: "fixture" } }) });
+  void job.catch(() => {});
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotThrow(() => child[stream].emit("error", cause));
+    await assert.rejects(job, error => error.code === "language_server_io_error" && error.cause === cause);
+    assert.equal(killed, 1);
+  } finally { controller.abort(Error("test cleanup")); }
+});
 
 for (const scenario of ["absent", "empty", "exited", "tail", "malformed", "stale"]) test(`diagnostic notification ${scenario}`, async () => {
   const script = `let b=Buffer.alloc(0);const send=(m,done)=>{const r=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(r)+'\\r\\n\\r\\n'+r,done)};process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return;const n=Number(/Content-Length:\\s*(\\d+)/i.exec(b.subarray(0,i).toString())[1]);if(b.length<i+4+n)return;const m=JSON.parse(b.subarray(i+4,i+4+n));b=b.subarray(i+4+n);if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{capabilities:{}}:null});if(${scenario === "stale"}&&m.method==='textDocument/didOpen'){send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,version:0,diagnostics:[{message:'stale'}]}});send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,version:1,diagnostics:[]}});}if(${scenario === "empty" || scenario === "tail" || scenario === "malformed"}&&m.method==='textDocument/didOpen')send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,...(${scenario === "malformed"}?{}:{diagnostics:[]})}},${scenario === "tail"}?()=>process.exit(0):undefined);if(${scenario === "exited"}&&m.method==='textDocument/didOpen')process.exit(7);if(m.method==='exit')process.exit(0);}});`;
