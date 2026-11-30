@@ -94,6 +94,12 @@ test('PTY decoder state belongs to one launch and pipe input retains raw bytes',
  const raw=Buffer.from([0xff,0x00,0x80]);writeJsDebugInput(plain,raw);
  assert.deepEqual(a,['中']);assert.deepEqual(b,['x']);assert.deepEqual(pipe,[raw]);
 });
+test('JavaScript exit is not reported successful before original cleanup is confirmed',async()=>{
+ const {reportJsDebugExit}=await import('./local-js-debug-session.mjs');let finish;const pending=new Promise(resolve=>finish=resolve),frames=[];
+ const reported=reportJsDebugExit({code:0,signal:null},()=>pending,frame=>frames.push(frame));await Promise.resolve();assert.deepEqual(frames,[]);finish();await reported;assert.deepEqual(frames,[{kind:'exit',code:0,signal:null}]);
+ const failure=Error('original process cleanup failed'),failed=[];await assert.rejects(reportJsDebugExit({code:0,signal:null},()=>Promise.reject(failure),frame=>failed.push(frame)),error=>error===failure);
+ assert.deepEqual(failed,[{kind:'error',message:'JavaScript process cleanup could not be verified'},{kind:'exit',code:null,signal:null}]);
+});
 test('real target closing its input reports EPIPE without crashing its supervisor',{timeout:5000},async t=>{
  const child=spawn(process.execPath,['-e',"require('node:fs').closeSync(0);process.stdout.write('READY');setTimeout(()=>{},3000)"],{stdio:['pipe','pipe','pipe']});let closed=false;
  t.after(()=>{if(!closed)child.kill('SIGKILL');});child.once('close',()=>closed=true);
