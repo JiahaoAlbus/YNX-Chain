@@ -893,10 +893,21 @@ func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
 			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
 		}
 	})
+	t.Run("invalid-hex-spelling", func(t *testing.T) {
+		for _, tc := range []struct{ input, want string }{
+			{"0X" + strings.ToUpper(selector) + "G0", "function not found in local contract artifact"},
+			{"0X" + strings.ToUpper(selector) + "F", "odd length hex string"},
+		} {
+			_, err := devnet.CallContract(address, tc.input)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("invalid calldata %q returned %v, want %q", tc.input, err, tc.want)
+			}
+		}
+	})
 	t.Run("uppercase-calldata", func(t *testing.T) {
 		want := fmt.Sprintf("0x%064x%064xa5%s", 32, 1, strings.Repeat("00", 31))
 		bareCalldata := strings.ToUpper(selector + want[2:])
-		for _, calldata := range []string{"  0X" + bareCalldata + "  ", bareCalldata} {
+		for _, calldata := range []string{"  0X" + bareCalldata + "  ", bareCalldata, "0x" + selector + strings.ToUpper(want[2:])} {
 			got, err := devnet.CallContract(address, calldata)
 			if err != nil || got.ReturnValue != "0xa5" || got.EncodedResult != want ||
 				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {

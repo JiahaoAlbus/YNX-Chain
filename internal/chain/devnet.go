@@ -2882,6 +2882,23 @@ func (d *Devnet) ContractVerification(address string) (ContractVerificationEvide
 	return contractVerificationEvidence(artifact), true
 }
 
+// prefixedIDECalldataSelector validates the full hex spelling and folds only
+// the selector. The interpreter accepts either case in the remaining digits.
+func prefixedIDECalldataSelector(function string) string {
+	const selectorEnd = len("0x") + 2*4
+	if len(function) < selectorEnd || !(strings.HasPrefix(function, "0x") || strings.HasPrefix(function, "0X")) {
+		return ""
+	}
+	for i := 2; i < len(function); i++ {
+		digit := function[i]
+		lower := digit | 0x20
+		if (digit < '0' || digit > '9') && (lower < 'a' || lower > 'f') {
+			return ""
+		}
+	}
+	return strings.ToLower(function[:selectorEnd])
+}
+
 func (d *Devnet) CallContract(address, function string) (ContractCallResult, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -2900,13 +2917,17 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 		return ContractCallResult{}, errors.New("contract not found")
 	}
 	function = strings.TrimSpace(function)
-	foldedFunction := strings.ToLower(function)
-	normalizedCallData := normalizeHex(foldedFunction)
-	callSelector := ""
-	if len(normalizedCallData) >= 10 {
-		callSelector = normalizedCallData[:10]
-		// A bare hexadecimal string may also be a declared Solidity function name.
-		if !strings.HasPrefix(foldedFunction, "0x") {
+	callSelector := prefixedIDECalldataSelector(function)
+	prefixedCalldata := callSelector != ""
+	var calldataHex, foldedFunction string
+	if prefixedCalldata {
+		calldataHex = function[2:]
+	} else {
+		foldedFunction = strings.ToLower(function)
+		calldataHex = normalizeHex(foldedFunction)
+		if len(calldataHex) >= 10 {
+			callSelector = calldataHex[:10]
+			// A bare hexadecimal string may also be a declared Solidity function name.
 			for _, candidate := range artifact.Functions {
 				if candidate.Name == function {
 					callSelector = ""
@@ -2917,7 +2938,11 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 	}
 	for i, candidate := range artifact.Functions {
 		candidateSelector := strings.ToLower(candidate.Selector)
-		if candidate.Name == function || candidate.Signature == function || candidateSelector == foldedFunction || (callSelector != "" && candidateSelector == callSelector) {
+		exactSelector := candidateSelector == foldedFunction
+		if prefixedCalldata {
+			exactSelector = strings.EqualFold(candidateSelector, function)
+		}
+		if candidate.Name == function || candidate.Signature == function || exactSelector || (callSelector != "" && candidateSelector == callSelector) {
 			if candidate.Name == function {
 				for _, other := range artifact.Functions[i+1:] {
 					if other.Name == function {
@@ -2942,7 +2967,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if runtime, ok := readHardhatRuntimeArtifact(artifactPath); ok {
 					callData := candidate.Selector
 					if callSelector != "" {
-						callData = normalizedCallData
+						callData = calldataHex
 					}
 					vm := evmSubsetVM{
 						storage:         artifact.RuntimeStorage,
