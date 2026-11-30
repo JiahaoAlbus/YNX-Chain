@@ -224,7 +224,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.storeMemory(offset, intToBytes32(value))
+			vm.storeMemoryWord(offset, value)
 		case op == 0x54: // SLOAD
 			slot, err := vm.pop()
 			if err != nil {
@@ -393,15 +393,16 @@ func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
 	return out
 }
 
-func (vm *evmSubsetVM) storeMemory(offset *big.Int, value []byte) {
+func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
-	end := start + len(value)
+	end := start + 32
 	if end > len(vm.memory) {
 		grown := make([]byte, end)
 		copy(grown, vm.memory)
 		vm.memory = grown
 	}
-	copy(vm.memory[start:end], value)
+	// The operand stack already holds a normalized 256-bit word.
+	value.FillBytes(vm.memory[start:end])
 }
 
 func (vm *evmSubsetVM) recordLog(topicCount int) error {
