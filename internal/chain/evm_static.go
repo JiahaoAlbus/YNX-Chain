@@ -173,6 +173,26 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				remainder.Rem(dividend, divisor)
 			}
 			vm.pushArithmetic(remainder)
+		case (op == 0x08 || op == 0x09) && vm.allowIDEOpcodes: // ADDMOD, MULMOD
+			a, b, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			modulus, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			result := new(big.Int)
+			if modulus.Sign() != 0 {
+				// Reduce the full intermediate value before returning a stack word.
+				if op == 0x08 {
+					result.Add(a, b)
+				} else {
+					result.Mul(a, b)
+				}
+				result.Mod(result, modulus)
+			}
+			vm.stack = append(vm.stack, result)
 		case op == 0x0b && vm.allowIDEOpcodes: // SIGNEXTEND
 			index, value, err := vm.pop2()
 			if err != nil {

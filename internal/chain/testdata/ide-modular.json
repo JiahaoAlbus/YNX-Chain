@@ -1,0 +1,68 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c8063505fb46c146034578063b3a9b5f6146055575b5f80fd5b6043603f3660046092565b6064565b60405190815260200160405180910390f35b604360603660046092565b607b565b5f8180607057607060ba565b838508949350505050565b5f8180608757608760ba565b838509949350505050565b5f805f6060848603121560a3575f80fd5b505081359360208301359350604090920135919050565b634e487b7160e01b5f52601260045260245ffdfea2646970667358221220be8afb9d72ab7c3b6bb92e2796ef5020d1e2d1e4336a97417f1e137a440d98ec64736f6c63430008180033",
+  "methodIdentifiers": {
+    "add(uint256,uint256,uint256)": "505fb46c",
+    "multiply(uint256,uint256,uint256)": "b3a9b5f6"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "a",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "b",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "m",
+          "type": "uint256"
+        }
+      ],
+      "name": "add",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "a",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "b",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "m",
+          "type": "uint256"
+        }
+      ],
+      "name": "multiply",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}
