@@ -11,6 +11,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   );
   db.exec("CREATE TABLE IF NOT EXISTS workspace_writers(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,writer_token TEXT NOT NULL,session_id TEXT NOT NULL,PRIMARY KEY(owner_id,project_id));");
   db.exec("CREATE TABLE IF NOT EXISTS workspace_native_projects(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(owner_id,project_id));");
+  db.exec("CREATE TABLE IF NOT EXISTS workspace_save_intents(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,expected_revision INTEGER NOT NULL,request_hash TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key)); CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_pending ON workspace_save_intents(owner_id,project_id) WHERE state='pending';");
   function assertWritable(owner, project, writerToken) {
     const lease = db.prepare("SELECT writer_token FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
     if (lease && lease.writer_token !== writerToken) throw fault("The native IDE owns this project's files. Stop and synchronize it first.", "core_writer_active", 409);
@@ -318,6 +319,44 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     return row ? { revision: Number(row.revision), requestHash: row.request_hash } : null;
   }
 
+  function pendingSaveIntent(ownerId, projectId) {
+    validateId(ownerId, "owner"); validateId(projectId, "project");
+    const row = db.prepare("SELECT idempotency_key,expected_revision,request_hash,payload FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND state='pending'").get(ownerId, projectId);
+    return row ? { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace: JSON.parse(row.payload), attempted: true } : null;
+  }
+
+  function prepareSaveIntent(ownerId, projectId, { expectedRevision, idempotencyKey, workspace }) {
+    validateId(ownerId, "owner"); validateId(projectId, "project"); validateRevision(expectedRevision); validateIdempotencyKey(idempotencyKey); validatePayload(workspace);
+    const payload = JSON.stringify(workspace), requestHash = sha(`${expectedRevision}:${payload}`);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
+      if (existing) {
+        if (Number(existing.expected_revision) !== expectedRevision || existing.request_hash !== requestHash || existing.payload !== payload) throw fault("The operation key belongs to a different save.", "idempotency_conflict", 409);
+        db.exec("COMMIT"); return { idempotencyKey, expectedRevision, requestHash, state: existing.state };
+      }
+      assertWritable(ownerId, projectId);
+      if (pendingSaveIntent(ownerId, projectId)) throw fault("An original workspace save is still unresolved.", "workspace_save_pending", 409);
+      if (Number(read.get(ownerId, projectId)?.revision || 0) !== expectedRevision) throw fault("Workspace revision changed before save preparation.", "revision_conflict", 409);
+      db.prepare("INSERT INTO workspace_save_intents VALUES(?,?,?,?,?,?,?)").run(ownerId, projectId, idempotencyKey, expectedRevision, requestHash, payload, "pending");
+      db.exec("COMMIT"); return { idempotencyKey, expectedRevision, requestHash, state: "pending" };
+    } catch (error) { rollback(); throw error; }
+  }
+
+  function confirmSaveIntent(ownerId, projectId, idempotencyKey) {
+    validateId(ownerId, "owner"); validateId(projectId, "project"); validateIdempotencyKey(idempotencyKey);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const original = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
+      if (!original) throw fault("Original save intent was not found.", "workspace_save_intent_not_found", 404);
+      const receipt = mutation.get(ownerId, projectId, idempotencyKey), revision = Number(original.expected_revision) + 1;
+      const stored = readRevision.get(ownerId, projectId, revision);
+      if (!receipt || receipt.request_hash !== original.request_hash || Number(receipt.revision) !== revision || !stored || stored.payload !== original.payload || sha(`${original.expected_revision}:${original.payload}`) !== original.request_hash || sha(stored.payload) !== stored.digest) throw fault("Original save outcome remains unconfirmed.", "workspace_save_unknown", 409);
+      db.prepare("UPDATE workspace_save_intents SET state='applied' WHERE owner_id=? AND project_id=? AND idempotency_key=?").run(ownerId, projectId, idempotencyKey);
+      db.exec("COMMIT"); return { idempotencyKey, revision, state: "applied" };
+    } catch (error) { rollback(); throw error; }
+  }
+
   function replayedMutation(ownerId, projectId, idempotencyKey, requestHash) {
     const previous = mutation.get(ownerId, projectId, idempotencyKey);
     if (!previous) return null;
@@ -428,6 +467,9 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     history,
     snapshot,
     mutationReceipt,
+    pendingSaveIntent,
+    prepareSaveIntent,
+    confirmSaveIntent,
     close: () => db.close(),
   };
 }
