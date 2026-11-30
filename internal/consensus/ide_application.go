@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -157,9 +158,28 @@ func insertIDEIdempotency(values []BFTIDEIdempotency, value BFTIDEIdempotency) [
 
 func cloneBFTContracts(values []BFTContract) []BFTContract {
 	out := append([]BFTContract(nil), values...)
+	argCount := 0
 	for i := range out {
-		out[i].ConstructorArgs = append([]string(nil), out[i].ConstructorArgs...)
-		out[i].RuntimeStorage = cloneStringMap(out[i].RuntimeStorage)
+		contract := &out[i]
+		argCount += len(contract.ConstructorArgs)
+		if len(contract.ConstructorArgs) == 0 {
+			contract.ConstructorArgs = nil
+		}
+		contract.RuntimeStorage = maps.Clone(contract.RuntimeStorage)
+		if contract.RuntimeStorage == nil {
+			contract.RuntimeStorage = make(map[string]string)
+		}
+	}
+	if argCount == 0 {
+		return out
+	}
+	args := make([]string, argCount)
+	for i := range out {
+		if n := len(out[i].ConstructorArgs); n != 0 {
+			copy(args[:n], out[i].ConstructorArgs)
+			// Keep append confined to the current contract's constructor arguments.
+			out[i].ConstructorArgs, args = args[:n:n], args[n:]
+		}
 	}
 	return out
 }
