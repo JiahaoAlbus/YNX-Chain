@@ -11,6 +11,8 @@ const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer');
 const source=await readFile(require.resolve('@theia/terminal/lib/browser/terminal-widget-impl'),'utf8');
 const begin=source.indexOf('    async start(id) {'),end=source.indexOf('    async attachTerminal(',begin);
 const actualStart=vm.runInNewContext('({'+source.slice(begin,end)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).start;
+const attachBegin=source.indexOf('    async attachTerminal(id) {'),attachEnd=source.indexOf('    async createTerminal()',attachBegin);
+const actualAttach=vm.runInNewContext('({'+source.slice(attachBegin,attachEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).attachTerminal;
 const createBegin=source.indexOf('    async createTerminal() {'),createEnd=source.indexOf('    processMessage(',createBegin);
 const actualCreate=vm.runInNewContext('({'+source.slice(createBegin,createEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).createTerminal;
 function fixture({patch=true,connect=true,kind='task',timeout=100,existing}={}) {
@@ -47,6 +49,15 @@ test('a lost attachment acknowledgement settles startup without replaying the or
  const first=f.widget.start(17),settled=await Promise.race([first.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({hung:true}),100))]);
  if(settled.hung)release();assert.ok(!settled.hung,'startup should settle when the acknowledgement is lost');assert.match(settled.error?.message||'',/acknowledg.*unconfirmed|acknowledg.*timed out/i);
  await assert.rejects(f.widget.start(17),/acknowledg/i);assert.equal(calls,1);assert.equal(closed,0);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+});
+test('a lost existing-task attach reply cannot start a late fallback shell',async()=>{
+ const f=fixture({kind:'user',timeout:10}),calls=[];let reply,connected=0;
+ f.widget.attachTerminal=actualAttach;f.widget.logger={warn(){}};f.widget.connectTerminalProcess=()=>connected++;
+ f.widget.shellTerminalServer.attach=id=>{calls.push(['attach',id]);return new Promise(resolve=>reply=resolve);};
+ f.widget.shellTerminalServer.create=async()=>{calls.push(['create']);return 18;};
+ const first=f.widget.start(17),settled=await Promise.race([first.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({hung:true}),100))]);
+ if(settled.hung)reply(-1);assert.ok(!settled.hung,'an unavailable attach reply must not block startup');assert.match(settled.error?.message||'',/attach.*unconfirmed|attach.*timed out/i);
+ await assert.rejects(f.widget.start(17),/attach/i);reply(-1);await new Promise(resolve=>setImmediate(resolve));assert.equal(connected,0);assert.deepEqual(calls,[['attach',17]]);assert.equal(f.records.size,1);
 });
 test('a lost owned-shell close acknowledgement does not hang or create another shell',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10});let release,closes=0,creates=0;
