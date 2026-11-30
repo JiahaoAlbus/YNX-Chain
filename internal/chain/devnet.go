@@ -2934,7 +2934,12 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					if callSelector != "" {
 						callData = normalizedCallData
 					}
-					staticResult, err := runStaticEVMSubset(bytecode, callData, artifact.RuntimeStorage, true)
+					vm := evmSubsetVM{
+						storage:         artifact.RuntimeStorage,
+						contractAddress: artifact.Address,
+						allowIDEOpcodes: true,
+					}
+					staticResult, err := vm.runStatic(bytecode, callData)
 					if err == nil {
 						// The IDE has a single display field. Keep the full ABI data
 						// when it represents multiple outputs.
@@ -2958,7 +2963,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 							Limitations:             artifact.Limitations,
 						}, nil
 					}
-					if callSelector == "" && errors.Is(err, errEVMExecutionReverted) {
+					if callSelector == "" && (errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMStaticAddressUnavailable)) {
 						return ContractCallResult{}, err
 					}
 					if callSelector != "" || len(candidate.Inputs) > 0 {

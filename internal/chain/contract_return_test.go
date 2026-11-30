@@ -573,6 +573,48 @@ func TestIDECompiledCodeSize(t *testing.T) {
 	})
 }
 
+func TestIDECompiledSelfAddress(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-self-address.json", 1)
+	selector := "0x" + methods["self()"]
+	if len(selector) != 10 {
+		t.Fatal("missing compiler selector for self()")
+	}
+	artifact := devnet.contracts[address]
+	const secondAddress = "0x00112233445566778899aabbccddeeff00112233"
+	artifact.Address = secondAddress
+	devnet.contracts[secondAddress] = artifact
+	for _, deployment := range []string{address, secondAddress} {
+		wantABI := "0x" + strings.Repeat("0", 24) + deployment[2:]
+		for _, call := range []string{"self", "self()", selector} {
+			got, err := devnet.CallContract(deployment, call)
+			if err != nil || got.ReturnValue != deployment || got.EncodedResult != wantABI ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Errorf("self at %s via %s returned %+v (%v), want %s", deployment, call, got, err, wantABI)
+			}
+		}
+	}
+	artifact.Address = ""
+	devnet.contracts[secondAddress] = artifact
+	if _, err := devnet.CallContract(secondAddress, "self"); !errors.Is(err, errEVMStaticAddressUnavailable) {
+		t.Errorf("named call without contract metadata returned %v", err)
+	}
+}
+
+func TestIDEStaticAddressRequiresContractContext(t *testing.T) {
+	const code = "0x305f5260205ff3"
+	const selector = "0x12345678"
+	for _, address := range []string{"", "0x01", "0x000000000000000000000000000000000000000g"} {
+		vm := evmSubsetVM{contractAddress: address, allowIDEOpcodes: true}
+		if _, err := vm.runStatic(code, selector); !errors.Is(err, errEVMStaticAddressUnavailable) {
+			t.Errorf("ADDRESS with invalid contract metadata %q returned %v", address, err)
+		}
+	}
+	if _, _, err := CallBoundedContract(code, selector, nil); err == nil ||
+		err.Error() != "unsupported opcode 0x30 in local EVM subset" {
+		t.Errorf("ordinary bounded read returned %v", err)
+	}
+}
+
 func TestIDECompiledCodeCopy(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-codecopy.json", 1)
 	selector := methods["word(uint256)"]

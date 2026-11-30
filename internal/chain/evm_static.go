@@ -19,6 +19,7 @@ type evmStaticResult struct {
 }
 
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
+var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 
 type evmStateTransitionResult struct {
 	EncodedResult string
@@ -44,6 +45,11 @@ func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string
 }
 
 func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int, allowIDEOpcodes bool) (evmStaticResult, error) {
+	vm := evmSubsetVM{storage: storage, caller: caller, allowIDEOpcodes: allowIDEOpcodes}
+	return vm.runStatic(deployedBytecode, callDataHex)
+}
+
+func (vm *evmSubsetVM) runStatic(deployedBytecode, callDataHex string) (evmStaticResult, error) {
 	var codeBuffer [512]byte
 	code, err := decodeEVMInput(deployedBytecode, codeBuffer[:])
 	if err != nil {
@@ -57,13 +63,8 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 	if len(callData) < 4 {
 		return evmStaticResult{}, errors.New("local EVM subset requires at least a 4-byte staticcall selector")
 	}
-	vm := evmSubsetVM{
-		storage:         storage,
-		stack:           make([]*big.Int, 0, 8),
-		caller:          caller,
-		readOnly:        true,
-		allowIDEOpcodes: allowIDEOpcodes,
-	}
+	vm.stack = make([]*big.Int, 0, 8)
+	vm.readOnly = true
 	return vm.run(code, callData)
 }
 
@@ -110,6 +111,7 @@ type evmSubsetVM struct {
 	memory          []byte
 	stack           []*big.Int
 	caller          *big.Int
+	contractAddress string
 	pc              int
 	steps           int
 	readOnly        bool
@@ -350,6 +352,16 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			input := vm.memSlice(offset, intFromBig(size), scratch[:])
 			// The digest is already an owned, unsigned 256-bit word.
 			vm.stack = append(vm.stack, new(big.Int).SetBytes(legacyKeccak256(input)))
+		case op == 0x30 && vm.allowIDEOpcodes: // ADDRESS
+			var address [20]byte
+			digits, ok := strings.CutPrefix(vm.contractAddress, "0x")
+			if !ok || len(digits) != hex.EncodedLen(len(address)) {
+				return evmStaticResult{}, errEVMStaticAddressUnavailable
+			}
+			if _, err := hex.Decode(address[:], []byte(digits)); err != nil {
+				return evmStaticResult{}, errEVMStaticAddressUnavailable
+			}
+			vm.stack = append(vm.stack, new(big.Int).SetBytes(address[:]))
 		case op == 0x33: // CALLER
 			if vm.caller == nil {
 				return evmStaticResult{}, errors.New("static caller context unavailable")

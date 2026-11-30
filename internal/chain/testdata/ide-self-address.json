@@ -1,0 +1,23 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c80637104ddb214602a575b5f80fd5b6040805130815290519081900360200190f3fea26469706673582212204dcb076f3e0a8bf54d1fc718dfe00ba29f2b67fc88c060bc436079340dcdc7e064736f6c63430008180033",
+  "methodIdentifiers": {
+    "self()": "7104ddb2"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "self",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract SelfAddress {\n    function self() external view returns (address) {\n        return address(this);\n    }\n}\n"
+}
