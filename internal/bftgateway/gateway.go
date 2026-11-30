@@ -475,6 +475,7 @@ func (g *Gateway) routes() {
 	g.mux.HandleFunc("POST /ide/deploy", g.handleIDEMutation)
 	g.mux.HandleFunc("POST /ide/execute", g.handleIDEMutation)
 	g.mux.HandleFunc("POST /ide/call", g.handleIDECall)
+	g.mux.HandleFunc("GET /ide/contracts", g.handleIDEContractList)
 	g.mux.HandleFunc("GET /ide/contracts/{address}", g.handleIDEContract)
 	g.mux.HandleFunc("GET /ide/contracts/{address}/pq-execution-state", g.handlePQContractExecutionState)
 	g.mux.HandleFunc("GET /ide/verifier/{address}", g.handleIDEVerifier)

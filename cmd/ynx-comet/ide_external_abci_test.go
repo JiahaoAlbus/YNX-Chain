@@ -130,8 +130,12 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("original signed action is absent from its reported block %d", receipt.BlockHeight)
 		return consensus.BFTEVMReceipt{}, nil
 	}
+	const catalog = "/ide/contracts"
+	if empty := request(http.MethodGet, catalog, "", http.StatusOK); string(bytes.TrimSpace(empty)) != "[]" {
+		t.Fatalf("empty contract catalog: %s", empty)
+	}
 	receipt, _ := mutate("/ide/deploy", wire, consensus.ActionIDEContractDeploy, http.StatusCreated)
-	detail := "/ide/contracts/" + receipt.ContractAddress
+	detail := catalog + "/" + receipt.ContractAddress
 	callJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"0x06661abd"}`
 	const call = "/ide/call"
 	missing := "/ide/contracts/0x" + strings.Repeat("a", 40)
@@ -216,13 +220,21 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		withCaller.Caller != owner || withCaller.EncodedResult != updatedWord {
 		t.Fatalf("unexpected static result with explicit caller: %s (%v)", callerBody, err)
 	}
+	catalogBody := request(http.MethodGet, catalog, "", http.StatusOK)
+	var listed []json.RawMessage
+	if err := json.Unmarshal(catalogBody, &listed); err != nil || len(listed) != 1 ||
+		!bytes.Equal(listed[0], bytes.TrimSpace(detailBody)) {
+		t.Fatalf("contract catalog differs from the committed detail: %s (%v)", catalogBody, err)
+	}
 
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
+	catalogUnavailable := request(http.MethodGet, catalog, "", http.StatusBadGateway)
 	callUnavailable := request(http.MethodPost, call, callJSON, http.StatusBadGateway)
 	if string(bytes.TrimSpace(detailUnavailable)) != `{"error":"IDE contract lookup unavailable"}` ||
+		string(bytes.TrimSpace(catalogUnavailable)) != `{"error":"IDE contract list unavailable"}` ||
 		string(bytes.TrimSpace(callUnavailable)) != `{"error":"IDE call unavailable"}` {
-		t.Fatalf("unexpected offline bodies: %s / %s", detailUnavailable, callUnavailable)
+		t.Fatalf("unexpected offline bodies: %s / %s / %s", detailUnavailable, catalogUnavailable, callUnavailable)
 	}
 	stack.stopABCI()
 	stack.restart(written.BlockHeight)
@@ -231,6 +243,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatal("cold restart changed the committed write receipt")
 	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
+		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||

@@ -86,4 +86,50 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			t.Logf("HTTP status=%d response=%s", response.Code, strings.TrimSpace(response.Body.String()))
 		})
 	}
+	t.Run("catalog", func(t *testing.T) {
+		first := consensus.BFTContract{Address: address, Name: "First"}
+		second := consensus.BFTContract{Address: "0x" + strings.Repeat("b", 40), Name: "Second"}
+		for _, tc := range []struct {
+			name    string
+			records []consensus.BFTContract
+			status  int
+		}{
+			{"empty", nil, http.StatusOK},
+			{"in-order", []consensus.BFTContract{first, second}, http.StatusOK},
+			{"duplicate", []consensus.BFTContract{first, first}, http.StatusBadGateway},
+			{"out-of-order", []consensus.BFTContract{second, first}, http.StatusBadGateway},
+			{"invalid-address", []consensus.BFTContract{{Address: "unknown"}}, http.StatusBadGateway},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				document, err := json.Marshal(tc.records)
+				if err != nil {
+					t.Fatal(err)
+				}
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != `"/ide/contracts"` {
+						t.Errorf("unexpected upstream request: %s", r.URL)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(document))
+				}))
+				defer upstream.Close()
+				gateway, err := New(Config{CometRPCURL: upstream.URL})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := httptest.NewRecorder()
+				gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts", nil))
+				want := string(document)
+				if tc.status == http.StatusBadGateway {
+					want = `{"error":"ABCI IDE contract list is invalid"}`
+				} else if tc.records == nil {
+					want = "[]"
+				}
+				if response.Code != tc.status || strings.TrimSpace(response.Body.String()) != want {
+					t.Fatalf("status = %d, body = %s, want %d %s", response.Code, response.Body, tc.status, want)
+				}
+			})
+		}
+	})
 }

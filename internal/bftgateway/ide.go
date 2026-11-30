@@ -122,6 +122,24 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
+	var contracts []consensus.BFTContract
+	if err := g.queryABCIJSON(r.Context(), "/ide/contracts", &contracts); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "IDE contract list unavailable"})
+		return
+	}
+	for i, contract := range contracts {
+		if !consensus.IsNativeAddress(contract.Address) || (i > 0 && contracts[i-1].Address >= contract.Address) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract list is invalid"})
+			return
+		}
+	}
+	if contracts == nil {
+		contracts = []consensus.BFTContract{}
+	}
+	writeJSON(w, http.StatusOK, contracts)
+}
+
 func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
 	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
 	if !consensus.IsNativeAddress(address) {
