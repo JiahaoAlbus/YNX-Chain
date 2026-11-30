@@ -3,17 +3,18 @@ const { readProjectContext } = require('./bounded-project-context');
 // A URL fragment is navigation, not a newly opened native project.
 class LocalWorkspaceContext {
   constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.pickerTimeoutMs = options.pickerTimeoutMs ?? 10000; this.workspaceReadyTimeoutMs = options.workspaceReadyTimeoutMs ?? 15000; this.readyWaiters = new Set(); }
-  waitForWorkspaceReady() {
+  waitForResult(get,timeoutMs,message) {
     return new Promise((resolve,reject)=>{
       let settled=false,timer;
-      const finish=(failed,value)=>{if(settled)return;settled=true;clearTimeout(timer);this.readyWaiters.delete(cancel);failed?reject(value):resolve();};
+      const finish=(failed,value)=>{if(settled)return;settled=true;clearTimeout(timer);this.readyWaiters.delete(cancel);failed?reject(value):resolve(value);};
       const cancel=()=>finish(false);this.readyWaiters.add(cancel);
       if(this.stopped){cancel();return;}
-      timer=setTimeout(()=>finish(true,Error('Workspace readiness timed out.')),this.workspaceReadyTimeoutMs);
-      let ready;try{ready=this.workspace.ready;}catch(error){finish(true,error);return;}
-      Promise.resolve(ready).then(()=>finish(false),error=>finish(true,error));
+      timer=setTimeout(()=>finish(true,Error(message)),timeoutMs);
+      let pending;try{pending=get();}catch(error){finish(true,error);return;}
+      Promise.resolve(pending).then(value=>finish(false,value),error=>finish(true,error));
     });
   }
+  waitForWorkspaceReady() { return this.waitForResult(()=>this.workspace.ready,this.workspaceReadyTimeoutMs,'Workspace readiness timed out.'); }
   canOpenFolder() { return !this.stopped && (!!this.target.webkit?.messageHandlers?.ynxLocalWorkbench || this.windowsNative && !!this.boundRoot && typeof this.target.chrome?.webview?.postMessage === 'function'); }
   openWindowsFolder() {
     if (this.pendingPicker) return this.pendingPicker;
@@ -107,6 +108,7 @@ class LocalWorkspaceContext {
       if (!context.workspace.startsWith('/')) { this.reportVerificationFailure(); return; }
       boundRoot = URI.fromComponents({ scheme: 'file', path: context.workspace });
     }
+    const binding={mode:context.mode,platform:context.platform,workspace:context.workspace,workspaceUri:context.workspaceUri,projectId:context.projectId};
     let checkSequence = 0;
     const check = async (allowRetry = true) => {
       const sequence = ++checkSequence;
@@ -164,7 +166,12 @@ class LocalWorkspaceContext {
     try { await this.waitForWorkspaceReady(); }
     catch { this.reportVerificationFailure(); return; }
     if (this.stopped) return;
-    this.boundRoot = boundRoot; this.windowsNative = context.platform === 'win32';
+    let current;
+    try { current=await this.waitForResult(()=>this.context.getContext(),this.contextTimeoutMs,'Project context timed out.'); }
+    catch { this.reportVerificationFailure();return; }
+    if(this.stopped)return;
+    if(!current || Object.keys(binding).some(key=>current[key]!==binding[key])) { this.reportVerificationFailure();return; }
+    this.boundRoot = boundRoot; this.windowsNative = binding.platform === 'win32';
     this.listener = this.workspace.onWorkspaceChanged(() => check().catch(() => {}));
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});

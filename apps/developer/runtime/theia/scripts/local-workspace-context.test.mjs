@@ -169,17 +169,17 @@ test('failed context lookup and nonlocal or invalid context do not infer a proje
   }
 });
 test('a transient local project context failure does not permanently disable project recovery',async t=>{
- let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return {mode:'local',workspace:boundPath};}});await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.listeners,1);
+ let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return {mode:'local',workspace:boundPath};}});await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);
  f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
 });
 test('concurrent project startup registers only one listener and retires it on stop',async t=>{
  let release,calls=0;const gate=new Promise(resolve=>release=resolve),f=fixture(t,{getContext:async()=>{calls++;await gate;return {mode:'local',workspace:boundPath};}});
  const first=f.contribution.onStart(),second=f.contribution.onStart();await settle();assert.equal(calls,1);release();await Promise.all([first,second]);assert.equal(f.listeners,1);
- await f.contribution.onStart();assert.equal(calls,1);assert.equal(f.listeners,1);f.contribution.onStop();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,1);
+ await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.listeners,1);f.contribution.onStop();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,2);
 });
 test('a later project startup may retry after both context lookups failed',async t=>{
  let calls=0;const f=fixture(t,{getContext:async()=>{calls++;if(calls<=2)throw Error('temporary');return {mode:'local',workspace:boundPath};}});
- await f.contribution.onStart();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);
+ await f.contribution.onStart();assert.equal(f.listeners,0);await f.contribution.onStart();assert.equal(calls,4);assert.equal(f.listeners,1);
 });
 test('a stopped project context cannot register after a delayed context retry',async t=>{
  let calls=0,release;const f=fixture(t,{getContext:async()=>{if(++calls===1)throw Error('temporary context error');return new Promise(resolve=>release=resolve);}}),starting=f.contribution.onStart();await settle();assert.equal(calls,2);f.contribution.onStop();release({mode:'local',workspace:boundPath});await starting;assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
@@ -211,6 +211,24 @@ test('workspace readiness failure offers retry without exposing an unverified pr
  f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>{choose=resolve;});};
  await f.contribution.onStart();assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
  fail=false;choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+for(const mutation of ['replacement','in-place'])test(`a project ${mutation} while workspace readiness is pending cannot bind the old project`,async t=>{
+ let ready,choose,errors=0,current={mode:'local',workspace:boundPath};const gate=new Promise(resolve=>ready=resolve),f=fixture(t,{ready:gate,getContext:async()=>current});
+ f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>choose=resolve);};
+ const startup=f.contribution.onStart();await settle();if(mutation==='in-place')current.workspace='/private/tmp/replacement-project';else current={mode:'local',workspace:'/private/tmp/replacement-project'};f.change([new URI('file:///private/tmp/replacement-project')]);ready();await startup;
+ assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
+ choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),'file:///private/tmp/replacement-project');
+});
+test('a stalled post-readiness project recheck can be cancelled when the window stops',async t=>{
+ let calls=0,release,errors=0;const f=fixture(t,{contextTimeoutMs:10000,getContext(){if(++calls===1)return Promise.resolve({mode:'local',workspace:boundPath});return new Promise(resolve=>release=resolve);}});
+ f.messages.error=()=>{errors++;};const startup=f.contribution.onStart();await settle();assert.equal(calls,2);f.contribution.onStop();
+ const result=await Promise.race([startup.then(()=> 'settled'),new Promise(resolve=>setTimeout(()=>resolve('stalled'),150))]);assert.equal(result,'settled');
+ release({mode:'local',workspace:boundPath});await settle();assert.equal(f.listeners,0);assert.equal(errors,0);assert.equal(f.contribution.boundRoot,undefined);
+});
+test('a failed post-readiness project recheck offers a fresh verified retry',async t=>{
+ let calls=0,choose,errors=0;const f=fixture(t,{getContext(){if(++calls===2)return Promise.reject(Error('project connection lost'));return Promise.resolve({mode:'local',workspace:boundPath});}});
+ f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>choose=resolve);};await f.contribution.onStart();
+ assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);choose('Retry');await settle();await settle();assert.equal(calls,4);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
 });
 test('a stalled workspace readiness reports failure and binds only after an explicit retry',async t=>{
  let resolveReady,choose,errors=0;const ready=new Promise(resolve=>resolveReady=resolve),f=fixture(t,{ready,workspaceReadyTimeoutMs:20});
@@ -329,15 +347,15 @@ test('stopping during a workspace-root lookup prevents retry and error notificat
 test('project context error offers an actionable retry that restores the original binding',async t=>{
  let calls=0;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('temporarily unavailable');return {mode:'local',workspace:boundPath};}});let retry;
  f.messages.error=(message,action)=>{assert.match(message,/verify.*project/i);retry=action;return Promise.resolve(action);};
- await f.contribution.onStart();await settle();await settle();assert.equal(retry,'Retry');assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+ await f.contribution.onStart();await settle();await settle();assert.equal(retry,'Retry');assert.equal(calls,4);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
 });
 test('a stalled initial project read cannot block startup or replace the successful retry with a late reply',async t=>{
  let calls=0,late;const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls===1)return new Promise(resolve=>late=resolve);return Promise.resolve({mode:'local',workspace:boundPath});}});
- await f.contribution.onStart();assert.equal(calls,2);assert.equal(f.contribution.boundRoot.toString(),bound.toString());late({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
+ await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.contribution.boundRoot.toString(),bound.toString());late({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
 });
 test('two stalled project reads offer a verified retry without binding their late replies',async t=>{
  let calls=0;const late=[];const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',workspace:boundPath});}});let alerts=0;
- f.messages.error=(_message,action)=>{alerts++;return Promise.resolve(action);};await f.contribution.onStart();await settle();await settle();assert.equal(alerts,1);assert.equal(calls,3);assert.equal(f.contribution.boundRoot.toString(),bound.toString());for(const resolve of late)resolve({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
+ f.messages.error=(_message,action)=>{alerts++;return Promise.resolve(action);};await f.contribution.onStart();await settle();await settle();assert.equal(alerts,1);assert.equal(calls,4);assert.equal(f.contribution.boundRoot.toString(),bound.toString());for(const resolve of late)resolve({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
 });
 test('a stalled workspace root read retries and cannot hide a changed project',async t=>{
  const f=fixture(t,{contextTimeoutMs:10});let reads=0,late;Object.defineProperty(f.workspace,'roots',{get(){if(++reads===1)return new Promise(resolve=>late=resolve);return Promise.resolve([{resource:wrong}]);}});
@@ -355,7 +373,7 @@ test('invalid local project context offers retry and binds only the later valid 
  ]) {
   let calls=0;const f=fixture(t,{getContext:async()=>++calls===1?invalid:{mode:'local',workspace:boundPath}});let errors=0;
   f.messages.error=(message,action)=>{errors++;assert.match(message,/verify.*project/i);assert.equal(action,'Retry');return Promise.resolve(action);};
-  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,2);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
   f.contribution.onStop();
  }
 });
@@ -363,7 +381,7 @@ test('missing or unrecognized project context offers retry instead of silently l
  for(const invalid of [undefined,null,{}, {mode:'locla'}]){
   let calls=0,errors=0;const f=fixture(t,{getContext:async()=>++calls===1?invalid:{mode:'local',workspace:boundPath}});
   f.messages.error=(message,action)=>{errors++;assert.match(message,/verify.*project/i);assert.equal(action,'Retry');return Promise.resolve(action);};
-  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,2);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());f.contribution.onStop();
+  await f.contribution.onStart();await settle();await settle();assert.equal(errors,1);assert.equal(calls,3);assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());f.contribution.onStop();
  }
 });
 test('project context retry choice after stop cannot reopen the binding',async t=>{
@@ -372,7 +390,7 @@ test('project context retry choice after stop cannot reopen the binding',async t
 });
 test('an obsolete context error cannot retry after a later startup has already bound a project',async t=>{
  let calls=0,choose;const f=fixture(t,{getContext:async()=>{if(++calls<=2)throw Error('unavailable');return {mode:'local',workspace:boundPath};}});
- f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();await f.contribution.onStart();assert.equal(calls,3);assert.equal(f.listeners,1);choose('Retry');await settle();assert.equal(calls,3);assert.equal(f.listeners,1);
+ f.messages.error=()=>new Promise(resolve=>{choose=resolve;});await f.contribution.onStart();await f.contribution.onStart();assert.equal(calls,4);assert.equal(f.listeners,1);choose('Retry');await settle();assert.equal(calls,4);assert.equal(f.listeners,1);
 });
 test('workspace-root verification offers a user retry after persistent failure',async t=>{
  const f=fixture(t);await f.contribution.onStart();await settle();let reads=0,fail=true,choose;const errors=[];
