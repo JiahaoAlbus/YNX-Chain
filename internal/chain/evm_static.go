@@ -412,7 +412,11 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			vm.push(vm.caller)
 		case op == 0x34: // CALLVALUE
-			vm.push(big.NewInt(0))
+			if vm.allowIDEOpcodes {
+				vm.stack = append(vm.stack, &ideSmallStackWords[0])
+			} else {
+				vm.push(big.NewInt(0))
+			}
 		case op == 0x35: // CALLDATALOAD
 			offset, err := vm.pop()
 			if err != nil {
@@ -420,7 +424,15 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			vm.stack = append(vm.stack, loadEVMWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
-			vm.push(big.NewInt(int64(len(calldata))))
+			size := len(calldata)
+			switch {
+			case !vm.allowIDEOpcodes:
+				vm.push(big.NewInt(int64(size)))
+			case size < len(ideSmallStackWords):
+				vm.stack = append(vm.stack, &ideSmallStackWords[size])
+			default:
+				vm.stack = append(vm.stack, big.NewInt(int64(size)))
+			}
 		case (op == 0x37 || op == 0x39) && vm.allowIDEOpcodes: // CALLDATACOPY, CODECOPY
 			destination, source, err := vm.pop2()
 			if err != nil {

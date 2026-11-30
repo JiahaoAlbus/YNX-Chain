@@ -945,6 +945,24 @@ func TestIDEStaticStackConstants(t *testing.T) {
 	}
 }
 
+func TestIDEStaticCallMetadataWords(t *testing.T) {
+	// Return the input size and call value as two separate ABI words.
+	const code = "0x34365f5260205260405ff3"
+	for _, size := range []int{4, 255, 256, 2048} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			t.Parallel()
+			calldata := "0x" + strings.Repeat("ab", size)
+			want := fmt.Sprintf("0x%064x%064x", size, 0)
+			for _, ide := range []bool{false, true} {
+				got, err := runStaticEVMSubset(code, calldata, nil, ide)
+				if err != nil || got.EncodedResult != want {
+					t.Fatalf("IDE mode %v returned %+v (%v), want %s", ide, got, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestIDEStaticMemoryCopy(t *testing.T) {
 	const calldata = "0x12345678"
 	const caller = "0x0000000000000000000000000000000000000001"
