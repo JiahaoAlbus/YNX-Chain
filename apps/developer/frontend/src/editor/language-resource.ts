@@ -29,3 +29,23 @@ export function languageRenameTargets(value: any, rootUri: unknown, files: Recor
   for (const change of value?.documentChanges || []) add(change?.textDocument?.uri, change?.edits);
   return targets;
 }
+
+type SnapshotModel = { getVersionId(): number; getValue(): string };
+export function captureLanguageWorkspace(files: Record<string, string>, getModel: (path: string) => SnapshotModel | null) {
+  const entries = Object.entries(files), models = new Map(entries.map(([path]) => {
+    const model = getModel(path);
+    return [path, { model, version: model?.getVersionId() }] as const;
+  }));
+  const normalize = (value: string) => value.replace(/\r\n|\r/g, "\n");
+  return {
+    version(path: string) { return models.get(path)?.version; },
+    current(currentFiles: Record<string, string>) {
+      if (Object.keys(currentFiles).length !== entries.length) return false;
+      return entries.every(([path, content]) => {
+        if (!Object.hasOwn(currentFiles, path) || currentFiles[path] !== content) return false;
+        const captured = models.get(path)!, model = getModel(path);
+        return model === captured.model && (!model || (model.getVersionId() === captured.version && normalize(model.getValue()) === normalize(content)));
+      });
+    },
+  };
+}

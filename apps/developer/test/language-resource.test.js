@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { languageRenameTargets, languageResourcePath } from '../frontend/src/editor/language-resource.ts';
+import { captureLanguageWorkspace, languageRenameTargets, languageResourcePath } from '../frontend/src/editor/language-resource.ts';
 
 test('language resources use the exact workspace-relative identity', () => {
   const files = { 'a.ts': '', 'src/a.ts': '', 'src/项目/main.ts': '' };
@@ -12,6 +12,22 @@ test('language resources use the exact workspace-relative identity', () => {
   assert.equal(languageResourcePath('file:///tmp/other/src/a.ts', root, files), undefined);
   assert.equal(languageResourcePath(`${root}/src/a.ts`, undefined, files), undefined);
   assert.equal(languageResourcePath(`${root}/src/a.ts#fragment`, root, files), undefined);
+});
+
+test('rename snapshot rejects changed project content and open model versions', () => {
+  const files = { 'a.ts': 'one\r\ntwo', 'b.ts': 'other' };
+  let version = 1, text = 'one\ntwo';
+  const model = { getVersionId: () => version, getValue: () => text }, open = new Map([['a.ts', model]]);
+  const snapshot = captureLanguageWorkspace(files, path => open.get(path) ?? null);
+  assert.equal(snapshot.current({ ...files }), true);
+  assert.equal(snapshot.version('a.ts'), 1);
+  assert.equal(snapshot.version('b.ts'), undefined);
+  assert.equal(snapshot.current({ ...files, 'b.ts': 'changed' }), false);
+  assert.equal(snapshot.current({ ...files, 'new.ts': '' }), false);
+  version++; assert.equal(snapshot.current(files), false); version--;
+  text = 'changed'; assert.equal(snapshot.current(files), false); text = 'one\ntwo';
+  open.set('b.ts', { getVersionId: () => 1, getValue: () => 'other' });
+  assert.equal(snapshot.current(files), false);
 });
 
 test('multi-file rename resolves all targets or rejects the whole result', () => {
