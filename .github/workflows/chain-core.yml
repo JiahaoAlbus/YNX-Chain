@@ -721,13 +721,18 @@ jobs:
           # recorded response rows checked by the digest below.
           gateway_status_commit=b5b8485d81dff273504c4cf84f919267ea514c7c
           gateway_status_blob=efb872efcc77047126f9af346905c4dbfd5229f0
+          # The controlled PQ contract route and its operator-only configuration
+          # preserve all 17 original response rows checked below.
+          gateway_pq_observer_commit=5fc4146b9a583013801c41f5015a6489a84a3b97
+          gateway_pq_observer_blob=b2a998f5c06dc1ff9f64c1cfdac38e65e3127476
           gateway_blob=$(git rev-parse "HEAD:$gateway_path")
           test "$(git hash-object --no-filters -- "$gateway_path")" = "$gateway_blob"
           printf 'gatewayBlobBaselineCommit=%s\ngatewayBlobBaseline=%s\ngatewayBlobReviewedCommit=%s\ngatewayBlobReviewed=%s\ngatewayBlob=%s\n' \
             "$gateway_baseline_commit" "$gateway_baseline_blob" "$gateway_reviewed_commit" "$gateway_reviewed_blob" "$gateway_blob"
           printf 'gatewayStatusCommit=%s\ngatewayStatusBlob=%s\n' "$gateway_status_commit" "$gateway_status_blob"
+          printf 'gatewayPQObserverCommit=%s\ngatewayPQObserverBlob=%s\n' "$gateway_pq_observer_commit" "$gateway_pq_observer_blob"
           case "$gateway_blob" in
-            "$gateway_baseline_blob"|"$gateway_reviewed_blob"|"$gateway_status_blob") ;;
+            "$gateway_baseline_blob"|"$gateway_reviewed_blob"|"$gateway_status_blob"|"$gateway_pq_observer_blob") ;;
             *) printf 'Synthetic Wallet fixture gateway blob has no reviewed source binding: %s\n' "$gateway_blob" >&2; exit 1 ;;
           esac
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
