@@ -661,6 +661,17 @@ func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
 			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
 		}
 	})
+	t.Run("uppercase-calldata", func(t *testing.T) {
+		want := fmt.Sprintf("0x%064x%064xa5%s", 32, 1, strings.Repeat("00", 31))
+		bareCalldata := strings.ToUpper(selector + want[2:])
+		for _, calldata := range []string{"  0X" + bareCalldata + "  ", bareCalldata} {
+			got, err := devnet.CallContract(address, calldata)
+			if err != nil || got.ReturnValue != "0xa5" || got.EncodedResult != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled echo returned %+v (%v), want %s", got, err, want)
+			}
+		}
+	})
 }
 
 func TestIDEStaticMemoryCopy(t *testing.T) {

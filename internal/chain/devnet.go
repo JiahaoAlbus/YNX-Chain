@@ -2890,12 +2890,13 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 		return ContractCallResult{}, errors.New("contract not found")
 	}
 	function = strings.TrimSpace(function)
-	normalizedCallData := normalizeHex(function)
+	foldedFunction := strings.ToLower(function)
+	normalizedCallData := normalizeHex(foldedFunction)
 	callSelector := ""
 	if len(normalizedCallData) >= 10 {
 		callSelector = normalizedCallData[:10]
 		// A bare hexadecimal string may also be a declared Solidity function name.
-		if !strings.EqualFold(function[:2], "0x") {
+		if !strings.HasPrefix(foldedFunction, "0x") {
 			for _, candidate := range artifact.Functions {
 				if candidate.Name == function {
 					callSelector = ""
@@ -2906,7 +2907,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 	}
 	for i, candidate := range artifact.Functions {
 		candidateSelector := strings.ToLower(candidate.Selector)
-		if candidate.Name == function || candidate.Signature == function || candidateSelector == strings.ToLower(function) || (callSelector != "" && candidateSelector == callSelector) {
+		if candidate.Name == function || candidate.Signature == function || candidateSelector == foldedFunction || (callSelector != "" && candidateSelector == callSelector) {
 			if candidate.Name == function {
 				for _, other := range artifact.Functions[i+1:] {
 					if other.Name == function {
