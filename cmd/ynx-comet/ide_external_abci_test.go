@@ -278,6 +278,20 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if !bytes.Equal(firstPageBody, namedFirst) || !bytes.Equal(secondPageBody, namedLast) || lastHeaders.Get("Link") != "" {
 		t.Fatal("name filter changed matching catalog pages")
 	}
+	prefixLength := 3
+	for firstAddress[:prefixLength] == lastAddress[:prefixLength] {
+		prefixLength++
+	}
+	prefixPath := firstPagePath + "&name=" + name + "&prefix=" + firstAddress[:prefixLength]
+	prefixBody, prefixHeaders := requestWithHeaders(http.MethodGet, prefixPath, "", http.StatusOK)
+	wantPrefix := `{"contracts":[{"address":"` + firstAddress + `","name":"` + name + `"}]}`
+	if string(bytes.TrimSpace(prefixBody)) != wantPrefix || prefixHeaders.Get("Link") != "" {
+		t.Fatalf("prefix returned an unrelated contract or continuation: %s", prefixBody)
+	}
+	if body := request(http.MethodGet, prefixPath+"&after="+firstAddress, "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
+		t.Fatalf("prefix continued past its matching range: %s", body)
+	}
+	request(http.MethodGet, catalog+"?prefix=0xg", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?after=unknown", "", http.StatusBadRequest)
 	catalogBody = request(http.MethodGet, catalog, "", http.StatusOK)
@@ -307,6 +321,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||
+		!bytes.Equal(prefixBody, request(http.MethodGet, prefixPath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||

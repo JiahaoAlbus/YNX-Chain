@@ -126,8 +126,15 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
-	if params.Has("limit") || params.Has("after") || params.Has("name") {
+	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") {
 		query := consensus.IDEContractPageQuery{Limit: 50, After: params.Get("after")}
+		if params.Has("prefix") {
+			query.Prefix = strings.ToLower(strings.TrimSpace(params.Get("prefix")))
+			if !consensus.IsIDEContractPrefix(query.Prefix) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prefix must be 0x followed by 1 to 40 hexadecimal digits"})
+				return
+			}
+		}
 		if params.Has("name") {
 			query.Name = strings.TrimSpace(params.Get("name"))
 			if query.Name == "" || len(query.Name) > consensus.MaxIDEContractNameBytes {
@@ -178,7 +185,7 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 	previous := query.After
 	for _, contract := range page.Contracts {
 		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous ||
-			(query.Name != "" && contract.Name != query.Name) {
+			(query.Name != "" && contract.Name != query.Name) || !strings.HasPrefix(contract.Address, query.Prefix) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
 			return
 		}
@@ -193,6 +200,9 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		next := url.Values{"after": {page.NextAfter}, "limit": {strconv.Itoa(query.Limit)}}
 		if query.Name != "" {
 			next.Set("name", query.Name)
+		}
+		if query.Prefix != "" {
+			next.Set("prefix", query.Prefix)
 		}
 		w.Header().Set("Link", `</ide/contracts?`+next.Encode()+`>; rel="next"`)
 	}

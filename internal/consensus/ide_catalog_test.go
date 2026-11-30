@@ -14,8 +14,9 @@ func TestIDEContractNamePageSkipsUnrelatedRows(t *testing.T) {
 		{Address: address("3"), Name: "Other"},
 		{Address: address("4"), Name: "Counter"},
 		{Address: address("5"), Name: "Other"},
+		{Address: "0x1" + strings.Repeat("0", 39), Name: "Counter"},
 	}
-	query := IDEContractPageQuery{Limit: 1, Name: "Counter"}
+	query := IDEContractPageQuery{Limit: 1, Name: "Counter", Prefix: "0x0"}
 	for _, want := range []struct{ address, next string }{
 		{address("2"), address("2")},
 		{address("4"), ""},
