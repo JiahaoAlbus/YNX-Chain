@@ -942,6 +942,80 @@ func TestIDERevertReasonFallback(t *testing.T) {
 	})
 }
 
+func TestIDECompiledReturnDataCopy(t *testing.T) {
+	const fixture = "ide-return-data-copy.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+	selector := methods["copyEmpty(uint256,uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for copyEmpty")
+	}
+	for _, tc := range []struct {
+		name, destination, offset, length string
+		wantError                         bool
+	}{
+		{"empty-copy", "0", "0", "0", false},
+		{"empty-copy-outside-memory", strings.Repeat("f", 64), "0", "0", false},
+		{"nonzero-source-offset", "0", "1", "0", true},
+		{"nonzero-length", "0", "0", "1", true},
+		{"wide-source-offset", "0", "10000000000000000", "0", true},
+		{"wide-length", "0", "0", "10000000000000000", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Sprintf("0x%s%064s%064s%064s", selector, tc.destination, tc.offset, tc.length)
+			got, err := devnet.CallContract(address, data)
+			if tc.wantError {
+				if err == nil || !strings.HasSuffix(err.Error(), "RETURNDATACOPY range exceeds empty return data") ||
+					errors.Is(err, errEVMExecutionReverted) || got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Fatalf("copy from empty return data returned %+v (%v), want bounds error", got, err)
+				}
+				return
+			}
+			if err != nil || got.ReturnValue != "7" || got.EncodedResult != fmt.Sprintf("0x%064x", 7) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled read returned %+v (%v), want ABI-encoded 7", got, err)
+			}
+		})
+	}
+	t.Run("named-bounds-error", func(t *testing.T) {
+		for _, method := range []string{"outOfBounds", "outOfBounds()", "0x" + methods["outOfBounds()"]} {
+			got, err := devnet.CallContract(address, method)
+			if err == nil || !strings.HasSuffix(err.Error(), "RETURNDATACOPY range exceeds empty return data") ||
+				errors.Is(err, errEVMExecutionReverted) || got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Errorf("read %s returned %+v (%v), want bounds error", method, got, err)
+			}
+		}
+	})
+	t.Run("opcode-scope", func(t *testing.T) {
+		const calldata = "0x12345678"
+		const code = "0x5f5f5f3e60006000f3"
+		const unsupported = "unsupported opcode 0x3e in local EVM subset"
+		if _, err := runStaticEVMSubset("0x5f5f3e", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+			t.Errorf("IDE short stack returned %v", err)
+		}
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("ordinary static call returned %v", err)
+		}
+		if _, _, err := CallBoundedContractAs(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("ordinary static call with caller returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledReturnDataSize(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-return-data-size.json", 1)
 	selector := methods["size()"]

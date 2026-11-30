@@ -48,6 +48,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 }
 
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
+var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
@@ -587,6 +588,19 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 		case op == 0x3d && vm.allowIDEOpcodes: // RETURNDATASIZE
 			// The buffer starts empty, and this interpreter has no child calls.
 			vm.pushIDEUint64(0)
+		case op == 0x3e && vm.allowIDEOpcodes: // RETURNDATACOPY
+			_, offset, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			length, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			// This interpreter has no child calls, so only [0, 0) is valid.
+			if offset.Sign() != 0 || length.Sign() != 0 {
+				return evmStaticResult{}, errEVMReturnDataBounds
+			}
 		case op == 0x46 && vm.allowIDEOpcodes: // CHAINID
 			if vm.chainID <= 0 {
 				return evmStaticResult{}, errEVMStaticChainIDUnavailable

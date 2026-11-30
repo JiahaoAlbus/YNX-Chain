@@ -1,0 +1,53 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c8063ace57550146034578063c1ea953e146055575b5f80fd5b6043603f3660046076565b605b565b60405190815260200160405180910390f35b6043606a565b5f8183853e5060079392505050565b5f8060015f3e50600790565b5f805f606084860312156087575f80fd5b50508135936020830135935060409092013591905056fea26469706673582212200a20ae0c39514cc589964b05f3a04d945489cc62f85f0f9a2ab3fe123e49aa4b64736f6c63430008180033",
+  "methodIdentifiers": {
+    "copyEmpty(uint256,uint256,uint256)": "ace57550",
+    "outOfBounds()": "c1ea953e"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "destination",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "offset",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "name": "copyEmpty",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "result",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "outOfBounds",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\n\ncontract ReturnDataCopy {\n    function copyEmpty(uint256 destination, uint256 offset, uint256 length) external pure returns (uint256 result) {\n        assembly {\n            returndatacopy(destination, offset, length)\n            result := 7\n        }\n    }\n\n    function outOfBounds() external pure returns (uint256) {\n        assembly {\n            returndatacopy(0, 1, 0)\n        }\n        return 7;\n    }\n}\n"
+}
