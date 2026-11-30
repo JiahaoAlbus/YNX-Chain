@@ -382,6 +382,14 @@ test('two stalled project reads offer a verified retry without binding their lat
  let calls=0;const late=[];const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',workspace:boundPath});}});let alerts=0;
  f.messages.error=(_message,action)=>{alerts++;return Promise.resolve(action);};await f.contribution.onStart();await settle();await settle();assert.equal(alerts,1);assert.equal(calls,4);assert.equal(f.contribution.boundRoot.toString(),bound.toString());for(const resolve of late)resolve({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
 });
+test('repeated stalled root lookups share one bound and recover after an original settles',async t=>{
+ const f=fixture(t,{contextTimeoutMs:2});await f.contribution.onStart();await settle();let reads=0,failures=0,healthy=false;const pending=[];f.messages.error=()=>{failures++;};
+ Object.defineProperty(f.workspace,'roots',{get(){reads++;return healthy?Promise.resolve([{resource:bound}]):new Promise(resolve=>pending.push(resolve));}});
+ for(let index=0;index<8;index++){f.change([bound]);const deadline=Date.now()+2000;while(failures<=index && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(failures,index+1);}
+ assert.equal(reads,16);f.change([bound]);await settle();assert.equal(reads,16);
+ pending.shift()([{resource:wrong}]);await settle();healthy=true;f.change([bound]);await settle();assert.equal(reads,17);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+ for(const resolve of pending)resolve([{resource:wrong}]);await settle();assert.equal(f.opened.length,0);
+});
 test('a stalled workspace root read retries and cannot hide a changed project',async t=>{
  const f=fixture(t,{contextTimeoutMs:10});let reads=0,late;Object.defineProperty(f.workspace,'roots',{get(){if(++reads===1)return new Promise(resolve=>late=resolve);return Promise.resolve([{resource:wrong}]);}});
  await f.contribution.onStart();await new Promise(resolve=>setTimeout(resolve,35));assert.equal(reads,2);assert.equal(f.warnings.length,1);late([{resource:bound}]);await settle();assert.equal(f.warnings.length,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());

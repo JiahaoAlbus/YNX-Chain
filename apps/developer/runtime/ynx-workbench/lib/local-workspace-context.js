@@ -120,7 +120,7 @@ class LocalWorkspaceContext {
       const sequence = ++checkSequence;
       let roots, rootUris;
       try {
-        roots = await readProjectContext({ getContext: () => this.workspace.roots }, this.contextTimeoutMs);
+        roots = await readProjectContext({ getContext: () => this.workspace.roots }, this.contextTimeoutMs, this.workspace);
         if (!Array.isArray(roots)) throw Error('Workspace root response is invalid.');
         rootUris = roots.map(root => { if (!root?.resource || typeof root.resource.toString !== 'function') throw Error('Workspace root response is invalid.'); const uri = root.resource.toString(); if (typeof uri !== 'string' || !uri) throw Error('Workspace root response is invalid.'); return uri; });
       }

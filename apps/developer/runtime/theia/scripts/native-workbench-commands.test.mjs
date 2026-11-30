@@ -23,6 +23,14 @@ test('a late context rejection releases its slot without becoming unhandled',asy
  const fresh=readProjectContext(api,1000);assert.equal(calls,17);pending.at(-1)(Error('current failure'));await assert.rejects(fresh,/current failure/);
  for(const reject of pending)reject(Error('late original rejection'));
 });
+test('new query wrappers share the original context owner timeout limit',async()=>{
+ let calls=0;const owner={},pending=[];
+ const query=()=>readProjectContext({getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}},1,owner);
+ for(let index=0;index<16;index++)await assert.rejects(query(),/timed out/);
+ await assert.rejects(query(),/unavailable|pending/i);assert.equal(calls,16);
+ pending.shift()({mode:'local'});await new Promise(resolve=>setImmediate(resolve));
+ const next=query();assert.equal(calls,17);pending.at(-1)({mode:'hosted'});assert.deepEqual(await next,{mode:'hosted'});for(const resolve of pending)resolve({mode:'local'});
+});
 test('Windows local window receives only admitted native commands and returns their actual result',async()=>{
  const commands=new CommandRegistry({getContributions:()=>[]});let saves=0;
  commands.registerCommand({id:'core.save'},{execute:()=>{saves++;return{scheme:'file'};}});

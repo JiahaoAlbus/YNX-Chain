@@ -17,7 +17,7 @@ class LocalPythonDefaults {
   onStart() { return this.initialize(); }
   readContext(pendingContexts) { return readProjectContext({ getContext: () => {
     const pending = Promise.resolve(this.contextApi.getContext()); pendingContexts.push(pending); return pending;
-  } }, this.contextTimeoutMs); }
+  } }, this.contextTimeoutMs, this.contextApi); }
   async initializeOnce() {
     let context; const pendingContexts = [];
     try { context = await this.readContext(pendingContexts); }

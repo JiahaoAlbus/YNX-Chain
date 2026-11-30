@@ -87,7 +87,7 @@ class LocalTerminalDefaults {
     let context; const pendingContexts = [];
     const query = () => readProjectContext({ getContext: () => {
       const pending = Promise.resolve(this.contextApi.getContext()); pendingContexts.push(pending); return pending;
-    } }, this.contextTimeoutMs);
+    } }, this.contextTimeoutMs, this.contextApi);
     try { context = await query(); }
     catch {
       if (this.stopped) return;
@@ -106,7 +106,7 @@ class LocalTerminalDefaults {
     }
     if (this.stopped || context?.mode !== 'local') return;
     const binding = { mode: context.mode, platform: context.platform, workspace: context.workspace, projectId: context.projectId };
-    try { await readProjectContext({getContext:()=>this.schema.ready},this.contextTimeoutMs); }
+    try { await readProjectContext({getContext:()=>this.schema.ready},this.contextTimeoutMs,this.schema); }
     catch {
       // A delayed schema must not hold workbench startup. Once the same
       // readiness promise settles, retry the original local initialization.
@@ -116,7 +116,7 @@ class LocalTerminalDefaults {
       return false;
     }
     if (this.preferences) {
-      try { await readProjectContext({getContext:()=>this.preferences.ready},this.contextTimeoutMs); }
+      try { await readProjectContext({getContext:()=>this.preferences.ready},this.contextTimeoutMs,this.preferences); }
       catch {
         // Preference providers can wait on an unavailable workspace. Do not
         // hold frontend startup, but recheck the same read-only readiness
