@@ -53,13 +53,17 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
 const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
-let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending, inputEofPending = false;
+let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, outputBroken = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending, inputEofPending = false;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
   if (finished || stopping) return;
   stopping = true;send({ op: 'stop' });process.stdin.pause();
   killTimer ||= setTimeout(() => { socket.destroy();process.exitCode = 1; }, 5000);
 }
+// Output errors may arrive asynchronously even when write() initially
+// returned true. Retire the original session and never report success.
+function outputFailure() { outputBroken=true;protocolFailed=true;process.exitCode=1;stop(); }
+process.stdout.on('error',outputFailure);process.stderr.on('error',outputFailure);
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stop);
 const input = data => {
   if (stopping) return;
@@ -84,13 +88,14 @@ function processFrames() {
       else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping){if(inputEofPending){inputEofPending=false;send({op:'eof'});}else process.stdin.resume();} }
       else if (message.kind === 'notice') { if(typeof message.message!=='string'||message.message.length>1024)throw Error('Invalid JavaScript session notice');process.stderr.write(message.message+'\n'); }
       else if (message.kind === 'output') {
+        if(outputBroken)continue;
         if (!['stdout','stderr'].includes(message.stream) || typeof message.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(message.data)) throw Error('Invalid JavaScript output frame');
         const bytes=Buffer.from(message.data,'base64');if(bytes.toString('base64')!==message.data)throw Error('Invalid JavaScript output frame');
         const stream=message.stream === 'stderr' ? process.stderr : process.stdout;
         if (!stream.write(bytes)) {
           waitingDrain=true;socket.pause();
           const clear=()=>{stream.off('drain',drained);stream.off('close',closed);stream.off('error',closed);};
-          const closed=()=>{clear();waitingDrain=false;socket.destroy();process.exitCode=1;};
+          const closed=()=>{clear();waitingDrain=false;outputFailure();processFrames();if(!finished&&!socket.destroyed)socket.resume();};
           const drained=()=>{clear();waitingDrain=false;processFrames();if(!waitingDrain&&!finished&&!socket.destroyed)socket.resume();};
           stream.once('drain',drained);stream.once('close',closed);stream.once('error',closed);
         }

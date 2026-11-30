@@ -51,6 +51,28 @@ test('launcher waits for terminal drain before consuming later output and exit',
  try{const result=await new Promise((ok,bad)=>{child.once('error',bad);child.once('close',(code,signal)=>ok({code,signal}));});assert.deepEqual(result,{code:0,signal:null});assert.deepEqual(events.map(value=>value.kind),['blocked','drain','output']);assert.equal(events[2].text,'two');}
  finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
 });
+test('closed output reports failure and requests original session cleanup',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'closed-output.sock'),sockets=new Set(),messages=[];let sendOutput,ready;
+ const admitted=new Promise(resolve=>ready=resolve);
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let buffer='';socket.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);messages.push(message.op);
+  if(message.op==='start'){socket.write('{"kind":"ready","inputMode":"internalConsole"}\n');sendOutput=()=>socket.write(JSON.stringify({kind:'output',stream:'stdout',data:Buffer.from('unconsumed').toString('base64')})+'\n');ready();}
+  else if(message.op==='stop')socket.end('{"kind":"exit","code":0}\n');
+ }});});await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url))],{env:{...process.env,YNX_WORKSPACE_MODE:'local',YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['pipe','pipe','pipe']});let stderr='';child.stderr.on('data',data=>stderr+=data);const done=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
+ try{await admitted;child.stdout.destroy();sendOutput();assert.deepEqual(await done,{code:1,signal:null});assert.equal(messages.filter(op=>op==='stop').length,1);assert.doesNotMatch(stderr,/Unhandled 'error' event/);}
+ finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
+test('output failure while waiting for drain still receives the original cleanup result',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'failed-drain.sock'),preload=join(root,'fail-output.cjs'),sockets=new Set(),messages=[];
+ await writeFile(preload,"process.stdout.write=function(){setTimeout(()=>process.stdout.emit('error',Error('output closed')),25);return false;};\n");
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let buffer='';socket.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);messages.push(message.op);
+  if(message.op==='start')socket.write('{"kind":"ready","inputMode":"internalConsole"}\n{"kind":"output","stream":"stdout","data":"eA=="}\n{"kind":"output","stream":"stdout","data":"eQ=="}\n');
+  else if(message.op==='stop')socket.end('{"kind":"exit","code":0}\n');
+ }});});await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
+ const child=spawn(process.execPath,['--require',preload,fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url))],{env:{...process.env,YNX_WORKSPACE_MODE:'local',YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['pipe','pipe','pipe']});child.stdout.resume();let stderr='';child.stderr.on('data',data=>stderr+=data);const done=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
+ try{assert.deepEqual(await done,{code:1,signal:null});assert.equal(messages.filter(op=>op==='stop').length,1);assert.doesNotMatch(stderr,/Unhandled 'error' event|closed before target exit/);}
+ finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
 test('a malformed supervisor output frame cannot become a successful empty result',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'invalid-output.sock'),sockets=new Set(),messages=[];
  const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let pending='';socket.on('data',data=>{pending+=data;for(let end;(end=pending.indexOf('\n'))>=0;){const message=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1);messages.push(message);if(message.op==='start'){socket.write('{"kind":"ready","inputMode":"internalConsole"}\n{"kind":"output","stream":"stdout","data":"YR=="}\n');setTimeout(()=>{if(!socket.destroyed)socket.end('{"kind":"exit","code":0}\n');},150);}if(message.op==='stop')socket.end('{"kind":"exit","code":0}\n');}});});await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
