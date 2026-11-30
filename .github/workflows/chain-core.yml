@@ -153,6 +153,8 @@ jobs:
         run: python3 -B -m unittest scripts.ops.test_pq_state_capture_ci -v
       - name: Verify exact original state capture and proof authority controls
         run: python3 -B scripts/verify/pq-state-capture-check.py
+      - name: Verify state sync snapshot export and retained bytes
+        run: go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestApplicationStateSyncExportReusesOwnedSnapshot$' ./internal/consensus
       - name: Verify normal ABCI process and journal recovery
         run: |
           set -euo pipefail

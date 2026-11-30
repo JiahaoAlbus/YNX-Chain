@@ -236,6 +236,12 @@ func (a *Application) buildStateSyncSnapshotLocked() (stateSyncSnapshotExport, e
 	if a.committed.Height < 0 {
 		return stateSyncSnapshotExport{}, errors.New("committed height cannot be negative")
 	}
+	height := uint64(a.committed.Height)
+	// Committed state is immutable for a height. Restoration already
+	// invalidates the export for the height it installs.
+	if exported, ok := a.snapshotExports[height]; ok {
+		return exported, nil
+	}
 	payload, err := json.Marshal(a.committed)
 	if err != nil {
 		return stateSyncSnapshotExport{}, fmt.Errorf("encode committed state snapshot: %w", err)
@@ -248,7 +254,7 @@ func (a *Application) buildStateSyncSnapshotLocked() (stateSyncSnapshotExport, e
 		StateVersion:       a.committed.Version,
 		ChainID:            a.committed.ChainID,
 		MigrationStateHash: a.committed.MigrationStateHash,
-		Height:             uint64(a.committed.Height),
+		Height:             height,
 		AppHash:            strings.ToLower(a.committed.AppHash),
 		PayloadBytes:       len(payload),
 		ChunkSize:          stateSyncSnapshotChunkSize,
@@ -263,11 +269,12 @@ func (a *Application) buildStateSyncSnapshotLocked() (stateSyncSnapshotExport, e
 		if end > len(payload) {
 			end = len(payload)
 		}
-		chunks = append(chunks, append([]byte(nil), payload[start:end]...))
+		// The export owns payload, and LoadSnapshotChunk copies on read.
+		chunks = append(chunks, payload[start:end:end])
 	}
 	sum := sha256.Sum256(payload)
 	snapshot := &abcitypes.Snapshot{
-		Height:   uint64(a.committed.Height),
+		Height:   height,
 		Format:   stateSyncSnapshotFormat,
 		Chunks:   uint32(len(chunks)),
 		Hash:     append([]byte(nil), sum[:]...),
