@@ -14,6 +14,7 @@ import { useEffect, useRef } from "react";
 import { languageRequest } from "../runtime/client";
 import type { InstalledExtension } from "../runtime/client";
 import { registerDesktopEditor } from "./native-edit";
+import { requestCurrentDiagnostics, sameDiagnosticText } from "./diagnostics-request";
 
 self.MonacoEnvironment = {
   getWorker(_: string, label: string) {
@@ -205,13 +206,16 @@ export default function CodeEditor({
       if (activePath) diagnosticsCallbackRef.current?.(activePath, files[activePath] || "", []);
       return;
     }
+    let cancelRequest: (() => void) | undefined;
     const timer = setTimeout(() => {
-      languageRequest(serverLanguage,files, activePath, "diagnostics",undefined,undefined,{projectId,runtimeId})
-        .then((value) => {
-          const model = monaco.editor.getModel(
-            monaco.Uri.parse(`file:///${activePath}`),
-          );
-          if (!model) return;
+      const uri = monaco.Uri.parse(`file:///${activePath}`);
+      const model = monaco.editor.getModel(uri), content = files[activePath];
+      if (!model || typeof content !== "string" || !sameDiagnosticText(model.getValue(), content)) return;
+      const version = model.getVersionId();
+      cancelRequest = requestCurrentDiagnostics(
+        () => languageRequest(serverLanguage,files, activePath, "diagnostics",undefined,undefined,{projectId,runtimeId}),
+        () => monaco.editor.getModel(uri) === model && model.getVersionId() === version && sameDiagnosticText(model.getValue(), content),
+        (value) => {
           const markers: monaco.editor.IMarkerData[] = (value.result || []).map((diagnostic: any) => ({
             startLineNumber: diagnostic.range.start.line + 1,
             startColumn: diagnostic.range.start.character + 1,
@@ -244,10 +248,10 @@ export default function CodeEditor({
               code: typeof marker.code === "string" ? marker.code : marker.code?.value || "",
             })),
           );
-        })
-        .catch(() => diagnosticsCallbackRef.current?.(activePath, files[activePath] || "", []));
+        },
+      );
     }, 700);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); cancelRequest?.(); };
   }, [activePath, files, language, projectId, runtimeId]);
   useEffect(() => {
     if (!revealLocation || revealLocation.path !== activePath) return;
