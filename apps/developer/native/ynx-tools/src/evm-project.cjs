@@ -8,6 +8,7 @@ function createEvmProject(api, context, environment, t = value => value) {
   let active, pending, unresolved, generation = 0, disposed = false;
   const ended = new WeakSet();
   const stopping = new WeakSet();
+  const terminationFailures = new WeakMap();
   function reconcileOriginal(request) {
     if (unresolved !== request || typeof api.commands?.executeCommand !== 'function') return;
     if (request.proofPending) { request.proofDirty = true; return; }
@@ -31,7 +32,17 @@ function createEvmProject(api, context, environment, t = value => value) {
     // Keep the workspace busy until the task service confirms this exact
     // execution ended. terminate() is a request, not exit confirmation.
     active = task;
-    if (!stopping.has(task)) { stopping.add(task); task.terminate(); }
+    if (!stopping.has(task)) {
+      stopping.add(task);
+      const failed = error => {
+        if (!terminationFailures.has(task)) terminationFailures.set(task, error);
+        if (ended.has(task)) return;
+        try { Promise.resolve(api.window.showWarningMessage?.(t('EVM task termination was not confirmed. Wait for the original task to end.'))).catch(() => {}); } catch {}
+      };
+      // A failed termination is not proof that no signal was sent. Keep the
+      // original execution active and do not dispatch a second termination.
+      try { Promise.resolve(task.terminate()).catch(failed); } catch (error) { failed(error); }
+    }
   }
   async function scope() {
     const folders = api.workspace.workspaceFolders;
@@ -70,7 +81,7 @@ function createEvmProject(api, context, environment, t = value => value) {
       reconcileOriginal(unresolved);
       throw Error(t('An EVM task is already running or its start is unresolved. Wait for the original task to end.'), { cause: unresolved.startError });
     }
-    if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'));
+    if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'), { cause: active && terminationFailures.get(active) });
     const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
     pending = request;
     let toolOperation = false;

@@ -46,6 +46,23 @@ test('Stop waits for matching end; unrelated end cannot unlock the project',()=>
  await writeFile(join(f.root,'foundry.toml'),'');await f.app.build();f.app.cancel();f.app.cancel();assert.equal(f.calls[0].terminated,1);await assert.rejects(f.app.test(),/already running/);f.end({terminate(){}});await assert.rejects(f.app.build(),/already running/);f.end(f.calls[0]);await f.app.test();assert.equal(f.calls.length,2);
 }));
 
+test('EVM termination failures retain the original task and warn without retry',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const warnings=[];f.api.window.showWarningMessage=message=>warnings.push(message);
+ for(const mode of ['throw','reject']){
+  await f.app.build();const original=f.calls.at(-1),failure=Error('termination failed');let attempts=0;
+  original.terminate=()=>{attempts++;if(mode==='throw')throw failure;return Promise.reject(failure);};
+  f.app.cancel();f.app.cancel();await new Promise(r=>setImmediate(r));assert.equal(attempts,1);assert.match(warnings.at(-1),/not confirmed/);
+  await assert.rejects(f.app.build(),error=>/already running/.test(error.message)&&error.cause===failure);f.end(original);
+ }
+ await f.app.build();assert.equal(f.calls.length,3);
+}));
+
+test('late EVM termination failure does not warn about a replacement task',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const warnings=[];f.api.window.showWarningMessage=message=>warnings.push(message);
+ await f.app.build();const original=f.calls[0];let reject;original.terminate=()=>new Promise((_,fail)=>reject=fail);f.app.cancel();f.end(original);await f.app.build();
+ reject(Error('late failure'));await new Promise(r=>setImmediate(r));assert.deepEqual(warnings,[]);await assert.rejects(f.app.build(),/already running/);assert.equal(f.calls[1].terminated,0);
+}));
+
 test('EVM saves only the admitted project and does not use the global save gate',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const saved=[];f.document.save=async()=>{saved.push('project');return true;};
  f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:join(f.root,'..','foreign.sol')},save:async()=>{saved.push('foreign');return false;}});
