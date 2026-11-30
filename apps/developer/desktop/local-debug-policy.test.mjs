@@ -38,6 +38,20 @@ test('debug IPC startup preserves both permission and listener close failures',a
  try{await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{throw failure;}),error=>error instanceof AggregateError&&error.cause===failure&&error.errors.includes(closeFailure));assert.equal(server.listening,false);}
  finally{if(server.listening)await new Promise(resolve=>close.call(server,resolve));await rm(root,{recursive:true,force:true});}
 });
+test('debug IPC still closes its listener if disconnecting clients fails',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-debug-listen-')),path=join(root,'debug.sock'),server=createServer(),failure=Error('permission setup failed'),disconnectFailure=Error('disconnect failed');
+ try{
+  await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{throw failure;},()=>{throw disconnectFailure;}),error=>error instanceof AggregateError&&error.cause===failure&&error.errors.includes(disconnectFailure));
+  assert.equal(server.listening,false);
+ }finally{if(server.listening)await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
+test('debug IPC reports an unconfirmed close when an accepted connection cannot be disconnected', {timeout:3000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-debug-listen-')),path=join(root,'debug.sock'),server=createServer(),failure=Error('permission setup failed'),disconnectFailure=Error('disconnect failed');let client,peer,closed;
+ server.on('connection',socket=>{peer=socket;});
+ try{
+  await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{client=createConnection(path);await once(server,'connection');closed=once(server,'close');throw failure;},()=>{throw disconnectFailure;},30),error=>error instanceof AggregateError&&error.cause===failure&&error.errors.includes(disconnectFailure)&&error.errors.some(item=>/close.*unconfirmed/i.test(item.message)));
+ }finally{client?.destroy();peer?.destroy();if(closed)await closed;else if(server.listening)await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
 test('debug failures retain a safe message even for falsy or throwing values',()=>{
  const fallback='Debug session failed; original outcome is unconfirmed';for(const value of [null,undefined,false,0,{get message(){throw Error('getter failed');}}])assert.equal(supervisor.debugFailureMessage(value),fallback);
  assert.equal(supervisor.debugFailureMessage(Error('original failure')),'original failure');assert.equal(supervisor.debugFailureMessage(null,'Debug cleanup is unconfirmed'),'Debug cleanup is unconfirmed');

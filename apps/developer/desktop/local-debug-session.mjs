@@ -17,12 +17,15 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // A pipe may fail asynchronously after write() returns. Keep the original
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
-export async function listenDebugEndpoint(server, path, secure = chmod, closeClients = () => {}) {
+export async function listenDebugEndpoint(server, path, secure = chmod, closeClients = () => {}, cleanupTimeoutMs = 5000) {
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(path, ok); });
   try { await secure(path, 0o600); }
   catch (error) {
-    try { closeClients(); await new Promise((ok, fail) => server.close(failure => failure ? fail(failure) : ok())); }
-    catch (failure) { throw new AggregateError([error, failure], 'Debug endpoint security and cleanup failed.', { cause: error }); }
+    const failures = [];
+    try { closeClients(); } catch (failure) { failures.push(failure); }
+    try { await waitForDebugReceipt(new Promise((ok, fail) => server.close(failure => failure ? fail(failure) : ok())), cleanupTimeoutMs, 'Debug IPC listener close'); }
+    catch (failure) { failures.push(failure); }
+    if (failures.length) throw new AggregateError([error, ...failures], 'Debug endpoint security and cleanup failed.', { cause: error });
     throw error;
   }
 }
@@ -467,7 +470,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     socket.on('error', () => {});
     socket.once('close', () => { clearTimeout(handshake); sockets.delete(socket); session?.stop().catch(reportCleanup); });
   });
-  await listenDebugEndpoint(server, path, chmod, () => { for (const socket of sockets) socket.destroy(); });
+  await listenDebugEndpoint(server, path, chmod, () => { for (const socket of sockets) socket.destroy(); }, cleanupTimeoutMs);
   let closing;
   return { path, credential, projectId: context.id, activeSessions: () => sessions.size, sessionStates: () => [...sessions].map(session => session.state()),
     stop: () => closing ||= (async () => {
