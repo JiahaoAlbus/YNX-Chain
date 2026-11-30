@@ -560,10 +560,23 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:internal/bftgateway/gateway.go)" = 7b120b22a2dc0ac006018365adc1659c5b039032
+          test -z "$(git status --porcelain --untracked-files=all)"
+          gateway_path=internal/bftgateway/gateway.go
+          gateway_baseline_commit=7dba976548bc1d14a1ad7b7cc63556ac3535bc9f
+          gateway_baseline_blob=7b120b22a2dc0ac006018365adc1659c5b039032
+          # f5e912574 passed the original fixture test with all 17 response rows
+          # byte-identical to the fixture-introduction commit 99a2823e2.
+          gateway_reviewed_commit=f5e9125742560eb7750f1ddfd9c64f3fd96ac30c
+          gateway_reviewed_blob=234c5e9a8d7ffa157be834ddfb384e01a346a9a5
+          gateway_blob=$(git rev-parse "HEAD:$gateway_path")
+          test "$(git hash-object --no-filters -- "$gateway_path")" = "$gateway_blob"
+          printf 'gatewayBlobBaselineCommit=%s\ngatewayBlobBaseline=%s\ngatewayBlobReviewedCommit=%s\ngatewayBlobReviewed=%s\ngatewayBlob=%s\n' \
+            "$gateway_baseline_commit" "$gateway_baseline_blob" "$gateway_reviewed_commit" "$gateway_reviewed_blob" "$gateway_blob"
+          case "$gateway_blob" in
+            "$gateway_baseline_blob"|"$gateway_reviewed_blob") ;;
+            *) printf 'Synthetic Wallet fixture gateway blob has no reviewed source binding: %s\n' "$gateway_blob" >&2; exit 1 ;;
+          esac
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
-          # This pins only the gateway leaf from 7dba, not its whole tree or CI.
-          printf 'gatewayBlobBaselineCommit=%s\ngatewayBlob=%s\n' 7dba976548bc1d14a1ad7b7cc63556ac3535bc9f 7b120b22a2dc0ac006018365adc1659c5b039032
           printf 'chainCommit=%s\nchainTree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
           sha256sum internal/bftgateway/wallet_same_source_bridge_test.go
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestWalletSameSourceBridgeFixture' ./internal/bftgateway > "$RUNNER_TEMP/ynx-wallet-gateway-synthetic.jsonl"; then
