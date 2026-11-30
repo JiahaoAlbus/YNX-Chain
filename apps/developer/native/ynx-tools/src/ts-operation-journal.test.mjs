@@ -116,6 +116,19 @@ test('confirmed completion archives original identity without deleting output or
  assert.throws(()=>f.journal.prepare(id,f.output,f.source),/already used/);assert.equal(f.journal.readRequest(id).intent.request,id);
  const nextOutput=await fs.mkdtemp(path.join(f.workspace,'.ynx-ts-run-')),next=randomUUID();f.journal.prepare(next,nextOutput,f.source);assert.equal(f.journal.readRequest(next).state,'unknown');assert.equal(f.journal.readRequest(id).state,'exited');
 }));
+for(const missing of [false,true])test(`archived task lookup rejects a changed project binding with workspace ${missing?'unavailable':'available'}`,{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);
+ const next=await fs.mkdtemp(path.join(f.workspace,'.ynx-ts-run-'));f.journal.prepare(randomUUID(),next,f.source);
+ const binding=path.join(f.profile,'ynx-local-project.json'),original=await fs.readFile(binding,'utf8'),target=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json'),moved=f.workspace+'-held';
+ if(missing)await fs.rename(f.workspace,moved);
+ const native=require('node:fs'),open=native.openSync,read=native.readFileSync;let descriptor,raced=false;
+ try {
+  native.openSync=function(file,...args){const fd=open.call(this,file,...args);if(file===target)descriptor=fd;return fd;};
+  native.readFileSync=function(file,...args){const bytes=read.call(this,file,...args);if(file===descriptor&&!raced){raced=true;native.writeFileSync(binding,JSON.stringify({...JSON.parse(original),projectId:randomUUID()}));}return bytes;};
+  assert.throws(()=>missing?f.journal.inspectUnavailableRequest(id):f.journal.readRequest(id),/binding changed/);assert.equal(raced,true);
+ } finally {native.openSync=open;native.readFileSync=read;await fs.writeFile(binding,original);if(missing)await fs.rename(moved,f.workspace);}
+ assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);
+}));
 test('incomplete archive reservation remains UNKNOWN and blocks original identity reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID(),holder=path.join(f.profile,'ynx-ts-operations-v1','completed',id);await fs.mkdir(holder,{recursive:true,mode:0o700});
  assert.equal(f.journal.readRequest(id).state,'unknown');assert.throws(()=>f.journal.prepare(id,f.output,f.source),/archive is unresolved/);assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/archive is unresolved/);await fs.access(holder);await fs.access(f.output);

@@ -94,11 +94,14 @@ function createTsOperationJournal(env = process.env) {
     if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
     return readRequestAt(request, scope(false));
   }
-  function readRequestAt(request, directory) {
+  function readRequestAt(request, directory, allowUnavailableWorkspace = false) {
     if (!directory) return { state: 'no_record' };
     const result = readAt(path.join(directory, 'active'));
     // A damaged active record cannot be attributed to another request.
     if (result.state !== 'no_record' && (!result.intent || result.intent.request === request)) return result;
+    // Revalidate the original project binding before crossing from an active
+    // record to archived history; a prior read does not authorize a new one.
+    if (scope(false, allowUnavailableWorkspace) !== directory) throw fault('TypeScript project binding changed.');
     const completed = path.join(directory, 'completed');
     try { privateDirectory(completed); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
     const holder = path.join(completed, request);
@@ -116,7 +119,7 @@ function createTsOperationJournal(env = process.env) {
     if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
     try { fs.realpathSync(root); throw fault('Original TypeScript workspace is available; use the normal inspection.'); }
     catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
-    const result = readRequestAt(request, scope(false, true));
+    const result = readRequestAt(request, scope(false, true), true);
     return result.intent ? { ...result, outputState: 'unknown', outputError: 'WORKSPACE_UNAVAILABLE' } : result;
   }
   function prepare(request, output, source) {
