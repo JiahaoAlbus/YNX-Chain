@@ -2,10 +2,16 @@
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function createRecoveryRpc(channel) {
   return Object.freeze({ async call(frame) {
-    if (!frame || Object.getPrototypeOf(frame) !== Object.prototype || Buffer.byteLength(JSON.stringify(frame)) > 65536) throw Error('Invalid original task recovery request.');
-    const op = frame.op, keys = Object.keys(frame).sort().join(',');
+    try {
+      if (!frame || Object.getPrototypeOf(frame) !== Object.prototype) throw Error('invalid frame');
+      const encoded=JSON.stringify(frame);
+      if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > 65536) throw Error('invalid frame');
+      frame=JSON.parse(encoded);
+      if (!frame || Array.isArray(frame) || typeof frame !== 'object') throw Error('invalid frame');
+    } catch { throw Error('Invalid original task recovery request.'); }
+    const op = frame.op, request = frame.request, keys = Object.keys(frame).sort().join(',');
     if (op === 'list' && keys === 'op') return channel.call(frame);
-    if (!UUID.test(frame.request || '')) throw Error('Invalid original task recovery identity.');
+    if (!UUID.test(request || '')) throw Error('Invalid original task recovery identity.');
     const valid = op === 'inspect' && keys === 'cursor,op,request' && Number.isSafeInteger(frame.cursor) && frame.cursor >= 0 ||
       op === 'input' && keys === 'data,op,request' && typeof frame.data === 'string' && Buffer.byteLength(frame.data) <= 16384 ||
       op === 'resize' && keys === 'cols,op,request,rows' && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000 ||
@@ -15,7 +21,7 @@ function createRecoveryRpc(channel) {
     catch (error) {
       // Error properties do not reliably survive both RPC boundaries. Only
       // the transport can prove that a control never left its queue.
-      if ((op === 'input' || op === 'resize') && error?.sent === false) return { op: 'not-sent', request: frame.request };
+      if ((op === 'input' || op === 'resize') && error?.sent === false) return { op: 'not-sent', request };
       throw error;
     }
   } });

@@ -30,11 +30,24 @@ test('recovery RPC cannot dispatch or abandon a task and rejects malformed input
  for(const frame of [{op:'start',request,command:'cmd.exe'},{op:'prepare',request},{op:'abandon-prepared',request},{op:'resize',request,cols:0,rows:20},{op:'input',request,data:'x',extra:true}])await assert.rejects(rpc.call(frame));
  const channel=createWindowsRecoveryChannel({commands:{executeCommand:(_,frame)=>rpc.call(frame)}});await assert.rejects(channel.prepare(request),/unavailable/);assert.equal(calls,0);
 });
+test('recovery admission and relay dispatch use the same serialized request',async()=>{
+ const {createTaskRelayClient}=require('../../ynx-workbench/lib/cpp-windows-task-relay-channel.cjs'),request=randomUUID(),toHost=new PassThrough(),toClient=new PassThrough(),seen=[];
+ const stream=Duplex.from({writable:toHost,readable:toClient});let buffer='',serializations=0;
+ toHost.setEncoding('utf8');toHost.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);seen.push(frame);toClient.write(JSON.stringify(frame.op==='list'?{op:'list',active:null,unreviewed:{}}:{op:'control-accepted',request:frame.request})+'\n');}});
+ const relay=createTaskRelayClient(stream),rpc=createRecoveryRpc(relay),frame={op:'list'};
+ Object.defineProperty(frame,'toJSON',{value(){return ++serializations===1?{op:'list'}:{op:'cancel',request};}});
+ try{assert.deepEqual(await rpc.call(frame),{op:'list',active:null,unreviewed:{}});assert.deepEqual(seen,[{op:'list'}]);assert.equal(serializations,1);}
+ finally{relay.close();}
+});
 test('recovery RPC returns a definite unsent result only for unsent terminal controls',async()=>{
  const request=randomUUID(),channel={async call(frame){throw Object.assign(Error('not sent'),{sent:frame.op==='cancel'?true:false});}},rpc=createRecoveryRpc(channel);
  assert.deepEqual(await rpc.call({op:'input',request,data:'x'}),{op:'not-sent',request});
  assert.deepEqual(await rpc.call({op:'resize',request,cols:80,rows:24}),{op:'not-sent',request});
  await assert.rejects(rpc.call({op:'cancel',request}),error=>error.sent===true);
+});
+test('an unsent terminal control reports its admitted identity despite channel mutation',async()=>{
+ const request=randomUUID(),other=randomUUID(),rpc=createRecoveryRpc({async call(frame){frame.request=other;throw Object.assign(Error('not sent'),{sent:false});}});
+ assert.deepEqual(await rpc.call({op:'input',request,data:'keep'}),{op:'not-sent',request});
 });
 test('the original Theia transport preserves a definite unsent control result',async()=>{
  require('@theia/core/lib/common/message-rpc');
