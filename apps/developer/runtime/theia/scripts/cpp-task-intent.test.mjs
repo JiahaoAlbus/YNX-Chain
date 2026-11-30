@@ -107,6 +107,18 @@ test('terminal input log reserves confirmation space for every pending input',as
  journal.terminalInputRecord(request,ids[0],false);journal.terminalInputRecord(request,ids[1],false);assert.throws(()=>journal.terminalInputRecord(request,ids[2],false),/input was not sent/i);
  journal.terminalInputRecord(request,ids[0],true);journal.terminalInputRecord(request,ids[1],true);await fixtureTerminalPublication(env,request);journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
+for(const variant of ['valid','invalid boundary','truncated tail'])test('terminal input log '+variant+' across a read boundary',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);await fixtureTerminalPublication(env,request);
+ const ids=Array.from({length:513},()=>randomUUID()),lines=ids.flatMap(id=>[`I ${id}\n`,`C ${id}\n`]);if(variant==='invalid boundary')lines[1023]='X '+ids[511]+'\n';let bytes=lines.join('');if(variant==='truncated tail')bytes=bytes.slice(0,-1);
+ const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,'events.log');await writeFile(path,bytes);const reopened=createCppTaskIntent(env);
+ if(variant==='valid'){reopened.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);}else{assert.throws(()=>reopened.terminalAcknowledged(request,'a'.repeat(64)),variant==='truncated tail'?/incomplete/i:/invalid/i);assert.equal(await readFile(path,'utf8'),bytes);}
+});
+test('terminal input log validation handles short reads without losing records',async t=>{
+ const native=require('node:fs'),injected=new Module(modulePath);injected.filename=modulePath;injected.paths=Module._nodeModulePaths(dirname(modulePath));const baseRequire=injected.require;
+ injected.require=function(name){if(name==='node:fs')return {...native,readSync(fd,buffer,offset,length,position){return native.readSync(fd,buffer,offset,Math.min(length,7),position);}};return baseRequire.call(this,name);};injected._compile(await readFile(modulePath,'utf8'),modulePath);
+ const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=injected.exports.createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);journal.terminalInputRecord(request,id,true);await fixtureTerminalPublication(env,request);
+ journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
+});
 test('a partially written terminal input confirmation remains unknown',async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,'events.log');await writeFile(path,(await readFile(path,'utf8'))+'C '+id.slice(0,8));

@@ -245,18 +245,29 @@ function createCppTaskIntent(env) {
     state.size += Buffer.byteLength(line); if (confirmed) state.pending.delete(id); else { state.ids.add(id); state.pending.add(id); }
   }
   function assertTerminalLogSettled(path, marker, state) {
-    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); let bytes;
-    try { const before = terminalLogStat(fd, marker); if (state && (before.size !== BigInt(state.size) || before.mtimeNs !== state.mtimeNs || before.ctimeNs !== state.ctimeNs)) throw retained('Original terminal input log changed.'); const size = Number(before.size), buffer = Buffer.alloc(size + 1); let used = 0; while (used < buffer.length) { const count = fs.readSync(fd, buffer, used, buffer.length - used, null); if (!count) break; used += count; } if (used !== size) throw retained('Original terminal input log changed.'); bytes = buffer.subarray(0, used).toString('utf8'); const after = terminalLogStat(fd, marker); if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw retained('Original terminal input log changed.'); } finally { fs.closeSync(fd); }
-    if (bytes && !bytes.endsWith('\n')) throw retained('Original terminal input log is incomplete.');
-    const seen = new Set(), pending = new Set();
-    for (const line of bytes ? bytes.slice(0, -1).split('\n') : []) {
-      const op = line.slice(0, 2), id = line.slice(2);
-      if (!UUID.test(id)) throw retained('Original terminal input log is invalid.');
-      if (op === 'I ' && !seen.has(id)) { seen.add(id); pending.add(id); }
-      else if (op === 'C ' && pending.has(id)) pending.delete(id);
-      else throw retained('Original terminal input log is invalid.');
-    }
-    if (pending.size) throw retained('Original terminal input outcome is unknown.');
+    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const before = terminalLogStat(fd, marker);
+      if (state && (before.size !== BigInt(state.size) || before.mtimeNs !== state.mtimeNs || before.ctimeNs !== state.ctimeNs)) throw retained('Original terminal input log changed.');
+      const recordSize = 39, size = Number(before.size);
+      if (size % recordSize) throw retained('Original terminal input log is incomplete.');
+      const buffer = Buffer.allocUnsafe(recordSize * 1024), seen = new Set(), pending = new Set();
+      for (let position = 0; position < size;) {
+        const length = Math.min(buffer.length, size - position); let used = 0;
+        while (used < length) { const count = fs.readSync(fd, buffer, used, length - used, null); if (!count) throw retained('Original terminal input log changed.'); used += count; }
+        for (let offset = 0; offset < length; offset += recordSize) {
+          const line = buffer.toString('latin1', offset, offset + recordSize), op = line.slice(0, 2), id = line.slice(2, -1);
+          if (line[recordSize - 1] !== '\n' || !UUID.test(id)) throw retained('Original terminal input log is invalid.');
+          if (op === 'I ' && !seen.has(id)) { seen.add(id); pending.add(id); }
+          else if (op === 'C ' && pending.has(id)) pending.delete(id);
+          else throw retained('Original terminal input log is invalid.');
+        }
+        position += length;
+      }
+      const after = terminalLogStat(fd, marker);
+      if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw retained('Original terminal input log changed.');
+      if (pending.size) throw retained('Original terminal input outcome is unknown.');
+    } finally { fs.closeSync(fd); }
   }
   function readTerminalInput(path, request, id, version) {
     const stat = fs.lstatSync(path, { bigint: true });
