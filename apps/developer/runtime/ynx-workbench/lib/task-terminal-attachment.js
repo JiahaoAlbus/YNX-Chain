@@ -150,7 +150,14 @@ function installOn(prototype, timeoutMs = 10000) {
     const server = this.shellTerminalServer, widget = this;
     const started = Date.now();
     let failed = false, creationDispatched = false, attachmentStarted = false, startConnectionLost = false;
-    const startConnectionSubscription = typeof server.onDidCloseConnection === 'function' ? server.onDidCloseConnection(() => { startConnectionLost = true; }) : undefined;
+    const startConnectionSubscription = typeof server.onDidCloseConnection === 'function' ? server.onDidCloseConnection(() => {
+      startConnectionLost = true;
+      const pending = widget.waitForConnection;
+      if (attachmentStarted && pending?.promise) {
+        failedConnections.add(pending); void pending.promise.catch(() => {});
+        pending.reject?.(Error('Original terminal connection changed during startup.'));
+      }
+    }) : undefined;
     const checkStartConnection = () => {
       if (!startConnectionLost) return;
       const error = Error('Original terminal connection changed during startup; its outcome is unconfirmed.');
@@ -188,7 +195,7 @@ function installOn(prototype, timeoutMs = 10000) {
           return;
         }
         void target.openChannel(path, (openedPath, channel) => {
-          if (failed || widget.isDisposed || widget.waitForConnection !== pending) { channel.close(); return; }
+          if (failed || startConnectionLost || widget.isDisposed || widget.waitForConnection !== pending) { channel.close(); return; }
           handler(openedPath, channel);
         }).catch(error => pending?.reject(error));
       };

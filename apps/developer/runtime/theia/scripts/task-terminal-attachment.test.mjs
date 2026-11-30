@@ -201,6 +201,14 @@ test('real listen open failure reaches Deferred; late successful channel closes 
   assert.equal(handled,0);assert.equal(closed,late?1:0);
  }
 });
+test('a channel opened after backend loss is closed before connecting the original terminal',async()=>{
+ const {Deferred}=require('@theia/core/lib/common/promise-util'),f=fixture({kind:'debug',connect:false,timeout:100});let disconnect,handler,closed=0,handled=0;
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{disconnect=fn;return{dispose(){disconnect=undefined;}};};
+ f.widget.connectionProvider={openChannel:async(_path,fn)=>{handler=fn;},listen(){throw Error('not used');}};
+ f.widget.connectTerminalProcess=function(){this.waitForConnection=new Deferred();this.connectionProvider.listen('/services/terminals/17',()=>{handled++;this.waitForConnection.resolve();},false);};
+ const start=f.widget.start(17);await new Promise(resolve=>setImmediate(resolve));disconnect();handler('/services/terminals/17',{close(){closed++;}});
+ await assert.rejects(start,/connection.*changed/i);assert.equal(handled,0);assert.equal(closed,1);assert.equal(f.records.size,1);
+});
 test('old open rejection cannot reject replacement start Deferred',async()=>{
  const {Deferred}=require('@theia/core/lib/common/promise-util');const f=fixture({kind:'user',connect:false,timeout:10});let rejectOld;let attempt=0;
  f.widget.connectionProvider={openChannel:(_path,handler)=>++attempt===1?new Promise((_r,reject)=>{rejectOld=reject;}):Promise.resolve().then(()=>handler('/services/terminals/17',{close(){}}))};
@@ -400,6 +408,16 @@ test('timed-out start never sends its pending text when channel arrives late',as
  const{Deferred}=require('@theia/core/lib/common/promise-util');class Widget{}Widget.prototype.start=actualStart;Widget.prototype.sendText=actualSendText;installOn(Widget.prototype,10);
  const w=new Widget();let pending,writes=0,onExit;Object.assign(w,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){pending=this.waitForConnection=new Deferred();},terminalWatcher:{onTerminalExit(fn){onExit=fn;return{dispose(){onExit=undefined;}};}},shellTerminalServer:{onAttachAttempted:async()=>{},close:async()=>{onExit?.({terminalId:17});}},onDidOpenEmitter:{fire(){w.sendText('must-not-replay');}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(w,'terminalId',{get(){return this._terminalId;}});
  await assert.rejects(w.start(),/timed out/);pending.resolve({getWriteBuffer(){writes++;return{writeString(){return this;},commit(){}};}});await flush();assert.equal(writes,0);
+});
+test('backend loss prevents queued terminal input from reaching a late replacement channel',async()=>{
+ const {Deferred}=require('@theia/core/lib/common/promise-util');class Widget{}Widget.prototype.start=actualStart;Widget.prototype.sendText=actualSendText;installOn(Widget.prototype,100);
+ const w=new Widget();let disconnect,handler,writes=0,closed=0;
+ Object.assign(w,{options:{},kind:'debug',attachTerminal:async()=>17,resizeTerminalProcess(){},connectionProvider:{async openChannel(_path,fn){handler=fn;}},
+  connectTerminalProcess(){this.waitForConnection=new Deferred();this.connectionProvider.listen('/services/terminals/17',(_path,channel)=>this.waitForConnection.resolve(channel),false);},
+  shellTerminalServer:{onDidCloseConnection(fn){disconnect=fn;return{dispose(){disconnect=undefined;}};},async onAttachAttempted(){}},onDidOpenEmitter:{fire(){w.sendText('original input');}},onDidOpenFailureEmitter:{fire(){}}});
+ Object.defineProperty(w,'terminalId',{get(){return this._terminalId;}});const start=w.start(17);await new Promise(resolve=>setImmediate(resolve));disconnect();
+ handler('/services/terminals/17',{close(){closed++;},getWriteBuffer(){writes++;return{writeString(){return this;},commit(){}};}});
+ await assert.rejects(start,/connection.*changed/i);await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(closed,1);
 });
 test('terminal connection failure keeps first cause and both cleanup failures',async()=>{
  const {Deferred}=require('@theia/core/lib/common/promise-util');class Widget{}Widget.prototype.start=actualStart;installOn(Widget.prototype,10);
