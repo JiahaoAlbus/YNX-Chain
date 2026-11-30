@@ -37,6 +37,9 @@ async function replaceBatch(widget, node, dependencies) {
       if (model.getValueInRange(target.range) !== target.expected) throw Error('A search match changed. Refresh the search before replacing.');
     }
     for (const [resource, model] of models) if (model.getVersionId() !== versions.get(resource)) throw Error('A search document changed. Refresh the search before replacing.');
+    // Opening models may await disk or an extension. A newer search or edit to
+    // the replacement field must not inherit the old confirmation.
+    if (widget.searchTerm !== query || widget._replaceTerm !== replacement) throw Error('Search or replacement changed. Review the results again.');
     const edits = targets.map(target => dependencies.edit(target, replacement, versions.get(target.resource)));
     const result = await widget.ynxSearchWorkspace.applyBulkEdit(edits);
     if (!result.isApplied) throw Error(result.ariaSummary || 'The workspace replacement could not be applied.');
@@ -45,7 +48,7 @@ async function replaceBatch(widget, node, dependencies) {
     // may have populated while the save was pending.
     for (const row of rows) if (row.parent?.children?.includes(row)) widget.removeNode(row);
   } catch (error) {
-    await widget.ynxSearchMessages.error(error.message);
+    try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'The workspace replacement could not be completed.')).catch(() => {}); } catch {}
   } finally {
     for (const ref of references.reverse()) ref.dispose();
     widget.ynxReplacing = false;
