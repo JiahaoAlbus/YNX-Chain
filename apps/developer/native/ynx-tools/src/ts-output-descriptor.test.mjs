@@ -99,6 +99,34 @@ test('native descriptor output loads an extensionless CommonJS JSON resource',{s
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
 }));
+test('native descriptor output runs a JavaScript dependency and its JSON resource',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service.js'),resource=path.join(project,'settings.json');
+ await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');await fsp.writeFile(dependency,'exports.value = require("./settings.json").value;\n');await fsp.writeFile(resource,'{"value":42}');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
+}));
+test('native descriptor output preserves package data shared by TypeScript and JavaScript',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(src,'main.ts');
+ await fsp.writeFile(path.join(project,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3',imports:{'#helper':'./dist/helper.js'}}));
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+ await fsp.writeFile(source,'declare function require(id: string): any; import { value } from "#helper"; const service = require("./service"); const pkg = require("../package.json"); console.log(value, service.version, service.target, pkg === service.pkg);\n');
+ await fsp.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');await fsp.writeFile(path.join(src,'service.js'),'const pkg = require("../package.json"); exports.version = pkg.version; exports.target = pkg.imports["#helper"]; exports.pkg = pkg;\n');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 ./dist/helper.js true');await assert.rejects(fsp.access(path.join(project,'dist')),{code:'ENOENT'});
+}));
+test('JavaScript dependency changes during descriptor output prevent successful compilation',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service.js'),wrapper=path.join(f.base,'change-js');
+ await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');await fsp.writeFile(dependency,'exports.value = 42;\n');
+ const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
+ await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'exports.value = 999;' > ${quote(dependency)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.equal(await fsp.readFile(dependency,'utf8'),'exports.value = 999;');
+}));
+test('a JavaScript dependency linked outside the project is not copied',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),outside=path.join(f.outside,'service.js');
+ await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');await fsp.writeFile(outside,'exports.value = 42;');await fsp.symlink(outside,path.join(project,'service.js'));
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.notEqual(run.status,0);await assert.rejects(fsp.access(path.join(output,'service.js')),{code:'ENOENT'});assert.equal(await fsp.readFile(outside,'utf8'),'exports.value = 42;');
+}));
 test('a CommonJS JSON resource changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),resource=path.join(project,'settings.json'),wrapper=path.join(f.base,'change-json');
  await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./settings.json").value);\n');await fsp.writeFile(resource,'{"value":42}');
@@ -119,6 +147,21 @@ test('a CommonJS JSON resource link outside the project is not copied',{skip},()
  await fsp.writeFile(outside,'{"value":42}');await fsp.symlink(outside,path.join(project,'settings.json'));const identity=await fsp.lstat(source,{bigint:true});
  const program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.notEqual(run.status,0);await assert.rejects(fsp.access(path.join(output,'settings.json')),{code:'ENOENT'});assert.equal(await fsp.readFile(outside,'utf8'),'{"value":42}');
+}));
+for(const specifier of ['./settings.json','./settings'])test(`a CommonJS JSON link into compiler files is not copied for ${specifier}`,{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');
+ const compilerJson=require.resolve('../../../services/language-service/node_modules/typescript/lib/typesMap.json');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(source,`declare function require(id: string): any; console.log(require(${JSON.stringify(specifier)}));\n`);
+ await fsp.symlink(compilerJson,path.join(project,'settings.json'));const identity=await fsp.lstat(source,{bigint:true});
+ const program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.notEqual(run.status,0);await assert.rejects(fsp.access(path.join(output,'settings.json')),{code:'ENOENT'});
+}));
+test('a TypeScript JSON import through a project link into compiler files is rejected',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');
+ const compilerJson=require.resolve('../../../services/language-service/node_modules/typescript/lib/typesMap.json');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',resolveJsonModule:true,esModuleInterop:true}}));
+ await fsp.writeFile(source,'import settings from "./settings.json"; console.log(settings);\n');await fsp.symlink(compilerJson,path.join(project,'settings.json'));
+ const identity=await fsp.lstat(source,{bigint:true});assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/Cannot find module|outside|project/i);assert.deepEqual(await fsp.readdir(output),[]);
 }));
 test('native descriptor output runs the project package main without changing its imported metadata',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});

@@ -64,7 +64,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   const compilerRoot = fs.realpathSync(path.dirname(ts.getDefaultLibFilePath({})));
   function permitted(candidate) {
-    try { const real = fs.realpathSync(candidate); return inside(real, root) || inside(real, compilerRoot); }
+    try { const logical=path.resolve(candidate),real = fs.realpathSync(logical); return inside(real, root) || !inside(logical,root) && inside(real, compilerRoot); }
     catch { return false; }
   }
   function readProjectInput(name) {
@@ -74,7 +74,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
       if (logical !== file) projectInputs.set(logical, { path: file, version: sourceVersion, text: sourceText });
       return sourceText;
     }
-    if (!inside(resolved, root) && !inside(resolved, compilerRoot)) return undefined;
+    if (!inside(resolved, root) && (inside(logical,root) || !inside(resolved, compilerRoot))) return undefined;
     if (!sourceVersion || inside(resolved, compilerRoot)) return ts.sys.readFile(name);
     if (projectInputs.has(logical)) {
       const prior = projectInputs.get(logical);
@@ -180,7 +180,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
-  const packageDataAliases=new Map(), runtimeJsonInputs=new Map(), extensionlessJsonInputs=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
+  const packageDataAliases=new Map(), runtimeJsonInputs=new Map(), extensionlessJsonInputs=new Map(), runtimeReferences=[], importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
   function registerPackageData(name) {
     const original=path.resolve(name);
     if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
@@ -194,8 +194,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
       ts.isCallExpression(node.parent) && node.parent.arguments[0]===node && (node.parent.expression.kind===ts.SyntaxKind.ImportKeyword || isNodeRequire(node.parent.expression)));
   }
   function isNodeRequire(expression) {
+    return isUnshadowedRequire(expression,program.getTypeChecker());
+  }
+  function isUnshadowedRequire(expression,checker) {
     if (!ts.isIdentifier(expression) || expression.text!=='require') return false;
-    const declarations=program.getTypeChecker().getSymbolAtLocation(expression)?.declarations || [];
+    const declarations=checker.getSymbolAtLocation(expression)?.declarations || [];
     // A parameter, local variable or implemented function can shadow Node's
     // loader. Ambient declarations and declarations from .d.ts files do not.
     return !declarations.some(declaration=>!declaration.getSourceFile().isDeclarationFile && !(ts.getCombinedModifierFlags(declaration)&ts.ModifierFlags.Ambient));
@@ -215,12 +218,18 @@ function compile(ts, root, file, output, writerOptions = {}) {
       if (inside(candidate,root) && host.fileExists(candidate)) return candidate;
     }
   }
+  function queueResolvedRuntime(name,from,extra={}) {
+    if(!name || !inside(path.resolve(name),root) || !/\.(?:js|cjs|mjs|json)$/i.test(name))return;
+    let relative=path.relative(path.dirname(from),name).split(path.sep).join('/');if(!relative.startsWith('./')&&!relative.startsWith('../'))relative='./'+relative;
+    runtimeReferences.push({from,name:relative,require:false,...extra});
+  }
   for (const source of program.getSourceFiles()) {
     if (ts.isJsonSourceFile(source)) { registerPackageData(source.fileName);continue; }
     if (!inside(path.resolve(source.fileName),root) || source.isDeclarationFile) continue;
     // TypeScript does not necessarily include a JSON source for raw require().
     // Resolve literal references while the original project is still bound.
     const scan = node => {
+      if(moduleReference(node) && (node.text.startsWith('./') || node.text.startsWith('../')))runtimeReferences.push({from:source.fileName,name:node.text,require:ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression)});
       if(moduleReference(node) && ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression) &&
           (node.text.startsWith('./') || node.text.startsWith('../')) && !node.text.endsWith('/') && !node.text.endsWith('.json')) {
         const base=path.resolve(path.dirname(source.fileName),node.text),candidate=base+'.json';
@@ -232,6 +241,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
       if (moduleReference(node) && (node.text.endsWith('.json') || node.text.startsWith('#'))) {
         const resolved=resolveReference(node,source);
         if(resolved){
+          if(node.text.startsWith('#'))queueResolvedRuntime(resolved,source.fileName);
           registerPackageData(resolved);
           const original=path.resolve(resolved);
           if(ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression) && inside(original,root) && original.endsWith('.json') && path.basename(original)!=='package.json' && !importedJsonSources.has(original)) {
@@ -257,6 +267,93 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // not all compiler inputs; no run files are written before those checks pass.
   const emitted = program.emit(undefined,undefined,undefined,false,packageDataAliases.size?{before:[preservePackageData]}:undefined);
   if (emitted.emitSkipped || emitted.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error(format(emitted.diagnostics));
+  // Follow literal local JS dependencies without executing them or running
+  // package scripts. Already-emitted files retain their compiler output.
+  const visitedRuntimeFiles=new Set(),visitedRuntimeDirectories=new Set(),runtimeJsEdits=new Map();
+  for(let index=0;index<runtimeReferences.length;index++) {
+    const reference=runtimeReferences[index];if(reference.name.endsWith('/'))continue;
+    const base=path.resolve(path.dirname(reference.from),reference.name);
+    if(!inside(base,root))continue;
+    const candidates=reference.require?[base,base+'.js',base+'.json']:[base];
+    let selected=false;
+    for(const candidate of candidates) {
+      if(!inside(candidate,root))break;
+      const target=path.join(output,path.relative(root,candidate));
+      if(reference.fromJs && path.basename(candidate)==='package.json' && host.fileExists(candidate)) {
+        const text=host.readFile(candidate),metadata=JSON.parse(text),directory=path.dirname(candidate);
+        const relocated=packageDataAliases.has(candidate) || packageResolutionKeys.some(key=>Object.hasOwn(metadata,key) && JSON.stringify(metadata[key])!==JSON.stringify(packageResolutionValue(key,metadata[key],directory)));
+        if(relocated) {
+          if(!reference.span)throw Error('This JavaScript package entry reads relocated metadata without a direct import. Use the configured project runtime/build task.');
+          registerPackageData(candidate);const alias=packageDataAliases.get(candidate),aliasTarget=path.join(output,path.relative(root,alias)),copy=outputs.has(target)?outputs.get(target):text;
+          if(outputs.has(aliasTarget) && outputs.get(aliasTarget)!==copy)throw Error('Imported package metadata conflicts with compiler output.');
+          outputs.set(aliasTarget,copy);
+          let name=path.relative(path.dirname(reference.from),alias).split(path.sep).join('/');if(!name.startsWith('./')&&!name.startsWith('../'))name='./'+name;
+          const edits=runtimeJsEdits.get(reference.from)||[];edits.push({...reference.span,text:JSON.stringify(name)});runtimeJsEdits.set(reference.from,edits);
+          selected=true;break;
+        }
+      }
+      if(outputs.has(target)){selected=true;break;}
+      if(!host.fileExists(candidate))continue;
+      selected=true;
+      if(!/\.(?:js|cjs|mjs|json)$/i.test(candidate))break;
+      if(candidate.endsWith('.json') && path.basename(candidate)==='package.json') {
+        if(!reference.fromJs)break;
+        const text=host.readFile(candidate),metadata=JSON.parse(text),directory=path.dirname(candidate);
+        outputs.set(target,text);break;
+      }
+      if(runtimeJsonInputs.has(candidate))break;
+      const text=host.readFile(candidate);if(typeof text!=='string')throw Error('Original runtime resource is unavailable.');
+      if(!visitedRuntimeFiles.has(candidate)) {
+        visitedRuntimeFiles.add(candidate);outputs.set(target,text);
+        if(!candidate.endsWith('.json')) {
+          runtimeSources.add(candidate);
+          const js=ts.createSourceFile(candidate,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+          // Bind only this JS file, without resolving imports or loading libs,
+          // so a local require parameter does not hide unrelated Node calls.
+          const bindOptions={allowJs:true,noResolve:true,noLib:true,noEmit:true,target:ts.ScriptTarget.Latest};
+          const bindHost={...compilerHost,getSourceFile:name=>path.resolve(name)===candidate?js:undefined};
+          const checker=ts.createProgram([candidate],bindOptions,bindHost).getTypeChecker();
+          const scanJs=node=>{
+            if(ts.isStringLiteral(node) && (node.text.startsWith('./')||node.text.startsWith('../'))) {
+              const parent=node.parent,call=ts.isCallExpression(parent)&&parent.arguments[0]===node;
+              const ownedRequire=call&&isUnshadowedRequire(parent.expression,checker);
+              if(ownedRequire || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent))runtimeReferences.push({from:candidate,name:node.text,require:ownedRequire,fromJs:true,span:{start:node.getStart(js),end:node.end}});
+            }
+            if(ts.isStringLiteral(node) && node.text.startsWith('#')) {
+              const parent=node.parent,call=ts.isCallExpression(parent)&&parent.arguments[0]===node;
+              const ownedRequire=call&&isUnshadowedRequire(parent.expression,checker);
+              if(ownedRequire || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) {
+                // JS ASTs bound outside the main program lack an inferred
+                // Node format; select the actual call's import/require mode.
+                const mode=ownedRequire?ts.ModuleKind.CommonJS:ts.ModuleKind.ESNext;
+                const resolved=ts.resolveModuleName(node.text,candidate,projectResolutionOptions,compilerHost,undefined,undefined,mode).resolvedModule?.resolvedFileName;
+                queueResolvedRuntime(resolved,candidate,{fromJs:true,span:{start:node.getStart(js),end:node.end}});
+              }
+            }
+            ts.forEachChild(node,scanJs);
+          };scanJs(js);
+        }
+      }
+      break;
+    }
+    if(!selected && reference.require && host.directoryExists(base) && !visitedRuntimeDirectories.has(base)) {
+      visitedRuntimeDirectories.add(base);
+      const manifest=path.join(base,'package.json');
+      if(host.fileExists(manifest)) {
+        const metadata=JSON.parse(host.readFile(manifest));
+        if(typeof metadata.main==='string' && metadata.main && !path.isAbsolute(metadata.main)) {
+          const name=metadata.main.startsWith('./')||metadata.main.startsWith('../')?metadata.main:'./'+metadata.main;
+          runtimeReferences.push({from:path.join(base,'__ynx_directory_entry__.js'),name,require:true,fromJs:reference.fromJs});
+        }
+      }
+      runtimeReferences.push({from:path.join(base,'__ynx_directory_entry__.js'),name:'./index',require:true,fromJs:reference.fromJs});
+    }
+  }
+  for(const [source,edits] of runtimeJsEdits) {
+    const target=path.join(output,path.relative(root,source));let text=outputs.get(target);
+    for(const edit of edits.sort((a,b)=>b.start-a.start))text=text.slice(0,edit.start)+edit.text+text.slice(edit.end);
+    outputs.set(target,text);
+  }
   for (const [original,text] of runtimeJsonInputs) {
     const target=path.join(output,path.relative(root,original));
     if(outputs.has(target))throw Error('Original JSON resource conflicts with compiler output.');
@@ -271,8 +368,9 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   for (const [original,alias] of packageDataAliases) {
     const source=path.join(output,path.relative(root,original)),target=path.join(output,path.relative(root,alias));
-    if (outputs.has(target)) throw Error('Imported package metadata cannot be preserved in the run directory.');
-    outputs.set(target,outputs.has(source)?outputs.get(source):host.readFile(original));
+    const data=outputs.has(source)?outputs.get(source):host.readFile(original);
+    if (outputs.has(target) && outputs.get(target)!==data) throw Error('Imported package metadata cannot be preserved in the run directory.');
+    outputs.set(target,data);
   }
   verifySource();
   const suffix = /\.mts$/i.test(file) ? '.mjs' : /\.cts$/i.test(file) ? '.cjs' : '.js';

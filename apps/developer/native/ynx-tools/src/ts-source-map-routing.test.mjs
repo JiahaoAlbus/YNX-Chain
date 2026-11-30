@@ -138,13 +138,122 @@ test('extensionless require keeps JavaScript precedence over a same-name JSON re
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'javascript');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
-test('extensionless require does not substitute JSON for an unemitted JavaScript file',async()=>{
+test('extensionless require loads an unemitted JavaScript file before same-name JSON',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-unemitted-js-')));
  try{
   const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":"json"}');
   await fs.writeFile(path.join(root,'settings.js'),'module.exports = {value:"javascript"};\n');await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./settings").value);\n');
   const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
-  assert.notEqual(run.status,0);await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'javascript');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('TypeScript CommonJS runs a project JavaScript dependency and its local resources',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-dependency-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.mkdir(path.join(root,'lib'));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');
+  await fs.writeFile(path.join(root,'service.js'),'module.exports = {value: require("./lib/settings.json").value + require("./lib/util").offset};\n');
+  await fs.writeFile(path.join(root,'lib','settings.json'),'{"value":40}');await fs.writeFile(path.join(root,'lib','util.js'),'exports.offset = 2;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fs.readFile(path.join(root,'service.js'),'utf8'),'module.exports = {value: require("./lib/settings.json").value + require("./lib/util").offset};\n');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('JavaScript dependency distinguishes a local require parameter from Node require',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-shadow-scope-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; const service = require("./service"); console.log(service.value, service.echo((id: string) => id));\n');
+  await fs.writeFile(path.join(root,'service.js'),'exports.value = require("./settings.json").value; exports.echo = require => require("./not-needed.json");\n');
+  await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');await fs.writeFile(path.join(root,'not-needed.json'),'{"private":true}');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 ./not-needed.json');await assert.rejects(fs.access(path.join(output,'not-needed.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('TypeScript ESM runs a project JavaScript dependency and its nested module',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-esm-js-dependency-')));
+ try{
+  const file=path.join(root,'main.mts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'module'}));
+  await fs.writeFile(file,'import { value } from "./service.mjs"; console.log(value);\n');
+  await fs.writeFile(path.join(root,'service.mjs'),'import { offset } from "./util.mjs"; export const value = 40 + offset;\n');await fs.writeFile(path.join(root,'util.mjs'),'export const offset = 2;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('TypeScript resolves a package alias to a project JavaScript dependency',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-package-alias-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#service':'./dist/service.js','#config':'./src/config.json'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+  await fs.writeFile(file,'import { value } from "#service"; console.log(value);\n');await fs.writeFile(path.join(src,'service.js'),'exports.value = require("#config").value;\n');await fs.writeFile(path.join(src,'config.json'),'{"value":42}');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('ESM JavaScript dependencies resolve the import condition of package aliases',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-esm-condition-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.mts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'module',imports:{'#config':{import:'./src/esm.json',require:'./src/cjs.json'}}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+  await fs.writeFile(file,'import { value } from "./service.mjs"; console.log(value);\n');await fs.writeFile(path.join(src,'service.mjs'),'import config from "#config" with {type:"json"}; export const value = config.value;\n');
+  await fs.writeFile(path.join(src,'esm.json'),'{"value":"esm"}');await fs.writeFile(path.join(src,'cjs.json'),'{"value":"commonjs"}');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'esm');await assert.rejects(fs.access(path.join(output,'src','cjs.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript dependency can read the original project package data',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-package-data-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").version);\n');
+  await fs.writeFile(path.join(root,'service.js'),'exports.version = require("./package.json").version;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'1.2.3');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+for(const shared of [false,true])test(`a JavaScript dependency reads relocated package data ${shared?'shared with TypeScript':'without a TypeScript import'}`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-relocated-package-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; const service = require("./service"); '+(shared?'const pkg = require("../package.json"); console.log(value, service.version, service.target, pkg === service.pkg);':'console.log(value, service.version, service.target);')+'\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');await fs.writeFile(path.join(src,'service.js'),'const pkg = require("../package.json"); exports.version = pkg.version; exports.target = pkg.imports["#helper"]; exports.pkg = pkg;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),shared?'42 1.2.3 ./dist/helper.js true':'42 1.2.3 ./dist/helper.js');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('an ESM JavaScript dependency retains original JSON data with relocated package aliases',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-esm-package-data-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.mts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'module',version:'1.2.3',imports:{'#helper':'./dist/helper.mjs'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'import { value } from "#helper"; import { version, target } from "./service.mjs"; console.log(value, version, target);\n');
+  await fs.writeFile(path.join(src,'helper.mts'),'export const value = 42;\n');await fs.writeFile(path.join(src,'service.mjs'),'import pkg from "../package.json" with { type: "json" }; export const version = pkg.version; export const target = pkg.imports["#helper"];\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 ./dist/helper.mjs');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('cyclic CommonJS JavaScript dependencies are copied once and retain Node semantics',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-cycle-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./a").value);\n');
+  await fs.writeFile(path.join(root,'a.js'),'exports.base = 40; exports.value = require("./b").value;\n');await fs.writeFile(path.join(root,'b.js'),'exports.value = require("./a").base + 2;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('JavaScript dependencies resolve local package directories and their main entry',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-js-package-dir-')));
+ try{
+  const file=path.join(root,'main.ts'),lib=path.join(root,'lib');await fs.mkdir(lib);await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');await fs.writeFile(path.join(root,'service.js'),'module.exports = require("./lib");\n');
+  await fs.writeFile(path.join(lib,'package.json'),JSON.stringify({main:'entry.js'}));await fs.writeFile(path.join(lib,'entry.js'),'exports.value = require("./settings.json").value;\n');await fs.writeFile(path.join(lib,'settings.json'),'{"value":42}');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 test('extensionless package JSON require retains the original package data',async()=>{
