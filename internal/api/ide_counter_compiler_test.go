@@ -767,6 +767,35 @@ contract JoinedHex {
 			t.Fatalf("array spacing changed ABI: events=%+v functions=%+v", spaced.Events, spaced.Functions)
 		}
 	})
+	t.Run("array-dimension-literals", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24; contract DimensionLiterals {
+    event Reading(uint256[0x2] indexed sequence, bytes4[1_0] tags);
+    function sample(uint256 [ 0x2 ] memory sequence, bytes4 [ 1_0 ] memory tags)
+        public pure returns (bytes4 [ 0xA ] memory) {
+        return tags;
+    }
+}`
+		canonical := strings.NewReplacer("0x2", "2", "1_0", "10", "0xA", "10").Replace(source)
+		var plain, literal compileResult
+		for _, tc := range []struct {
+			source string
+			result *compileResult
+		}{{canonical, &plain}, {source, &literal}} {
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+				"name": "DimensionLiterals", "source": tc.source,
+			}, http.StatusOK, tc.result)
+		}
+		if !plain.OK || len(plain.Events) != 1 || len(plain.Functions) != 1 ||
+			plain.Events[0].Signature != "Reading(uint256[2],bytes4[10])" ||
+			plain.Functions[0].Signature != "sample(uint256[2],bytes4[10])" ||
+			!reflect.DeepEqual(plain.Functions[0].Outputs, []string{"bytes4[10]"}) {
+			t.Fatalf("unexpected decimal ABI: events=%+v functions=%+v", plain.Events, plain.Functions)
+		}
+		if !literal.OK || !reflect.DeepEqual(plain.Events, literal.Events) ||
+			!reflect.DeepEqual(plain.Functions, literal.Functions) || !reflect.DeepEqual(plain.ABI, literal.ABI) {
+			t.Fatalf("dimension literals changed ABI: events=%+v functions=%+v", literal.Events, literal.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

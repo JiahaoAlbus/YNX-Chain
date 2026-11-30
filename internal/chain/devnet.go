@@ -4716,7 +4716,7 @@ func extractContractEvents(source string) []ContractEventABI {
 			continue
 		}
 		name := match[1]
-		inputs := parseContractEventInputs(normalizeSolidityArraySpacing(match[2]))
+		inputs := parseContractEventInputs(normalizeSolidityArrayTypes(match[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4786,12 +4786,12 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		source = source[bodyEnd+1:]
 
 		name := head[1]
-		inputs := parseContractEventInputs(normalizeSolidityArraySpacing(inputsAndTail[:inputEnd]))
+		inputs := parseContractEventInputs(normalizeSolidityArrayTypes(inputsAndTail[:inputEnd]))
 		stateMutability := solidityMutability.FindString(tail[1])
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(normalizeSolidityArraySpacing(tail[2]))
+		outputs := parseContractReturnTypes(normalizeSolidityArrayTypes(tail[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4900,14 +4900,24 @@ func withoutSolidityComments(raw string) string {
 	return cleaned.String()
 }
 
-var solidityArraySuffix = regexp.MustCompile(`[ \t\r\n]*\[[ \t\r\n]*[0-9]*[ \t\r\n]*\]`)
+var solidityArraySuffix = regexp.MustCompile(`[ \t\r\n]*\[[ \t\r\n]*(?:0x[0-9A-Fa-f_]+|[0-9][0-9_]*)?[ \t\r\n]*\]`)
 
-func normalizeSolidityArraySpacing(raw string) string {
+func normalizeSolidityArrayTypes(raw string) string {
 	if !strings.Contains(raw, "[") {
 		return raw
 	}
 	return solidityArraySuffix.ReplaceAllStringFunc(raw, func(suffix string) string {
-		return strings.Join(strings.Fields(suffix), "")
+		compact := strings.Join(strings.Fields(suffix), "")
+		literal := compact[1 : len(compact)-1]
+		digits, base := solidityIntegerLiteralDigits(literal)
+		if digits == "" || (base == 10 && digits == literal) {
+			return compact
+		}
+		length, ok := new(big.Int).SetString(digits, base)
+		if !ok || length.Sign() <= 0 || length.BitLen() > 256 {
+			return compact
+		}
+		return "[" + length.Text(10) + "]"
 	})
 }
 
