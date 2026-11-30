@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 
 
-BINARIES = ("ynx-comet", "ynx-consensus-tx")
+BINARIES = ("ynx-comet", "ynx-consensus-tx", "ynx-bft-gatewayd")
 IDENTITY_FILES = ("source.txt", "target.json", "SHA256SUMS")
 LIMITS = {
     **dict.fromkeys(BINARIES, 128 << 20),
@@ -77,7 +77,7 @@ def inspect_bundle(path, directory):
             or target["CGO_ENABLED"] not in {"0", "1"}):
         raise ValueError("invalid Go build target")
     return {
-        "schema": "ynx-normal-comet-startup-bundle/v1",
+        "schema": "ynx-normal-comet-startup-bundle/v2",
         "scope": "single-validator-loopback-integration",
         "commit": source[1].decode("ascii"),
         "tree": source[2].decode("ascii"),

@@ -32,7 +32,16 @@ import (
 
 func startLoopbackCometProcess(t *testing.T, ctx context.Context, binary string, args []string, rpc *rpchttp.HTTP) func() {
 	t.Helper()
-	logFile, err := os.CreateTemp(t.TempDir(), "comet-*.log")
+	return startLoopbackTestProcess(t, ctx, binary, args, syscall.SIGTERM, func(probe context.Context) error {
+		_, err := rpc.Status(probe)
+		return err
+	})
+}
+
+func startLoopbackTestProcess(t *testing.T, ctx context.Context, binary string, args []string, signal os.Signal, ready func(context.Context) error) func() {
+	t.Helper()
+	name := filepath.Base(binary)
+	logFile, err := os.CreateTemp(t.TempDir(), name+"-*.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,31 +67,31 @@ func startLoopbackCometProcess(t *testing.T, ctx context.Context, binary string,
 	stop := func() {
 		t.Helper()
 		once.Do(func() {
-			if err := command.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				t.Errorf("stop ynx-comet: %v", err)
+			if err := command.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("stop %s: %v", name, err)
 				_ = command.Process.Kill()
 			}
 			<-done
 			if exitErr != nil {
-				t.Errorf("ynx-comet exit: %v\n%s", exitErr, readLog())
+				t.Errorf("%s exit: %v\n%s", name, exitErr, readLog())
 			} else {
-				t.Logf("normal ynx-comet pid=%d exited cleanly", command.Process.Pid)
+				t.Logf("normal %s pid=%d exited cleanly", name, command.Process.Pid)
 			}
 		})
 	}
 	t.Cleanup(stop)
 	for {
 		probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		_, err := rpc.Status(probe)
+		err := ready(probe)
 		cancel()
 		if err == nil {
 			return stop
 		}
 		select {
 		case <-done:
-			t.Fatalf("ynx-comet exited during normal startup: %v\n%s", exitErr, readLog())
+			t.Fatalf("%s exited during normal startup: %v\n%s", name, exitErr, readLog())
 		case <-ctx.Done():
-			t.Fatalf("normal startup did not open loopback RPC: %v\n%s", err, readLog())
+			t.Fatalf("%s did not open loopback RPC: %v\n%s", name, err, readLog())
 		case <-time.After(30 * time.Millisecond):
 		}
 	}
@@ -115,6 +124,10 @@ func buildLoopbackCometTestTool(t *testing.T, env, name, target string) string {
 func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	t.Helper()
 	accountPQ := txTool != ""
+	var gatewayBinary string
+	if accountPQ {
+		gatewayBinary = buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
+	}
 	f := newCometJournalFixtureWithAccountPQ(t, accountPQ)
 	if len(f.doc.Validators) != 1 {
 		t.Fatal("expected one isolated test validator")
@@ -249,6 +262,8 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	ownerBytes := readAccount(f.owner, wantNonce, wantBalance)
 	recipientBytes := readAccount(f.recipient, 0, 7)
 	var proofBytes, wholeAccountBytes []byte
+	var walletGateway *loopbackWalletGateway
+	var walletFeeModel json.RawMessage
 	if accountPQ {
 		wholeAccountBytes = readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)
 		old, err := client.ABCIQueryWithOptions(ctx, consensus.PQWalletNativeAccountPath+f.owner, nil,
@@ -257,9 +272,15 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 			t.Fatalf("native account query accepted a stale height: %+v %v", old, err)
 		}
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
+		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
+		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)
 	}
 	stop()
 	if accountPQ {
+		offline := walletGateway.read(t, ctx, "ynx_getFeeModel")
+		if len(offline.Result) != 0 || offline.Error == nil || offline.Error.Code != -32004 {
+			t.Fatalf("Wallet fee model survived stopped Comet: %s %+v", offline.Result, offline.Error)
+		}
 		readWholeAccount("unknown", 0, nil, 0, 0)
 		recover := exec.CommandContext(ctx, txTool, "read-pq-whole-attempt", "-wire", wholeWirePath, "-attempt-dir", attemptDirectory)
 		recovered, err := recover.Output()
@@ -282,6 +303,10 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Fatal("cold process changed the original account readback")
 	}
 	if accountPQ {
+		if !bytes.Equal(walletFeeModel, walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)) {
+			t.Fatal("cold Comet changed the Wallet fee model")
+		}
+		t.Log("normal Wallet Gateway fee model recovered after cold Comet startup, balance requires four validators")
 		if !bytes.Equal(wholeAccountBytes, readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)) {
 			t.Fatal("cold process changed the read-only CLI account observation")
 		}

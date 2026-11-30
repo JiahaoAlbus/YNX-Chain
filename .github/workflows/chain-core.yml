@@ -183,9 +183,11 @@ jobs:
           go env -json GOOS GOARCH CGO_ENABLED > "$candidate/target.json"
           go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-comet" ./cmd/ynx-comet
           go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-consensus-tx" ./cmd/ynx-consensus-tx
+          go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-bft-gatewayd" ./cmd/ynx-bft-gatewayd
           export YNX_COMET_STARTUP_TEST_BINARY="$candidate/ynx-comet"
           export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$candidate/ynx-consensus-tx"
-          (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx > SHA256SUMS)
+          export YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$candidate/ynx-bft-gatewayd"
+          (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
           events="$candidate/ynx-comet-process-recovery.jsonl"
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessCommitsAndColdRestarts$' ./cmd/ynx-comet > "$events"; then
@@ -207,10 +209,10 @@ jobs:
           (
             cd "$candidate"
             sha256sum --check SHA256SUMS
-            go version -m ynx-comet ynx-consensus-tx > buildinfo.txt
+            go version -m ynx-comet ynx-consensus-tx ynx-bft-gatewayd > buildinfo.txt
             sha256sum source.txt target.json buildinfo.txt ynx-consensus-tx-events.jsonl ynx-comet-process-recovery.jsonl >> SHA256SUMS
             COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/ynx-normal-comet-startup.tar.gz" \
-              ynx-comet ynx-consensus-tx source.txt target.json buildinfo.txt \
+              ynx-comet ynx-consensus-tx ynx-bft-gatewayd source.txt target.json buildinfo.txt \
               ynx-consensus-tx-events.jsonl ynx-comet-process-recovery.jsonl SHA256SUMS
           )
           python3 -B scripts/verify/verify_normal_comet_startup_bundle.py "$RUNNER_TEMP/ynx-normal-comet-startup.tar.gz" \
