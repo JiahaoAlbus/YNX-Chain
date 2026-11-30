@@ -4711,12 +4711,12 @@ func extractContractEvents(source string) []ContractEventABI {
 		if declaration[len(declaration)-1] != ';' {
 			continue
 		}
-		match := contractEventPattern.FindStringSubmatch(declaration)
+		match := contractEventPattern.FindStringSubmatch(withoutSolidityComments(declaration))
 		if match == nil {
 			continue
 		}
 		name := match[1]
-		inputs := parseContractEventInputs(withoutSolidityComments(match[2]))
+		inputs := parseContractEventInputs(match[2])
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4764,6 +4764,7 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		if declaration[len(declaration)-1] != '{' {
 			continue
 		}
+		declaration = withoutSolidityComments(declaration)
 		head := contractFunctionHead.FindStringSubmatch(declaration)
 		if head == nil {
 			continue
@@ -4785,12 +4786,12 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		source = source[bodyEnd+1:]
 
 		name := head[1]
-		inputs := parseContractEventInputs(withoutSolidityComments(inputsAndTail[:inputEnd]))
+		inputs := parseContractEventInputs(inputsAndTail[:inputEnd])
 		stateMutability := solidityMutability.FindString(tail[1])
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(withoutSolidityComments(tail[2]))
+		outputs := parseContractReturnTypes(tail[2])
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4936,7 +4937,7 @@ scan:
 			}
 		case ";":
 			if valueStart >= 0 {
-				value = strings.TrimSpace(body[valueStart:start])
+				value = strings.TrimSpace(withoutSolidityComments(body[valueStart:start]))
 				break scan
 			}
 		}

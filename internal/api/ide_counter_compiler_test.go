@@ -608,6 +608,36 @@ contract ParameterComments {
 			t.Fatalf("comments changed ABI metadata: events=%+v functions=%+v", commented.Events, commented.Functions)
 		}
 	})
+	t.Run("declaration-and-return-comments", func(t *testing.T) {
+		for _, tc := range []struct{ name, declaration string }{
+			{"event-header", "event/* declaration */Reading(uint256 value)/* terminator */;"},
+			{"function-header", "function/* name */sample() public/* qualifier */pure returns (uint256)/* body */{ return 7; }"},
+			{"return-literal", "function sample() public pure returns (uint256) { return/* value */7 /* notes */; }"},
+			{"return-quoted", `function sample() public pure returns (string memory) { return /* explanation */ "/* text */ // literal"; }`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := "pragma solidity ^0.8.24; contract CommentPlacement { " + tc.declaration + " }"
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": "CommentPlacement", "source": source,
+				}, http.StatusOK, &result)
+				if tc.name == "event-header" {
+					if !result.OK || len(result.Events) != 1 || result.Events[0].Signature != "Reading(uint256)" {
+						t.Fatalf("unexpected event declaration: %+v", result.Events)
+					}
+					return
+				}
+				want := "7"
+				if tc.name == "return-quoted" {
+					want = "/* text */ // literal"
+				}
+				if !result.OK || len(result.Functions) != 1 || result.Functions[0].Signature != "sample()" ||
+					result.Functions[0].ReturnValue != want || result.Functions[0].StateMutability != "pure" {
+					t.Fatalf("unexpected function declaration or return, want %q: %+v", want, result.Functions)
+				}
+			})
+		}
+	})
 	t.Run("function-inheritance-qualifiers", func(t *testing.T) {
 		const source = `pragma solidity ^0.8.24;
 interface First { function reading(uint256 value) external view returns (uint256); }
