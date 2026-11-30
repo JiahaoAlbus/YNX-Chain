@@ -13,9 +13,11 @@ class MigratedContractFixture(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.build_path = "artifacts/build-info/fixture-08_24.json"
+        self.output_path = "artifacts/build-info/fixture-08_24.output.json"
         self.artifact = {
             "contractName": "SampleEVMWriteCounter",
             "sourceName": SOURCE,
+            "inputSourceName": f"project/{SOURCE}",
             "buildInfoId": "fixture-08_24",
             "abi": [{"type": "function", "name": "count"}],
             "bytecode": "0x6000",
@@ -28,15 +30,31 @@ class MigratedContractFixture(unittest.TestCase):
         }}}
         self.content = "contract SampleEVMWriteCounter {}\n"
         self.info = {
+            "id": self.artifact["buildInfoId"],
             "solcVersion": "0.8.24",
             "input": {
                 "sources": {f"project/{SOURCE}": {"content": self.content}},
                 "settings": {"optimizer": {"enabled": True, "runs": 200}},
             },
         }
+        self.compiled = {
+            "abi": self.artifact["abi"],
+            "evm": {
+                "bytecode": {"object": self.artifact["bytecode"][2:]},
+                "deployedBytecode": {"object": self.artifact["deployedBytecode"][2:]},
+                "methodIdentifiers": {"count()": "01234567"},
+            },
+        }
+        self.output = {
+            "id": self.artifact["buildInfoId"],
+            "output": {"contracts": {self.artifact["inputSourceName"]: {
+                self.artifact["contractName"]: self.compiled,
+            }}},
+        }
         self.write(SOURCE, self.content)
         self.write(ARTIFACT, json.dumps(self.artifact))
         self.write(SELECTOR_METADATA, json.dumps(self.selectors))
+        self.write(self.output_path, json.dumps(self.output))
 
     def write(self, name, value):
         path = self.root / name
@@ -51,6 +69,41 @@ class MigratedContractFixture(unittest.TestCase):
     def test_accepts_pinned_compiler_and_original_source(self):
         self.write(self.build_path, json.dumps(self.info))
         self.assertEqual(check_fixture(self.root), self.build_path)
+
+    def test_requires_matching_compiler_output(self):
+        self.write(self.build_path, json.dumps(self.info))
+        (self.root / self.output_path).unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "fixture-08_24.output.json"):
+            check_fixture(self.root)
+        for wrong_path in (self.build_path, self.output_path):
+            with self.subTest(wrong_path=wrong_path):
+                self.write(self.build_path, json.dumps(self.info))
+                self.write(self.output_path, json.dumps(self.output))
+                record = self.info if wrong_path == self.build_path else self.output
+                self.write(wrong_path, json.dumps({**record, "id": "other-build"}))
+                with self.assertRaisesRegex(ValueError, "does not match the artifact buildInfoId"):
+                    check_fixture(self.root)
+
+    def test_rejects_different_compiled_abi_or_bytecode(self):
+        self.write(self.build_path, json.dumps(self.info))
+        for field, modified in (
+            ("abi", [{"type": "function", "name": "other"}]),
+            ("bytecode", "0x6001"),
+            ("deployedBytecode", "0x63012345676001"),
+        ):
+            with self.subTest(field=field):
+                self.write(ARTIFACT, json.dumps({**self.artifact, field: modified}))
+                label = "ABI" if field == "abi" else field
+                with self.assertRaisesRegex(ValueError, f"different fixture {label}"):
+                    check_fixture(self.root)
+
+    def test_rejects_selector_mapping_when_bytes_are_present(self):
+        self.write(self.build_path, json.dumps(self.info))
+        functions = self.selectors["artifacts"][ARTIFACT]["functions"]
+        functions[0]["selector"] = "0x63012345"
+        self.write(SELECTOR_METADATA, json.dumps(self.selectors))
+        with self.assertRaisesRegex(ValueError, "does not match the compiler method identifiers"):
+            check_fixture(self.root)
 
     def test_rejects_missing_or_stale_selector_data(self):
         self.write(self.build_path, json.dumps(self.info))
