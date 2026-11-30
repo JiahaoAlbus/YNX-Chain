@@ -2375,16 +2375,18 @@ func skipSolidityPreflightString(source string) string {
 }
 
 func preflightContract(name, source string, checkTarget bool) compileResult {
-	result := compileResult{Name: name, Compiler: chain.SolidityCompilerConfig(), TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
+	result := compileResult{Name: name, TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
 	trimmed := strings.TrimSpace(source)
-	if trimmed == "" {
-		result.Errors = append(result.Errors, "source is required")
-		return result
-	}
 	findUniqueName := checkTarget && name == ""
 	declarations := solidityPreflightDeclarations(trimmed, name, checkTarget)
-	if declarations.firstContract == "" {
-		result.Errors = append(result.Errors, "source must contain a Solidity contract declaration")
+	switch {
+	case trimmed == "":
+		result.Errors = []string{"source is required"}
+	case declarations.firstContract == "":
+		result.Errors = []string{"source must contain a Solidity contract declaration"}
+	}
+	if len(result.Errors) != 0 {
+		result.Compiler = chain.SolidityCompilerConfig()
 		return result
 	}
 	if !declarations.hasPragma {

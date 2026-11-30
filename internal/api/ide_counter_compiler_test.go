@@ -185,7 +185,8 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			var result compileResult
 			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"name": "SpacingDemo", "source": test.source}, test.status, &result)
 			if test.status == http.StatusBadRequest {
-				if result.OK || len(result.Errors) != 1 || result.Errors[0] != "source must contain a Solidity contract declaration" {
+				if result.OK || len(result.Errors) != 1 || result.Errors[0] != "source must contain a Solidity contract declaration" ||
+					!reflect.DeepEqual(result.Compiler, chain.SolidityCompilerConfig()) {
 					t.Fatalf("missing contract result: %+v", result)
 				}
 				return
@@ -203,6 +204,14 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		})
 	}
+	t.Run("empty-source", func(t *testing.T) {
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"name": "SpacingDemo", "source": " \t\n"}, http.StatusBadRequest, &result)
+		if result.OK || result.Name != "SpacingDemo" || len(result.Errors) != 1 || result.Errors[0] != "source is required" ||
+			!reflect.DeepEqual(result.Compiler, chain.SolidityCompilerConfig()) {
+			t.Fatalf("empty source result: %+v", result)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
