@@ -607,7 +607,7 @@ func (g *Gateway) requireCurrentCommittedTag(ctx context.Context, raw json.RawMe
 }
 
 func (g *Gateway) currentCommittedHeight(ctx context.Context, raw json.RawMessage) (uint64, int, error) {
-	status, err := g.status(ctx)
+	status, err := g.evmAccountStatus(ctx)
 	if err != nil {
 		return 0, -32603, err
 	}

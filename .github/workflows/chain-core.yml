@@ -262,7 +262,7 @@ jobs:
               'TestEVMOriginalBalanceUnitCompatibility': (),
               'TestEVMOriginalEstimatePinsSenderHeight': ('validator-height-mismatch',),
               'TestOriginalNativeEthereumEstimateWei': (),
-              'TestEVMContractReadRejectsSnapshotHeightMismatch': (),
+              'TestEVMContractReadRejectsSnapshotHeightMismatch': ('validator-height-mismatch',),
               'TestEVMLatestAccountReadResamplesForwardSnapshot': (
                   'latest-balance', 'default-nonce', 'latest-bound-absence', 'explicit-height',
                   'replacement-status-behind', 'replacement-advances-again',

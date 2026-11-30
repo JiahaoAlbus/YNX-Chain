@@ -192,15 +192,22 @@ func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
 func TestEVMContractReadRejectsSnapshotHeightMismatch(t *testing.T) {
 	const address = "0x1111111111111111111111111111111111111111"
 	height := "11"
+	var validatorHeightMismatch atomic.Bool
+	var downstreamReads atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"node_info": map[string]any{"network": "ynx_6423-1"}, "sync_info": map[string]any{"earliest_block_height": "1", "latest_block_height": "10", "earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64), "earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"}}})
 		case "/validators":
+			validatorHeight := "10"
+			if validatorHeightMismatch.Load() {
+				validatorHeight = "11"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
-				"block_height": "10", "count": "4", "total": "4", "validators": make([]struct{}, 4),
+				"block_height": validatorHeight, "count": "4", "total": "4", "validators": make([]struct{}, 4),
 			}})
 		case "/abci_query":
+			downstreamReads.Add(1)
 			if r.URL.Query().Get("height") != "10" {
 				t.Errorf("contract query was not pinned to committed height: %s", r.URL.RawQuery)
 			}
@@ -236,6 +243,30 @@ func TestEVMContractReadRejectsSnapshotHeightMismatch(t *testing.T) {
 	assertRPCError(t, server.URL+"/evm", call, -32000)
 	assertRPCError(t, server.URL+"/evm", estimate, -32000)
 	assertRPCResult(t, server.URL+"/evm", nativeEstimate, "0x61a8")
+
+	t.Run("validator-height-mismatch", func(t *testing.T) {
+		validatorHeightMismatch.Store(true)
+		before := downstreamReads.Load()
+		for _, request := range []string{code, storage, call, estimate} {
+			rec := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/evm", strings.NewReader(request)))
+			var reply struct {
+				Result json.RawMessage
+				Error  *struct {
+					Code    int
+					Message string
+				}
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || len(reply.Result) != 0 ||
+				reply.Error == nil || reply.Error.Code != -32603 ||
+				reply.Error.Message != "validator observation height differs from the requested height" {
+				t.Errorf("unexpected validator observation failure: HTTP %d %s", rec.Code, rec.Body)
+			}
+		}
+		if downstreamReads.Load() != before {
+			t.Fatal("contract state was read after the validator height mismatch")
+		}
+	})
 }
 
 func TestEVMOriginalEstimatePinsSenderHeight(t *testing.T) {

@@ -142,7 +142,10 @@ func (f *abciCometFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for i := range validators {
 			validators[i] = map[string]any{"address": fmt.Sprintf("%040X", i+1), "voting_power": "10", "proposer_priority": "0", "pub_key": map[string]any{"type": "tendermint/PubKeyEd25519", "value": base64.StdEncoding.EncodeToString(make([]byte, 32))}}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"block_height": strconv.FormatInt(f.height, 10), "validators": validators}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+			"block_height": strconv.FormatInt(f.height, 10), "validators": validators,
+			"count": strconv.Itoa(len(validators)), "total": strconv.Itoa(len(validators)),
+		}})
 	case "/broadcast_tx_commit":
 		raw, err := hex.DecodeString(strings.TrimPrefix(r.URL.Query().Get("tx"), "0x"))
 		if err != nil {
