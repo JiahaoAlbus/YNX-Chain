@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/assetauth"
@@ -56,6 +57,7 @@ type Application struct {
 	persistenceHooks            *committedPersistenceHooks
 	persistence                 applicationPersistenceObservation
 	pqCertificateCache          *chain.PQCertificateCache
+	pqContractObservation       atomic.Pointer[PQContractExecutionState]
 	pqEngineAuthorization       *PQEngineAuthorization
 	pqInvoiceAuthorization      *PQInvoiceAuthorization
 	runtimeUpgradeAuthorization *RuntimeUpgradeAuthorization
@@ -445,7 +447,7 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	if queryLegacyContracts(response, req.Path, a.committed) {
 		return response, nil
 	}
-	if queryPQContractExecutionState(response, req, a.committed, a.migration) {
+	if a.queryPQContractExecutionState(response, req) {
 		return response, nil
 	}
 	if queryLegacyPaySource(response, req.Path, a.committed.LegacyPaySource, a.committed) {
