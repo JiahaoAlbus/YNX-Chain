@@ -605,8 +605,13 @@ jobs:
           processes="$RUNNER_TEMP/ynx-migrated-contract-comet-process.jsonl"
           comet="$RUNNER_TEMP/ynx-migrated-contract-comet"
           gateway="$RUNNER_TEMP/ynx-migrated-contract-gateway"
+          quorum_data="$RUNNER_TEMP/ynx-pq-migrated-quorum-data"
+          mkdir -m 700 "$quorum_data"
+          gateway_build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           go build -mod=readonly -p 1 -buildvcs=true -o "$comet" ./cmd/ynx-comet
-          go build -mod=readonly -p 1 -buildvcs=true -o "$gateway" ./cmd/ynx-bft-gatewayd
+          go build -mod=readonly -p 1 -buildvcs=true \
+            -ldflags "-X main.buildCommit=$GITHUB_SHA -X main.buildRelease=chain-core-pq-quorum-fixture -X main.buildTime=$gateway_build_time" \
+            -o "$gateway" ./cmd/ynx-bft-gatewayd
           go version -m "$comet" | grep -F "vcs.revision=$GITHUB_SHA"
           go version -m "$comet" | grep -F 'vcs.modified=false'
           go version -m "$gateway" | grep -F "vcs.revision=$GITHUB_SHA"
@@ -618,7 +623,10 @@ jobs:
           fi
           cat "$drain_events"
           process_tests='^TestBootstrapCometProcessMigrated(ContractColdRead|PQQuorumContinuation)$'
-          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$process_tests" ./cmd/ynx-comet > "$processes"; then
+          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" \
+            YNX_WALLET_PQ_CONTRACT_EXPECTED_GATEWAY_COMMIT="$GITHUB_SHA" \
+            YNX_WALLET_PQ_CONTRACT_PUBLIC_EVIDENCE_DIR="$quorum_data" \
+            go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$process_tests" ./cmd/ynx-comet > "$processes"; then
             cat "$processes"
             exit 1
           fi
@@ -660,6 +668,20 @@ jobs:
               'TestGatewayProcessDrainsActiveObservation': ('supervisor-sigterm', 'interactive-sigint'),
           })
           PY
+          for name in fixture-source initial initial-authorization committed committed-authorization cold cold-authorization continued continued-authorization; do
+            test -s "$quorum_data/$name.json"
+          done
+          cp "$processes" "$quorum_data/process-events.jsonl"
+          git show -s --format='%H%n%T%n%P' > "$quorum_data/source.txt"
+          go version -m "$comet" "$gateway" > "$quorum_data/binary-buildinfo.txt"
+          (cd "$RUNNER_TEMP"; sha256sum "${comet##*/}" "${gateway##*/}") > "$quorum_data/binary-sha256.txt"
+          (cd "$quorum_data"; sha256sum ./*.json ./*.jsonl ./*.txt > SHA256SUMS)
+      - name: Retain local PQ contract continuation DATA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-pq-contract-quorum-fixture-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-pq-migrated-quorum-data
+          if-no-files-found: error
       - name: Verify signed IDE fee projection and original transaction readback
         run: |
           set -euo pipefail

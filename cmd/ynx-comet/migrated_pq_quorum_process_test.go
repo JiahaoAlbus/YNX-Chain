@@ -12,12 +12,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/buildinfo"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
@@ -29,6 +31,12 @@ import (
 func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 	comet := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
 	gateway := buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
+	const evidenceEnv = "YNX_WALLET_PQ_CONTRACT_PUBLIC_EVIDENCE_DIR"
+	expectedGatewayCommit := os.Getenv("YNX_WALLET_PQ_CONTRACT_EXPECTED_GATEWAY_COMMIT")
+	if os.Getenv(evidenceEnv) != "" && expectedGatewayCommit == "" {
+		t.Fatal("public quorum evidence requires the independently selected Gateway build commit")
+	}
+	gatewayBuild := migratedQuorumGatewayBuild(t, gateway, expectedGatewayCommit)
 	const name = "SampleEVMWriteCounter"
 	source, err := os.ReadFile(filepath.Join("..", "..", "contracts", "devtools", name+".sol"))
 	if err != nil {
@@ -77,6 +85,14 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Record expectations before starting a Gateway or reading any HTTP
+	// observations. These values identify only this disposable fixture.
+	writeWalletPublicEvidence(t, os.Getenv(evidenceEnv), "fixture-source.json", map[string]any{
+		"version": "ynx-pq-quorum-fixture-source-v1", "fixtureOnly": true, "chainId": manifest.ChainID,
+		"cometNodeId": manifest.Nodes[0].NodeID, "nativeGenesisHash": migration.OriginalGenesisHash,
+		"cometGenesisSHA256": manifest.GenesisHash, "migrationStateHash": manifest.MigrationStateHash,
+		"target": artifact.Address, "owner": owner, "gatewayBuild": gatewayBuild,
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
 	t.Cleanup(cancel)
@@ -125,6 +141,7 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 		headers, raw := proxy.readBootstrap(t, ctx, route, http.StatusOK, 16<<10)
 		var view struct {
 			Source         string                             `json:"source"`
+			GatewayBuild   buildinfo.Info                     `json:"gatewayBuild"`
 			CometNodeID    string                             `json:"cometNodeId"`
 			Identity       consensus.PQWalletIdentityView     `json:"identity"`
 			ExecutionState consensus.PQContractExecutionState `json:"executionState"`
@@ -132,7 +149,7 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 		if err := json.Unmarshal(raw, &view); err != nil {
 			t.Fatal(err)
 		}
-		if view.Source != "configured-comet-rpc" || view.CometNodeID != manifest.Nodes[0].NodeID ||
+		if view.Source != "configured-comet-rpc" || view.GatewayBuild != gatewayBuild || view.CometNodeID != manifest.Nodes[0].NodeID ||
 			view.Identity.NativeGenesisHash != migration.OriginalGenesisHash || view.Identity.CometGenesisSHA256 != manifest.GenesisHash ||
 			view.Identity.MigrationStateHash != manifest.MigrationStateHash || view.Identity.CurrentStateHeight != at ||
 			view.Identity.CurrentStateAppHash != hex.EncodeToString(appHash) || view.ExecutionState.Height != at ||
@@ -186,8 +203,8 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 			auth.LedgerNonce != account.Nonce || auth.AuthorizationStatus != "active" || !auth.PQSigningEnabled {
 			t.Fatalf("%s: account authorization differs from the committed observation: %v", stage, err)
 		}
-		captureWalletPublicHTTP(t, "YNX_WALLET_PQ_CONTRACT_PUBLIC_EVIDENCE_DIR", stage, route, migration.OriginalGenesisHash, http.StatusOK, headers, raw)
-		captureWalletPublicHTTP(t, "YNX_WALLET_PQ_CONTRACT_PUBLIC_EVIDENCE_DIR", stage+"-authorization", accountRoute, migration.OriginalGenesisHash, http.StatusOK, authHeaders, authRaw)
+		captureWalletPublicHTTP(t, evidenceEnv, stage, route, migration.OriginalGenesisHash, http.StatusOK, headers, raw)
+		captureWalletPublicHTTP(t, evidenceEnv, stage+"-authorization", accountRoute, migration.OriginalGenesisHash, http.StatusOK, authHeaders, authRaw)
 		t.Logf("%s four loopback validator reads at height=%d appHash=%x bodySHA256=%x", stage, at, appHash, sha256.Sum256(raw))
 		return view.ExecutionState, account, raw
 	}
@@ -217,6 +234,31 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 	second := move(cold, coldAccount, 1)
 	continued, nextAccount, _ := read("continued", second.applicationHeight, second.appHash, 11)
 	assertMigratedQuorumCall(t, cold, coldAccount, continued, nextAccount)
+}
+
+func migratedQuorumGatewayBuild(t *testing.T, binary, expectedCommit string) buildinfo.Info {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--build-info")
+	cmd.Env = []string{}
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("read Gateway build identity: %v", err)
+	}
+	var info buildinfo.Info
+	if err := json.Unmarshal(raw, &info); err != nil || buildinfo.Normalize(info) != info {
+		t.Fatalf("invalid Gateway build identity: %q, %v", raw, err)
+	}
+	if expectedCommit != "" {
+		commit, err := hex.DecodeString(expectedCommit)
+		_, invalidTime := time.Parse(time.RFC3339, info.BuildTime)
+		if err != nil || len(commit) != 20 || hex.EncodeToString(commit) != expectedCommit ||
+			info.Commit != expectedCommit || info.Release == "local" || invalidTime != nil {
+			t.Fatalf("Gateway build identity differs from selected fixture source %s: %s", expectedCommit, raw)
+		}
+	}
+	return info
 }
 
 func assertMigratedQuorumCall(t *testing.T, previous consensus.PQContractExecutionState, before chain.ConsensusAccount, current consensus.PQContractExecutionState, after chain.ConsensusAccount) {

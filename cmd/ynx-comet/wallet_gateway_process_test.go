@@ -127,10 +127,6 @@ func captureWalletAuthorizationHTTP(t *testing.T, stage, route, network string, 
 
 func captureWalletPublicHTTP(t *testing.T, env, stage, route, network string, status int, headers http.Header, body []byte) {
 	t.Helper()
-	dir := os.Getenv(env)
-	if dir == "" {
-		return
-	}
 	receipt := struct {
 		Route           string      `json:"route"`
 		ExpectedNetwork string      `json:"expectedNetwork"`
@@ -138,11 +134,19 @@ func captureWalletPublicHTTP(t *testing.T, env, stage, route, network string, st
 		Headers         http.Header `json:"headers"`
 		Body            []byte      `json:"bodyBase64"`
 	}{Route: route, ExpectedNetwork: network, Status: status, Headers: headers, Body: body}
-	file, err := os.OpenFile(filepath.Join(dir, stage+".json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	writeWalletPublicEvidence(t, os.Getenv(env), stage+".json", receipt)
+}
+
+func writeWalletPublicEvidence(t *testing.T, dir, name string, value any) {
+	t.Helper()
+	if dir == "" {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.Fatalf("open new public Wallet receipt: %v", err)
 	}
-	encodeErr := json.NewEncoder(file).Encode(receipt)
+	encodeErr := json.NewEncoder(file).Encode(value)
 	closeErr := file.Close()
 	if encodeErr != nil || closeErr != nil {
 		t.Fatalf("write public Wallet receipt: %v, close: %v", encodeErr, closeErr)
