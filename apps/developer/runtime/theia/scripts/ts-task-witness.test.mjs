@@ -47,6 +47,26 @@ test('EVM product task survives the real Theia extension task converter',async()
  try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();assert.equal(admitted.type,'ynx-evm');assert.equal(admitted._source,'YNX');assert.equal(admitted._scope,folder.uri.toString());assert.equal(witness.query(admitted.ynxEvmRequest).status,'unknown');}
  finally{app.cancel();await rm(workspace,{recursive:true,force:true});}
 });
+test('EVM product dispatch reconciles a lost receipt against the real task server',async()=>{
+ const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');
+ const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
+ const workspace=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-dispatch-'))),folder={uri:types.URI.file(workspace)},subscriptions=[];
+ const witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace}),logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl();
+ const ownedPrototype=Object.create(TaskServerImpl.prototype);install(ownedPrototype,witness,'ynx-evm');Object.setPrototypeOf(server,ownedPrototype);server.logger=logger;server.taskManager=manager;let child,finish,dispatches=0;const exited=new Promise(resolve=>finish=resolve);
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
+ server.runnerRegistry={getRunner:()=>({run:async config=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:75,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config,command:'node',context:'test',label:'build'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
+ const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
+  commands:{executeCommand:async(name,token)=>{assert.equal(name,'ynx.internal.evmTaskWitness');return witness.query(token);}},
+  tasks:{onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{dispatches++;const dto=converter.fromTask(task),{scope,source,...common}=dto;await server.run({...common,_scope:scope,_source:source},'test');throw Error('simulated lost receipt');}}};
+ const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
+ try{
+  await writeFile(join(workspace,'foundry.toml'),'');await assert.rejects(app.build(),/simulated lost receipt/);await assert.rejects(app.build(),/unresolved/);assert.equal(dispatches,1);
+  child.kill('SIGTERM');await exited;await assert.rejects(app.build(),/unresolved/);await new Promise(resolve=>setImmediate(resolve));
+  // The next command reaches dispatch only after the server proved the exact child ended.
+  api.tasks.executeTask=async()=>{dispatches++;return {terminate(){}};};await app.build();assert.equal(dispatches,2);
+ }finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();app.cancel();await rm(workspace,{recursive:true,force:true});}
+});
 test('real Theia task server witnesses its original child start and exit',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createTsTaskWitness(env),request=randomUUID();
