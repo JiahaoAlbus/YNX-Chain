@@ -111,6 +111,14 @@ test('a Windows input reply after project switch stays unknown and is never repl
  try{await ready;await new Promise(resolve=>setImmediate(resolve));pty.handleInput('original');await sent;vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];release({op:'control-accepted',request});await new Promise(resolve=>setImmediate(resolve));pty.handleInput('later');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(frames.filter(frame=>frame.op==='input').map(frame=>frame.data),['original']);assert.match(text,/outcome is unknown/i);}
  finally{release({op:'control-accepted',request});pty?.close();}
 });
+test('confirmed recovered tasks are not offered for acknowledgement again',async()=>{
+ const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),commands=new Map(),frames=[],messages=[];let pty,picks=0,inspected;
+ const ready=new Promise(resolve=>{inspected=resolve;});
+ const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder]},debug:{},window:{createTerminal(options){pty=options.pty;return{show(){pty.open();}};},showInformationMessage:value=>messages.push(value),showErrorMessage:value=>messages.push(value),showQuickPick:async items=>{picks++;return items[0];}},commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};},executeCommand:async(_id,frame)=>{frames.push(frame);if(frame.op==='list')return{op:'list',active:request,unreviewed:{}};if(frame.op==='inspect'){inspected();return{op:'snapshot',request,first:0,next:0,output:[],ended:true,unknown:false,outputUnavailable:false,code:0};}return{op:'acknowledged',request};}}};
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
+ try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+ try{await ready;await new Promise(resolve=>setImmediate(resolve));await commands.get('ynx.cpp.acknowledgeRecoveredTask')();await commands.get('ynx.cpp.acknowledgeRecoveredTask')();assert.equal(picks,1);assert.equal(frames.filter(frame=>frame.op==='ack').length,1);assert.ok(messages.some(value=>/no completed recovered/i.test(value)));}finally{pty?.close();}
+});
 test('default debug output is exclusive to request and rejects foreign, reused or replaced directories', async () => {
  const f = await fixture(), request = randomUUID();
  const output = await createDebugBuildTarget(f.env, request); await output.validate();

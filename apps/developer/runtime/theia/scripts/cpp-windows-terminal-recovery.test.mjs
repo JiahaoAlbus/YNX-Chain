@@ -172,8 +172,8 @@ test('lost acknowledgement is never resent or concurrently duplicated',async()=>
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,unknown:false,outputUnavailable:false,code:0};if(frame.op==='ack')return new Promise((_,reject)=>{rejectAck=reject;});throw Error('unexpected');}};
  const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});
  try {
-  await waitFor(()=>view.ended);const first=view.acknowledge();await waitFor(()=>typeof rejectAck==='function');const second=view.acknowledge();rejectAck(Error('original acknowledgement lost'));
-  assert.equal(await first,false);const outcome=await Promise.race([second,new Promise(resolve=>setTimeout(()=>resolve('pending'),100))]);assert.equal(outcome,false);assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
+  await waitFor(()=>view.ended);assert.equal(view.canAcknowledge,true);const first=view.acknowledge();await waitFor(()=>typeof rejectAck==='function');assert.equal(view.canAcknowledge,false);const second=view.acknowledge();rejectAck(Error('original acknowledgement lost'));
+  assert.equal(await first,false);const outcome=await Promise.race([second,new Promise(resolve=>setTimeout(()=>resolve('pending'),100))]);assert.equal(outcome,false);assert.equal(view.canAcknowledge,false);assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
  } finally {view.pty.close();}
 });
 test('a stalled Windows acknowledgement stays unknown without replay and accepts its late original receipt',async()=>{

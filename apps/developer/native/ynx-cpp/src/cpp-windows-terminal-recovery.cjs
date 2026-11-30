@@ -122,7 +122,10 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     close() { if (closed) return; closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
-  return { terminal, pty, get ended() { return ended && !unknown; }, async acknowledge() {
+  return { terminal, pty, get ended() { return ended && !unknown; }, get canAcknowledge() {
+    let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
+    return Boolean(current && !closed && ended && !unknown && !acknowledged && !ackRequested);
+  }, async acknowledge() {
     if (!ended || unknown || acknowledged || ackRequested || closed) return false;
     ackRequested = true; const ticket = { cancelled: false }; let timer;
     const original = rpc({ op: 'ack', request }, true, undefined, ticket).then(result => {

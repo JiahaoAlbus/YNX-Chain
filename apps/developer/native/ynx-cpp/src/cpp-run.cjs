@@ -289,7 +289,7 @@ function registerCppRun(vscode, context, env) {
         assertCurrent();
         return reply;
       } };
-      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, recoveryChannel, request, { onClose }))) opened++; }
+      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, recoveryChannel, request, { onClose, isCurrent: current }))) opened++; }
       if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered')); return;
     }
     if (!existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
@@ -601,7 +601,7 @@ function registerCppRun(vscode, context, env) {
   command('ynx.cpp.debugActive', () => operation(true));
   command('ynx.cpp.reconnectOriginalTask', () => restoreOriginalTerminals());
   command('ynx.cpp.acknowledgeRecoveredTask', async () => {
-    const choices = [...recovered.entries()].filter(([, view]) => view.ended).map(([request, view]) => ({ label: request, view }));
+    const choices = [...recovered.entries()].filter(([, view]) => view.canAcknowledge).map(([request, view]) => ({ label: request, view }));
     if (!choices.length) { void vscode.window.showInformationMessage(t('noAcknowledgement')); return; }
     const selected = await vscode.window.showQuickPick(choices, { title: t('chooseAcknowledgement') });
     if (selected && !await selected.view.acknowledge()) throw Error(t('unconfirmedAcknowledgement'));
