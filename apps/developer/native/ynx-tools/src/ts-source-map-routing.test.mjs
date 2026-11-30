@@ -99,6 +99,29 @@ test('a project function named require is not rewritten as Node module loading',
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./package.json');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+for(const main of ['./entry.js','entry.js'])test(`CommonJS directory loading preserves package main ${main}`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-main-')));
+ try{
+  const file=path.join(root,'main.ts'),lib=path.join(root,'lib');await fs.mkdir(lib);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(lib,'package.json'),JSON.stringify({type:'commonjs',main}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'},include:['**/*.ts']}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./lib").value);\n');await fs.writeFile(path.join(lib,'entry.ts'),'export const value = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(JSON.parse(await fs.readFile(path.join(lib,'package.json'),'utf8')).main,main);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('CommonJS package main follows the isolated output while imported metadata stays original',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-main-outdir-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({version:'1.2.3',type:'commonjs',main:'dist/entry.js'}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'declare function require(id: string): any; const pkg = require(".."); const metadata = require("../package.json"); console.log(pkg.value, metadata.version, metadata.main);\n');
+  await fs.writeFile(path.join(src,'entry.ts'),'export const value = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 dist/entry.js');await assert.rejects(fs.access(path.join(root,'dist')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('IDE debug maps use the original local source despite configured deployment paths',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-map-')));
  try {

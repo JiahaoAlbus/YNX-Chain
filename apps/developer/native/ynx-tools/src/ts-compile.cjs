@@ -170,6 +170,13 @@ function compile(ts, root, file, output, writerOptions = {}) {
     if (value && typeof value==='object') return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,remapPackageValue(item,directory)]));
     return value;
   }
+  function packageResolutionValue(key,value,directory) {
+    if (key==='main' && typeof value==='string' && !value.startsWith('./') && !value.startsWith('../') && !path.isAbsolute(value)) {
+      const relative='./'+value,mapped=remapPackageValue(relative,directory);return mapped===relative?value:mapped;
+    }
+    return remapPackageValue(value,directory);
+  }
+  const packageResolutionKeys=['main','imports','exports'];
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
@@ -178,7 +185,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const original=path.resolve(name);
     if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
     const metadata=JSON.parse(host.readFile(original)),directory=path.dirname(original);
-    if (importedJsonSources.has(original) && !['imports','exports'].some(key=>Object.hasOwn(metadata,key) && JSON.stringify(metadata[key])!==JSON.stringify(remapPackageValue(metadata[key],directory)))) return;
+    if (importedJsonSources.has(original) && !packageResolutionKeys.some(key=>Object.hasOwn(metadata,key) && JSON.stringify(metadata[key])!==JSON.stringify(packageResolutionValue(key,metadata[key],directory)))) return;
     const aliasName='.ynx-package-data-'+require('node:crypto').createHash('sha256').update(path.relative(root,original)).digest('hex').slice(0,24)+'.json';
     packageDataAliases.set(original,path.join(directory,aliasName));
   }
@@ -251,7 +258,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
         // Node resolves package imports and self-references from the nearest
         // package scope. Preserve only the metadata needed for that resolution;
         // never copy scripts or execute project package lifecycle hooks.
-        for (const key of ['name','imports','exports']) if (Object.hasOwn(metadata,key)) scope[key]=key==='name'?metadata[key]:remapPackageValue(metadata[key],directory);
+        for (const key of ['name',...packageResolutionKeys]) if (Object.hasOwn(metadata,key)) scope[key]=key==='name'?metadata[key]:packageResolutionValue(key,metadata[key],directory);
         scopes.set(directory,scope);
       }
       if (directory === root) break;
@@ -266,7 +273,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
       const metadataType = metadata.type === 'module' ? 'module' : 'commonjs';
       if (metadataType !== emittedType) throw Error('Imported package.json type conflicts with the emitted Node module format. Use the configured project runtime/build task.');
       if (packageDataAliases.has(path.join(directory,'package.json'))) {
-        for(const key of ['imports','exports'])if(Object.hasOwn(scope,key))metadata[key]=scope[key];
+        for(const key of packageResolutionKeys)if(Object.hasOwn(scope,key))metadata[key]=scope[key];
         outputs.set(manifest,(originalText.startsWith('\uFEFF')?'\uFEFF':'')+JSON.stringify(metadata));
       }
       continue;

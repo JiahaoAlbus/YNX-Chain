@@ -87,6 +87,15 @@ test('native descriptor output preserves a package JSON used only by CommonJS re
  await fsp.writeFile(path.join(src,'helper.ts'),'export const value: number = 42;\n');
  const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 5.7 ./dist/helper.js');
 }));
+test('native descriptor output runs the project package main without changing its imported metadata',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});
+ const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(src,'main.ts');
+ await fsp.writeFile(path.join(project,'package.json'),JSON.stringify({version:'1.2.3',type:'commonjs',main:'dist/entry.js'}));
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',rootDir:'./src',outDir:'./dist'},include:['src']}));
+ await fsp.writeFile(source,'declare function require(id: string): any; const pkg = require(".."); const metadata = require("../package.json"); console.log(pkg.value, metadata.version, metadata.main);\n');
+ await fsp.writeFile(path.join(src,'entry.ts'),'export const value = 42;\n');
+ const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 dist/entry.js');await assert.rejects(fsp.access(path.join(project,'dist')),{code:'ENOENT'});
+}));
 test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');
  await fsp.writeFile(source,'console.log(42);');
