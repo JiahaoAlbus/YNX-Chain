@@ -1533,7 +1533,7 @@ func TestAIPermissionAndActionAuditFlow(t *testing.T) {
 }
 
 func TestIDEPreflightTruthfulFailure(t *testing.T) {
-	result := preflightContract("Bad", "function nope() public {}")
+	result := preflightContract("Bad", "function nope() public {}", false)
 	if result.OK {
 		t.Fatal("expected preflight failure")
 	}

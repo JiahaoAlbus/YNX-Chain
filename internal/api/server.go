@@ -1516,7 +1516,7 @@ func (s *Server) handleIDECompile(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result := preflightContract(strings.TrimSpace(req.Name), req.Source)
+	result := preflightContract(strings.TrimSpace(req.Name), req.Source, true)
 	status := http.StatusOK
 	if !result.OK {
 		status = http.StatusBadRequest
@@ -1533,7 +1533,7 @@ func (s *Server) handleIDEDeploy(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result := preflightContract(req.Name, req.Source)
+	result := preflightContract(req.Name, req.Source, false)
 	if !result.OK {
 		writeJSON(w, http.StatusBadRequest, result)
 		return
@@ -2291,25 +2291,25 @@ type compileResult struct {
 	TruthfulNote                     string                          `json:"truthfulNote"`
 }
 
-func solidityPreflightDeclarations(source string) (hasContract, hasPragma bool) {
+func solidityPreflightDeclarations(source string, findUniqueName bool) (firstContract string, hasPragma, multipleContracts bool) {
 	var previous string
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
-			return hasContract, hasPragma
+			return firstContract, hasPragma, multipleContracts
 		}
 		switch {
 		case strings.HasPrefix(source, "//"):
 			end := strings.IndexAny(source, "\r\n")
 			if end < 0 {
-				return hasContract, hasPragma
+				return firstContract, hasPragma, multipleContracts
 			}
 			source = source[end:]
 			continue
 		case strings.HasPrefix(source, "/*"):
 			_, rest, found := strings.Cut(source[2:], "*/")
 			if !found {
-				return hasContract, hasPragma
+				return firstContract, hasPragma, multipleContracts
 			}
 			source = rest
 			continue
@@ -2328,10 +2328,16 @@ func solidityPreflightDeclarations(source string) (hasContract, hasPragma bool) 
 			end++
 		}
 		word := source[:end]
-		hasContract = hasContract || previous == "contract" && (word[0] < '0' || word[0] > '9')
+		if previous == "contract" && (word[0] < '0' || word[0] > '9') {
+			if firstContract == "" {
+				firstContract = word
+			} else {
+				multipleContracts = true
+			}
+		}
 		hasPragma = hasPragma || previous == "pragma" && word == "solidity"
-		if hasContract && hasPragma {
-			return hasContract, hasPragma
+		if firstContract != "" && hasPragma && (!findUniqueName || multipleContracts) {
+			return firstContract, hasPragma, multipleContracts
 		}
 		previous, source = word, source[end:]
 	}
@@ -2354,20 +2360,24 @@ func skipSolidityPreflightString(source string) string {
 	return ""
 }
 
-func preflightContract(name, source string) compileResult {
+func preflightContract(name, source string, inferName bool) compileResult {
 	result := compileResult{Name: name, Compiler: chain.SolidityCompilerConfig(), TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
 	trimmed := strings.TrimSpace(source)
 	if trimmed == "" {
 		result.Errors = append(result.Errors, "source is required")
 		return result
 	}
-	hasContract, hasPragma := solidityPreflightDeclarations(trimmed)
-	if !hasContract {
+	findUniqueName := inferName && name == ""
+	firstContract, hasPragma, multipleContracts := solidityPreflightDeclarations(trimmed, findUniqueName)
+	if firstContract == "" {
 		result.Errors = append(result.Errors, "source must contain a Solidity contract declaration")
 		return result
 	}
 	if !hasPragma {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
+	}
+	if findUniqueName && !multipleContracts {
+		name, result.Name = firstContract, firstContract
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)
 	result.OK = true

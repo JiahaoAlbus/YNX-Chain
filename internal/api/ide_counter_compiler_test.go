@@ -147,6 +147,12 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 					t.Fatalf("copied contract name returned %q / %q, canonical name returned %q / %q",
 						copiedNameResult.Name, copiedNameResult.ArtifactKind, result.Name, result.ArtifactKind)
 				}
+				var inferred compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"source": string(source)}, http.StatusOK, &inferred)
+				if !reflect.DeepEqual(inferred, result) {
+					t.Fatalf("compile without a name returned %q / %q, explicit name returned %q / %q",
+						inferred.Name, inferred.ArtifactKind, result.Name, result.ArtifactKind)
+				}
 			}
 		})
 	}
@@ -197,4 +203,19 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		})
 	}
+	t.Run("name-discovery", func(t *testing.T) {
+		for _, test := range []struct{ name, source, requestName, want string }{
+			{"single", "pragma solidity ^0.8.24; /* contract Example {} */ contract " + body, "", "SpacingDemo"},
+			{"multiple", "pragma solidity ^0.8.24; contract " + body + " contract Other {}", "", ""},
+			{"multiple-explicit", "pragma solidity ^0.8.24; contract " + body + " contract Other {}", "Other", "Other"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"source": test.source, "name": test.requestName}, http.StatusOK, &result)
+				if !result.OK || result.Name != test.want || result.ArtifactKind != "source-analyzer-artifact" {
+					t.Fatalf("compile selected %q / %q, want %q / analyzer", result.Name, result.ArtifactKind, test.want)
+				}
+			})
+		}
+	})
 }
