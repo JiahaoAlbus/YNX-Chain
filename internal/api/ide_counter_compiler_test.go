@@ -462,6 +462,20 @@ contract ReturnTokens {
     function commentOnly() public pure {
         // return 95;
     }
+    function nestedBlock() public pure returns (uint256) {
+        { uint256 ignored = 3; }
+        return 7;
+    }
+    function commentBrace() public pure returns (uint256) {
+        /* } { noise } */
+        return 7;
+    }
+    function quotedBrace() public pure returns (string memory) {
+        return "braces: { }";
+    }
+    // function documentedExample() public pure returns (uint256) { return 98; }
+    string constant example = "function quotedExample() public pure returns (uint256) { return 99; }";
+    function sibling() public pure returns (uint256) { return 7; }
 }`
 		if _, err := devnet.Faucet(deployer, 100); err != nil {
 			t.Fatal(err)
@@ -470,9 +484,21 @@ contract ReturnTokens {
 		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
 			"deployer": deployer, "name": "ReturnTokens", "source": source,
 		}, http.StatusCreated, &deployed)
+		t.Run("catalog", func(t *testing.T) {
+			var names []string
+			for _, function := range deployed.Contract.Functions {
+				names = append(names, function.Name)
+			}
+			want := []string{"lineComment", "blockComment", "quotedText", "literalText", "commentOnly",
+				"nestedBlock", "commentBrace", "quotedBrace", "sibling"}
+			if !reflect.DeepEqual(names, want) {
+				t.Fatalf("analyzed functions = %v, want %v", names, want)
+			}
+		})
 		for _, tc := range []struct{ name, value string }{
 			{"lineComment", "7"}, {"blockComment", "7"}, {"quotedText", "7"},
 			{"literalText", "left; right"}, {"commentOnly", ""},
+			{"nestedBlock", "7"}, {"commentBrace", "7"}, {"quotedBrace", "braces: { }"}, {"sibling", "7"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var result chain.ContractCallResult

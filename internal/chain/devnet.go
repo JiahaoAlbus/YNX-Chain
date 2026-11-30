@@ -4371,7 +4371,12 @@ func erc20TransferLogFromMemo(tx Transaction, txIndex, logIndex uint64) (EVMLog,
 }
 
 var contractEventPattern = regexp.MustCompile(`(?s)event\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;`)
-var contractFunctionPattern = regexp.MustCompile(`(?s)function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{(.*?)\}`)
+
+const solidityCommentOrString = `(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)`
+
+var contractFunctionPattern = regexp.MustCompile(solidityCommentOrString +
+	`|\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{`)
+var solidityBraceTokens = regexp.MustCompile(solidityCommentOrString + `|[{}]`)
 
 func buildContractArtifact(address, deployer, name, source string, verified bool, verifiedAt *time.Time) ContractArtifact {
 	return buildContractArtifactWithArgs(address, deployer, name, source, verified, verifiedAt, nil)
@@ -4736,19 +4741,40 @@ func parseContractEventInputs(raw string) []ContractEventInput {
 }
 
 func extractContractFunctions(source string) []ContractFunctionABI {
-	matches := contractFunctionPattern.FindAllStringSubmatch(source, -1)
-	functions := make([]ContractFunctionABI, 0, len(matches))
-	for _, match := range matches {
-		if len(match) != 7 {
+	functions := []ContractFunctionABI{}
+	for offset := 0; offset < len(source); {
+		remaining := source[offset:]
+		match := contractFunctionPattern.FindStringSubmatchIndex(remaining)
+		if match == nil {
+			break
+		}
+		start := offset + match[0]
+		offset += match[1]
+		// Comment and string branches do not capture a function name.
+		if match[2] < 0 || start > 0 && source[start-1] == '$' {
 			continue
 		}
-		name := strings.TrimSpace(match[1])
-		inputs := parseContractEventInputs(match[2])
-		stateMutability := strings.TrimSpace(match[4])
+		bodyEnd := solidityFunctionBodyEnd(source[offset:])
+		if bodyEnd < 0 {
+			break
+		}
+		body := source[offset : offset+bodyEnd]
+		offset += bodyEnd + 1
+
+		capture := func(group int) string {
+			i := group * 2
+			if match[i] < 0 {
+				return ""
+			}
+			return remaining[match[i]:match[i+1]]
+		}
+		name := capture(1)
+		inputs := parseContractEventInputs(capture(2))
+		stateMutability := capture(4)
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(match[5])
+		outputs := parseContractReturnTypes(capture(5))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4762,10 +4788,32 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 			Inputs:          inputs,
 			Outputs:         outputs,
 			StateMutability: stateMutability,
-			ReturnValue:     extractSimpleReturnValue(match[6], outputs),
+			ReturnValue:     extractSimpleReturnValue(body, outputs),
 		})
 	}
 	return functions
+}
+
+func solidityFunctionBodyEnd(body string) int {
+	depth := 1
+	for offset := 0; offset < len(body); {
+		match := solidityBraceTokens.FindStringIndex(body[offset:])
+		if match == nil {
+			break
+		}
+		start, end := offset+match[0], offset+match[1]
+		switch body[start:end] {
+		case "{":
+			depth++
+		case "}":
+			depth--
+			if depth == 0 {
+				return start
+			}
+		}
+		offset = end
+	}
+	return -1
 }
 
 func parseContractReturnTypes(raw string) []string {
@@ -4786,8 +4834,7 @@ func parseContractReturnTypes(raw string) []string {
 
 // Match comments and quoted text as whole tokens, so their contents cannot
 // become return keywords or statement delimiters.
-var simpleReturnTokens = regexp.MustCompile(`(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|` +
-	`"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)|[[:alnum:]_$]+|;`)
+var simpleReturnTokens = regexp.MustCompile(solidityCommentOrString + `|[[:alnum:]_$]+|;`)
 
 func extractSimpleReturnValue(body string, outputs []string) string {
 	var value string
