@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { mergePendingEditorContent, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
 
 // Resolve the real dependency graph, including trusted identity activity. A
 // stripped data-URL module cannot resolve relative imports after that addition.
@@ -67,6 +68,24 @@ test('close flush saves the latest project and does not remove a newer handler',
   window.__ynxFlushWorkspace = replacement;
   dispose();
   assert.equal(window.__ynxFlushWorkspace, replacement);
+});
+
+test('close waits for the pending final editor input to reach the native save bridge', async () => {
+  globalThis.localStorage = browserStorage();
+  let release, disk; const gate = new Promise(resolve => { release = resolve; });
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => { await gate; disk = structuredClone(value); } } };
+  const workspace = await loadModule(), project = snapshot(), pending = { projectId: project.id, files: new Map() };
+  stageEditorContent(pending, project.id, 'src/proof.cpp', 'last character!');
+  const dispose = workspace.installWorkspaceFlush(window, () => mergePendingEditorContent(project, pending));
+  let complete = false;
+  const flush = window.__ynxFlushWorkspace().then(() => { complete = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(complete, false);
+  assert.equal(disk, undefined);
+  release(); await flush;
+  assert.equal(disk.files['src/proof.cpp'], 'last character!');
+  assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).files['src/proof.cpp'], 'last character!');
+  dispose();
 });
 
 test('native close requires a workspace flush function before confirming save', async () => {
