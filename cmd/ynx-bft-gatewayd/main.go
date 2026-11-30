@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -70,17 +71,25 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := &http.Server{Addr: *httpAddr, Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
+	address := *httpAddr
+	if address == "" {
+		address = ":http" // Preserve the default used by http.Server.ListenAndServe.
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		log.Fatal(err)
+	}
+	server := &http.Server{Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
 
-	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", *httpAddr, *cometRPCURL)
-	if err := serveGatewayHTTP(ctx, server, 5*time.Second); err != nil {
+	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), *cometRPCURL)
+	if err := serveGatewayHTTP(ctx, server, listener, 5*time.Second); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serveGatewayHTTP(ctx context.Context, server *http.Server, timeout time.Duration) error {
+func serveGatewayHTTP(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
 	served := make(chan error, 1)
-	go func() { served <- server.ListenAndServe() }()
+	go func() { served <- server.Serve(listener) }()
 	select {
 	case err := <-served:
 		return err
