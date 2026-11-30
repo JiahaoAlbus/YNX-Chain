@@ -5129,9 +5129,16 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	if err != nil || len(payload) < 32 {
 		return ""
 	}
-	if len(outputs) == 1 && outputs[0] == "string" {
-		if value, ok := decodeABIString(payload); ok {
-			return value
+	if len(outputs) == 1 && (outputs[0] == "string" || outputs[0] == "bytes") {
+		data, ok := decodeABIDynamicBytes(payload)
+		if !ok {
+			return encoded
+		}
+		if outputs[0] == "bytes" {
+			return "0x" + hex.EncodeToString(data)
+		}
+		if utf8.Valid(data) {
+			return string(data)
 		}
 		return encoded
 	}
@@ -5170,24 +5177,24 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	return word.Text(10)
 }
 
-func decodeABIString(payload []byte) (string, bool) {
+func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {
 	const wordSize = 32
 	if len(payload) < 2*wordSize || payload[wordSize-1] != wordSize ||
 		bytes.Count(payload[:wordSize-1], []byte{0}) != wordSize-1 {
-		return "", false
+		return nil, false
 	}
 	length := new(big.Int).SetBytes(payload[wordSize : 2*wordSize])
 	tail := payload[2*wordSize:]
 	if !length.IsUint64() || length.Uint64() > uint64(len(tail)) {
-		return "", false
+		return nil, false
 	}
 	size := int(length.Uint64())
 	padding := tail[size:]
 	if len(padding) != (wordSize-size%wordSize)%wordSize ||
-		bytes.Count(padding, []byte{0}) != len(padding) || !utf8.Valid(tail[:size]) {
-		return "", false
+		bytes.Count(padding, []byte{0}) != len(padding) {
+		return nil, false
 	}
-	return string(tail[:size]), true
+	return tail[:size], true
 }
 
 func fixedBytesABIWidth(output string) int {

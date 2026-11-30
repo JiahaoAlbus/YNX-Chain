@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestContractABIStringReturn(t *testing.T) {
+func TestContractABIDynamicReturn(t *testing.T) {
 	abiWord := func(value int) string { return fmt.Sprintf("%064x", value) }
 	encode := func(value string) string {
 		data := hex.EncodeToString([]byte(value))
@@ -20,6 +20,13 @@ func TestContractABIStringReturn(t *testing.T) {
 		word := encode(plaintext)
 		if got := decodeContractReturn(word, []string{"string"}); got != plaintext {
 			t.Errorf("decode %q = %q, want %q", word, got, plaintext)
+		}
+	}
+	for _, data := range []string{"", string([]byte{0x00, 0xff, 0x7f}), strings.Repeat("b", 33)} {
+		word := encode(data)
+		want := "0x" + hex.EncodeToString([]byte(data))
+		if got := decodeContractReturn(word, []string{"bytes"}); got != want {
+			t.Errorf("decode dynamic bytes %q = %q, want %q", word, got, want)
 		}
 	}
 	valid := encode("abc")
@@ -33,6 +40,8 @@ func TestContractABIStringReturn(t *testing.T) {
 		{"utf8", encode(string([]byte{0xff})), []string{"string"}},
 		{"extra-word", valid + abiWord(0), []string{"string"}},
 		{"multiple-outputs", valid, []string{"string", "uint256"}},
+		{"bytes-padding", valid[:len(valid)-2] + "01", []string{"bytes"}},
+		{"bytes-multiple-outputs", valid, []string{"bytes", "uint256"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decodeContractReturn(tc.data, tc.outputs); got != tc.data {
@@ -57,15 +66,22 @@ func TestContractABIStringReturn(t *testing.T) {
 		devnet.contracts[address] = ContractArtifact{
 			Address: address, ArtifactKind: contractPinnedArtifactKind,
 			CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
-			Functions: []ContractFunctionABI{{
-				Name: "greeting", Signature: "greeting()", Selector: "0x12345678",
-				StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: []string{"string"},
-			}},
+			Functions: []ContractFunctionABI{
+				{Name: "greeting", Signature: "greeting()", Selector: "0x12345678",
+					StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: []string{"string"}},
+				{Name: "greetingBytes", Signature: "greetingBytes()", Selector: "0x87654321",
+					StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: []string{"bytes"}},
+			},
 		}
 		got, err := devnet.CallContract(address, "greeting")
 		if err != nil || got.ReturnValue != "hello" || got.EncodedResult != encode("hello") ||
 			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
 			t.Fatalf("unexpected local string return: %+v (%v)", got, err)
+		}
+		got, err = devnet.CallContract(address, "greetingBytes")
+		if err != nil || got.ReturnValue != "0x68656c6c6f" || got.EncodedResult != encode("hello") ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected local bytes return: %+v (%v)", got, err)
 		}
 	})
 }
