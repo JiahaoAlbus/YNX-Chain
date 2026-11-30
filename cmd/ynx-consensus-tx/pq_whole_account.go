@@ -26,6 +26,7 @@ type pqWholeAccountObservation struct {
 	ABCITransactionHash string                  `json:"abciTransactionHash"`
 	Owner               string                  `json:"owner"`
 	Account             *pqWholeAccountSnapshot `json:"account,omitempty"`
+	Absence             *pqWholeAccountAbsence  `json:"absence,omitempty"`
 	Error               string                  `json:"error,omitempty"`
 }
 
@@ -34,6 +35,16 @@ type pqWholeAccountSnapshot struct {
 	AppHash string `json:"appHash"`
 	Balance int64  `json:"balance,string"`
 	Nonce   uint64 `json:"nonce,string"`
+}
+
+type pqWholeAccountAbsence struct {
+	Height  int64  `json:"height,string"`
+	AppHash string `json:"appHash"`
+}
+
+func (*pqWholeAccountAbsence) Error() string {
+	return fmt.Sprintf("read original Whole owner account snapshot: ABCI code %d: %s",
+		consensus.PQWalletNativeAccountAbsentCode, consensus.PQWalletNativeAccountAbsentLog)
 }
 
 func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
@@ -72,6 +83,11 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 	}
 	snapshot, err := observeWholeOwnerAccount(endpoint, owner, hex.EncodeToString(whole.Certificate.ChainID))
 	if err != nil {
+		var absence *pqWholeAccountAbsence
+		if errors.As(err, &absence) {
+			// Retain the nonzero exit for scripts that require an account balance.
+			observation.Status, observation.Absence = "absent", absence
+		}
 		observation.Error = err.Error()
 		return errors.Join(json.NewEncoder(output).Encode(observation), err)
 	}
@@ -163,7 +179,9 @@ func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAc
 		return nil, fmt.Errorf("read original Whole owner account snapshot: %w", err)
 	}
 	response := result.Response
-	if response.Code != 0 {
+	absent := response.Code == consensus.PQWalletNativeAccountAbsentCode &&
+		response.Log == consensus.PQWalletNativeAccountAbsentLog && response.Codespace == ""
+	if response.Code != 0 && !absent {
 		return nil, fmt.Errorf("read original Whole owner account snapshot: ABCI code %d: %s", response.Code, response.Log)
 	}
 	if len(response.Value) > consensus.MaxPQWalletNativeAccountBytes {
@@ -179,7 +197,19 @@ func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAc
 	if account.Identity.NativeGenesisHash != nativeGenesis {
 		return nil, errors.New("account snapshot identity does not match the signed Whole's original native genesis")
 	}
-	if string(response.Key) != owner || account.Owner != owner || account.Balance == nil || *account.Balance < 0 || account.Nonce == nil {
+	if string(response.Key) != owner || account.Owner != owner {
+		return nil, errors.New("account query did not return the original Whole owner and a committed snapshot")
+	}
+	if account.Absent != absent {
+		return nil, errors.New("account status differs from the Comet ABCI response")
+	}
+	if absent {
+		if account.Balance != nil || account.Nonce != nil || response.ProofOps != nil {
+			return nil, errors.New("absent account response contains account values or proof")
+		}
+		return nil, &pqWholeAccountAbsence{Height: response.Height, AppHash: account.Identity.CurrentStateAppHash}
+	}
+	if account.Balance == nil || *account.Balance < 0 || account.Nonce == nil {
 		return nil, errors.New("account query did not return the original Whole owner and a committed snapshot")
 	}
 	return &pqWholeAccountSnapshot{Height: response.Height, AppHash: account.Identity.CurrentStateAppHash,

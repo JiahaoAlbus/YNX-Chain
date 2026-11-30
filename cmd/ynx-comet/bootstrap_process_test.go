@@ -106,6 +106,137 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 	})
 }
 
+func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
+	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
+	txTool := buildLoopbackCometTestTool(t, "YNX_CONSENSUS_TX_STARTUP_TEST_BINARY", "ynx-consensus-tx", "../ynx-consensus-tx")
+	f := newCometJournalFixture(t)
+	const layout = "block-journal"
+	config, options := bootstrapStartupFixtureWithHRS(t, f, layout, false)
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RPC.ListenAddress = "tcp://" + reserved.Addr().String()
+	if err := reserved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	config.P2P.PersistentPeers, config.P2P.Seeds = "", ""
+	config.Consensus.CreateEmptyBlocks = false
+	config.Consensus.TimeoutCommit = 100 * time.Millisecond
+	config.LogLevel = "error"
+	cmtconfig.WriteConfigFile(filepath.Join(config.RootDir, "config", "config.toml"), config)
+	rpcURL := strings.Replace(config.RPC.ListenAddress, "tcp://", "http://", 1)
+	client, err := rpchttp.New(rpcURL, "/websocket")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The original fixture's recipient remains unfunded because this test
+	// only reads the signed local intent and never submits it.
+	network, err := hex.DecodeString(f.migration.OriginalGenesisHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := (ynxauth.Transfer{ChainID: network, NativeChainID: uint64(f.migration.Network.ChainID),
+		From: f.recipient, To: f.owner, Amount: 1, Fee: 1, Nonce: 1}).SigningBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := ynxbatch.KeyGen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer key.Destroy()
+	batch, err := ynxbatch.BatchSign(key, ynxbatch.Metadata{ChainID: network, Owner: f.recipient, Purpose: ynxauth.TransactionPurpose},
+		[][]byte{message}, ynxbatch.SignOptions{Optimized: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Discard()
+	wire, err := batch.WholeWire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := consensus.EncodePQTransaction(consensus.PQWholeType, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "absent-owner.wire")
+	if err := os.WriteFile(path, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"start", "--home", config.RootDir, "--migration-state", options.migration,
+		"--abci-state", options.state, "--abci-state-layout", layout,
+		"--consensus-genesis-sha256", options.genesisHash, "--original-genesis-hash", options.originalGenesisHash,
+		"--bound-migration-state-hash", options.migrationHash}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	stop := startLoopbackCometProcess(t, ctx, binary, args, client)
+	var height int64
+	var appHash string
+	for {
+		info, err := client.ABCIInfo(ctx)
+		if err == nil && info.Response.LastBlockHeight >= f.doc.InitialHeight {
+			height, appHash = info.Response.LastBlockHeight, hex.EncodeToString(info.Response.LastBlockAppHash)
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for local initial commit: %v", ctx.Err())
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	read := func(status string) []byte {
+		t.Helper()
+		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", path, "-rpc", rpcURL)
+		var diagnostics bytes.Buffer
+		read.Stderr = &diagnostics
+		raw, err := read.Output()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("unexpected account observation exit for %s: %v %s", status, err, diagnostics.String())
+		}
+		var view struct {
+			Schema, Status, Owner, BatchHash, ABCITransactionHash string
+			Account                                               json.RawMessage
+			Absence                                               *struct {
+				Height  int64 `json:"height,string"`
+				AppHash string
+			}
+		}
+		if err := json.Unmarshal(raw, &view); err != nil || view.Status != status ||
+			view.Schema != "ynx-consensus-pq-whole-account/v1" || view.Owner != f.recipient ||
+			view.BatchHash != consensus.SignedTransactionHash(wire) || view.ABCITransactionHash != consensus.SignedTransactionHash(payload) ||
+			len(view.Account) != 0 {
+			t.Fatalf("unexpected account result: %s %v", raw, err)
+		}
+		if status == "absent" {
+			if view.Absence == nil || view.Absence.Height != height || view.Absence.AppHash != appHash {
+				t.Fatalf("absence lost the real application checkpoint: %s", raw)
+			}
+		} else if view.Absence != nil {
+			t.Fatalf("offline read reported an account checkpoint: %s", raw)
+		}
+		t.Logf("read-pq-whole-account %s: %s", status, bytes.TrimSpace(raw))
+		return raw
+	}
+	before := read("absent")
+	stop()
+	read("unknown")
+	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
+	if !bytes.Equal(read("absent"), before) {
+		t.Fatal("cold restart changed original Whole account absence")
+	}
+	stopCold()
+	saved, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(saved, wire) {
+		t.Fatalf("read-only observation changed the original signed Whole: %v", err)
+	}
+}
+
 func buildLoopbackCometTestTool(t *testing.T, env, name, target string) string {
 	t.Helper()
 	binary := os.Getenv(env)

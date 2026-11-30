@@ -35,6 +35,13 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 		accountHeight                            int64
 	}{
 		{"matching", strings.Repeat("37", 32), owner, "", height},
+		{"bound-absence", strings.Repeat("37", 32), owner, "", height},
+		{"unbound-absence", strings.Repeat("37", 32), owner, "decode", height},
+		{"absence-different-chain", strings.Repeat("38", 32), owner, "does not match", height},
+		{"absence-different-owner", strings.Repeat("37", 32), "0x0000000000000000000000000000000000000002", "original Whole owner", height},
+		{"absence-different-height", strings.Repeat("37", 32), owner, "invalid pinned identity", height + 1},
+		{"absence-with-values", strings.Repeat("37", 32), owner, "contains account values", height},
+		{"absence-with-wrong-code", strings.Repeat("37", 32), owner, "account status", height},
 		{"different-chain", strings.Repeat("38", 32), owner, "does not match", height},
 		{"different-owner", strings.Repeat("37", 32), "0x0000000000000000000000000000000000000002", "original Whole owner", height},
 		{"advanced-height", strings.Repeat("37", 32), owner, "invalid pinned identity", height + 1},
@@ -55,6 +62,12 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 			}
 			balance, nonce := int64(991), uint64(2)
 			account := consensus.PQWalletNativeAccountView{Identity: identity, Owner: tc.accountAddress, Balance: &balance, Nonce: &nonce}
+			if tc.name == "bound-absence" || tc.name == "unbound-absence" || strings.HasPrefix(tc.name, "absence-") {
+				account.Absent = true
+				if tc.name != "absence-with-values" {
+					account.Balance, account.Nonce = nil, nil
+				}
+			}
 			if tc.name == "missing-nonce" {
 				account.Nonce = nil
 			}
@@ -79,6 +92,12 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 				switch {
 				case request.Params.Path == consensus.PQWalletNativeAccountPath+owner:
 					response = abci.ResponseQuery{Height: tc.accountHeight, Key: []byte(owner), Value: accountJSON}
+					if account.Absent && tc.name != "absence-with-wrong-code" {
+						response.Code, response.Log = consensus.PQWalletNativeAccountAbsentCode, consensus.PQWalletNativeAccountAbsentLog
+					}
+					if tc.name == "unbound-absence" {
+						response.Key, response.Value = nil, nil
+					}
 					if tc.name == "legacy-split-snapshot" {
 						response = abci.ResponseQuery{Height: height, Code: 1, Log: "supported query paths include migration, state, accounts"}
 					}
@@ -118,14 +137,22 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 				observation.ABCITransactionHash != consensus.SignedTransactionHash(payload) || calls.Load() != 1 {
 				t.Fatal("read-only command changed original identities or made unexpected requests")
 			}
+			if tc.name == "bound-absence" {
+				if err == nil || observation.Status != "absent" || observation.Account != nil ||
+					observation.Absence == nil || observation.Absence.Height != height ||
+					observation.Absence.AppHash != identity.CurrentStateAppHash {
+					t.Fatalf("identity-bound absence was not reported: JSON=%s error=%v", output.Bytes(), err)
+				}
+				return
+			}
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) || observation.Status != "unknown" || observation.Account != nil {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || observation.Status != "unknown" || observation.Account != nil || observation.Absence != nil {
 					t.Fatalf("unbound observation was accepted: JSON=%s error=%v", output.Bytes(), err)
 				}
 				return
 			}
 			want := pqWholeAccountSnapshot{Height: height, AppHash: identity.CurrentStateAppHash, Balance: 991, Nonce: 2}
-			if err != nil || observation.Status != "observed" || observation.Account == nil || *observation.Account != want {
+			if err != nil || observation.Status != "observed" || observation.Absence != nil || observation.Account == nil || *observation.Account != want {
 				t.Fatalf("wrong committed observation: %+v %v", observation, err)
 			}
 		})
