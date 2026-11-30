@@ -79,8 +79,16 @@ func FeeHistory(records []BFTFeeEvent, query FeeHistoryQuery) (FeeHistoryPage, e
 		}
 	} else {
 		page.Matched = 0
-		page.Events = make([]BFTFeeEvent, 0, min(query.Limit, len(records)))
-		for i := len(records) - 1; i >= 0; i-- {
+		last := len(records) - 1
+		for last >= 0 && records[last].Payer != query.Payer {
+			last--
+		}
+		if last < 0 {
+			page.Events = []BFTFeeEvent{}
+			return page, nil
+		}
+		page.Events = make([]BFTFeeEvent, 0, min(query.Limit, last+1))
+		for i := last; i >= 0; i-- {
 			if records[i].Payer == query.Payer {
 				page.Matched++
 				if len(page.Events) < query.Limit {

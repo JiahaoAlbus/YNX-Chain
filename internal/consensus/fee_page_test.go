@@ -74,6 +74,13 @@ func TestFeeHistoryPageReturnsBoundedCommittedProjection(t *testing.T) {
 		result.Events[0] != records[4092] || result.Events[1] != records[4094] || !result.AsOf.Equal(records[4095].RecordedAt) {
 		t.Fatalf("unexpected committed page: %+v", result)
 	}
+	noMatch := query(`{"payer":"0x0000000000000000000000000000000000000003","limit":1000}`)
+	var empty FeeHistoryPage
+	if err := json.Unmarshal(noMatch.Value, &empty); err != nil || noMatch.Code != 0 || noMatch.Height != 42 ||
+		empty.Total != len(records) || empty.Matched != 0 || empty.Events == nil || len(empty.Events) != 0 ||
+		empty.AsOf == nil || !empty.AsOf.Equal(records[len(records)-1].RecordedAt) || empty.NextBefore != "" {
+		t.Fatalf("unexpected empty filtered page: %s, %v", noMatch.Value, err)
+	}
 	for _, input := range []string{`{"limit":0}`, `{"limit":1001}`, `{"limit":2,"payer":"invalid"}`, `{"limit":2} {}`} {
 		if got := query(input); got.Code == 0 || len(got.Value) != 0 {
 			t.Fatalf("invalid page returned fee data: %s", input)
