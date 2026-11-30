@@ -137,6 +137,18 @@ test('layout recovery does not treat a file removed after reading as an empty la
   await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/i);assert.equal(raced,true);assert.deepEqual(await readFile(retained),before);await assert.rejects(readFile(archive),{code:'ENOENT'});
  }finally{io.open=open;}
 }));
+test('layout recovery does not treat a file that appears after a missing check as empty',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),stat=io.lstat,before=await readFile(archive);await rename(archive,retained);let raced=false;
+ try{io.lstat=async(file,...args)=>{try{return await stat(file,...args);}catch(error){if(file===archive&&error.code==='ENOENT'&&!raced){raced=true;await rename(retained,archive);}throw error;}};
+  await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/changed/i);assert.equal(raced,true);assert.deepEqual(await readFile(archive),before);
+ }finally{io.lstat=stat;}
+}));
+test('layout recovery notices an interrupted write that appears during a missing check',async()=>fixture(async({profile,env})=>{
+ const archive=join(profile,'ynx-workbench-ui-v1.json'),pending=join(profile,'.ynx-ui-pending-12345678-1234-4234-8234-123456789abc'),io=require('node:fs/promises'),stat=io.lstat;let raced=false;
+ try{io.lstat=async(file,...args)=>{try{return await stat(file,...args);}catch(error){if(file===archive&&error.code==='ENOENT'&&!raced){raced=true;await writeFile(pending,'original pending bytes',{mode:0o600});}throw error;}};
+  await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/interrupted/i);assert.equal(raced,true);assert.equal(await readFile(pending,'utf8'),'original pending bytes');
+ }finally{io.lstat=stat;}
+}));
 test('a layout write does not replace a history that vanished during its initial read',async()=>fixture(async({store,profile,env})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),retained=archive+'-retained',io=require('node:fs/promises'),originalOpen=io.open;let raced=false;
  try {io.open=async(file,...args)=>{if(file===archive&&!raced){raced=true;await io.rename(archive,retained);}return originalOpen(file,...args);};await assert.rejects(new LocalWorkbenchStorageStore(env).setData('layout',{tabs:['new.cpp']}),/changed/);assert.equal(raced,true);}
