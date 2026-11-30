@@ -5362,8 +5362,10 @@ func decodeContractReturn(encoded string, outputs []string) string {
 				return encoded
 			}
 		}
-		if width <= 64 {
-			return strconv.FormatInt(int64(binary.BigEndian.Uint64(wordBytes[lowWordOffset:])), 10)
+		low := binary.BigEndian.Uint64(wordBytes[lowWordOffset:])
+		if width <= 64 || ((int64(low) < 0) == negative &&
+			bytes.Count(wordBytes[start:lowWordOffset], []byte{extension}) == lowWordOffset-start) {
+			return strconv.FormatInt(int64(low), 10)
 		}
 	}
 	word := new(big.Int).SetBytes(wordBytes)

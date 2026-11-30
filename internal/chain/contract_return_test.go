@@ -1973,6 +1973,12 @@ func TestIDECompiledSignedShift(t *testing.T) {
 	for _, tc := range []struct{ name, input, shift, encoded, value string }{
 		{"positive", word("b"), word("1"), word("5"), "5"},
 		{"negative", strings.Repeat("f", 63) + "9", word("1"), strings.Repeat("f", 63) + "c", "-4"},
+		{"int64-minimum", strings.Repeat("f", 48) + "8000000000000000", word("0"), strings.Repeat("f", 48) + "8000000000000000", "-9223372036854775808"},
+		{"int64-maximum", word("7fffffffffffffff"), word("0"), word("7fffffffffffffff"), "9223372036854775807"},
+		{"below-int64", strings.Repeat("f", 48) + "7fffffffffffffff", word("0"), strings.Repeat("f", 48) + "7fffffffffffffff", "-9223372036854775809"},
+		{"above-int64", word("8000000000000000"), word("0"), word("8000000000000000"), "9223372036854775808"},
+		{"negative-with-small-low-word", strings.Repeat("f", 48) + "0000000000000001", word("0"), strings.Repeat("f", 48) + "0000000000000001", "-18446744073709551615"},
+		{"positive-with-small-low-word", word("10000000000000001"), word("0"), word("10000000000000001"), "18446744073709551617"},
 		{"minimum-no-shift", minimum, word("0"), minimum, "-57896044618658097711785492504343953926634992332820282019728792003956564819968"},
 		{"minimum-shift-once", minimum, word("1"), "c" + minimum[1:], "-28948022309329048855892746252171976963317496166410141009864396001978282409984"},
 		{"minimum-255", minimum, word("ff"), minusOne, "-1"},
