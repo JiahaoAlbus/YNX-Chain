@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/chain-core.yml'
 RESOURCE_WORKFLOW = ROOT / '.github/workflows/resource-market-ci.yml'
 CHECKER = ROOT / 'scripts/verify/integration-contract-check.mjs'
+TRANSACTION_CLI = 'cmd/ynx-consensus-tx'
 
 
 def selected_paths(workflow):
@@ -29,6 +30,23 @@ def selected_paths(workflow):
     command = match.group(0).split('git diff --name-only')[-1]
     path_text = command.split('-- \\\n', 1)[1].rsplit(' > ', 1)[0]
     return shlex.split(path_text.replace('\\\n', ' '))
+
+
+def integration_input_files():
+    return {
+        '.github/workflows/chain-core.yml',
+        '.github/workflows/resource-market-ci.yml',
+        'scripts/verify/integration-contract-check.mjs',
+        'scripts/ops/test_validate_integration_contract_ci.py',
+        *re.findall(r'(?:readJSON|readFileSync)\("([^"\n]+)"', CHECKER.read_text()),
+    }
+
+
+def transaction_cli_files():
+    # The normal CLI is built as a package. Keep split sources and tests in
+    # the trigger, including newly tracked files, rather than only main.go.
+    listing = subprocess.check_output(['git', 'ls-files', '-z', '--', TRANSACTION_CLI], cwd=ROOT, text=True)
+    return set(listing.split('\0')) - {''}
 
 
 def validate_go_dependency_triggers(workflow):
@@ -172,24 +190,27 @@ class IntegrationContractCI(unittest.TestCase):
         self.paths = selected_paths(self.workflow)
 
     def test_all_actual_checker_inputs_have_one_selected_path(self):
-        inputs = re.findall(r'(?:readJSON|readFileSync)\("([^"\n]+)"', CHECKER.read_text())
-        expected = {
-            '.github/workflows/chain-core.yml',
-            '.github/workflows/resource-market-ci.yml',
-            'scripts/verify/integration-contract-check.mjs',
-            'scripts/ops/test_validate_integration_contract_ci.py',
-            *inputs,
-        }
+        inputs = integration_input_files()
+        cli_files = transaction_cli_files()
+        self.assertIn(f'{TRANSACTION_CLI}/main.go', inputs & cli_files)
+        self.assertIn(f'{TRANSACTION_CLI}/pq_whole.go', cli_files)
         self.assertEqual(len(self.paths), len(set(self.paths)))
-        self.assertEqual(set(self.paths), expected)
-        for path in self.paths:
+        self.assertEqual(set(self.paths), (inputs - cli_files) | {TRANSACTION_CLI})
+        self.assertTrue((ROOT / TRANSACTION_CLI).is_dir())
+        for path in inputs | cli_files:
             self.assertTrue((ROOT / path).is_file(), path)
+            matching = [selector for selector in self.paths if selector == path or
+                        (selector == TRANSACTION_CLI and path.startswith(TRANSACTION_CLI + '/'))]
+            self.assertEqual(len(matching), 1, path)
 
     def test_every_selected_input_triggers_the_existing_workflow(self):
-        trigger = self.workflow.split('  workflow_dispatch:', 1)[0]
-        globs = re.findall(r'^      - "([^"]+)"$', trigger, re.M)
-        for path in self.paths:
-            self.assertTrue(any(fnmatch.fnmatchcase(path, glob) for glob in globs), path)
+        push = self.workflow.split('\n  push:\n', 1)[1].split('\n  pull_request:\n', 1)[0]
+        pull = self.workflow.split('\n  pull_request:\n', 1)[1].split('\n  workflow_dispatch:', 1)[0]
+        files = integration_input_files() | transaction_cli_files()
+        for section in (push, pull):
+            globs = re.findall(r'^      - "([^"]+)"$', section, re.M)
+            for path in files:
+                self.assertTrue(any(fnmatch.fnmatchcase(path, glob) for glob in globs), path)
 
     def test_go_dependency_and_fork_changes_trigger_push_and_pull_request(self):
         validate_go_dependency_triggers(self.workflow)
@@ -219,18 +240,22 @@ class IntegrationContractCI(unittest.TestCase):
 
     def test_pull_request_security_job_executes_the_original_eight_commands(self):
         validate_go_pr_security_job(self.workflow)
+        marker = '\n  pr-go-security:\n'
+        before, remainder = self.workflow.split(marker, 1)
+        next_job = '\n  contract-tooling:\n'
+        job, after = remainder.split(next_job, 1)
+
+        def require_rejection(old, new):
+            self.assertEqual(job.count(old), 1, old)
+            changed = before + marker + job.replace(old, new, 1) + next_job + after
+            with self.subTest(change=old), self.assertRaises(AssertionError):
+                validate_go_pr_security_job(changed)
+
         for missing in ('./cmd/ynx-abci', './cmd/ynx-consensus-keycheck',
                         'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
                         'go run golang.org/x/vuln/cmd/govulncheck@v1.1.4'):
-            malformed = self.workflow.replace(missing, '', 1)
-            with self.assertRaises(AssertionError):
-                validate_go_pr_security_job(malformed)
-        malformed = self.workflow.replace("    if: github.event_name == 'pull_request'\n", "    if: false\n", 1)
-        with self.assertRaises(AssertionError):
-            validate_go_pr_security_job(malformed)
-        marker = '\n  pr-go-security:\n'
-        before, remainder = self.workflow.split(marker, 1)
-        job, after = remainder.split('\n  contract-tooling:\n', 1)
+            require_rejection(missing, '')
+        require_rejection("    if: github.event_name == 'pull_request'\n", "    if: false\n")
         for header in (
             '      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4\n',
             '      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v5\n',
@@ -238,19 +263,14 @@ class IntegrationContractCI(unittest.TestCase):
             '      - name: Check reachable vulnerabilities in the original eight production commands\n',
             '      - name: Verify Go dependency controls and unchanged module inputs\n',
         ):
-            self.assertEqual(job.count(header), 1)
-            malformed = before + marker + job.replace(header, header + '        if: false\n', 1) + '\n  contract-tooling:\n' + after
-            with self.subTest(header=header), self.assertRaises(AssertionError):
-                validate_go_pr_security_job(malformed)
-        for old, new in (("CGO_ENABLED: '0'", "CGO_ENABLED: '1'"),
-                         ('third_party/cometbft/go.sum', 'missing-fork-sum'),
-                         ('git diff --cached --exit-code', 'git diff --exit-code')):
-            malformed = before + marker + job.replace(old, new, 1) + '\n  contract-tooling:\n' + after
-            with self.subTest(old=old), self.assertRaises(AssertionError):
-                validate_go_pr_security_job(malformed)
-        malformed = self.workflow.replace('        run: >-\n          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4', '        if: false\n        run: >-\n          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4', 1)
-        with self.assertRaises(AssertionError):
-            validate_go_pr_security_job(malformed)
+            require_rejection(header, header + '        if: false\n')
+        require_rejection("CGO_ENABLED: '0'", "CGO_ENABLED: '1'")
+        for flags in ('--exit-code', '--cached --exit-code'):
+            guard = f'git diff {flags} -- go.mod go.sum third_party/cometbft/go.mod third_party/cometbft/go.sum'
+            require_rejection(guard, guard.replace('third_party/cometbft/go.sum', 'missing-fork-sum'))
+        require_rejection('git diff --cached --exit-code', 'git diff --exit-code')
+        scan = '        run: >-\n          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4'
+        require_rejection(scan, '        if: false\n' + scan)
 
     def test_normal_gate_runs_original_checker_without_soft_failure(self):
         job = self.workflow.split('\n  normal-integration-contract:\n', 1)[1].split('\n  verify:\n', 1)[0]
@@ -293,6 +313,8 @@ class IntegrationContractCI(unittest.TestCase):
                 validate_ide_fee_job(self.workflow.replace(job, job.replace(old, new, 1), 1))
 
     def test_real_git_diff_selects_source_changes_and_ignores_unrelated_files(self):
+        cli_files = transaction_cli_files()
+        inputs = integration_input_files() | cli_files
         with tempfile.TemporaryDirectory(prefix='ynx-integration-scope-') as directory:
             root = Path(directory)
 
@@ -302,21 +324,25 @@ class IntegrationContractCI(unittest.TestCase):
             git('init', '-q')
             git('config', 'user.name', 'Integration scope test')
             git('config', 'user.email', 'scope-test@invalid.example')
-            for path in [*self.paths, 'unrelated.txt']:
+            unrelated = f'{TRANSACTION_CLI}-other/notes.txt'
+            for path in sorted(inputs | {unrelated}):
                 file = root / path
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text('original\n')
             git('add', '.')
             git('commit', '-qm', 'original')
             before = git('rev-parse', 'HEAD')
-            for path in self.paths:
+            for path in sorted(inputs):
                 (root / path).write_text('changed source\n')
             git('add', '.')
             git('commit', '-qm', 'changed integration inputs')
             after = git('rev-parse', 'HEAD')
-            actual = git('diff', '--name-only', before, after, '--', *self.paths).splitlines()
-            self.assertEqual(set(actual), set(self.paths))
-            (root / 'unrelated.txt').write_text('unrelated change\n')
+            diff = ('diff', '--name-only', before, after, '--')
+            self.assertEqual(set(git(*diff, *self.paths).splitlines()), inputs)
+            cli_main = f'{TRANSACTION_CLI}/main.go'
+            narrowed = [cli_main if path == TRANSACTION_CLI else path for path in self.paths]
+            self.assertEqual(inputs - set(git(*diff, *narrowed).splitlines()), cli_files - {cli_main})
+            (root / unrelated).write_text('unrelated change\n')
             git('add', '.')
             git('commit', '-qm', 'unrelated change')
             self.assertEqual(git('diff', '--name-only', after, 'HEAD', '--', *self.paths), '')
