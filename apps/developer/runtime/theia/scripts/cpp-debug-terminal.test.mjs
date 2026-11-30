@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, realpath, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
 const require = createRequire(import.meta.url);
 const { CppDebugTerminalContribution } = require('../../ynx-workbench/lib/cpp-debug-terminal');
 const { createCppTerminalDevice } = require('../../ynx-workbench/lib/cpp-terminal-device');
@@ -52,6 +53,11 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
   let output='';const received=new Promise(resolve=>terminal.outputStream.on('data',chunk=>{output+=chunk;if(output.includes('YNX_CPP_DEVICE_OUTPUT'))resolve();}));
   const slave=await open(result.device,'w');try{await slave.writeFile('YNX_CPP_DEVICE_OUTPUT\n');}finally{await slave.close();}let timer;
   try{await Promise.race([received,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original PTY output was not received.')),3000);})]);}finally{clearTimeout(timer);}
+  const input=await open(result.device,constants.O_RDONLY|constants.O_NONBLOCK);try{
+   terminal.write('YNX_CPP_DEVICE_INPUT\n');let data='',end=Date.now()+3000;const bytes=Buffer.alloc(1024);
+   while(!data.includes('YNX_CPP_DEVICE_INPUT')&&Date.now()<end){try{const result=await input.read(bytes,0,bytes.length,null);data+=bytes.subarray(0,result.bytesRead).toString();}catch(error){if(error.code!=='EAGAIN')throw error;}if(!data.includes('YNX_CPP_DEVICE_INPUT'))await new Promise(resolve=>setTimeout(resolve,10));}
+   assert.match(data,/YNX_CPP_DEVICE_INPUT/);
+  }finally{await input.close();}
   terminal.kill();await exited;stopped=true;await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);
  }finally{if(!stopped){terminal.kill();await exited;}terminal.outputStream.destroy();terminal.inputStream.destroy();}
 });
