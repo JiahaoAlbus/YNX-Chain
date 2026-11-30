@@ -3,7 +3,7 @@ import { applyPackageMetadata, persistTerminalWorkspace, terminalCommonBase, mer
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { applyEditorContent } from "../editor/editor-content";
+import { applyEditorContent, savedWorkspaceIsCurrent } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -411,26 +411,22 @@ export function Workbench() {
   const save = async () => {
     try { await saveProject(project); }
     catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
-    if (workspaceKeyRef.current !== workspaceKey) return { saved: false, localSaved: true, remoteSaved: false };
+    if (!savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked) return { saved: false, localSaved: true, remoteSaved: false };
-    const clearActiveDirty = () =>
-      setDirty((current) => {
-        const next = new Set(current);
-        next.delete(project.active);
-        return next;
-      });
+    const clearSavedDirty = () => setDirty(new Set());
     if (hydrated && !terminalActive && !packageBusy && !collaborationSession && workspaceKey !== lastSynced.current) {
       try {
         const saved = await saveWorkspace(project.id, project.remoteRevision, workspace);
+        if (workspaceProjectRef.current !== project.id) return { saved: false, localSaved: true, remoteSaved: true };
         lastSynced.current = workspaceKey;
         setWorkspaceAdmitted(true);
-        setProject((current) => ({ ...current, remoteRevision: saved.revision }));
-        const unchanged = workspaceKeyRef.current === workspaceKey;
-        if (unchanged) clearActiveDirty();
+        setProject((current) => current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
+        const unchanged = savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current);
+        if (unchanged) clearSavedDirty();
         return { saved: unchanged, localSaved: true, remoteSaved: true };
       } catch (error) { setRuntime((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable"); return { saved: false, localSaved: true, remoteSaved: false }; }
     }
-    clearActiveDirty();
+    clearSavedDirty();
     return { saved: true, localSaved: true, remoteSaved: workspaceKey === lastSynced.current };
   };
   const create = (path: string, kind: "file" | "folder") => {
