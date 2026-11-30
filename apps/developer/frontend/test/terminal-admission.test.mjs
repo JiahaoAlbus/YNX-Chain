@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, stopSelectedTerminals, terminalCommonBase } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopSelectedTerminals, terminalCommonBase } from "../src/terminal/admission.ts";
+import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('late terminal snapshot cannot be used for a different project', async () => {
+  let projectId = 'one'; const pending = deferred();
+  const request = readForCurrentProject('one', () => projectId, () => pending.promise);
+  projectId = 'two'; pending.resolve({ revision: 3, files: { 'a.ts': 'remote' } });
+  assert.equal(await request, undefined);
+  assert.equal(await readForCurrentProject('two', () => projectId, async () => null), null);
+});
+
+test('terminal merge retains an editor event not yet committed to React state', () => {
+  const base = { name: 'project', files: { 'a.ts': 'before', 'b.ts': 'before' }, folders: [], open: ['a.ts'], active: 'a.ts' };
+  const project = { ...base, id: 'one', revision: 1 }, pending = { projectId: 'one', files: new Map() };
+  stageEditorContent(pending, 'one', 'a.ts', 'latest local input');
+  const local = mergePendingEditorContent(project, pending), remote = { ...base, files: { ...base.files, 'b.ts': 'terminal output' } };
+  const merged = mergeStoppedTerminalWorkspace(base, local, remote);
+  assert.equal(merged.files['a.ts'], 'latest local input');
+  assert.equal(merged.files['b.ts'], 'terminal output');
+  assert.equal(project.files['a.ts'], 'before');
+});
 
 test("selected terminal stop and synchronization completes before package admission", async () => {
   const events = [], stopped = deferred(); let live = true;

@@ -13,6 +13,10 @@ export function mergeTerminalFiles(base: Record<string, string>, local: Record<s
   return files;
 }
 type TerminalWorkspace = { name: string; files: Record<string, string>; folders: string[]; open: string[]; active: string };
+export async function readForCurrentProject<T>(projectId: string, currentProjectId: () => string, read: () => Promise<T>): Promise<T | undefined> {
+  const value = await read();
+  return currentProjectId() === projectId ? value : undefined;
+}
 export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: TerminalWorkspace, remote: TerminalWorkspace): TerminalWorkspace {
   const changedUnder = (folder: string, side: TerminalWorkspace) => {
     const prefix = `${folder}/`;

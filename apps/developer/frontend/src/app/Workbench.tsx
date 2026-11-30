@@ -1,5 +1,5 @@
 import { readOpenedFiles } from "../explorer/openFiles";
-import { applyPackageMetadata, persistTerminalWorkspace, terminalCommonBase, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopSelectedTerminals } from "../terminal/admission";
+import { applyPackageMetadata, persistTerminalWorkspace, readForCurrentProject, terminalCommonBase, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopSelectedTerminals } from "../terminal/admission";
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
@@ -782,9 +782,10 @@ export function Workbench() {
   const refreshWorkspace = useCallback(
     async (revision: number) => {
       if (packageSequence.current) return;
-      const remote = await loadWorkspace(project.id);
+      const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
+      if (remote === undefined) return;
       if (!remote || remote.revision !== revision) return;
-      if (workspaceKeyRef.current !== lastSynced.current) { setRuntime("Terminal changes saved · local edits retained"); return; }
+      if (workspaceKeyRef.current !== lastSynced.current || (pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size)) { setRuntime("Terminal changes saved · local edits retained"); return; }
       lastSynced.current = JSON.stringify({
         name: remote.name,
         folders: remote.folders,
@@ -792,7 +793,7 @@ export function Workbench() {
         open: remote.open,
         active: remote.active,
       });
-      setProject((current) => ({
+      setProject((current) => current.id !== project.id ? current : ({
         ...current,
         name: remote.name,
         folders: remote.folders,
@@ -806,12 +807,14 @@ export function Workbench() {
     [project.id],
   );
   const refreshTerminalWorkspace = useCallback(async (revision: number) => {
+    if (workspaceProjectRef.current !== project.id) return;
     setTerminalSyncBlocked(true);
     try {
-      const remote = await loadWorkspace(project.id);
-      if (baselineProject.current !== project.id) return;
+      const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
+      if (remote === undefined || baselineProject.current !== project.id) return;
       if (!remote || remote.revision !== revision || !lastSynced.current) throw new Error("Terminal synchronization could not establish the saved common base. Both copies are retained.");
-      const local = JSON.parse(workspaceKeyRef.current), base = JSON.parse(lastSynced.current);
+      const current = mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current);
+      const local = { name: current.name, folders: current.folders, files: current.files, open: current.open, active: current.active }, base = JSON.parse(lastSynced.current);
       const merged = mergeStoppedTerminalWorkspace(base, local, remote);
       const remoteKey = JSON.stringify({ name: remote.name, folders: remote.folders, files: remote.files, open: remote.open, active: remote.active });
       // Publish the merged model and its actual server revision together before
@@ -822,6 +825,7 @@ export function Workbench() {
       setRuntime("Terminal synchronized · local edits retained");
       setTerminalSyncBlocked(false);
     } catch (error) {
+      if (workspaceProjectRef.current !== project.id) return;
       setRuntime(error instanceof Error ? error.message : "Terminal synchronization failed. Both copies are retained.");
       setWorkspaceAdmitted(false);
     }
