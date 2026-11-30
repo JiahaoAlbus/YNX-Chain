@@ -1,0 +1,34 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c8063216ea5ec14602a575b5f80fd5b6039603536600460a7565b604b565b60405190815260200160405180910390f35b5f815f0360905760405162461bcd60e51b815260206004820152600f60248201526e6e6f6e2d7a65726f2073747269646560881b604482015260640160405180910390fd5b50815b8181111560a1578190036093565b92915050565b5f806040838503121560b7575f80fd5b5050803592602090910135915056fea2646970667358221220230979f78a37fa4466e9d384d32fe87d828cbbc9e87191024e9a88ec52a1291464736f6c63430008180033",
+  "methodIdentifiers": {
+    "remainder(uint256,uint256)": "216ea5ec"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "start",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "stride",
+          "type": "uint256"
+        }
+      ],
+      "name": "remainder",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "result",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract SubtractionPreview {\n    function remainder(uint256 start, uint256 stride) external pure returns (uint256 result) {\n        require(stride != 0, \"non-zero stride\");\n        assembly {\n            for { result := start } gt(result, stride) { } {\n                result := sub(result, stride)\n            }\n        }\n    }\n}\n"
+}

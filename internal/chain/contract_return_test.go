@@ -1430,6 +1430,32 @@ func TestIDEStaticSignedDivide(t *testing.T) {
 	}
 }
 
+func TestIDECompiledSubtractionLoop(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-subtraction-loop.json", 1)
+	selector := methods["remainder(uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector")
+	}
+	for _, tc := range []struct {
+		name                string
+		start, stride, want uint64
+	}{
+		{"small-words", 253, 3, 1},
+		{"wide-words", 1<<45 + 9, 1 << 40, 9},
+		{"no-loop", 3, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("0x%s%064x%064x", selector, tc.start, tc.stride)
+			got, err := devnet.CallContract(address, input)
+			if err != nil || got.ReturnValue != strconv.FormatUint(tc.want, 10) ||
+				got.EncodedResult != fmt.Sprintf("0x%064x", tc.want) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled subtraction returned %+v (%v), want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIDECompiledRemainder(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-remainder.json", 2)
 	word := func(n int64) string { return hexWord(big.NewInt(n))[2:] }

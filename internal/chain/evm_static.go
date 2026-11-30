@@ -203,11 +203,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if vm.allowIDEOpcodes && a.IsUint64() && b.IsUint64() {
 				sum, carry := bits.Add64(a.Uint64(), b.Uint64(), 0)
 				if carry == 0 {
-					if sum < uint64(len(ideSmallStackWords)) {
-						vm.stack = append(vm.stack, &ideSmallStackWords[sum])
-					} else {
-						vm.stack = append(vm.stack, new(big.Int).SetUint64(sum))
-					}
+					vm.pushIDEUint64(sum)
 					continue
 				}
 			}
@@ -222,6 +218,13 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
+			}
+			if vm.allowIDEOpcodes && a.IsUint64() && b.IsUint64() {
+				difference, borrow := bits.Sub64(a.Uint64(), b.Uint64(), 0)
+				if borrow == 0 {
+					vm.pushIDEUint64(difference)
+					continue
+				}
 			}
 			vm.pushArithmetic(new(big.Int).Sub(a, b))
 		case (op == 0x04 || op == 0x05) && vm.allowIDEOpcodes: // DIV, SDIV
@@ -442,13 +445,10 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			vm.stack = append(vm.stack, vm.loadWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			size := len(calldata)
-			switch {
-			case !vm.allowIDEOpcodes:
+			if vm.allowIDEOpcodes {
+				vm.pushIDEUint64(uint64(size))
+			} else {
 				vm.push(big.NewInt(int64(size)))
-			case size < len(ideSmallStackWords):
-				vm.stack = append(vm.stack, &ideSmallStackWords[size])
-			default:
-				vm.stack = append(vm.stack, big.NewInt(int64(size)))
 			}
 		case (op == 0x37 || op == 0x39) && vm.allowIDEOpcodes: // CALLDATACOPY, CODECOPY
 			destination, source, err := vm.pop2()
@@ -713,6 +713,14 @@ func (vm *evmSubsetVM) pushArithmetic(value *big.Int) {
 		value.Mod(value, uint256Mod)
 	}
 	vm.stack = append(vm.stack, value)
+}
+
+func (vm *evmSubsetVM) pushIDEUint64(value uint64) {
+	if value < uint64(len(ideSmallStackWords)) {
+		vm.stack = append(vm.stack, &ideSmallStackWords[value])
+		return
+	}
+	vm.stack = append(vm.stack, new(big.Int).SetUint64(value))
 }
 
 func (vm *evmSubsetVM) pushBool(value bool) {
