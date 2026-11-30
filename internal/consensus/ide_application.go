@@ -166,9 +166,48 @@ func cloneBFTContracts(values []BFTContract) []BFTContract {
 func cloneBFTEVMReceipts(values []BFTEVMReceipt) []BFTEVMReceipt {
 	out := make([]BFTEVMReceipt, len(values))
 	copy(out, values)
+	var logCount, topicCount, writeCount int
 	for i := range out {
-		out[i].StorageWrites = append([]chain.StorageWrite(nil), out[i].StorageWrites...)
-		out[i].Logs = cloneBFTEVMLogs(out[i].Logs)
+		receipt := &out[i]
+		logCount += len(receipt.Logs)
+		writeCount += len(receipt.StorageWrites)
+		if len(receipt.Logs) == 0 {
+			receipt.Logs = []BFTEVMLog{}
+		}
+		if len(receipt.StorageWrites) == 0 {
+			receipt.StorageWrites = nil
+		}
+		for _, log := range receipt.Logs {
+			topicCount += len(log.Topics)
+		}
+	}
+	if logCount == 0 && writeCount == 0 {
+		return out
+	}
+	// Allocate each payload array once. Limit every view to its own range,
+	// so appending to one receipt or log cannot overwrite the next one.
+	logs := make([]BFTEVMLog, logCount)
+	topics := make([]string, topicCount)
+	writes := make([]chain.StorageWrite, writeCount)
+	for i := range out {
+		receipt := &out[i]
+		if n := len(receipt.StorageWrites); n != 0 {
+			copy(writes[:n], receipt.StorageWrites)
+			receipt.StorageWrites, writes = writes[:n:n], writes[n:]
+		}
+		if n := len(receipt.Logs); n != 0 {
+			copy(logs[:n], receipt.Logs)
+			receipt.Logs, logs = logs[:n:n], logs[n:]
+			for j := range receipt.Logs {
+				log := &receipt.Logs[j]
+				if count := len(log.Topics); count != 0 {
+					copy(topics[:count], log.Topics)
+					log.Topics, topics = topics[:count:count], topics[count:]
+				} else {
+					log.Topics = nil
+				}
+			}
+		}
 	}
 	return out
 }
