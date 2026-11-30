@@ -8,6 +8,7 @@ const { StringDecoder } = require('node:string_decoder');
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
   let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, opened = false, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, replayTimer, inputBytes = 0;
+  let scopeInvalid = false;
   let ackResolve, ackTimer;
   const settleAck = confirmed => {
     clearTimeout(ackTimer); ackTimer = undefined;
@@ -16,7 +17,19 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   };
   const inputQueue = [];
   const write = text => output.fire(text);
+  function ensureCurrent() {
+    if (scopeInvalid) return false;
+    let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
+    if (current) return true;
+    scopeInvalid = true;
+    if (inputPending || legacyInputSent) markInputUnknown();
+    if (ackRequested && !acknowledged) settleAck(false);
+    clearTimeout(retry); clearTimeout(replayTimer); inputQueue.length = 0; inputBytes = 0; pendingHigh = '';
+    if (!closed) write('\r\n[The original project changed; reopen recovery in the original project.]\r\n');
+    socket?.destroy(); return false;
+  }
   function send(value) {
+    if (!ensureCurrent()) return false;
     try { if (!socket || socket.destroyed) throw Error('Original terminal connection is unavailable.'); socket.write(JSON.stringify(value) + '\n'); return true; }
     catch {
       if (value.op === 'input' || value.op === 'input-observed' || value.op === 'resize') markInputUnknown();
@@ -45,12 +58,12 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   }
   const unavailable = () => { if (!closed && !warned) { warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n'); } };
   const reconnect = () => {
-    if (closed || acknowledged) return;
+    if (closed || acknowledged || scopeInvalid) return;
     if (!ackRequested && !retirementUncertain && attempts++ < 120) { retry = setTimeout(connect, 250); retry.unref?.(); }
     else unavailable();
   };
   function connect() {
-    if (closed) return;
+    if (closed || !ensureCurrent()) return;
     let path;
     try {
       path = journal.terminalLocation(control.ipc, control.socketName);
@@ -60,7 +73,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     socket.on('error', () => {});
     socket.on('connect', () => { if (!closed) send({ op: 'attach', request: control.request, token: control.token, cursor }); });
     socket.on('data', chunk => {
-      if (closed) return;
+      if (closed || !ensureCurrent()) return;
       buffer += chunk;
       for (let at; (at = buffer.indexOf('\n')) >= 0;) {
         if (Buffer.byteLength(buffer.slice(0, at)) > 256 * 1024) { socket.destroy(); return; }
@@ -100,7 +113,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { if (closed) return; if (!opened) { opened = true; connect(); } if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
-      if (closed) return;
+      if (closed || !ensureCurrent()) return;
       if (typeof data !== 'string' || !data.length) return;
       if (inputOverflow) return;
       if ((attached || socket && !socket.destroyed) && !ended && !inputUncertain) {
@@ -118,7 +131,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
       } else if (!ended && inputUncertain) write('\r\n[Original task control is unknown; input was not sent.]\r\n');
       else if (!ended) { inputOverflow = true; pendingHigh = ''; write('\r\n[Original terminal input was not sent; reopen this recovery view before entering more.]\r\n'); unavailable(); }
     },
-    setDimensions(value) { if (!closed && !inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
+    setDimensions(value) { if (!closed && ensureCurrent() && !inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
       if (closed) return;
       if (ackRequested && !acknowledged) settleAck(false);
@@ -130,7 +143,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, acknowledge() {
-    if (closed || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
+    if (closed || !ensureCurrent() || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
     ackRequested = true;
     const result = new Promise(resolve => { ackResolve = resolve; });
     ackTimer = setTimeout(() => settleAck(false), options.ackTimeoutMs ?? 5000); ackTimer.unref?.();

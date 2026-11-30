@@ -294,7 +294,7 @@ function registerCppRun(vscode, context, env) {
     const controls = taskIntent.listTerminals(); let opened = 0;
     for (const control of controls) {
       assertCurrent();
-      if (openRecovered(control.request, onClose => createRecoveredTerminal(vscode, taskIntent, control, { onClose }))) opened++;
+      if (openRecovered(control.request, onClose => createRecoveredTerminal(vscode, taskIntent, control, { onClose, isCurrent: current }))) opened++;
     }
     if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered'));
   }
