@@ -344,12 +344,22 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	defer server.Close()
 
 	const caller = "0x000102030405060708090a0b0c0d0e0f10111213"
+	nativeCaller, err := accountaddress.Encode(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCallerChecksum := nativeCaller[:len(nativeCaller)-1] + "q"
+	if badCallerChecksum == nativeCaller {
+		badCallerChecksum = nativeCaller[:len(nativeCaller)-1] + "p"
+	}
 	selector := methods["currentCaller()"]
 	if len(selector) != 8 {
 		t.Fatal("missing compiler selector for currentCaller()")
 	}
 	for _, tc := range []struct{ name, function, callerInput, want string }{
 		{"name", "currentCaller", caller, caller},
+		{"native-caller-lowercase", "currentCaller", nativeCaller, caller},
+		{"native-caller-uppercase", " currentCaller ( ) ", " " + strings.ToUpper(nativeCaller) + " ", caller},
 		{"signature", " currentCaller ( ) ", " " + strings.ToUpper(caller) + " ", caller},
 		{"selector", "0x" + selector, "0x" + strings.Repeat("0", 40), "0x" + strings.Repeat("0", 40)},
 	} {
@@ -459,6 +469,8 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	}{
 		{"blank-caller", " "}, {"short-caller", "0x1234"}, {"non-hex-caller", "0xg" + caller[3:]},
 		{"numeric-caller", 123}, {"null-caller", nil},
+		{"native-caller-mixed-case", "Y" + nativeCaller[1:]},
+		{"native-caller-bad-checksum", badCallerChecksum},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body map[string]string
@@ -475,12 +487,14 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 		cfg.IsPublicNet = true
 		public := httptest.NewServer(NewServer(chain.NewDevnet(cfg)))
 		defer public.Close()
-		var body map[string]string
-		doJSON(t, http.MethodPost, public.URL+"/ide/call", map[string]string{
-			"address": artifact.Address, "function": "currentCaller", "caller": caller,
-		}, http.StatusBadRequest, &body)
-		if body["error"] != "IDE call caller is supported only on the local devnet" {
-			t.Fatalf("unexpected public-network response %v", body)
+		for _, input := range []string{caller, nativeCaller} {
+			var body map[string]string
+			doJSON(t, http.MethodPost, public.URL+"/ide/call", map[string]string{
+				"address": artifact.Address, "function": "currentCaller", "caller": input,
+			}, http.StatusBadRequest, &body)
+			if body["error"] != "IDE call caller is supported only on the local devnet" {
+				t.Fatalf("unexpected public-network response %v", body)
+			}
 		}
 	})
 }

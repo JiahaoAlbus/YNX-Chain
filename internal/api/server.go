@@ -1564,7 +1564,7 @@ func (s *Server) handleIDEVerify(w http.ResponseWriter, r *http.Request) {
 
 var ideSignatureSpacing = regexp.MustCompile(`[ \t\r\n]*([(),\[\]])[ \t\r\n]*`)
 
-func normalizeIDEReadTarget(target string) (string, error) {
+func normalizeIDEReadAddress(target string) (string, error) {
 	target = strings.TrimSpace(target)
 	address := strings.ToLower(target)
 	if strings.HasPrefix(address, accountaddress.HRP+"1") {
@@ -1597,15 +1597,16 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
+		input, err := normalizeIDEReadAddress(input)
 		var ok bool
 		caller, ok = parseIDECallAddress(input)
-		if !ok {
+		if err != nil || !ok {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
 	}
 
-	address, err := normalizeIDEReadTarget(req.Address)
+	address, err := normalizeIDEReadAddress(req.Address)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "contract not found")
 		return
@@ -1653,7 +1654,7 @@ func (s *Server) handleIDEVerifier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, evidence)
 }
 func (s *Server) handleContractLookup(w http.ResponseWriter, r *http.Request) {
-	address, err := normalizeIDEReadTarget(r.PathValue("address"))
+	address, err := normalizeIDEReadAddress(r.PathValue("address"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "contract not found")
 		return

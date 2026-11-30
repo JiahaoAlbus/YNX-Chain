@@ -80,6 +80,14 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		}
 		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(payload))
 	}
+	nativeCaller, err := accountaddress.Encode(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCallerChecksum := nativeCaller[:len(nativeCaller)-1] + "q"
+	if badCallerChecksum == nativeCaller {
+		badCallerChecksum = nativeCaller[:len(nativeCaller)-1] + "p"
+	}
 	nativeTarget, err := accountaddress.Encode(deployed.ContractAddress)
 	if err != nil {
 		t.Fatal(err)
@@ -90,9 +98,9 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 	}
 	limitCalldata := "06661abd" + strings.Repeat("00", 4096-4)
 	for _, tc := range []struct {
-		name, address, calldata, rawReply, message, sourceAnchor, caller, queryAddress string
-		app                                                                            *consensus.Application
-		upstream, status                                                               int
+		name, address, calldata, rawReply, message, sourceAnchor, caller, queryAddress, queryCaller string
+		app                                                                                         *consensus.Application
+		upstream, status                                                                            int
 	}{
 		{name: "live", address: deployed.ContractAddress, calldata: "0x06661abd", app: app, status: 200},
 		{name: "cold", address: deployed.ContractAddress, calldata: "0x06661abd", app: cold, status: 200},
@@ -122,6 +130,10 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		{name: "long-unprefixed-calldata", address: deployed.ContractAddress, calldata: "06661abd00", app: cold, status: 200},
 		{name: "invalid-calldata-hex", address: deployed.ContractAddress, calldata: "0x06661abg", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
 		{name: "normalized-explicit-caller", address: deployed.ContractAddress, calldata: "06661abd", caller: " " + strings.ToUpper(signer) + " ", app: cold, status: 200},
+		{name: "native-caller-lowercase", address: deployed.ContractAddress, calldata: "06661abd", caller: nativeCaller, queryCaller: signer, app: app, status: 200},
+		{name: "native-caller-uppercase-cold", address: nativeTarget, queryAddress: deployed.ContractAddress, calldata: "06661abd", caller: " " + strings.ToUpper(nativeCaller) + " ", queryCaller: signer, app: cold, status: 200},
+		{name: "native-caller-mixed-case", address: deployed.ContractAddress, calldata: "06661abd", caller: "Y" + nativeCaller[1:], status: 400, message: "canonical caller address is required"},
+		{name: "native-caller-bad-checksum", address: deployed.ContractAddress, calldata: "06661abd", caller: badCallerChecksum, status: 400, message: "canonical caller address is required"},
 		{name: "invalid-explicit-caller", address: deployed.ContractAddress, calldata: "06661abd", caller: "invalid", status: 400, message: "canonical caller address is required"},
 		{name: "missing-caller-in-response", address: deployed.ContractAddress, calldata: "0x06661abd", caller: signer, upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", chain.BoundedContractRuntimeMode, 45, "")},
 		{name: "caller-does-not-enable-write", address: deployed.ContractAddress, calldata: "0x7cf5dab0" + strings.Repeat("0", 63) + "1", caller: signer, app: cold, status: 422, message: "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
@@ -134,7 +146,10 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 				queryAddress = strings.ToLower(tc.address)
 			}
 			path := "/ide/call/" + queryAddress + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
-			caller := strings.ToLower(strings.TrimSpace(tc.caller))
+			caller := tc.queryCaller
+			if caller == "" {
+				caller = strings.ToLower(strings.TrimSpace(tc.caller))
+			}
 			if caller != "" {
 				path = "/ide/call-as/" + queryAddress + "/" + caller + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
 			}
