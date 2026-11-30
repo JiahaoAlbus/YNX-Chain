@@ -15,6 +15,16 @@ test('extension recovery commands reach the original inherited task relay',async
  await assert.rejects(channel.assertClear(),/previous C\/C\+\+ task/);
  assert.deepEqual(calls.map(value=>value.op),['list','inspect','input','list']);
 });
+test('a stalled Windows task list fails closed, bounds outstanding reads, and later recovers',async()=>{
+ const request=randomUUID(),releases=[];let calls=0;
+ const vscode={commands:{executeCommand(_name,frame){assert.deepEqual(frame,{op:'list'});calls++;if(calls<=2)return new Promise(resolve=>releases.push(resolve));return Promise.resolve({op:'list',active:request,unreviewed:{}});}}};
+ const channel=createWindowsRecoveryChannel(vscode,{listTimeoutMs:20});
+ const attempt=channel.assertClear();const outcome=await Promise.race([attempt.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),120))]);
+ try{
+  assert.notEqual(outcome,'stalled');assert.match(outcome?.message||'',/timed out/i);await assert.rejects(channel.list(),/timed out/i);await assert.rejects(channel.list(),/pending/i);assert.equal(calls,2);
+  releases[0]({op:'list',active:null,unreviewed:{}});await new Promise(resolve=>setImmediate(resolve));await assert.rejects(channel.assertClear(),/previous C\/C\+\+ task/);assert.equal(calls,3);
+ }finally{for(const release of releases)release({op:'list',active:null,unreviewed:{}});}
+});
 test('recovery RPC cannot dispatch or abandon a task and rejects malformed input',async()=>{
  let calls=0;const rpc=createRecoveryRpc({async call(){calls++;return{};}}),request=randomUUID();
  for(const frame of [{op:'start',request,command:'cmd.exe'},{op:'prepare',request},{op:'abandon-prepared',request},{op:'resize',request,cols:0,rows:20},{op:'input',request,data:'x',extra:true}])await assert.rejects(rpc.call(frame));
