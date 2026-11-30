@@ -365,7 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts|TestNativeTransferLotOrderAcrossAmountFeeAndLineage|TestNativeDeltaLateFeeFailurePreservesPriorOverlay)$'
+          tests='^(TestNativeReceiptInsertionDifferentialAndIsolation|TestNativeReceiptInsertionPriorVersionsRemainDetached|TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts|TestNativeTransferLotOrderAcrossAmountFeeAndLineage|TestNativeDeltaLateFeeFailurePreservesPriorOverlay|TestClassicTransferLargeLotSelection)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/consensus > "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"; then
             cat "$RUNNER_TEMP/ynx-native-receipt-insertion.jsonl"
             exit 1
@@ -382,6 +382,7 @@ jobs:
               'TestNativeReceiptInsertionPreservesCommittedCheckpointAcrossLayouts': ('atomic-json', 'snapshot-journal', 'block-journal'),
               'TestNativeTransferLotOrderAcrossAmountFeeAndLineage': ('distinct-fee', 'sender-as-fee', 'receiver-as-fee'),
               'TestNativeDeltaLateFeeFailurePreservesPriorOverlay': (),
+              'TestClassicTransferLargeLotSelection': ('exact-first-lot', 'fee-uses-next-lot', 'fee-returns-to-sender'),
           }
           validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus', children)
           PY

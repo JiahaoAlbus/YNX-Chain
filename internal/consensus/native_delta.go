@@ -113,6 +113,32 @@ func (a nativeAccountValue) lot(id string) int64 {
 	return a.account.Lots[id]
 }
 func (a *nativeAccountValue) setLot(id string, value int64) { a.lots = deltaPut(a.lots, id, value) }
+
+// lotKeysForSpend keeps the original ascending order of spendable lots.
+// Lots with a nonpositive balance cannot fund either movement or change lineage.
+// Accounts with a live overlay use the full key order to honor newer balances.
+func (a nativeAccountValue) lotKeysForSpend(amount int64) []string {
+	if a.lots != nil || len(a.account.Lots) < 32 {
+		return a.lotKeys()
+	}
+	keys := make([]string, 0, len(a.account.Lots))
+	first := 0
+	for id, available := range a.account.Lots {
+		if available <= 0 {
+			continue
+		}
+		if len(keys) == 0 || id < keys[first] {
+			first = len(keys)
+		}
+		keys = append(keys, id)
+	}
+	if len(keys) != 0 && a.account.Lots[keys[first]] >= amount {
+		return keys[first : first+1]
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func (a nativeAccountValue) lotKeys() []string {
 	keys := make([]string, 0, len(a.account.Lots)+deltaCount(a.lots))
 	for key := range a.account.Lots {

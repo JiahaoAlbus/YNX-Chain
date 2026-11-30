@@ -1257,7 +1257,7 @@ func (a *Application) applyTransactionAt(state executionState, payload []byte, h
 	if err := requireConsensusLegacy(state.accountPolicy, tx.From, height); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	return a.applyNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, true)
+	return a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true})
 }
 
 func (a *Application) applyAuthorizedTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
@@ -1270,8 +1270,9 @@ func (a *Application) applyNativeTransfer(state executionState, tx SignedTransac
 }
 
 type nativeTransferOptions struct {
-	moveFeeLots bool
-	traceOwned  bool
+	moveFeeLots       bool
+	traceOwned        bool
+	useFirstFundedLot bool
 }
 
 func (a *Application) executeNativeTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time, options nativeTransferOptions) (executionState, transactionExecution, error) {
@@ -1328,9 +1329,14 @@ func (a *Application) executeNativeTransfer(state executionState, tx SignedTrans
 	}
 	from := &working[0]
 	to, fee := local(tx.To), local(a.feeRecipient)
-	// Both movements update balances for existing sender keys and keep zero
-	// entries. Reuse their order, including keys added by earlier transactions.
-	senderLotKeys := sender.lotKeys()
+	// Both movements use the same sender lot order. The classic path can
+	// avoid sorting when the first funded lot covers both movements.
+	var senderLotKeys []string
+	if options.useFirstFundedLot {
+		senderLotKeys = sender.lotKeysForSpend(tx.Amount + tx.Fee)
+	} else {
+		senderLotKeys = sender.lotKeys()
+	}
 	tracePrefix, err := moveNativeLots(from, to, senderLotKeys, tx.Amount)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
