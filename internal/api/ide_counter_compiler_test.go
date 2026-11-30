@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 )
 
@@ -362,6 +363,43 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 			}
 		})
 	}
+	t.Run("native-target", func(t *testing.T) {
+		alias, err := accountaddress.Encode(artifact.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badChecksum := alias[:len(alias)-1] + "q"
+		if badChecksum == alias {
+			badChecksum = alias[:len(alias)-1] + "p"
+		}
+		for _, tc := range []struct {
+			name    string
+			address string
+			status  int
+		}{
+			{"lowercase", alias, http.StatusOK},
+			{"uppercase-padded", " " + strings.ToUpper(alias) + " ", http.StatusOK},
+			{"mixed-case", "Y" + alias[1:], http.StatusBadRequest},
+			{"bad-checksum", badChecksum, http.StatusBadRequest},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				input := map[string]string{"address": tc.address, "function": "currentCaller", "caller": caller}
+				if tc.status == http.StatusBadRequest {
+					var body map[string]string
+					doJSON(t, http.MethodPost, server.URL+"/ide/call", input, tc.status, &body)
+					if len(body) != 1 || body["error"] != "contract not found" {
+						t.Fatalf("unexpected invalid-target response: %v", body)
+					}
+					return
+				}
+				var got chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", input, tc.status, &got)
+				if got.ReturnValue != caller || got.EncodedResult != "0x"+strings.Repeat("0", 24)+caller[2:] {
+					t.Fatalf("unexpected native target preview: %+v", got)
+				}
+			})
+		}
+	})
 	t.Run("omitted-caller", func(t *testing.T) {
 		var body map[string]string
 		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{

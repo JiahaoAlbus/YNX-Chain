@@ -1577,12 +1577,8 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(function, "(") && strings.ContainsAny(function, " \t\r\n") {
 		function = ideSignatureSpacing.ReplaceAllString(function, "$1")
 	}
-	address := strings.ToLower(strings.TrimSpace(req.Address))
-	var result chain.ContractCallResult
-	var err error
-	if req.Caller == nil {
-		result, err = s.devnet.CallContract(address, function)
-	} else {
+	var caller [20]byte
+	if req.Caller != nil {
 		if s.networkConfig.IsPublicNet {
 			writeError(w, http.StatusBadRequest, "IDE call caller is supported only on the local devnet")
 			return
@@ -1592,11 +1588,29 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
-		caller, ok := parseIDECallAddress(input)
+		var ok bool
+		caller, ok = parseIDECallAddress(input)
 		if !ok {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
+	}
+
+	target := strings.TrimSpace(req.Address)
+	address := strings.ToLower(target)
+	if strings.HasPrefix(address, accountaddress.HRP+"1") {
+		normalized, err := accountaddress.Decode(target)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "contract not found")
+			return
+		}
+		address = normalized
+	}
+	var result chain.ContractCallResult
+	var err error
+	if req.Caller == nil {
+		result, err = s.devnet.CallContract(address, function)
+	} else {
 		result, err = s.devnet.CallContractAs(address, function, caller)
 	}
 	if err != nil {
