@@ -25,9 +25,9 @@ const { localProjectContext, localWorkbenchEnvironment, localWorkbenchSandboxPol
 const tick = () => new Promise(ok => setTimeout(ok, 20));
 const receipts = [];
 async function until(check) { for (let i = 0; i < 600; i++) { const value = check(); if (value) return value; await tick(); } throw Error('Timed out waiting for debug session'); }
-async function fixture(task, budget = {}) {
+async function fixture(task, budget = {}, names = {}) {
   const root = await realpath(await mkdtemp(join(artifacts, 'session-')));
-  const project = join(root, 'project'); await mkdir(project, { mode: 0o700 });
+  const project = join(root, names.project || 'project'); await mkdir(project, { mode: 0o700 });
   const context = await localProjectContext({ supportRoot: join(root, 'support'), projectDirectory: project });
   const ipc = await createLocalIpcSession(context); context.ipcTemporary = ipc.path;
   const plugins = join(context.temporary, 'plugins'); await mkdir(plugins);
@@ -47,8 +47,9 @@ async function fixture(task, budget = {}) {
   const env = localWorkbenchEnvironment(input);
   const supervisor = await createDebugSessionSupervisor({ context, plugins, runtime: budget.setupRuntime ? { root: await budget.setupRuntime(root) } : input.runtime, basePolicy, env, pathIdentities, pathIdentityHelper: helper, ...budget });
   const descriptor = { command: python, args: [join(extension, 'bundled/libs/debugpy/adapter')] };
-  await writeFile(join(project, 'target.py'), 'value = 41\nvalue += 1\nprint("YNX_PY_DEBUG", value, flush=True)\n');
-  const f = { root, project, context, ipc, input, env, basePolicy, supervisor, descriptor, extension };
+  const target = names.target || 'target.py';
+  await writeFile(join(project, target), 'value = 41\nvalue += 1\nprint("YNX_PY_DEBUG", value, flush=True)\n');
+  const f = { root, project, target, context, ipc, input, env, basePolicy, supervisor, descriptor, extension };
   try { await task(f); }
   catch (error) { receipts.push({ case: 'failure', root, message: error.message }); throw error; }
   finally {
@@ -73,10 +74,10 @@ async function admitted(f, extra = {}) {
 }
 async function launch(f, console, rpc) {
   assert.equal((await rpc.request('initialize', { adapterID: 'debugpy', linesStartAt1: true, columnsStartAt1: true, pathFormat: 'path', supportsRunInTerminalRequest: true, supportsVariableType: true })).success, true);
-  const response = rpc.request('launch', { name: 'Real bounded Python', type: 'debugpy', request: 'launch', program: console === 'internalConsole' ? 'target.py' : join(f.project, 'target.py'), cwd: f.project, console, python, justMyCode: true, subProcess: true });
+  const response = rpc.request('launch', { name: 'Real bounded Python', type: 'debugpy', request: 'launch', program: console === 'internalConsole' ? f.target : join(f.project, f.target), cwd: f.project, console, python, justMyCode: true, subProcess: true });
   if (console === 'integratedTerminal' && !rpc.autoTerminal) { const reverse = await rpc.message('dap', m => m.message.type === 'request' && m.message.command === 'runInTerminal'); rpc.send({ op: 'terminal', requestSeq: reverse.message.seq }); await rpc.message('terminalReady'); }
   await rpc.event('initialized');
-  const bp = await rpc.request('setBreakpoints', { source: { path: join(f.project, 'target.py') }, breakpoints: [{ line: 2 }] });
+  const bp = await rpc.request('setBreakpoints', { source: { path: join(f.project, f.target) }, breakpoints: [{ line: 2 }] });
   assert.equal(bp.body.breakpoints[0].verified, true);
   assert.equal((await rpc.request('configurationDone')).success, true); assert.equal((await response).success, true);
   const stopped = await rpc.event('stopped'); assert.equal(stopped.body.reason, 'breakpoint');
@@ -101,6 +102,7 @@ async function launch(f, console, rpc) {
 }
 test('official debugpy internalConsole retains launch/breakpoint/variables/step/normal exit under exact three-port policy', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'internalConsole', rpc); rpc.close(); }));
 test('official debugpy integratedTerminal uses real node-pty and same standard launch lifecycle', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }));
+test('official debugpy debugs a Python file in a special-character project path', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }, {}, { project: '项目 # % space', target: '目标 # %?.py' }));
 test('ordinary host still denies fixed debug ports, bind zero, and session cannot bind or connect another endpoint', async () => fixture(async f => {
   const a = await admitted(f), b = await admitted(f);
   const portsA = (await a.message('ready')).ports, portsB = (await b.message('ready')).ports;
