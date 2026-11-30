@@ -114,9 +114,9 @@ function environment(base, extra = {}) {
 export function debugSessionPolicy(base, ports, bootstrap) {
   if (!Array.isArray(ports) || ports.length !== 3 || new Set(ports).size !== 3 || ports.some(p => !Number.isInteger(p) || p < 1024 || p > 65535)) throw Error('Invalid debug endpoint allocation');
   if (!exact(bootstrap)) throw Error('Invalid debug bootstrap');
-  const escaped = bootstrap.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  const escape = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
   const ancestors = []; for (let p = dirname(bootstrap); p !== '/'; p = dirname(p)) ancestors.push(p);
-  return base + `\n(allow file-read* (literal "${escaped}"))` + ancestors.map(p => `\n(allow file-read-metadata (literal "${p.replaceAll('"', '\\"')}"))`).join('') +
+  return base + `\n(allow file-read* (literal "${escape(bootstrap)}"))` + ancestors.map(p => `\n(allow file-read-metadata (literal "${escape(p)}"))`).join('') +
     ports.map(p => `\n(allow network-bind (local ip "localhost:${p}"))\n(allow network-inbound (local ip "localhost:${p}"))\n(allow network-outbound (remote ip "localhost:${p}"))`).join('');
 }
 export function dapDecoder(receive) {
