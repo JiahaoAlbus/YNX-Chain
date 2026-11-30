@@ -114,6 +114,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     if (![ts.ModuleKind.CommonJS, ts.ModuleKind.Node16, ts.ModuleKind.NodeNext].includes(options.module ?? ts.ModuleKind.CommonJS))
       throw Error('This module configuration requires its project runtime. Use the configured project task.');
   }
+  const projectResolutionOptions = { ...options };
   // Preserve the configured language/type semantics; only generated debugger
   // artifacts go into this request's new directory, never the user's outDir.
   options = { ...options, rootDir: root, outDir: output, sourceMap: true, inlineSourceMap: false,
@@ -123,6 +124,14 @@ function compile(ts, root, file, output, writerOptions = {}) {
   compilerHost.readFile = host.readFile; compilerHost.fileExists = host.fileExists;
   compilerHost.directoryExists = host.directoryExists;
   compilerHost.realpath = name => permitted(name) ? ts.sys.realpath(name) : name;
+  if (projectResolutionOptions.rootDir && projectResolutionOptions.outDir) {
+    // NodeNext uses the configured root/output relationship to map package
+    // import targets back to source. Our isolated emit directory must not
+    // change that project-level module resolution.
+    compilerHost.resolveModuleNameLiterals = (literals, containingFile, redirected, _options, sourceFile) => literals.map(literal =>
+      ts.resolveModuleName(literal.text, containingFile, projectResolutionOptions, compilerHost, undefined, redirected,
+        sourceFile ? ts.getModeForUsageLocation(sourceFile, literal) : undefined));
+  }
   const runtimeSources = new Set(), outputs = new Map();
   compilerHost.writeFile = (name, text, bom, _error, sources) => {
     name = path.resolve(name);
@@ -169,7 +178,19 @@ function compile(ts, root, file, output, writerOptions = {}) {
         // Node resolves package imports and self-references from the nearest
         // package scope. Preserve only the metadata needed for that resolution;
         // never copy scripts or execute project package lifecycle hooks.
-        for (const key of ['name','imports','exports']) if (Object.hasOwn(metadata,key)) scope[key]=metadata[key];
+        const remap = value => {
+          if (typeof value === 'string' && value.startsWith('./') && projectResolutionOptions.rootDir && projectResolutionOptions.outDir) {
+            const original = path.resolve(directory,value), outDir=path.resolve(projectResolutionOptions.outDir), sourceDir=path.resolve(projectResolutionOptions.rootDir);
+            if (inside(original,outDir)) {
+              const sourceTarget=path.resolve(sourceDir,path.relative(outDir,original)),mapped=path.relative(directory,sourceTarget);
+              if (inside(sourceTarget,root) && mapped && mapped!=='..' && !mapped.startsWith('..'+path.sep) && !path.isAbsolute(mapped)) return './'+mapped.split(path.sep).join('/');
+            }
+          }
+          if (Array.isArray(value)) return value.map(remap);
+          if (value && typeof value==='object') return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,remap(item)]));
+          return value;
+        };
+        for (const key of ['name','imports','exports']) if (Object.hasOwn(metadata,key)) scope[key]=key==='name'?metadata[key]:remap(metadata[key]);
         scopes.set(directory,scope);
       }
       if (directory === root) break;

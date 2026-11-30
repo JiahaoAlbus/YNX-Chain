@@ -31,6 +31,18 @@ test('NodeNext self-references work without copying project lifecycle scripts',a
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'43');assert.equal(metadata.name,'ynx-test-local-package');assert.equal(metadata.exports,'./src/helper.js');assert.equal(Object.hasOwn(metadata,'scripts'),false);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('NodeNext package imports honor configured source and output directories',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-imports-outdir-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'ynx-outdir-self',type:'module',imports:{'#helper':'./dist/helper.js','#wild/*':'./dist/*.js'},exports:{types:'./src/helper.ts',default:'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'import { value } from "#helper"; import { value as other } from "#wild/helper"; import { value as self } from "ynx-outdir-self"; console.log(value + other + self);\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 21;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'63');await assert.rejects(fs.access(path.join(root,'dist')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('IDE debug maps use the original local source despite configured deployment paths',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-map-')));
  try {
