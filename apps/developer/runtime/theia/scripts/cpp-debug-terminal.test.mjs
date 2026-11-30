@@ -6,13 +6,14 @@ const require = createRequire(import.meta.url);
 const { CppDebugTerminalContribution } = require('../../ynx-workbench/lib/cpp-debug-terminal');
 const { createCppTerminalDevice } = require('../../ynx-workbench/lib/cpp-terminal-device');
 const id = '12345678-1234-4234-8234-123456789012';
+const projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 function event() { const listeners = new Set(); return { subscribe(fn) { listeners.add(fn); return { dispose() { listeners.delete(fn); } }; }, fire(v) { for (const fn of [...listeners]) fn(v); } }; }
 function setup(autoInitialize = true) {
   const created = event(), destroyed = event(), closed = event(), disposed = event(); let close = 0, opens = 0;
   const terminal = { terminalId: -1, dispose() { disposed.fire(); }, onTerminalDidClose: fn => closed.subscribe(fn), onDidDispose: fn => disposed.subscribe(fn), async start() { this.terminalId = 2; }, shellTerminalServer: { async close() { close++; closed.fire(); } } };
   class URI { constructor(value) { this.value = value; } withScheme() { return this; } toString() { return 'file://' + this.value; } }
   const terminals = { async newTerminal() { return terminal; }, async open() { opens++; } };
-  const context = { async getContext() { return { mode: 'local', workspace: '/project' }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; } };
+  const context = { async getContext() { return { mode: 'local', workspace: '/project', projectId }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; } };
   const contribution = new CppDebugTerminalContribution(context, terminals, { debug:{terminateDebugSession:async()=>{}}, onDidCreateDebugSession: fn => created.subscribe(fn), onDidDestroyDebugSession: fn => destroyed.subscribe(fn) }, URI, () => {}); if(autoInitialize)contribution.initialize();
   return { contribution, terminals, terminal, context, created, destroyed, closed, disposed, counts: () => ({close, opens}) };
 }
@@ -44,7 +45,7 @@ test('pending terminal creation cancellation closes eventual PTY without opening
 test('project switch during C++ terminal creation cannot start the old project holder',async()=>{
  const h=setup();let release,entered,workspace='/project',starts=0,disposed=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
- h.context.getContext=async()=>({mode:'local',workspace});h.terminals.newTerminal=async()=>{entered();await gate;return h.terminal;};
+ h.context.getContext=async()=>({mode:'local',workspace,projectId});h.terminals.newTerminal=async()=>{entered();await gate;return h.terminal;};
  h.terminal.start=async()=>{starts++;};h.terminal.dispose=()=>{disposed++;};
  const pending=h.contribution.prepare(id,'/project');await started;workspace='/other';release();
  await assert.rejects(pending,/project changed/);assert.equal(starts,0);assert.equal(disposed,1);assert.equal(h.counts().opens,0);
@@ -52,7 +53,7 @@ test('project switch during C++ terminal creation cannot start the old project h
 test('project switch during C++ PTY startup or device lookup closes the original holder',async()=>{
  for(const phase of ['start','device']){
   const h=setup();let release,entered,workspace='/project';const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
-  h.context.getContext=async()=>({mode:'local',workspace});
+  h.context.getContext=async()=>({mode:'local',workspace,projectId});
   h.terminal.start=async function(){this.terminalId=2;if(phase==='start'){entered();await gate;}};
   h.context.getCppTerminalDevice=async()=>{if(phase==='device'){entered();await gate;}return{device:'/dev/ttys001'};};
   const pending=h.contribution.prepare(id,'/project');await started;workspace='/other';release();
@@ -60,10 +61,19 @@ test('project switch during C++ PTY startup or device lookup closes the original
  }
 });
 test('same-path project replacement during C++ PTY startup rejects the old debug request',async()=>{
- const h=setup();let release,entered,projectId='original';const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
- h.context.getContext=async()=>({mode:'local',workspace:'/project',projectId});h.terminal.start=async function(){this.terminalId=2;entered();await gate;};
- const pending=h.contribution.prepare(id,'/project');await started;projectId='replacement';release();
+ const h=setup();let release,entered,currentProject=projectId;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ h.context.getContext=async()=>({mode:'local',workspace:'/project',projectId:currentProject});h.terminal.start=async function(){this.terminalId=2;entered();await gate;};
+ const pending=h.contribution.prepare(id,'/project');await started;currentProject='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';release();
  await assert.rejects(pending,/project changed/);assert.deepEqual(h.counts(),{close:1,opens:0});
+});
+test('a C++ debug terminal cannot start without a verifiable project identity',async()=>{
+ for(const missing of [undefined,'invalid']){const h=setup();let created=0;h.context.getContext=async()=>({mode:'local',workspace:'/project',projectId:missing});h.terminals.newTerminal=async()=>{created++;return h.terminal;};
+  await assert.rejects(h.contribution.prepare(id,'/project'),/project.*identity/i);assert.equal(created,0);assert.equal(h.counts().opens,0);}
+});
+test('the original local context supplies the project identity to C++ terminal preparation',async()=>{
+ const {localProjectContext}=require('../../ynx-workbench/lib/local-project-context'),h=setup();
+ h.context.getContext=async()=>localProjectContext({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'/project',YNX_LOCAL_PROJECT_ID:projectId},'darwin');
+ const result=await h.contribution.prepare(id,'/project');assert.equal(result.device,'/dev/ttys001');assert.equal(h.contribution.records.get(id).projectId,projectId);await h.contribution.release(id,true);
 });
 test('a replaced C++ PTY during device lookup is neither used nor closed',async()=>{
  const h=setup();let release,entered,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
@@ -109,7 +119,7 @@ test('failed terminal preparation and uncertain cleanup retain both original cau
 });
 
 test('duplicate concurrent requests cannot create a second terminal while context is pending', async () => {
- const h=setup();let resolve,firstContext=true;h.context.getContext=()=>{if(firstContext){firstContext=false;return new Promise(r=>resolve=r);}return Promise.resolve({mode:'local',workspace:'/project'});};const first=h.contribution.prepare(id,'/project');await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/);resolve({mode:'local',workspace:'/project'});await first;assert.equal(h.counts().opens,1);await h.contribution.release(id);
+ const h=setup();let resolve,firstContext=true;h.context.getContext=()=>{if(firstContext){firstContext=false;return new Promise(r=>resolve=r);}return Promise.resolve({mode:'local',workspace:'/project',projectId});};const first=h.contribution.prepare(id,'/project');await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/);resolve({mode:'local',workspace:'/project',projectId});await first;assert.equal(h.counts().opens,1);await h.contribution.release(id);
 });
 
 test('closing before session creation retains an ended owner and stops the late debugger', async () => {

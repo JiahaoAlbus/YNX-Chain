@@ -45,6 +45,7 @@ class CppDebugTerminalContribution {
     try {
       const context = await this.context.getContext();
       if (!current() || context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
+      if (!UUID.test(context.projectId || '')) throw Error('C/C++ terminal project identity is unavailable');
       record.projectId = context.projectId;
       record.terminal = await this.terminals.newTerminal({ title: 'C/C++ Debug', cwd: new this.URI(workspace).withScheme('file'), shellPath: '/usr/bin/tail', shellArgs: ['-f', '/dev/null'], env: { YNX_CPP_DEBUG_TERMINAL: id }, kind: 'debug', useServerTitle: false });
       this.retainOutput(record.terminal);
