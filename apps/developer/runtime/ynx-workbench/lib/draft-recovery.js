@@ -5,7 +5,7 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
@@ -291,7 +291,11 @@ class DraftRecoveryContribution {
   track(widget) {
     const uri = widget.getResourceUri()?.toString(), document = widget.editor.document;
     if (!uri || !['file', 'untitled'].includes(new URI(uri).scheme)) return;
-    if (this.tracked.has(uri)) { this.watchClose(widget, uri, this.tracked.get(uri)); return; }
+    if (this.tracked.has(uri)) {
+      const record=this.tracked.get(uri);if(document!==record.document)this.monitorSeparate(widget,uri,document);
+      this.watchClose(widget, uri, record);return;
+    }
+    this.stopSeparate(widget);
     const readBaseline = (snapshot, hasSnapshot = false) => {
       try { return Promise.resolve(this.service.getBaseline(uri, hasSnapshot ? snapshot : document.getText())).catch(error => ({ failed: true, error })); }
       catch (error) { return Promise.resolve({ failed: true, error }); }
@@ -405,10 +409,38 @@ class DraftRecoveryContribution {
     if (!this.restoration) throw Error('Original draft recovery has not started.');
     if (await this.restoration !== 'ready') throw Error('Original draft recovery is unavailable.');
   }
+  monitorSeparate(widget,uri,document) {
+    if(this.separateMonitors.has(widget))return;
+    const name=new URI(uri).path.base.replace(/[^a-zA-Z0-9._-]/g,'_').slice(-100)||'file';
+    const copyUri=URI.fromComponents({scheme:'untitled',path:`Recovered-${generateUuid()}-${name}`}).toString();
+    const monitor={uri:copyUri,document,live:true};this.separateMonitors.set(widget,monitor);
+    const schedule=()=>{
+      this.changeGeneration++;clearTimeout(monitor.timer);
+      if(document.dirty)monitor.timer=setTimeout(()=>this.checkpointSeparate(widget,monitor),200);
+    };
+    monitor.content=document.onContentChanged(schedule);monitor.dirty=document.onDirtyChanged(schedule);
+    if(document.dirty)schedule();
+  }
+  stopSeparate(widget) {
+    const monitor=this.separateMonitors.get(widget);if(!monitor)return;
+    monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();this.separateMonitors.delete(widget);
+  }
+  checkpointSeparate(widget,monitor) {
+    let text,version;try{text=monitor.document.getText();version=monitor.document.version;}
+    catch(error){this.enqueue(monitor.uri,()=>{throw error;},()=>true);return;}
+    this.enqueue(monitor.uri,async()=>{
+      if(!monitor.live || widget.isDisposed || widget.editor.document!==monitor.document || !monitor.document.dirty || monitor.document.version!==version)return;
+      const saved={uri:monitor.uri,text,baseHash:null},expected=this.snapshots.get(monitor.uri)||null;
+      this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected);
+      monitor.confirmed={version,text};
+    });
+  }
   captureSeparate(widget,uri,record,queue) {
     const document=widget.editor.document;let text,version;
     try { version=document.version;text=document.getText(); }
     catch(error) { this.enqueue(uri,()=>{throw error;},()=>true);return; }
+    const monitor=this.separateMonitors.get(widget);
+    if(monitor?.confirmed?.version===version && monitor.confirmed.text===text && this.snapshots.get(monitor.uri)?.entry.text===text)return;
     const previous=this.separateCaptures.get(widget);
     const savedUri=previous?.entry.copy?.uri || uri;
     const stillSaved=previous?.entry.state==='done' && this.snapshots.get(savedUri)?.entry.text===text;
@@ -430,6 +462,7 @@ class DraftRecoveryContribution {
         // Separate models for the same URI can hold different unsaved text.
         // Capture this view independently before its own model is released.
         if (document.dirty) this.captureSeparate(widget,uri,record,true);
+        this.stopSeparate(widget);
         return;
       }
       const others = this.editors.all.filter(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);

@@ -79,6 +79,29 @@ test('a separate editor edit during the close barrier is also backed up',async t
   const entries=(await store.list()).entries;assert.ok(entries.some(entry=>entry.text==='primary'));assert.ok(entries.some(entry=>entry.text==='secondary after'));
  }finally{release();first.dispose();second.dispose();await recovery.serial;}
 });
+test('different open editor models receive independent automatic draft checkpoints',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-auto-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:auto-views'},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,changes};};
+ const first=make('first auto'),second=make('second auto'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),recovery=new DraftRecoveryContribution({all:views},createDraftApi(store),{warn(){}},{});
+ recovery.track(first.widget);recovery.track(second.widget);await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+ let entries=(await store.list()).entries;assert.deepEqual(entries.map(entry=>entry.text).sort(),['first auto','second auto']);
+ second.document.text='second updated';second.document.version++;second.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+ entries=(await store.list()).entries;assert.deepEqual(entries.map(entry=>entry.text).sort(),['first auto','second updated']);first.widget.dispose();second.widget.dispose();await recovery.serial;
+});
+test('an unknown separate-model backup is never replayed after its receipt is lost',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:auto-unknown',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,changes};};
+ const first=make('first'),second=make('original separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store),lost=Error('original separate backup reply lost');let attempts=0;
+ const service={...api,async upsertSnapshot(entry,expected){if(entry.uri!==uri){attempts++;await api.upsertSnapshot(entry,expected);throw lost;}return api.upsertSnapshot(entry,expected);}};
+ const recovery=new DraftRecoveryContribution({all:views},service,{warn(){}},{});recovery.track(first.widget);recovery.track(second.widget);
+ try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;second.document.text='new separate';second.document.version++;second.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+  assert.equal(attempts,1);await assert.rejects(recovery.flush(),error=>error===lost);assert.ok((await store.list()).entries.some(entry=>entry.text==='original separate'));assert.equal(second.document.text,'new separate');
+ }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
+});
 test('real editor close persists a draft that a fresh store restores without changing the file',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-reopen-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk contents');
