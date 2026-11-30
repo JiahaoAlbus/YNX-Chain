@@ -104,7 +104,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
   function signalName(number) { return Object.entries(constants.signals).find(([, value]) => value === number)?.[0] || null; }
   async function start() {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.removeListener('error', reject); resolve(); }); });
-    try { onListening?.(); child = pty.spawn(command, args, { cwd, env, name: env.TERM || 'xterm-256color', cols, rows }); }
+    try { confirmRecord(onListening, undefined, 'Original terminal publication'); child = pty.spawn(command, args, { cwd, env, name: env.TERM || 'xterm-256color', cols, rows }); }
     catch (error) { server.close(); throw error; }
     // ConPTY exposes its original child PID only after the data pipe is ready.
     // Never invent a PID or treat its initial absence as a completed task.

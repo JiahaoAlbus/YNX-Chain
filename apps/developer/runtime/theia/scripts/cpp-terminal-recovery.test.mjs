@@ -10,7 +10,10 @@ import { spawn } from 'node:child_process';
 const require=createRequire(import.meta.url),ptyModule=require('node-pty');
 const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs');
-const {createPtyOwner}=require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+const {createPtyOwner:createProductionPtyOwner}=require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+// Standalone socket fixtures have no project journal; real recovery fixtures
+// provide their own publication callback and exercise durable records.
+const createPtyOwner=options=>createProductionPtyOwner({onListening(){},...options});
 function emitter(){const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for recovered terminal');await new Promise(resolve=>setTimeout(resolve,20));}}
 test('a receipt after project invalidation keeps the original input unknown and never confirms it',{timeout:5000},async t=>{

@@ -9,11 +9,21 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 const require = createRequire(import.meta.url);
-const { createPtyOwner } = require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+const { createPtyOwner: createProductionPtyOwner } = require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
+// Isolated transport fixtures do not have a project journal. Tests with a real
+// journal override this callback; absence is exercised explicitly below.
+const createPtyOwner = options => createProductionPtyOwner({ onListening() {}, ...options });
 const { terminalResizeFrame } = require('../../ynx-workbench/lib/cpp-task-supervisor.cjs');
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const pty = require('node-pty');
 async function waitFor(check) { const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for original terminal');await new Promise(resolve=>setTimeout(resolve,20));} }
+test('an unpublished original terminal cannot start a child',{timeout:5000},async t=>{
+ for(const variant of ['missing','asynchronous','asynchronous rejection','rejected'])await t.test(variant,async t=>{
+  const dir=await mkdtemp('/private/tmp/ynxpty-unpublished-');t.after(()=>rm(dir,{recursive:true,force:true}));let spawns=0;
+  const owner=createPtyOwner({pty:{spawn(){spawns++;throw Error('unpublished spawn occurred');}},command:'fixture',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),onListening:variant==='missing'?undefined:variant==='asynchronous'?()=>Promise.resolve():variant==='asynchronous rejection'?()=>Promise.reject(Error('write failed')):()=>false});
+  await assert.rejects(owner.start(),/publication/i);assert.equal(spawns,0);
+ });
+});
 function client(path, token, request, cursor=0) {
  const socket=createConnection(path),frames=[];let pending='';socket.setEncoding('utf8');socket.on('error',()=>{});socket.on('data',data=>{pending+=data;for(let at;(at=pending.indexOf('\n'))>=0;){frames.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);}});
  socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));
@@ -68,7 +78,7 @@ test('original terminal owner accepts coalesced bounded control frames in order'
  const request=randomUUID(),token=randomBytes(32).toString('hex'),connection=new EventEmitter(),received=[];let onExit;
  Object.assign(connection,{destroyed:false,setEncoding(){},write(){return true;},destroy(){this.destroyed=true;this.emit('close');},end(){this.destroy();}});
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){received.push(value);},resize(){},kill(){}};
- const owner=compiled.exports.createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:'/fixture',env:{},request,token,socket:'/fixture/socket'});await owner.start();server.emit('connection',connection);
+ const owner=compiled.exports.createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:'/fixture',env:{},request,token,socket:'/fixture/socket',onListening(){}});await owner.start();server.emit('connection',connection);
  try{const values=Array.from({length:6},(_,i)=>String(i)+'x'.repeat(65535));connection.emit('data',JSON.stringify({op:'attach',request,token})+'\n'+values.map(data=>JSON.stringify({op:'input',data})+'\n').join(''));
   assert.equal(received.length,values.length);assert.ok(received.every((value,index)=>value===values[index]));assert.equal(connection.destroyed,false);
   connection.emit('data',JSON.stringify({op:'input',data:'x'.repeat(256*1024)})+'\n'+JSON.stringify({op:'input',data:'later'})+'\n');
