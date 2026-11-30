@@ -123,6 +123,15 @@ const maxIDEMemory = 1 << 20
 
 var uint256Mod = new(big.Int).Lsh(big.NewInt(1), 256)
 
+// IDE stack words are read-only operands. Arithmetic uses a new result receiver.
+var ideSmallStackWords = func() [256]big.Int {
+	var words [256]big.Int
+	for i := range words {
+		words[i].SetUint64(uint64(i))
+	}
+	return words
+}()
+
 func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 	for vm.pc < len(code) {
 		vm.steps++
@@ -488,14 +497,21 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			vm.growMemory(int(last) + count)
 			copy(vm.memory[to:to+count], vm.memory[from:from+count])
 		case op == 0x5f: // PUSH0
-			vm.stack = append(vm.stack, new(big.Int))
+			if vm.allowIDEOpcodes {
+				vm.stack = append(vm.stack, &ideSmallStackWords[0])
+			} else {
+				vm.stack = append(vm.stack, new(big.Int))
+			}
 		case op >= 0x60 && op <= 0x7f:
 			size := int(op - 0x5f)
 			if vm.pc+size > len(code) {
 				return evmStaticResult{}, errors.New("truncated PUSH data in deployed bytecode")
 			}
-			// PUSH owns its immediate value, which is at most 32 bytes.
-			vm.stack = append(vm.stack, new(big.Int).SetBytes(code[vm.pc:vm.pc+size]))
+			if vm.allowIDEOpcodes && size == 1 {
+				vm.stack = append(vm.stack, &ideSmallStackWords[code[vm.pc]])
+			} else {
+				vm.stack = append(vm.stack, new(big.Int).SetBytes(code[vm.pc:vm.pc+size]))
+			}
 			vm.pc += size
 		case op >= 0x80 && op <= 0x8f:
 			depth := int(op - 0x7f)
@@ -597,6 +613,14 @@ func (vm *evmSubsetVM) pushArithmetic(value *big.Int) {
 }
 
 func (vm *evmSubsetVM) pushBool(value bool) {
+	if vm.allowIDEOpcodes {
+		index := 0
+		if value {
+			index = 1
+		}
+		vm.stack = append(vm.stack, &ideSmallStackWords[index])
+		return
+	}
 	word := new(big.Int)
 	if value {
 		word.SetInt64(1)

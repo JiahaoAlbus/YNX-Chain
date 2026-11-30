@@ -692,6 +692,27 @@ func TestIDEStaticDupPreservesOperands(t *testing.T) {
 	}
 }
 
+func TestIDEStaticStackConstants(t *testing.T) {
+	// Store the transformed result at offset zero and the original at offset 32.
+	const returnBoth = "5f5260205260405ff3"
+	for _, tc := range []struct{ name, opcodes, firstWord, secondWord string }{
+		{"false-not", "5f60011519", strings.Repeat("f", 64), fmt.Sprintf("%064x", 0)},
+		{"true-add", "60015f15600101", fmt.Sprintf("%064x", 2), fmt.Sprintf("%064x", 1)},
+		{"max-push1-not", "60ff8019", strings.Repeat("f", 62) + "00", fmt.Sprintf("%064x", 255)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := "0x" + tc.firstWord + tc.secondWord
+			for range 32 {
+				got, err := runStaticEVMSubset("0x"+tc.opcodes+returnBoth, "0x12345678", nil, true)
+				if err != nil || got.EncodedResult != want {
+					t.Fatalf("returned %+v (%v), want %s", got, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestIDEStaticMemoryCopy(t *testing.T) {
 	const calldata = "0x12345678"
 	const caller = "0x0000000000000000000000000000000000000001"
