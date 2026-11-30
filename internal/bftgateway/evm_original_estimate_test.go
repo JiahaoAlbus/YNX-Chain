@@ -1,7 +1,10 @@
 package bftgateway
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -28,7 +31,20 @@ func TestOriginalNativeEthereumEstimateWei(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upstream := httptest.NewServer(newABCICometFixture(t, app, int64(migration.Height)))
+	fixture := newABCICometFixture(t, app, int64(migration.Height))
+	committedHeight := strconv.FormatUint(migration.Height, 10)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/validators" {
+			fixture.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Query().Get("height") != committedHeight {
+			t.Errorf("quote requested validators outside height %s: %s", committedHeight, r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+			"block_height": committedHeight, "count": "4", "total": "4", "validators": make([]struct{}, 4),
+		}})
+	}))
 	defer upstream.Close()
 	gateway, err := New(Config{CometRPCURL: upstream.URL})
 	if err != nil {

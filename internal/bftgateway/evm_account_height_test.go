@@ -197,7 +197,9 @@ func TestEVMContractReadRejectsSnapshotHeightMismatch(t *testing.T) {
 		case "/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"node_info": map[string]any{"network": "ynx_6423-1"}, "sync_info": map[string]any{"earliest_block_height": "1", "latest_block_height": "10", "earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64), "earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"}}})
 		case "/validators":
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"validators": []any{map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"block_height": "10", "count": "4", "total": "4", "validators": make([]struct{}, 4),
+			}})
 		case "/abci_query":
 			if r.URL.Query().Get("height") != "10" {
 				t.Errorf("contract query was not pinned to committed height: %s", r.URL.RawQuery)
@@ -240,20 +242,33 @@ func TestEVMOriginalEstimatePinsSenderHeight(t *testing.T) {
 	const from = "0x1111111111111111111111111111111111111111"
 	const to = "0x2222222222222222222222222222222222222222"
 	height := "11"
+	var validatorsMismatch atomic.Bool
+	var accountReads, contractReads atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"node_info": map[string]any{"network": "ynx_6423-1"}, "sync_info": map[string]any{"earliest_block_height": "1", "latest_block_height": "10", "earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64), "earliest_block_time": "2026-01-01T00:00:00Z", "latest_block_time": "2026-01-01T00:00:00Z"}}})
 		case "/validators":
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"validators": []any{map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}}}})
+			if r.URL.Query().Get("height") != "10" || r.URL.Query().Get("page") != "1" || r.URL.Query().Get("per_page") != "100" {
+				t.Errorf("quote validator request did not use committed height 10: %s", r.URL.RawQuery)
+			}
+			validatorHeight := "10"
+			if validatorsMismatch.Load() {
+				validatorHeight = "11"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"block_height": validatorHeight, "count": "4", "total": "4", "validators": make([]struct{}, 4),
+			}})
 		case "/abci_query":
 			if r.URL.Query().Get("height") != "10" {
 				t.Errorf("quote query was not pinned to committed height: %s", r.URL.RawQuery)
 			}
 			if strings.Contains(r.URL.Query().Get("path"), "/ide/contracts/") {
+				contractReads.Add(1)
 				_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"response": map[string]any{"height": "10", "code": 1, "log": "IDE contract not found"}}})
 				return
 			}
+			accountReads.Add(1)
 			account, err := json.Marshal(chain.ConsensusAccount{Address: from, Balance: 4, Nonce: 7})
 			if err != nil {
 				t.Fatal(err)
@@ -278,4 +293,25 @@ func TestEVMOriginalEstimatePinsSenderHeight(t *testing.T) {
 	}
 	height = "10"
 	assertRPCResult(t, server.URL+"/evm", request, "0x61a8")
+	t.Run("validator-height-mismatch", func(t *testing.T) {
+		accounts, contracts := accountReads.Load(), contractReads.Load()
+		validatorsMismatch.Store(true)
+		rec := httptest.NewRecorder()
+		gateway.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/evm", strings.NewReader(request)))
+		var reply struct {
+			Result json.RawMessage
+			Error  *struct {
+				Code    int
+				Message string
+			}
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reply) != nil ||
+			len(reply.Result) != 0 || reply.Error == nil || reply.Error.Code != -32603 ||
+			reply.Error.Message != "validator observation height differs from the requested height" {
+			t.Fatalf("estimate accepted mismatched validator height: HTTP %d %s", rec.Code, rec.Body)
+		}
+		if accountReads.Load() != accounts || contractReads.Load() != contracts {
+			t.Fatal("estimate read account state after the validator observation failed")
+		}
+	})
 }

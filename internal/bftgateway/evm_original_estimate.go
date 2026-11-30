@@ -99,7 +99,7 @@ func (g *Gateway) evmEstimateOriginalNativeTransfer(ctx context.Context, params 
 	if nonce != nil && (!nonce.IsUint64() || nonce.Uint64() == math.MaxUint64) {
 		return nil, -32602, true, errors.New("nonce is exhausted")
 	}
-	status, err := g.status(ctx)
+	status, err := g.evmAccountStatus(ctx)
 	if err != nil {
 		return nil, -32603, true, err
 	}
