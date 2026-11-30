@@ -26,3 +26,25 @@ func BenchmarkPacedWaitUntil(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkPacedWaitUntilReused(b *testing.B) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"already_due", -time.Nanosecond},
+		{"one_millisecond", time.Millisecond},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var w pacedOfferWaiter
+			defer w.close()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if !w.wait(ctx, time.Now().Add(tc.delay)) {
+					b.Fatal("uncancelled wait unexpectedly stopped")
+				}
+			}
+		})
+	}
+}

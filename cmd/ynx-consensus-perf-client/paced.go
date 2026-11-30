@@ -92,9 +92,11 @@ func runPacedWorkers(ctx context.Context, o options, started time.Time, results 
 			}
 		}()
 	}
+	var offerWaiter pacedOfferWaiter
+	defer offerWaiter.close()
 	for index := range results {
 		scheduled := started.Add(time.Duration(float64(index) * float64(time.Second) / o.offeredRate))
-		if !waitUntil(ctx, scheduled) {
+		if !offerWaiter.wait(ctx, scheduled) {
 			break
 		}
 		offered := time.Now()

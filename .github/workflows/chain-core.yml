@@ -125,6 +125,53 @@ jobs:
             exit "$cat_status"
           fi
           node scripts/loadtest/check-ready-pacing-events.mjs "$RUNNER_TEMP/ready-pacing-events.jsonl" "$test_status"
+      - name: Verify ordinary paced offer timer lifecycle
+        env:
+          GOMAXPROCS: "1"
+          GOMEMLIMIT: "160MiB"
+        run: |
+          for mode in 0 1 2; do
+            events="$RUNNER_TEMP/paced-offer-waiter-$mode.jsonl"
+            test_status=0
+            GODEBUG="asynctimerchan=$mode" go test -p 1 ./cmd/ynx-consensus-perf-client \
+              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit)$' \
+              -count=1 -timeout=20s -json > "$events" || test_status=$?
+            display_status=0
+            cat "$events" || display_status=$?
+            if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+            if [ "$display_status" -ne 0 ]; then exit "$display_status"; fi
+            python3 - "$events" <<'PY'
+          import json, sys
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          expected = {
+              'TestPacedOfferWaiterReusesTimerAndDoesNotWakeEarly',
+              'TestPacedOfferWaiterCancellationRetiresTimer',
+              'TestPacedOfferWaiterContextCheckOrder',
+              'TestPacedSubmissionProceedsWhileConfirmationIsBlocked',
+              'TestPacedDeadlineDoesNotSubmitUnOfferedWork',
+              'TestPacedUnknownSubmissionIsNotObservedOrRetried',
+              'TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit',
+          }
+          package = 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client'
+          with open(sys.argv[1], 'rb') as source:
+              raw = source.read(8 * 1024 * 1024 + 1)
+          require(0 < len(raw) <= 8 * 1024 * 1024 and raw.endswith(b'\n'), 'missing, oversized or truncated Go events')
+          rows = [json.loads(line) for line in raw.splitlines()]
+          require(not any(row['Action'] in ('fail', 'skip', 'build-fail') for row in rows), 'failed or skipped Go event')
+          require(all(not row.get('Package') or row['Package'] == package for row in rows), 'unexpected Go package')
+          require(all(not row.get('Test') or row.get('Package') == package for row in rows), 'test event without expected package')
+          lifecycle = [(i, row['Action']) for i, row in enumerate(rows) if row.get('Package') == package and not row.get('Test') and row['Action'] in ('start', 'pass', 'fail', 'skip')]
+          require([action for _, action in lifecycle] == ['start', 'pass'], 'invalid package lifecycle')
+          names = {row['Test'] for row in rows if row.get('Test') and row['Action'] in ('run', 'pass')}
+          require(names == expected, 'unexpected or missing test names')
+          for name in expected:
+              test_lifecycle = [(i, row['Action']) for i, row in enumerate(rows) if row.get('Test') == name and row['Action'] in ('run', 'pass', 'fail', 'skip')]
+              require([action for _, action in test_lifecycle] == ['run', 'pass'], 'invalid test lifecycle: ' + name)
+              require(lifecycle[0][0] < test_lifecycle[0][0] < test_lifecycle[1][0] < lifecycle[1][0], 'test outside package lifecycle: ' + name)
+          PY
+          done
       - run: node scripts/verify/integration-contract-check.mjs
       - run: node scripts/verify/chain-core-release-check.mjs
       - run: make no-placeholder-check
