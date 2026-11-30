@@ -318,6 +318,12 @@ function registerCppRun(vscode, context, env) {
       const owns = () => active.get(owner.folder) === owner && (!owner.sessionId || owner.sessionId === session.id);
       const clearDeadline = () => { clearTimeout(timer); timer = undefined; };
       const report = detail => { if (!reported && !stopping) { reported = true; vscode.window.showErrorMessage(`${t('launchFailed')} ${String(detail || '').slice(0, 2000)}`); } };
+      const settlePendingStart = () => {
+        if (!owns() || !owner.debugStartRequested || !owner.onLaunchTimeout || owner.launchTimedOut) return false;
+        owner.launchTimedOut = true;
+        owner.onLaunchTimeout(false);
+        return true;
+      };
       return {
         onWillReceiveMessage: message => {
           if (message.type !== 'request' || !['launch', 'attach'].includes(message.command) || stopping || !owns()) return;
@@ -339,9 +345,15 @@ function registerCppRun(vscode, context, env) {
             if (message.success === false) report(message.body?.error?.format || message.message);
           }
         },
-        onError: error => { clearDeadline(); report(error.message); },
-        onWillStopSession: () => { clearDeadline(); stopping = true; },
-        onExit: () => { clearDeadline(); stopping = true; },
+        onError: error => {
+          clearDeadline(); report(error.message);
+          if (settlePendingStart()) {
+            stopping = true;
+            Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => vscode.window.showErrorMessage(t('launchStopFailed')));
+          }
+        },
+        onWillStopSession: () => { clearDeadline(); settlePendingStart(); stopping = true; },
+        onExit: () => { clearDeadline(); settlePendingStart(); stopping = true; },
       };
     },
   }));
@@ -350,7 +362,13 @@ function registerCppRun(vscode, context, env) {
     // An unrelated session can finish while this launch is still awaiting its
     // adapter. Match the original request as well as the eventual session ID.
     if (owner?.kind === 'debug' && session.configuration?.__ynxCppRunId === owner.requestId &&
-        typeof session.id === 'string' && session.id && (!owner.sessionId || owner.sessionId === session.id)) active.delete(root);
+        typeof session.id === 'string' && session.id && (!owner.sessionId || owner.sessionId === session.id)) {
+      if (owner.debugStartRequested && owner.onLaunchTimeout && !owner.launchTimedOut) {
+        owner.launchTimedOut = true;
+        owner.onLaunchTimeout(false);
+      }
+      active.delete(root);
+    }
   }));
   async function validateScope(scope) {
     const folders = vscode.workspace.workspaceFolders;
@@ -530,6 +548,7 @@ function registerCppRun(vscode, context, env) {
         scope.restoration.assertCurrent();
         owner.debugStartRequested = true;
         const started = await Promise.race([vscode.debug.startDebugging(scope.folder, { ...selected, __ynxCppRunId: owner.requestId }), timeout]);
+        owner.onLaunchTimeout = undefined;
         sessionAccepted = Boolean(started) || owner.launchTimedOut;
         if (owner.launchTimedOut) return; // A late launch completion cannot revive this run.
         if (!started) throw Error(t('launchFailed'));

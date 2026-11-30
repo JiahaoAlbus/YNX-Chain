@@ -421,6 +421,34 @@ test('unanswered owned LLDB launch stops exactly that session and late completio
  t.mock.timers.tick(60000);assert.equal(stops.length,1,'successful retry cleared its deadline');terminated.fire(session);
 });
 
+test('adapter failure during pending C++ startup settles the request and preserves ownership until termination', async () => {
+ const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,tracker,session,reached;
+ f.vscode.debug.onDidTerminateDebugSession=terminated.event;
+ f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
+ const state=registerCppRun(f.vscode,{subscriptions:[]},f.env);f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+ f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+ const ready=new Promise(resolve=>{reached=resolve;});const stops=[];f.vscode.debug.stopDebugging=async value=>{stops.push(value);};
+ f.vscode.debug.startDebugging=(folder,configuration)=>{session={id:'failed-start',workspaceFolder:folder,configuration};tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});reached();return new Promise(()=>{});};
+ const pending=f.commands.get('ynx.cpp.debugActive')();await ready;tracker.onError(Error('adapter connection failed'));
+ const settled=await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]);
+ assert.equal(settled,true,'adapter failure must not leave startup pending');assert.deepEqual(stops,[session]);
+ assert.equal(state.active.size,1,'retain the original owner until termination is observed');terminated.fire(session);assert.equal(state.active.size,0);
+});
+
+test('adapter stop, exit or termination settles pending C++ startup with original ownership', async t => {
+ for(const event of ['onWillStopSession','onExit','termination']) await t.test(event,async()=>{
+  const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,tracker,session,reached;
+  f.vscode.debug.onDidTerminateDebugSession=terminated.event;f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
+  const state=registerCppRun(f.vscode,{subscriptions:[]},f.env);f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+  f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+  const ready=new Promise(resolve=>{reached=resolve;});let stops=0;f.vscode.debug.stopDebugging=async()=>{stops++;};
+  f.vscode.debug.startDebugging=(folder,configuration)=>{session={id:'stopped-start',workspaceFolder:folder,configuration};tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});reached();return new Promise(()=>{});};
+  const pending=f.commands.get('ynx.cpp.debugActive')();await ready;if(event==='termination')terminated.fire(session);else tracker[event]();
+  assert.equal(await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]),true);
+  assert.equal(stops,0);if(event!=='termination'){assert.equal(state.active.size,1);terminated.fire(session);}assert.equal(state.active.size,0);
+ });
+});
+
 test('owned LLDB deadline is cancelled on success, stop or exit; stop rejection keeps the owned operation blocked', async t => {
  const f=await fixture();await writeFile(f.path,'int main(){}');let factory,reached,tracker,session,mode='success';
  f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
