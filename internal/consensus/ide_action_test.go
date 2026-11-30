@@ -121,14 +121,12 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	}
 
 	staticReads := []struct {
-		path string
-		want string
-		log  string
+		path, want, caller, log string
 	}{
-		{"/ide/call/" + address + "/0x06661ABD", "0x" + strings.Repeat("0", 63) + "c", ""},
-		{"/ide/call-as/" + address + "/" + signer + "/0x06661abd", "0x" + strings.Repeat("0", 63) + "c", ""},
-		{"/ide/call-as/" + address + "/invalid/0x06661abd", "", "IDE call requires contract, canonical caller and calldata"},
-		{"/ide/call/" + address + "/" + callData, "", "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
+		{path: "/ide/call/" + address + "/0x06661ABD", want: "0x" + strings.Repeat("0", 63) + "c"},
+		{path: "/ide/call-as/" + address + "/" + signer + "/0x06661abd", want: "0x" + strings.Repeat("0", 63) + "c", caller: signer},
+		{path: "/ide/call-as/" + address + "/invalid/0x06661abd", log: "IDE call requires contract, canonical caller and calldata"},
+		{path: "/ide/call/" + address + "/" + callData, log: "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
 	}
 	for _, read := range staticReads {
 		req := &abcitypes.RequestQuery{Path: read.path}
@@ -147,6 +145,16 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 			}
 			if live.Code != 0 || json.Unmarshal(live.Value, &result) != nil || result.EncodedResult != read.want || result.Steps <= 0 {
 				t.Fatalf("unexpected static call result: %v", live)
+			}
+			reference := map[string]any{
+				"address": address, "encodedResult": read.want, "opcodeStepCount": result.Steps,
+				"runtimeMode": chain.BoundedContractRuntimeMode,
+			}
+			if read.caller != "" {
+				reference["caller"] = read.caller
+			}
+			if want := mustJSON(t, reference); !bytes.Equal(live.Value, want) {
+				t.Fatalf("static response JSON changed: got %s want %s", live.Value, want)
 			}
 		}
 		coldRead, err := restarted.Query(ctx, req)

@@ -838,6 +838,13 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 }
 
 func queryIDEStaticCall(path string, state CommittedState) (*abcitypes.ResponseQuery, error) {
+	type staticResult struct {
+		Address         string `json:"address"`
+		Caller          string `json:"caller,omitempty"`
+		EncodedResult   string `json:"encodedResult"`
+		OpcodeStepCount int    `json:"opcodeStepCount"`
+		RuntimeMode     string `json:"runtimeMode"`
+	}
 	response := &abcitypes.ResponseQuery{Height: state.Height}
 	if queryLegacyContracts(response, path, state) {
 		return response, nil
@@ -860,7 +867,10 @@ func queryIDEStaticCall(path string, state CommittedState) (*abcitypes.ResponseQ
 			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
 			return response, nil
 		}
-		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "caller": parts[1], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
+		response.Value, _ = json.Marshal(staticResult{
+			Address: parts[0], Caller: parts[1], EncodedResult: encoded,
+			OpcodeStepCount: steps, RuntimeMode: chain.BoundedContractRuntimeMode,
+		})
 		return response, nil
 	default:
 		parts := strings.SplitN(strings.TrimPrefix(path, "/ide/call/"), "/", 2)
@@ -878,7 +888,9 @@ func queryIDEStaticCall(path string, state CommittedState) (*abcitypes.ResponseQ
 			response.Code, response.Log = 1, "bounded IDE call failed: "+err.Error()
 			return response, nil
 		}
-		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
+		response.Value, _ = json.Marshal(staticResult{
+			Address: parts[0], EncodedResult: encoded, OpcodeStepCount: steps, RuntimeMode: chain.BoundedContractRuntimeMode,
+		})
 		return response, nil
 	}
 }
