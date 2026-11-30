@@ -116,6 +116,13 @@ export function observeJsDebugOutputFailure(entry, onFailure) {
     if (!Object.hasOwn(entry, 'outputFailure')) { entry.outputFailure = error; onFailure(error); }
   });
 }
+export function notifyJsDebugOutputFailure(socket) {
+  if(socket.destroyed || socket.writableEnded)return;
+  const timer=setTimeout(()=>socket.destroy(),1000);timer.unref?.();
+  socket.once('close',()=>clearTimeout(timer));
+  try { socket.end(JSON.stringify({kind:'error',message:'JavaScript target output could not be verified.'})+'\n'); }
+  catch { clearTimeout(timer);socket.destroy(); }
+}
 export function jsDebugRetirementFailure(entry, failure) {
   if(!Object.hasOwn(entry,'outputFailure'))return failure;
   const output=Error('Original JavaScript output could not be verified',{cause:entry.outputFailure});
@@ -277,7 +284,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
           const ended=(code,signal)=>{if(entry.closed)return;if(!entry.stopping&&Number.isSafeInteger(entry.child?.pid)&&entry.child.pid>0)entry.guardianLost=true;entry.closed=true;resolveDone();void reportJsDebugExit(entry.targetExit,()=>retire(entry),reply).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
-          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));observeJsDebugOutputFailure(entry,()=>{reply({kind:'error',message:'JavaScript target output could not be verified.'});socket.destroy();});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
+          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));observeJsDebugOutputFailure(entry,()=>{notifyJsDebugOutputFailure(socket);void retire(entry).catch(warn);});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');

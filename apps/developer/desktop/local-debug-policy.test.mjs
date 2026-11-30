@@ -8,9 +8,15 @@ import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import * as supervisor from './local-debug-session.mjs';
-import { observeJsDebugOutputFailure, jsDebugRetirementFailure } from './local-js-debug-session.mjs';
+import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('JavaScript output failure reaches the original client before transport closes', {timeout:3000},async()=>{
+ const server=createServer(socket=>notifyJsDebugOutputFailure(socket));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const client=createConnection(server.address().port,'127.0.0.1');let output='';client.setEncoding('utf8');client.on('data',data=>output+=data);
+ try{await once(client,'end');assert.deepEqual(JSON.parse(output),{kind:'error',message:'JavaScript target output could not be verified.'});}
+ finally{client.destroy();await new Promise(resolve=>server.close(resolve));}
+});
 test('JavaScript debugger retains the original output stream failure',async()=>{
  const stdout=new PassThrough(),stderr=new PassThrough(),entry={child:{stdout,stderr}},failure=Error('original output failure'),observed=[];
  observeJsDebugOutputFailure(entry,error=>observed.push(error));
