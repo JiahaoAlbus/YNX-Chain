@@ -641,6 +641,53 @@ contract Concrete is Base {
 	})
 }
 
+func TestIDEDevnetDeployRejectsUnbalancedBraces(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const source = `pragma solidity ^0.8.24;
+contract Draft {
+    string private constant Marker = "{";
+    /* } */
+    function value() external pure returns (uint256) { return 7; }
+}`
+	for _, tc := range []struct{ name, source string }{
+		{"missing-close", strings.TrimSuffix(source, "}")},
+		{"extra-close", source + "}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployer := "ynx_test_balanced_source_" + tc.name
+			if _, err := d.Faucet(deployer, 10); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("draft", func(t *testing.T) {
+				var rejected compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+					"name": "Draft", "source": tc.source, "deployer": deployer,
+				}, http.StatusBadRequest, &rejected)
+				if rejected.OK || !reflect.DeepEqual(rejected.Errors, []string{"source has unbalanced Solidity braces"}) {
+					t.Fatalf("unexpected draft response: %+v", rejected)
+				}
+			})
+			t.Run("corrected", func(t *testing.T) {
+				var deployed struct{ Contract chain.ContractArtifact }
+				doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+					"name": "Draft", "source": source, "deployer": deployer,
+				}, http.StatusCreated, &deployed)
+				var preview chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+					"address": deployed.Contract.Address, "function": "value",
+				}, http.StatusOK, &preview)
+				if preview.ReturnValue != "7" {
+					t.Fatalf("unexpected corrected preview: %+v", preview)
+				}
+			})
+		})
+	}
+}
+
 func TestIDEDevnetDeployRequiresTopLevelContract(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))

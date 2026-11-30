@@ -2520,6 +2520,7 @@ type solidityDeclarations struct {
 	hasPragma            bool
 	hasRequestedName     bool
 	requestedAbstract    bool
+	unbalancedBraces     bool
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
@@ -2529,20 +2530,23 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
+			declarations.unbalancedBraces = declarations.unbalancedBraces || braceDepth != 0
 			return declarations
 		}
 		switch {
 		case strings.HasPrefix(source, "//"):
 			end := strings.IndexAny(source, "\r\n")
 			if end < 0 {
-				return declarations
+				source = ""
+				continue
 			}
 			source = source[end:]
 			continue
 		case strings.HasPrefix(source, "/*"):
 			_, rest, found := strings.Cut(source[2:], "*/")
 			if !found {
-				return declarations
+				source = ""
+				continue
 			}
 			source = rest
 			continue
@@ -2557,6 +2561,8 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			case '}':
 				if braceDepth > 0 {
 					braceDepth--
+				} else {
+					declarations.unbalancedBraces = true
 				}
 			}
 			source = source[1:]
@@ -2585,9 +2591,6 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 					declarations.hasRequestedName = true
 					declarations.requestedAbstract = abstractContract
 				}
-				if !checkTarget && (requestedName == "" || declarations.hasRequestedName) {
-					return declarations
-				}
 			case "interface", "library":
 				if checkTarget {
 					if declarations.firstNonContract == "" {
@@ -2601,7 +2604,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		}
 		declarations.hasPragma = declarations.hasPragma || previous == "pragma" && word == "solidity"
 		targetResolved := declarations.hasRequestedName || requestedName == "" && declarations.multipleContracts
-		if declarations.firstContract != "" && declarations.hasPragma && targetResolved {
+		if checkTarget && declarations.firstContract != "" && declarations.hasPragma && targetResolved {
 			return declarations
 		}
 		abstractContract = previous == "abstract" && word == "contract"
@@ -2644,6 +2647,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source does not declare the requested contract " + name}
 	case !checkTarget && declarations.requestedAbstract:
 		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
+	case !checkTarget && declarations.unbalancedBraces:
+		result.Errors = []string{"source has unbalanced Solidity braces"}
 	}
 	if len(result.Errors) != 0 {
 		result.Compiler = chain.SolidityCompilerConfig()
