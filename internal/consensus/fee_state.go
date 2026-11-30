@@ -109,11 +109,19 @@ func FeeHistory(records []BFTFeeEvent, query FeeHistoryQuery) (FeeHistoryPage, e
 			page.Events = []BFTFeeEvent{}
 			return page, nil
 		}
-		page.Events = make([]BFTFeeEvent, 0, min(query.Limit, last+1))
+		capacity := min(query.Limit, last+1)
+		// Small payer histories need only a few records. Reserve the full
+		// page only when actual matches outgrow the initial capacity.
+		page.Events = make([]BFTFeeEvent, 0, min(capacity, 8))
 		for i := last; i >= 0; i-- {
 			if records[i].Payer == query.Payer {
 				page.Matched++
 				if len(page.Events) < query.Limit {
+					if len(page.Events) == cap(page.Events) {
+						expanded := make([]BFTFeeEvent, len(page.Events), capacity)
+						copy(expanded, page.Events)
+						page.Events = expanded
+					}
 					page.Events = append(page.Events, records[i])
 				}
 			}

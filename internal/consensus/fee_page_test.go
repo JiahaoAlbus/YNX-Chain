@@ -1,6 +1,8 @@
 package consensus
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -133,5 +135,71 @@ func TestFeeHistoryPageContinuesBeforeMatchingEvent(t *testing.T) {
 		if _, err := FeeHistory(records, query); err != ErrFeeHistoryCursor {
 			t.Fatalf("cursor %s: %v", before, err)
 		}
+	}
+}
+
+func TestFeeHistoryPagePayerDensityDifferential(t *testing.T) {
+	const payer = "0x0000000000000000000000000000000000000001"
+	const other = "0x0000000000000000000000000000000000000002"
+	const n = 2048
+	for _, tc := range []struct {
+		name            string
+		interval, limit int
+		cursor          bool
+	}{
+		{"no-match", n + 1, 1000, false},
+		{"one-match", n, 1000, false},
+		{"rare-with-cursor", n / 4, 1000, true},
+		{"at-initial-capacity", n / 8, 1000, false},
+		{"past-initial-capacity", n / 9, 1000, false},
+		{"dense", 2, 1000, false},
+		{"dense-limit-two", 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var matches []BFTFeeEvent
+			records := make([]BFTFeeEvent, n)
+			for i := range records {
+				records[i] = BFTFeeEvent{ID: fmt.Sprintf("fee_%024x", i), Payer: other, RecordedAt: time.Unix(int64(i+1), 0).UTC()}
+				if (i+1)%tc.interval == 0 {
+					records[i].Payer = payer
+					matches = append(matches, records[i])
+				}
+			}
+			query := FeeHistoryQuery{Payer: payer, Limit: tc.limit, Cursor: true}
+			if tc.cursor {
+				query.Before = matches[len(matches)-1].ID
+				matches = matches[:len(matches)-1]
+			}
+			last := records[n-1].RecordedAt
+			expected := FeeHistoryPage{AsOf: &last, Total: n, Matched: len(matches), Before: query.Before, Events: append([]BFTFeeEvent{}, matches[max(0, len(matches)-query.Limit):]...)}
+			if len(matches) > query.Limit {
+				expected.NextBefore = expected.Events[0].ID
+			}
+			request, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := &Application{committed: CommittedState{Height: 2049, FeeEvents: records}}
+			got, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees", Data: request})
+			if err != nil || got.Code != 0 || got.Height != 2049 || !bytes.Equal(want, got.Value) {
+				t.Fatalf("response differs from independently selected payer records: %v", err)
+			}
+			t.Logf("height=%d body=%x", got.Height, sha256.Sum256(got.Value))
+			page, err := FeeHistory(records, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Events) > 0 {
+				page.Events[0].Payer = "edited"
+				again, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees", Data: request})
+				if err != nil || !bytes.Equal(want, again.Value) {
+					t.Fatalf("editing a filtered page changed the history: %v", err)
+				}
+			}
+		})
 	}
 }
