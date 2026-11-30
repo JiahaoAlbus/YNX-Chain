@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -166,6 +167,17 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		contract.RuntimeStorage["0x"+strings.Repeat("0", 64)] != "0x"+strings.Repeat("0", 63)+"7" {
 		t.Fatalf("contract detail does not match committed fixture: %s (%v)", detailBody, err)
 	}
+	summaryPath := detail + "?view=summary"
+	summary := func(blockHeight, lastUpdatedHeight int64) []byte {
+		t.Helper()
+		return []byte(fmt.Sprintf(`{"address":%q,"name":%q,"deployer":%q,"runtimeMode":%q,"blockHeight":%d,"lastUpdatedHeight":%d}`,
+			receipt.ContractAddress, name, owner, chain.BoundedContractRuntimeMode, blockHeight, lastUpdatedHeight))
+	}
+	if got := request(http.MethodGet, summaryPath, "", http.StatusOK); !bytes.Equal(bytes.TrimSpace(got), summary(receipt.BlockHeight, receipt.BlockHeight)) {
+		t.Fatalf("contract summary differs from committed metadata: %s", got)
+	}
+	request(http.MethodGet, missing+"?view=summary", "", http.StatusNotFound)
+	request(http.MethodGet, detail+"?view=unknown", "", http.StatusBadRequest)
 	callBody := request(http.MethodPost, call, callJSON, http.StatusOK)
 	var result struct {
 		Address, EncodedResult string
@@ -224,6 +236,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		contract.LastUpdatedHeight != written.BlockHeight ||
 		contract.RuntimeStorage["0x"+strings.Repeat("0", 64)] != updatedWord {
 		t.Fatalf("contract detail does not match committed write: %s (%v)", detailBody, err)
+	}
+	updatedSummary := request(http.MethodGet, summaryPath, "", http.StatusOK)
+	if !bytes.Equal(bytes.TrimSpace(updatedSummary), summary(receipt.BlockHeight, written.BlockHeight)) {
+		t.Fatalf("contract summary differs after committed write: %s", updatedSummary)
 	}
 	callBody = request(http.MethodPost, call, callJSON, http.StatusOK)
 	if err := json.Unmarshal(callBody, &result); err != nil || result.Address != receipt.ContractAddress ||
@@ -488,6 +504,9 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||
 		!bytes.Equal(missingBody, request(http.MethodGet, missing, "", http.StatusNotFound)) {
 		t.Fatal("cold restart changed an IDE read")
+	}
+	if !bytes.Equal(updatedSummary, request(http.MethodGet, summaryPath, "", http.StatusOK)) {
+		t.Fatal("cold restart changed the contract summary")
 	}
 	stack.stopGateway()
 	stack.stopComet()

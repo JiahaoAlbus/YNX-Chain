@@ -429,7 +429,16 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		if !ok {
 			return &abcitypes.ResponseQuery{Code: 1, Height: height, Log: "IDE contract not found"}, nil
 		}
-		value, err := json.Marshal(contracts[index])
+		contract := &contracts[index]
+		var detail any = contract
+		if string(req.Data) == IDEContractSummaryView {
+			detail = IDEContractDetailSummary{
+				Address: contract.Address, Name: contract.Name, Deployer: contract.Deployer,
+				RuntimeMode: contract.RuntimeMode, BlockHeight: contract.BlockHeight,
+				LastUpdatedHeight: contract.LastUpdatedHeight,
+			}
+		}
+		value, err := json.Marshal(detail)
 		if err != nil {
 			return nil, err
 		}

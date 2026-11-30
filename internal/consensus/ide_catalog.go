@@ -32,6 +32,18 @@ type IDEContractSummary struct {
 	Deployer string `json:"deployer,omitempty"`
 }
 
+// IDEContractDetailSummary is the lightweight view of one committed contract.
+type IDEContractDetailSummary struct {
+	Address           string `json:"address"`
+	Name              string `json:"name"`
+	Deployer          string `json:"deployer"`
+	RuntimeMode       string `json:"runtimeMode"`
+	BlockHeight       int64  `json:"blockHeight"`
+	LastUpdatedHeight int64  `json:"lastUpdatedHeight"`
+}
+
+const IDEContractSummaryView = "summary"
+
 type IDEContractPage struct {
 	Contracts []IDEContractSummary `json:"contracts"`
 	NextAfter string               `json:"nextAfter,omitempty"`

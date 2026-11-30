@@ -261,8 +261,21 @@ func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address is required"})
 		return
 	}
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	view := params.Get("view")
+	if err != nil || (params.Has("view") && view != consensus.IDEContractSummaryView) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "view must be summary"})
+		return
+	}
 	var contract consensus.BFTContract
-	if err := g.queryABCIJSON(r.Context(), "/ide/contracts/"+address, &contract); err != nil {
+	var summary consensus.IDEContractDetailSummary
+	var result any = &contract
+	var data []byte
+	if view == consensus.IDEContractSummaryView {
+		result = &summary
+		data = []byte(consensus.IDEContractSummaryView)
+	}
+	if err := g.queryABCIJSONWithData(r.Context(), "/ide/contracts/"+address, data, result); err != nil {
 		status, message := http.StatusBadGateway, "IDE contract lookup unavailable"
 		var queryErr *abciQueryError
 		if errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == "IDE contract not found" {
@@ -271,11 +284,18 @@ func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": message})
 		return
 	}
-	if contract.Address != address {
+	if view == consensus.IDEContractSummaryView {
+		if summary.Address != address || !consensus.IsNativeAddress(summary.Deployer) ||
+			summary.Name == "" || summary.RuntimeMode != chain.BoundedContractRuntimeMode ||
+			summary.BlockHeight < 0 || summary.LastUpdatedHeight < summary.BlockHeight {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract summary mismatch"})
+			return
+		}
+	} else if contract.Address != address {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract address mismatch"})
 		return
 	}
-	writeJSON(w, http.StatusOK, contract)
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (g *Gateway) handleIDEVerifier(w http.ResponseWriter, r *http.Request) {
