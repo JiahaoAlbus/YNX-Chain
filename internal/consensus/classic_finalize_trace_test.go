@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,8 +21,16 @@ func TestClassicFinalizeTraceOwnership(t *testing.T) {
 	receiver := mustNativeAddress(t, deterministicPrivateKey(34))
 	network := chain.DefaultNetworkConfig("testnet")
 	devnet := chain.NewDevnet(network)
-	if _, _, err := devnet.FaucetWithRequest(sender, 500_000, "public-local-finalize-regression-lot-0000"); err != nil {
-		t.Fatal(err)
+	const lotCount = 64
+	const senderBalance = 500_000
+	for i := range lotCount {
+		amount := int64(senderBalance / lotCount)
+		if i == 0 {
+			amount += senderBalance % lotCount
+		}
+		if _, _, err := devnet.FaucetWithRequest(sender, amount, fmt.Sprintf("public-local-finalize-regression-lot-%04d", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	devnet.ProduceBlock()
 	migration, err := devnet.ExportConsensusMigrationState()

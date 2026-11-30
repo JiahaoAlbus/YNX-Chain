@@ -393,7 +393,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          tests='^(TestClassicEthereumTraceBorrowDifferential|TestClassicEthereumTraceBorrowThreeLayouts|TestClassicEthereumTraceBorrowMixedSuccessor|TestClassicEthereumTraceBorrowConcurrentChecks|TestOriginalAdapterTraceBorrowDifferential|TestClassicEthereumTraceBorrowJournalUnknown|TestEthereumClassicMovedLotProvenanceSurvivesColdRestart|TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects)$'
+          tests='^(TestClassicEthereumTraceBorrowDifferential|TestClassicEthereumTraceBorrowThreeLayouts|TestClassicEthereumTraceBorrowMixedSuccessor|TestClassicEthereumTraceBorrowConcurrentChecks|TestOriginalAdapterTraceBorrowDifferential|TestClassicEthereumTraceBorrowJournalUnknown|TestEthereumClassicMovedLotProvenanceSurvivesColdRestart|TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects|TestClassicEthereumAmountAndFeeLotOrder)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run "$tests" ./internal/consensus > "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl"; then
             cat "$RUNNER_TEMP/ynx-ethereum-trace-ownership.jsonl"
             exit 1
@@ -409,6 +409,7 @@ jobs:
               'TestClassicEthereumTraceBorrowThreeLayouts': ('atomic-json', 'snapshot-journal', 'block-journal'),
               'TestClassicEthereumTraceBorrowMixedSuccessor': (),
               'TestClassicEthereumTraceBorrowConcurrentChecks': (),
+              'TestClassicEthereumAmountAndFeeLotOrder': ('partial-first-lot-then-fee-crosses', 'first-lot-covers-both', 'fee-sender', 'fee-recipient', 'fee-insufficient-after-value'),
               'TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects': ('legacy', 'access-list-fee-returns-to-sender', 'dynamic-fee-recipient-alias', 'duplicate-receipt', 'fee-cap-before-receipt', 'fee-lot-fails-after-value'),
               'TestOriginalAdapterTraceBorrowDifferential': ('success', 'missing-policy', 'insufficient-balance'),
               'TestClassicEthereumTraceBorrowJournalUnknown': ('snapshot-journal', 'block-journal'),

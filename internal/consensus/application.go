@@ -1541,10 +1541,16 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 	senderIndex, _ = accountIndex(accounts, tx.From)
 	receiverIndex, _ := accountIndex(accounts, tx.To)
 	feeIndex, _ := accountIndex(accounts, a.feeRecipient)
-	if err := moveTraceableLots(&accounts[senderIndex], &accounts[receiverIndex], tx.Value); err != nil {
+	var lotOrder []string
+	if tx.EnvelopeType != PQEthereumValueType && len(sender.Lots) >= 32 {
+		// Both movements retain the sender's keys. The classic path can
+		// therefore reuse the same order, including when the fee returns.
+		lotOrder = (nativeAccountValue{account: sender}).lotKeysForSpend(tx.Value + tx.Fee)
+	}
+	if err := moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[receiverIndex], tx.Value, lotOrder); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
-	if err := moveTraceableLots(&accounts[senderIndex], &accounts[feeIndex], tx.Fee); err != nil {
+	if err := moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[feeIndex], tx.Fee, lotOrder); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
 	if checkOnly {
@@ -1881,12 +1887,18 @@ func queryPayRecord[T any](response *abcitypes.ResponseQuery, id string, values 
 }
 
 func moveTraceableLots(sender, receiver *chain.ConsensusAccount, amount int64) error {
-	remaining := amount
-	lotIDs := make([]string, 0, len(sender.Lots))
-	for lotID := range sender.Lots {
-		lotIDs = append(lotIDs, lotID)
+	return moveTraceableLotsInOrder(sender, receiver, amount, nil)
+}
+
+func moveTraceableLotsInOrder(sender, receiver *chain.ConsensusAccount, amount int64, lotIDs []string) error {
+	if lotIDs == nil {
+		lotIDs = make([]string, 0, len(sender.Lots))
+		for lotID := range sender.Lots {
+			lotIDs = append(lotIDs, lotID)
+		}
+		sort.Strings(lotIDs)
 	}
-	sort.Strings(lotIDs)
+	remaining := amount
 	for _, lotID := range lotIDs {
 		if remaining == 0 {
 			break
