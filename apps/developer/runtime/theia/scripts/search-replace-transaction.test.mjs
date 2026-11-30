@@ -67,9 +67,26 @@ test('replace all with one matching file keeps its result when persistence is un
  assert.equal(f.counts().applies,1);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);
  for(const document of f.documents.values())document.setDirty(false);
 });
-test('explicit result actions retain their existing editor behavior',async()=>{
- const f=fixture(['a']),node=f.rows[0];let received;f.deps.original=function(value){received=[this,value];return 'original';};
- assert.equal(await replaceBatch(f.widget,node,f.deps),'original');assert.deepEqual(received,[f.widget,node]);assert.equal(f.counts().applies,0);
+test('explicit result replacement opens the editor, verifies its save and refreshes the file results',async()=>{
+ const f=fixture(['a']),node=f.rows[0],editor={editor:{document:f.documents.get('a')}};let opened,refresh;f.widget.doOpen=async row=>{opened=row;return editor;};f.widget.searchActiveEditor=(...args)=>{refresh=args;};f.widget.confirmReplaceAll=()=>assert.fail('individual replacement must not confirm');
+ const pending=replaceBatch(f.widget,node,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(opened,node);assert.deepEqual(refresh,[editor,'old',null]);assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.equal(f.counts().removed,0);assert.deepEqual(f.errors,[]);
+});
+test('explicit result replacement preserves results when the save is not confirmed',async()=>{
+ const f=fixture(['a']),node=f.rows[0];let refresh=0;f.widget.doOpen=async()=>({editor:{document:f.documents.get('a')}});f.widget.searchActiveEditor=()=>refresh++;f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=replaceBatch(f.widget,node,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
+ assert.equal(refresh,0);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);f.documents.get('a').setDirty(false);
+});
+test('explicit result replacement does not refresh an obsolete search after saving',async()=>{
+ const f=fixture(['a']),node=f.rows[0];let entered,release,refresh=0;const saving=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ f.widget.doOpen=async()=>({editor:{document:f.documents.get('a')}});f.widget.searchActiveEditor=()=>refresh++;f.widget.ynxSearchWorkspace.saveAll=async()=>{entered();await gate;f.documents.get('a').dirty=false;};
+ const pending=replaceBatch(f.widget,node,f.deps);await f.gate.started;f.gate.release();await saving;f.widget.searchTerm='new search';release();await pending;
+ assert.equal(refresh,0);assert.equal(f.counts().removed,0);assert.deepEqual(f.errors,[]);
+});
+test('a refresh failure reports that the replacement was already saved',async()=>{
+ const f=fixture(['a']),node=f.rows[0];f.widget.doOpen=async()=>({editor:{document:f.documents.get('a')}});f.widget.searchActiveEditor=()=>{throw Error('refresh failed');};
+ const pending=replaceBatch(f.widget,node,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.match(f.errors[0],/was saved.*search results could not be refreshed/i);assert.equal(f.counts().removed,0);
 });
 test('explicit file replacement opens the original editor and verifies saving without a confirmation',async()=>{
  const f=fixture(['a']),node=f.rows[0].parent;let opened,confirmations=0;f.widget.doOpen=async row=>{opened=row;return{editor:{document:f.documents.get('a')}};};f.widget.confirmReplaceAll=async()=>{confirmations++;return true;};

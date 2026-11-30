@@ -86,9 +86,8 @@ async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
   const rows = collectMatches(nodes, dependencies.isFile, dependencies.isLine);
-  // Individual matches retain Theia's position updates for other results.
-  if (!rows.length || node && dependencies.isLine(node)) return dependencies.original.call(widget, node);
-  const explicitFile = !!node && dependencies.isFile(node);
+  if (!rows.length) return dependencies.original.call(widget, node);
+  const explicitRow = !!node && dependencies.isLine(node), explicitFile = !!node && dependencies.isFile(node), explicitEditor = explicitRow || explicitFile;
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;
@@ -104,18 +103,18 @@ async function replaceBatch(widget, node, dependencies) {
         throw Error('Search or replacement changed. Review the results again.');
     };
     const targets = rows.map(row => ({ row, resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: searchOptions?.multiline ? undefined : dependencies.range(row, widget.findEndCharacterPosition(row)) }));
-    if (!explicitFile && !await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
+    if (!explicitEditor && !await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
     assertSearchCurrent();
     // Theia opens a selected file before replacing its results. Keep that
     // interaction, and ensure the visible editor is the model being edited.
-    const opened = explicitFile ? await widget.doOpen(rows[0]) : undefined;
-    if (explicitFile) assertSearchCurrent();
+    const opened = explicitEditor ? await widget.doOpen(rows[0]) : undefined;
+    if (explicitEditor) assertSearchCurrent();
     const models = new Map(), documents = new Map(), versions = new Map();
     for (const target of targets) {
       if (!models.has(target.resource)) {
         const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(target.resource));
         references.push({ ref, resource: target.resource }); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
-        if (explicitFile && opened?.editor?.document !== ref.object) throw Error('The original search editor changed. Review the results again.');
+        if (explicitEditor && opened?.editor?.document !== ref.object) throw Error('The original search editor changed. Review the results again.');
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);
@@ -152,6 +151,16 @@ async function replaceBatch(widget, node, dependencies) {
     // confirmed; the in-memory replacement remains available to the user.
     for (const [resource, document] of documents) if (document.dirty !== false || models.get(resource).getVersionId() !== appliedVersions.get(resource))
       throw Error('Some replacements could not be confirmed as saved or changed during saving. Review the open files and search results.');
+    if (explicitRow) {
+      // Recompute the file's matches from its actual document. Shifting only
+      // same-line columns misses multiline edits, regex lengths and previews.
+      if (widget.searchTerm === query && widget._replaceTerm === replacement && JSON.stringify(widget.searchOptions ?? null) === options &&
+          isCurrentSearchRow(widget, rows[0]) && sameSearchRow(rows[0], snapshots[0])) {
+        try { widget.searchActiveEditor(opened, query, searchOptions); }
+        catch (error) { throw Error('Replacement was saved, but search results could not be refreshed. Search again.', { cause: error }); }
+      }
+      return;
+    }
     // Remove the precise old matches, rather than a root which a new search
     // may have populated while the save was pending.
     for (const [index, row] of rows.entries()) {
