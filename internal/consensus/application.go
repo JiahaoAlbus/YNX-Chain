@@ -1515,10 +1515,15 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 	if _, exists := bftEVMReceiptIndex(state.evmReceipts, tx.Hash); exists {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidNonce, errors.New("Ethereum transaction hash was already committed"))
 	}
-	// Full execution uses the original amounts to update trace provenance.
 	var senderLotsBefore map[string]int64
+	var spentLotsBuffer [8]string
+	var spentLots []string
 	if !checkOnly {
-		senderLotsBefore = cloneInt64Map(sender.Lots)
+		if tx.EnvelopeType == PQEthereumValueType {
+			senderLotsBefore = cloneInt64Map(sender.Lots)
+		} else {
+			spentLots = spentLotsBuffer[:0]
+		}
 	}
 
 	credits := map[string]int64{tx.To: tx.Value}
@@ -1564,10 +1569,12 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 		// therefore reuse the same order, including when the fee returns.
 		lotOrder = (nativeAccountValue{account: sender}).lotKeysForSpend(tx.Value + tx.Fee)
 	}
-	if err := moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[receiverIndex], tx.Value, lotOrder); err != nil {
+	spentLots, err := moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[receiverIndex], tx.Value, lotOrder, spentLots)
+	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
-	if err := moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[feeIndex], tx.Fee, lotOrder); err != nil {
+	spentLots, err = moveTraceableLotsInOrder(&accounts[senderIndex], &accounts[feeIndex], tx.Fee, lotOrder, spentLots)
+	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 	}
 	if checkOnly {
@@ -1577,12 +1584,20 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 	if !traceOwned {
 		state.traceLots = cloneTraceLots(state.traceLots)
 	}
+	markInbound := func(lotID string) {
+		if lot, ok := state.traceLots[lotID]; ok {
+			lot.LastInbound = tx.Hash
+			state.traceLots[lotID] = lot
+		}
+	}
+	// Both movements must succeed before updating the possibly shared
+	// trace map. Repeated deductions from one lot use the same hash.
+	for _, lotID := range spentLots {
+		markInbound(lotID)
+	}
 	for lotID, oldAmount := range senderLotsBefore {
 		if accounts[senderIndex].Lots[lotID] < oldAmount {
-			if lot, ok := state.traceLots[lotID]; ok {
-				lot.LastInbound = tx.Hash
-				state.traceLots[lotID] = lot
-			}
+			markInbound(lotID)
 		}
 	}
 	accounts[senderIndex].Balance -= tx.Value + tx.Fee
@@ -1904,10 +1919,11 @@ func queryPayRecord[T any](response *abcitypes.ResponseQuery, id string, values 
 }
 
 func moveTraceableLots(sender, receiver *chain.ConsensusAccount, amount int64) error {
-	return moveTraceableLotsInOrder(sender, receiver, amount, nil)
+	_, err := moveTraceableLotsInOrder(sender, receiver, amount, nil, nil)
+	return err
 }
 
-func moveTraceableLotsInOrder(sender, receiver *chain.ConsensusAccount, amount int64, lotIDs []string) error {
+func moveTraceableLotsInOrder(sender, receiver *chain.ConsensusAccount, amount int64, lotIDs []string, spentLots []string) ([]string, error) {
 	if lotIDs == nil {
 		lotIDs = make([]string, 0, len(sender.Lots))
 		for lotID := range sender.Lots {
@@ -1929,16 +1945,19 @@ func moveTraceableLotsInOrder(sender, receiver *chain.ConsensusAccount, amount i
 			moved = remaining
 		}
 		if sender != receiver && receiver.Lots[lotID] > math.MaxInt64-moved {
-			return errors.New("native recipient lot would overflow")
+			return nil, errors.New("native recipient lot would overflow")
 		}
 		sender.Lots[lotID] -= moved
 		receiver.Lots[lotID] += moved
+		if spentLots != nil && sender != receiver {
+			spentLots = append(spentLots, lotID)
+		}
 		remaining -= moved
 	}
 	if remaining != 0 {
-		return errors.New("insufficient traceable YNXT lot balance")
+		return nil, errors.New("insufficient traceable YNXT lot balance")
 	}
-	return nil
+	return spentLots, nil
 }
 
 func invalidTransaction(code uint32, err error) error {

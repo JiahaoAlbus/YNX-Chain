@@ -75,6 +75,35 @@ func TestClassicEthereumAmountAndFeeLotOrder(t *testing.T) {
 				if transactionCode(gotErr) != CodeInsufficientYNXT || gotErr.Error() != wantErr.Error() {
 					t.Fatalf("fee error differs: %v / %v", wantErr, gotErr)
 				}
+				// An earlier block transaction may already own this map.
+				// The rejected fee must leave it ready for the next transaction.
+				state := app.committedExecutionStateView()
+				state.traceLots = cloneTraceLots(state.traceLots)
+				ownsTrace := true
+				_, _, err := app.executeTransactionAt(state, raw, 3, time.Unix(100, 0), 0, false, &ownsTrace)
+				if err == nil || transactionCode(err) != CodeInsufficientYNXT || err.Error() != wantErr.Error() {
+					t.Fatalf("fee error with a private trace map differs: %v / %v", wantErr, err)
+				}
+				if !ownsTrace || !reflect.DeepEqual(state.traceLots, traces) {
+					t.Fatalf("rejected fee changed the block's private trace map")
+				}
+				retry, retryTx, err := NewEthereumLegacyTransfer(key, network.ChainID, 0, 1, recipient, 3)
+				if err != nil {
+					t.Fatal(err)
+				}
+				retryState, _, err := app.executeTransactionAt(state, retry, 3, time.Unix(100, 0), 1, false, &ownsTrace)
+				if err != nil {
+					t.Fatalf("next valid transaction failed: %v", err)
+				}
+				for lotID, original := range traces {
+					want := original.LastInbound
+					if originalAmount := lots[lotID]; originalAmount > 0 {
+						want = retryTx.Hash
+					}
+					if got := retryState.traceLots[lotID].LastInbound; got != want {
+						t.Fatalf("next transaction trace for %s = %s, want %s", lotID, got, want)
+					}
+				}
 			} else {
 				for _, account := range []*chain.ConsensusAccount{&from, &to, fee} {
 					got, ok := nativeAccountAt(next, account.Address)
