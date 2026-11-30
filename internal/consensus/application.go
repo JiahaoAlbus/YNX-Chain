@@ -417,6 +417,9 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		height, contracts := a.committed.Height, a.committed.Contracts
 		a.mu.RUnlock()
 		if !detail {
+			if len(req.Data) != 0 {
+				return queryIDEContractPage(height, contracts, req.Data)
+			}
 			value, _ := json.Marshal(contracts)
 			return &abcitypes.ResponseQuery{Height: height, Value: value}, nil
 		}

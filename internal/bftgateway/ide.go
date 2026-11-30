@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -123,6 +124,25 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
+	if params.Has("limit") || params.Has("after") {
+		query := consensus.IDEContractPageQuery{Limit: 50, After: params.Get("after")}
+		if params.Has("limit") {
+			limit, err := strconv.Atoi(params.Get("limit"))
+			if err != nil || limit < 1 || limit > consensus.MaxIDEContractPageSize {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 100"})
+				return
+			}
+			query.Limit = limit
+		}
+		if query.After != "" && !consensus.IsNativeAddress(query.After) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "after must be a canonical contract address"})
+			return
+		}
+		g.handleIDEContractPage(w, r, query)
+		return
+	}
+
 	var contracts []consensus.BFTContract
 	if err := g.queryABCIJSON(r.Context(), "/ide/contracts", &contracts); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "IDE contract list unavailable"})
@@ -138,6 +158,29 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		contracts = []consensus.BFTContract{}
 	}
 	writeJSON(w, http.StatusOK, contracts)
+}
+
+func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, query consensus.IDEContractPageQuery) {
+	data, _ := json.Marshal(query)
+	var page consensus.IDEContractPage
+	if err := g.queryABCIJSONWithData(r.Context(), "/ide/contracts", data, &page); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "IDE contract list unavailable"})
+		return
+	}
+	previous := query.After
+	for _, contract := range page.Contracts {
+		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
+			return
+		}
+		previous = contract.Address
+	}
+	if page.Contracts == nil || len(page.Contracts) > query.Limit ||
+		(page.NextAfter != "" && (len(page.Contracts) != query.Limit || page.NextAfter != previous)) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {

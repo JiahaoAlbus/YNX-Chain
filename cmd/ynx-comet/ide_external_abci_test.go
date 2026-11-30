@@ -134,6 +134,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if empty := request(http.MethodGet, catalog, "", http.StatusOK); string(bytes.TrimSpace(empty)) != "[]" {
 		t.Fatalf("empty contract catalog: %s", empty)
 	}
+	const firstPagePath = catalog + "?limit=1"
+	if empty := request(http.MethodGet, firstPagePath, "", http.StatusOK); string(bytes.TrimSpace(empty)) != `{"contracts":[]}` {
+		t.Fatalf("empty paginated contract catalog: %s", empty)
+	}
 	receipt, _ := mutate("/ide/deploy", wire, consensus.ActionIDEContractDeploy, http.StatusCreated)
 	detail := catalog + "/" + receipt.ContractAddress
 	callJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"0x06661abd"}`
@@ -226,6 +230,35 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(listed[0], bytes.TrimSpace(detailBody)) {
 		t.Fatalf("contract catalog differs from the committed detail: %s (%v)", catalogBody, err)
 	}
+	deploy.IdempotencyKey = "external-abci-ide-second-deploy"
+	deploy.RequestHash = consensus.IDEDeployRequestHash(deploy.Name, deploy.Source, deploy.DeployedBytecode, deploy.ConstructorArgs, deploy.IdempotencyKey)
+	secondTx, err := consensus.NewSignedApplicationAction(signer, network.ChainID, consensus.ActionIDEContractDeploy, deploy, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondWire, err := consensus.EncodeSignedApplicationAction(secondTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := mutate("/ide/deploy", secondWire, consensus.ActionIDEContractDeploy, http.StatusCreated)
+	firstAddress, lastAddress := receipt.ContractAddress, second.ContractAddress
+	if firstAddress > lastAddress {
+		firstAddress, lastAddress = lastAddress, firstAddress
+	}
+	firstPageBody := request(http.MethodGet, firstPagePath, "", http.StatusOK)
+	wantFirst := `{"contracts":[{"address":"` + firstAddress + `","name":"` + name + `"}],"nextAfter":"` + firstAddress + `"}`
+	if string(bytes.TrimSpace(firstPageBody)) != wantFirst {
+		t.Fatalf("wrong first catalog page: %s", firstPageBody)
+	}
+	secondPagePath := firstPagePath + "&after=" + firstAddress
+	secondPageBody := request(http.MethodGet, secondPagePath, "", http.StatusOK)
+	wantSecond := `{"contracts":[{"address":"` + lastAddress + `","name":"` + name + `"}]}`
+	if string(bytes.TrimSpace(secondPageBody)) != wantSecond || firstAddress == lastAddress {
+		t.Fatalf("wrong final catalog page: %s", secondPageBody)
+	}
+	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
+	request(http.MethodGet, catalog+"?after=unknown", "", http.StatusBadRequest)
+	catalogBody = request(http.MethodGet, catalog, "", http.StatusOK)
 
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
@@ -237,13 +270,15 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("unexpected offline bodies: %s / %s / %s", detailUnavailable, catalogUnavailable, callUnavailable)
 	}
 	stack.stopABCI()
-	stack.restart(written.BlockHeight)
+	stack.restart(second.BlockHeight)
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
 	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
+		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
+		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||
