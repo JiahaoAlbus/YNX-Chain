@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
@@ -92,6 +94,13 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 			status, message = http.StatusUnprocessableEntity, queryErr.log
 		}
 		writeJSON(w, status, map[string]string{"error": message})
+		return
+	}
+	encoded, _ := result["encodedResult"].(string)
+	steps, _ := result["opcodeStepCount"].(float64)
+	if result["address"] != input.Address || result["runtimeMode"] != chain.BoundedContractRuntimeMode ||
+		!isCanonicalEVMData(encoded, 0, 64<<10) || steps < 1 || steps != math.Trunc(steps) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE call result mismatch"})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

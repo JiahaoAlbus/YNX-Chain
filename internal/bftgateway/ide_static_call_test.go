@@ -2,6 +2,7 @@ package bftgateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -65,13 +66,26 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reply := func(address, result, runtimeMode string, steps float64, sourceAnchor string) string {
+		t.Helper()
+		doc := map[string]any{"address": address, "encodedResult": result, "runtimeMode": runtimeMode, "opcodeStepCount": steps}
+		if sourceAnchor != "" {
+			doc["sourceAnchor"] = sourceAnchor
+		}
+		payload, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(payload))
+	}
 	for _, tc := range []struct {
-		name, address, calldata, rawReply, message string
-		app                                        *consensus.Application
-		upstream, status                           int
+		name, address, calldata, rawReply, message, sourceAnchor string
+		app                                                      *consensus.Application
+		upstream, status                                         int
 	}{
 		{name: "live", address: deployed.ContractAddress, calldata: "0x06661abd", app: app, status: 200},
 		{name: "cold", address: deployed.ContractAddress, calldata: "0x06661abd", app: cold, status: 200},
+		{name: "imported-success-fields", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 200, sourceAnchor: "fixture-source", rawReply: reply(deployed.ContractAddress, "0x"+strings.Repeat("0", 63)+"7", chain.BoundedContractRuntimeMode, 45, "fixture-source")},
 		{name: "missing", address: "0x" + strings.Repeat("a", 40), calldata: "0x06661abd", app: cold, status: 422, message: "IDE contract not found"},
 		{name: "static-write-rejected", address: deployed.ContractAddress, calldata: "0x7cf5dab0" + strings.Repeat("0", 63) + "1", app: cold, status: 422, message: "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
 		{name: "imported-selector-rejected", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 422, message: "imported static call failed: source contract does not admit this static selector", rawReply: `{"result":{"response":{"code":1,"log":"imported static call failed: source contract does not admit this static selector"}}}`},
@@ -79,6 +93,11 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		{name: "unexpected-abci-error", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "IDE call unavailable", rawReply: `{"result":{"response":{"code":1,"log":"application indisponible"}}}`},
 		{name: "wrong-abci-code", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "IDE call unavailable", rawReply: `{"result":{"response":{"code":2,"log":"IDE contract not found"}}}`},
 		{name: "bad-abci-value", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "IDE call unavailable", rawReply: `{"result":{"response":{"value":"!"}}}`},
+		{name: "missing-result-fields", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: `{"result":{"response":{"value":"e30="}}}`},
+		{name: "other-contract-result", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply("0x"+strings.Repeat("b", 40), "0x", chain.BoundedContractRuntimeMode, 45, "")},
+		{name: "other-runtime-mode", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", "other", 45, "")},
+		{name: "invalid-result-data", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "not hex", chain.BoundedContractRuntimeMode, 45, "")},
+		{name: "non-integer-step-count", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", chain.BoundedContractRuntimeMode, 0.5, "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newABCICometFixture(t, tc.app, height)
@@ -111,6 +130,9 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 				if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result["address"] != deployed.ContractAddress ||
 					result["encodedResult"] != "0x"+strings.Repeat("0", 63)+"7" || result["runtimeMode"] != chain.BoundedContractRuntimeMode {
 					t.Fatalf("unexpected result: %s (%v)", response.Body, err)
+				}
+				if tc.sourceAnchor != "" && result["sourceAnchor"] != tc.sourceAnchor {
+					t.Fatalf("missing source anchor: %s", response.Body)
 				}
 			} else {
 				var result map[string]string
