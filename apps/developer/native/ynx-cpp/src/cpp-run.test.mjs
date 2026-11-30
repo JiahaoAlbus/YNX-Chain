@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
 import { createLocalIpcSession } from '../../../desktop/local-workbench-ipc.mjs';
 const require = createRequire(import.meta.url);
 const { registerCppRun, sourceContext, executeAndWait, createDebugBuildTarget } = require('./cpp-run.cjs');
@@ -54,6 +55,16 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
  const context = { subscriptions: [] }; registerCppRun(vscode, context, env);
  return { root, path, document, folder, vscode, env, errors, output, commands, end, ended };
 }
+test('a recovery view closed during creation does not prevent reopening its original task', {skip:process.platform!=='darwin'}, async t => {
+ const f=await fixture(),request=randomUUID(),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socketPath=join(f.env.TMPDIR,socketName),token=randomBytes(32).toString('hex');
+ const server=createServer();await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const journal=require('./cpp-task-intent.cjs').createCppTaskIntent(f.env);journal.prepare(request);journal.claimSupervisor(request);journal.publishTerminal(request,{ipc:f.env.TMPDIR,socketName,token});
+ let views=0;f.vscode.EventEmitter=function(){return {...emitter(),dispose(){}};};f.vscode.window.createTerminal=({pty})=>{views++;return{show(){pty.close();}};};
+ await f.commands.get('ynx.cpp.reconnectOriginalTask')();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.deepEqual(f.errors,[]);assert.equal(views,2);assert.equal(journal.listTerminals().length,1);
+ let current;f.vscode.window.createTerminal=({pty})=>{views++;current=pty;return{show(){}};};
+ await f.commands.get('ynx.cpp.reconnectOriginalTask')();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,3,'an open original view is not duplicated');
+ current.close();await f.commands.get('ynx.cpp.reconnectOriginalTask')();assert.equal(views,4,'the closed original view can be reopened');current.close();assert.equal(journal.listTerminals().length,1);
+});
 test('default debug output is exclusive to request and rejects foreign, reused or replaced directories', async () => {
  const f = await fixture(), request = randomUUID();
  const output = await createDebugBuildTarget(f.env, request); await output.validate();

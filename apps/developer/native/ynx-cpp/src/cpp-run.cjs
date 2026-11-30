@@ -261,19 +261,24 @@ function registerCppRun(vscode, context, env) {
     return require('./cpp-custom-task-witness.cjs').witnessCustomExecution(vscode, execution, request, taskIntent, error => { void vscode.window.showErrorMessage(error.message); }, onClose);
   };
   const abandonPrepared = windows ? request => taskIntent.abandonPrepared(request) : undefined;
+  function openRecovered(request, create) {
+    if (recovered.has(request)) return false;
+    let view, closed = false;
+    view = create(() => { closed = true; if (recovered.get(request) === view) recovered.delete(request); });
+    if (closed) return false;
+    recovered.set(request, view); return true;
+  }
   async function restoreOriginalTerminals(quiet = false) {
     if (env.YNX_WORKSPACE_MODE !== 'local' || !vscode.workspace.isTrusted || vscode.workspace.workspaceFolders?.length !== 1 || vscode.workspace.workspaceFolders[0].uri?.fsPath !== cppProjectRoot(env) || !vscode.EventEmitter || typeof vscode.window.createTerminal !== 'function' || !env.YNX_LOCAL_PROFILE) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
     if (windows) {
       const state = await taskIntent.list(), requests = [...new Set([...(state.active ? [state.active] : []), ...Object.keys(state.unreviewed)])]; let opened = 0;
-      for (const request of requests) { if (recovered.has(request)) continue; const view = require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, taskIntent, request, { onClose: () => recovered.delete(request) }); recovered.set(request, view); opened++; }
+      for (const request of requests) if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, taskIntent, request, { onClose }))) opened++;
       if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered')); return;
     }
     if (!existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
     const controls = taskIntent.listTerminals(); let opened = 0;
     for (const control of controls) {
-      if (recovered.has(control.request)) continue;
-      const view = createRecoveredTerminal(vscode, taskIntent, control, { onClose: () => recovered.delete(control.request) });
-      recovered.set(control.request, view); opened++;
+      if (openRecovered(control.request, onClose => createRecoveredTerminal(vscode, taskIntent, control, { onClose }))) opened++;
     }
     if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered'));
   }
