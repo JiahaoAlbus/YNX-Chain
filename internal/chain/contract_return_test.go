@@ -2356,6 +2356,56 @@ func TestIDEStaticSignExtend(t *testing.T) {
 	}
 }
 
+func TestIDECompiledStringPreviewRequiresExecution(t *testing.T) {
+	const fixture = "ide-string-preview.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 3)
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+
+	for _, tc := range []struct{ name, value string }{{"literal", "你好"}, {"empty", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
+			want += strings.Repeat("00", (32-len(tc.value)%32)%32)
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %q in %s", got, err, tc.value, want)
+			}
+		})
+	}
+	checkRejected := func(t *testing.T, name, want string) {
+		t.Helper()
+		signature := name + "()"
+		for _, input := range []string{name, signature, "0x" + methods[signature]} {
+			got, err := devnet.CallContract(address, input)
+			if err == nil || err.Error() != want || got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Errorf("read %s returned %+v (%v), want %s", input, got, err, want)
+			}
+		}
+	}
+	t.Run("unsupported-expression", func(t *testing.T) {
+		checkRejected(t, "expression", "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x5a in local EVM subset")
+	})
+	t.Run("missing-runtime", func(t *testing.T) {
+		if err := os.Rename(fixture, fixture+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"literal", "empty", "expression"} {
+			checkRejected(t, name, "local deployed bytecode artifact is unavailable")
+		}
+	})
+}
+
 func TestIDECompiledStringReturn(t *testing.T) {
 	const artifactPath = "ide-literal-strings.json"
 	// Runtime bytecode and selectors come from the pinned Solidity compiler.

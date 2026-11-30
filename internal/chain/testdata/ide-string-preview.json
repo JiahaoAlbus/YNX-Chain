@@ -1,0 +1,51 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x608060405234801561000f575f80fd5b506004361061003f575f3560e01c80631373185e146100435780634228dae014610077578063f2a75fe41461007f575b5f80fd5b604080518082019091526006815265e4bda0e5a5bd60d01b60208201525b60405161006e91906100dc565b60405180910390f35b610061610092565b60408051602081019091525f8152610061565b60606103e85a116100bc57506040805180820190915260048152636275737960e01b602082015290565b50604080518082019091526005815264726561647960d81b602082015290565b5f602080835283518060208501525f5b81811015610108578581018301518582016040015282016100ec565b505f604082860101526040601f19601f830116850101925050509291505056fea2646970667358221220d92f1074863ea5f1ce11b0009ac81e118220980d87be26428baa0b3db6a1c7bf64736f6c63430008180033",
+  "methodIdentifiers": {
+    "empty()": "f2a75fe4",
+    "expression()": "4228dae0",
+    "literal()": "1373185e"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "empty",
+      "outputs": [
+        {
+          "internalType": "string",
+          "name": "",
+          "type": "string"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "expression",
+      "outputs": [
+        {
+          "internalType": "string",
+          "name": "",
+          "type": "string"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "literal",
+      "outputs": [
+        {
+          "internalType": "string",
+          "name": "",
+          "type": "string"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract StringPreview {\n    function literal() external pure returns (string memory) { return unicode\"你好\"; }\n    function empty() external pure returns (string memory) { return \"\"; }\n    function expression() external view returns (string memory) {\n        return gasleft() > 1000 ? \"ready\" : \"busy\";\n    }\n}\n"
+}

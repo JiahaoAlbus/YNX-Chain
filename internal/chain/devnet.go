@@ -2960,9 +2960,9 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if len(candidate.Inputs) > 0 && callSelector == "" {
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
-				// Source previews can encode only a single return value.
+				// Compiled string metadata does not distinguish literals from expressions.
 				requiresRuntime := callSelector != "" || len(candidate.Outputs) != 1 ||
-					(candidate.ReturnValue == "" && !candidate.SourceStringLiteral)
+					candidate.Outputs[0] == "string" || candidate.ReturnValue == ""
 				artifactPath := ""
 				if artifact.CompilerArtifact != nil {
 					artifactPath = artifact.CompilerArtifact.ArtifactPath
@@ -3019,7 +3019,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					}
 					runtimeErr = err
 				}
-				if !requiresRuntime && candidate.Outputs[0] != "string" {
+				if !requiresRuntime {
 					encodedResult, _ = encodeContractLiteral(candidate.ReturnValue, candidate.Outputs[0])
 					requiresRuntime = encodedResult == ""
 				}
