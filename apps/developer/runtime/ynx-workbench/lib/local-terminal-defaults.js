@@ -84,11 +84,26 @@ class LocalTerminalDefaults {
   }
   onStart() { return this.initialize(); }
   async initializeOnce() {
-    let context;
-    try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); }
+    let context; const pendingContexts = [];
+    const query = () => readProjectContext({ getContext: () => {
+      const pending = Promise.resolve(this.contextApi.getContext()); pendingContexts.push(pending); return pending;
+    } }, this.contextTimeoutMs);
+    try { context = await query(); }
     catch {
       if (this.stopped) return;
-      try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
+      try { context = await query(); } catch {
+        // A timed-out context query can still establish that the backend is
+        // responsive later. Never use its stale value: retry initialization,
+        // which queries and verifies the current project again.
+        let retried = false;
+        for (const pending of pendingContexts) void pending.then(() => {
+          if (retried || this.stopped) return; retried = true;
+          return Promise.resolve(this.initialization).catch(() => {}).then(() => {
+            if (!this.stopped) return this.initialize();
+          });
+        }).catch(() => {});
+        return false;
+      }
     }
     if (this.stopped || context?.mode !== 'local') return;
     const binding = { mode: context.mode, platform: context.platform, workspace: context.workspace, projectId: context.projectId };
