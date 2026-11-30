@@ -80,8 +80,9 @@ function installOn(prototype, timeoutMs = 10000) {
     const outcome = pending.promise.then(async connection => {
       if (ticket && !(await ticket.current())) throw Error('Original terminal input connection is unavailable.');
       if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket?.cancelled) throw Error('Original terminal input connection is unavailable.');
+      let buffer;
       try {
-        const buffer = connection.getWriteBuffer().writeString(text);
+        buffer = connection.getWriteBuffer(); buffer.writeString(text);
         // No await may separate the final identity check and committing the
         // buffered input to the original channel.
         if (widget.isDisposed || widget.connectionClosed || widget.waitForConnection !== pending || failedConnections.has(pending) || ticket?.cancelled || ticket && !ticket.finalCheck())
@@ -89,6 +90,9 @@ function installOn(prototype, timeoutMs = 10000) {
         buffer.commit();
       }
       catch (error) {
+        // Theia disposes a write buffer on commit; a rejected or failed
+        // commit still owns a buffer and must release it explicitly.
+        try { buffer?.dispose?.(); } catch (_) {}
         // Other callbacks can already be queued on this same connection.
         // Mark it before they run, even though reporting happens below.
         failedConnections.add(pending);

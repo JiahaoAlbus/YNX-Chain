@@ -243,6 +243,18 @@ test('a connection replaced while preparing input is never committed',async()=>{
  widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(){widget.waitForConnection=new Deferred();return this;},commit(){sent.push('committed');}};}});
  try{await assert.rejects(confirmTrackedInput(widget,ticket),/identity|unavailable/i);assert.deepEqual(sent,[]);}finally{endInputTracking(widget,ticket);}
 });
+test('a rejected tracked input disposes its real uncommitted Theia buffer',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util'),{Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
+ const widget=textFixture(),buffer=new Uint8ArrayWriteBuffer();let commits=0;buffer.onCommit(()=>commits++);widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget,()=>true,()=>false);
+ widget.sendText('original');widget.waitForConnection.resolve({getWriteBuffer(){return buffer;}});
+ try{await assert.rejects(confirmTrackedInput(widget,ticket),/identity|unavailable/i);assert.equal(commits,0);assert.equal(buffer.isDisposed,true);}finally{endInputTracking(widget,ticket);buffer.dispose();}
+});
+test('an input encoding failure disposes the acquired Theia buffer',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util'),{Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
+ const widget=textFixture(),buffer=new Uint8ArrayWriteBuffer(),failure=Error('encoding failed');buffer.writeString=()=>{throw failure;};widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget);
+ widget.sendText('original');widget.waitForConnection.resolve({getWriteBuffer(){return buffer;}});
+ try{await assert.rejects(confirmTrackedInput(widget,ticket),error=>error===failure);assert.equal(buffer.isDisposed,true);}finally{endInputTracking(widget,ticket);buffer.dispose();}
+});
 test('a failed original terminal write prevents subsequent queued text on that connection',async()=>{
  const {Deferred}=require('@theia/core/lib/common/promise-util'),widget=textFixture(),writes=[];
  widget.waitForConnection=new Deferred();widget.sendText('first');widget.sendText('second');
