@@ -861,7 +861,7 @@ func (a *Application) CheckTx(_ context.Context, req *abcitypes.RequestCheckTx) 
 	if err != nil {
 		return &abcitypes.ResponseCheckTx{Code: CodeInvalidTx, Log: err.Error()}, nil
 	}
-	_, tx, err := a.executeTransactionAt(state, req.Tx, a.committed.Height+1, time.Time{}, 0, true)
+	_, tx, err := a.executeTransactionAt(state, req.Tx, a.committed.Height+1, time.Time{}, 0, true, nil)
 	if err != nil {
 		return &abcitypes.ResponseCheckTx{Code: transactionCode(err), Log: err.Error(), Data: tx.resultData}, nil
 	}
@@ -888,11 +888,12 @@ func (a *Application) PrepareProposal(_ context.Context, req *abcitypes.RequestP
 	}
 	selected := make([][]byte, 0, len(req.Txs))
 	var selectedBytes int64
+	var ownsTrace bool
 	for _, payload := range req.Txs {
 		if req.MaxTxBytes > 0 && selectedBytes+int64(len(payload)) > req.MaxTxBytes {
 			continue
 		}
-		next, _, err := a.applyTransactionAt(state, payload, height, req.Time, uint32(len(selected)))
+		next, _, err := a.executeTransactionAt(state, payload, height, req.Time, uint32(len(selected)), false, &ownsTrace)
 		if err != nil {
 			continue
 		}
@@ -921,8 +922,9 @@ func (a *Application) ProcessProposal(_ context.Context, req *abcitypes.RequestP
 	if err != nil {
 		return &abcitypes.ResponseProcessProposal{Status: abcitypes.ResponseProcessProposal_REJECT}, nil
 	}
+	var ownsTrace bool
 	for i, payload := range req.Txs {
-		next, _, err := a.applyTransactionAt(state, payload, height, req.Time, uint32(i))
+		next, _, err := a.executeTransactionAt(state, payload, height, req.Time, uint32(i), false, &ownsTrace)
 		if err != nil {
 			return &abcitypes.ResponseProcessProposal{Status: abcitypes.ResponseProcessProposal_REJECT}, nil
 		}
@@ -1209,16 +1211,20 @@ func (a *Application) applyTransaction(state executionState, payload []byte, hei
 }
 
 func (a *Application) applyTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32) (executionState, transactionExecution, error) {
-	return a.executeTransactionAt(state, payload, height, blockTime, transactionIndex, false)
+	return a.executeTransactionAt(state, payload, height, blockTime, transactionIndex, false, nil)
 }
 
-func (a *Application) executeTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32, checkTx bool) (executionState, transactionExecution, error) {
+func (a *Application) executeTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32, checkTx bool, proposalOwnsTrace *bool) (executionState, transactionExecution, error) {
 	kind, err := TransactionEnvelopeType(payload)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
 	if err := validateHistoricalRuntimeEnvelope(state, kind); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
+	}
+	// Reuse a private trace map only within a run of classic transfers.
+	if proposalOwnsTrace != nil && kind != SignedTransactionType {
+		*proposalOwnsTrace = false
 	}
 	if kind == PQWholeType {
 		state = a.cloneWholeTransactionState(state)
@@ -1270,7 +1276,17 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 	if err := requireConsensusLegacy(state.accountPolicy, tx.From, height); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	return a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx})
+	options := nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx}
+	if proposalOwnsTrace != nil {
+		options.traceOwned = *proposalOwnsTrace
+	}
+	next, execution, err := a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, options)
+	// A successful classic transfer has detached the trace map or reused
+	// the same private map. All fallible work precedes its trace writes.
+	if err == nil && proposalOwnsTrace != nil {
+		*proposalOwnsTrace = true
+	}
+	return next, execution, err
 }
 
 func (a *Application) applyAuthorizedTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
