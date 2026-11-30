@@ -214,10 +214,18 @@ test('an unsaved new file in an embed package is not silently omitted',async()=>
 test('a clearly unrelated unsaved path does not block an embedded-resource build',async()=>{
  const f=await requestFixture();try{
   const root=f.environment.YNX_LOCAL_WORKSPACE,inputs=[];let saves=0;
-  Object.defineProperties(inputs,{patternDirectories:{value:[root]},patternRecords:{value:[{directory:root,patterns:['assets/*.txt']}]}});
+  Object.defineProperties(inputs,{patternDirectories:{value:[root]},patternRecords:{value:[{directory:root,patterns:['*.txt']}]}});
   f.hooks.embedInputs=()=>inputs;f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:join(root,'notes.md')},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return false;}}];
   assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,0);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
+});
+test('embed precheck excludes impossible suffixes but retains matched directory descendants',()=>{
+ const {couldMatchGoEmbed}=createRequire(import.meta.url)('./go-embed-inputs.cjs'),root='/project';
+ const check=(pattern,name)=>couldMatchGoEmbed(join(root,name),[{directory:root,patterns:[pattern]}]);
+ assert.equal(check('*.txt','notes.md'),false);assert.equal(check('*.txt','notes.txt'),true);
+ assert.equal(check('assets/*.txt','assets/match.txt/child.md'),true);assert.equal(check('assets/*.txt','assets/notes.md'),false);
+ assert.equal(check('all:assets','assets/.hidden/file'),true);assert.equal(check('a[bc].txt','ac.txt'),true);
+ assert.equal(check('*/config.json','sub/config.json'),true);assert.equal(check('*/config.json','sub/notes.json'),false);
 });
 test('a potentially embedded unsaved path still prevents Go build dispatch',async()=>{
  const f=await requestFixture();try{

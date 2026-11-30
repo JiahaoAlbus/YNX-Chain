@@ -53,7 +53,7 @@ async function listGoEmbedInputs(command, cwd, env, root, includeTests, signal) 
 }
 // This is a conservative precheck, not an implementation of Go's globbing.
 // A literal pattern can name a directory; for wildcard patterns only the
-// fixed prefix is used, so uncertain matches are still rejected safely.
+// fixed prefix and suffix are used, so uncertain matches are rejected safely.
 function couldMatchGoEmbed(file, records) {
   return records.some(({ directory, patterns }) => {
     const relative = path.relative(directory, file).split(path.sep).join('/');
@@ -62,7 +62,12 @@ function couldMatchGoEmbed(file, records) {
       const pattern = value.startsWith('all:') ? value.slice(4) : value;
       const wildcard = pattern.search(/[?*\[\\]/);
       if (wildcard < 0) return relative === pattern || relative.startsWith(pattern + '/');
-      return relative.startsWith(pattern.slice(0, wildcard));
+      const last = Math.max(...['?', '*', '[', ']', '\\'].map(character => pattern.lastIndexOf(character)));
+      const prefix = pattern.slice(0, wildcard), suffix = pattern.slice(last + 1);
+      // A matched directory embeds descendants as well. Compare every
+      // ancestor, not just the candidate's full path.
+      const parts = relative.split('/');
+      return parts.some((_part, index) => { const name = parts.slice(0, index + 1).join('/'); return name.startsWith(prefix) && name.endsWith(suffix); });
     });
   });
 }
