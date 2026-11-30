@@ -2001,7 +2001,29 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 				return nil, rpcInvalidParams("eth_call value must be omitted or 0x0")
 			}
 		}
-		result, err := s.devnet.CallContract(to, data)
+		var result chain.ContractCallResult
+		var err error
+		if rawFrom, present := call["from"]; present {
+			if s.networkConfig.IsPublicNet {
+				return nil, rpcInvalidParams("eth_call from is supported only on the local devnet")
+			}
+			from, _ := rawFrom.(string)
+			from = strings.TrimSpace(from)
+			digits, prefixed := strings.CutPrefix(from, "0x")
+			if !prefixed {
+				digits, prefixed = strings.CutPrefix(from, "0X")
+			}
+			var caller [20]byte
+			if !prefixed || len(digits) != hex.EncodedLen(len(caller)) {
+				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
+			}
+			if _, err := hex.Decode(caller[:], []byte(digits)); err != nil {
+				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
+			}
+			result, err = s.devnet.CallContractAs(to, data, caller)
+		} else {
+			result, err = s.devnet.CallContract(to, data)
+		}
 		if err != nil {
 			return nil, err
 		}

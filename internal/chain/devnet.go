@@ -2900,6 +2900,15 @@ func ideCalldataSelector(digits string) string {
 }
 
 func (d *Devnet) CallContract(address, function string) (ContractCallResult, error) {
+	return d.callContract(address, function, nil)
+}
+
+// CallContractAs runs a local read with an explicit, simulated EVM caller.
+func (d *Devnet) CallContractAs(address, function string, caller [20]byte) (ContractCallResult, error) {
+	return d.callContract(address, function, new(big.Int).SetBytes(caller[:]))
+}
+
+func (d *Devnet) callContract(address, function string, caller *big.Int) (ContractCallResult, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	artifact, ok := d.contracts[address]
@@ -2952,6 +2961,9 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 			if candidate.StateMutability != "pure" && candidate.StateMutability != "view" {
 				return ContractCallResult{}, errors.New("local devnet runtime only supports pure/view function calls")
 			}
+			if caller != nil && artifact.ArtifactKind != contractPinnedArtifactKind {
+				return ContractCallResult{}, errors.New("explicit caller requires a compiled local contract")
+			}
 			var encodedResult string
 			if artifact.ArtifactKind == contractPinnedArtifactKind {
 				if !candidate.BytecodeSelectorMatched {
@@ -2961,7 +2973,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
 				// Compiled string metadata does not distinguish literals from expressions.
-				requiresRuntime := callSelector != "" || len(candidate.Outputs) != 1 ||
+				requiresRuntime := caller != nil || callSelector != "" || len(candidate.Outputs) != 1 ||
 					candidate.Outputs[0] == "string" || candidate.ReturnValue == ""
 				artifactPath := ""
 				if artifact.CompilerArtifact != nil {
@@ -2975,6 +2987,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					}
 					vm := evmSubsetVM{
 						storage:         artifact.RuntimeStorage,
+						caller:          caller,
 						contractAddress: artifact.Address,
 						chainID:         d.cfg.ChainID,
 						allowIDEOpcodes: true,

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,17 +161,25 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 	})
 }
 
-func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
-	raw, err := os.ReadFile("../chain/testdata/ide-preview-panics.json")
+type ideReadFixture struct {
+	ContractName, Source, SourceName, BuildInfoID, DeployedBytecode string
+	MethodIdentifiers                                               map[string]string
+}
+
+func registerIDEReadFixture(t *testing.T, filename, name string) (*chain.Devnet, chain.ContractArtifact, map[string]string) {
+	t.Helper()
+	raw, err := os.ReadFile("../chain/testdata/" + filename)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compiled struct {
-		ContractName, Source, SourceName, BuildInfoID, DeployedBytecode string
-		MethodIdentifiers                                               map[string]string
-	}
-	if err := json.Unmarshal(raw, &compiled); err != nil {
+	var fixture ideReadFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
+	}
+	if name != "" {
+		fixture.ContractName = name
+		fixture.SourceName = "contracts/" + name + ".sol"
+		fixture.BuildInfoID = name
 	}
 	t.Chdir(t.TempDir())
 	write := func(name string, data []byte) {
@@ -190,37 +199,114 @@ func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 		}
 		write(name, data)
 	}
-	artifactPath := "artifacts/" + compiled.SourceName + "/" + compiled.ContractName + ".json"
+	artifactPath := "artifacts/" + fixture.SourceName + "/" + fixture.ContractName + ".json"
 	write("hardhat.config.ts", nil)
-	write(artifactPath, raw)
-	writeJSON("artifacts/build-info/"+compiled.BuildInfoID+".json", map[string]any{
+	var diskArtifact map[string]any
+	if err := json.Unmarshal(raw, &diskArtifact); err != nil {
+		t.Fatal(err)
+	}
+	diskArtifact["contractName"] = fixture.ContractName
+	diskArtifact["sourceName"] = fixture.SourceName
+	diskArtifact["buildInfoId"] = fixture.BuildInfoID
+	writeJSON(artifactPath, diskArtifact)
+	writeJSON("artifacts/build-info/"+fixture.BuildInfoID+".json", map[string]any{
 		"solcVersion": "0.8.24",
-		"input":       map[string]any{"sources": map[string]any{compiled.SourceName: map[string]string{"content": compiled.Source}}},
+		"input":       map[string]any{"sources": map[string]any{fixture.SourceName: map[string]string{"content": fixture.Source}}},
 	})
 	var functions []map[string]any
-	for signature, selector := range compiled.MethodIdentifiers {
+	for signature, selector := range fixture.MethodIdentifiers {
 		functions = append(functions, map[string]any{
 			"signature": signature, "selector": "0x" + selector,
-			"bytecodeSelectorMatched": strings.Contains(compiled.DeployedBytecode, selector),
+			"bytecodeSelectorMatched": strings.Contains(fixture.DeployedBytecode, selector),
 		})
 	}
 	writeJSON("artifacts/ynx-selector-metadata.json", map[string]any{
 		"artifacts": map[string]any{artifactPath: map[string]any{"functions": functions}},
 	})
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
-	const deployer = "ynx_test_ide_revert_payload"
+	const deployer = "ynx_test_ide_compiled_read"
 	if _, err := d.Faucet(deployer, 10); err != nil {
 		t.Fatal(err)
 	}
-	artifact, _, err := d.DeployContract(deployer, compiled.ContractName, compiled.Source)
+	artifact, _, err := d.DeployContract(deployer, fixture.ContractName, fixture.Source)
 	if err != nil || artifact.CompilerArtifact == nil || !artifact.CompilerArtifact.CompilerExecuted {
 		t.Fatalf("expected compiler-backed fixture, got %s (%v)", artifact.ArtifactKind, err)
 	}
+	return d, artifact, fixture.MethodIdentifiers
+}
+
+func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-caller-context.json", "PreviewCaller")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	selector := methods["currentCaller()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for currentCaller()")
+	}
+	const caller = "0x000102030405060708090a0b0c0d0e0f10111213"
+	zeroAddress := "0x" + strings.Repeat("0", 40)
+	for _, tc := range []struct{ name, from, want string }{
+		{"explicit-caller", caller, caller[2:]},
+		{"copied-address", " " + strings.ToUpper(caller) + " ", caller[2:]},
+		{"zero-address", zeroAddress, zeroAddress[2:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := map[string]string{"to": artifact.Address, "data": "0x" + selector, "from": tc.from}
+			assertRPCResultValue(t, server.URL, "eth_call", []any{call, "latest"}, "0x"+strings.Repeat("0", 24)+tc.want)
+		})
+	}
+	t.Run("omitted-caller", func(t *testing.T) {
+		var response map[string]any
+		call := map[string]string{"to": artifact.Address, "data": "0x" + selector}
+		doRPC(t, server.URL, "eth_call", []any{call, "latest"}, &response)
+		rpcError, ok := response["error"].(map[string]any)
+		if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32603) ||
+			!strings.HasSuffix(strings.TrimSpace(fmt.Sprint(rpcError["message"])), "static caller context unavailable") {
+			t.Fatalf("unexpected response without caller: %v", response)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		from any
+	}{
+		{"blank-caller", " "}, {"short-caller", "0x1234"}, {"non-hex-caller", "0xg" + caller[3:]}, {"number-caller", 123}, {"null-caller", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response map[string]any
+			call := map[string]any{"to": artifact.Address, "data": "0x" + selector, "from": tc.from}
+			doRPC(t, server.URL, "eth_call", []any{call, "latest"}, &response)
+			rpcError, ok := response["error"].(map[string]any)
+			if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
+				rpcError["message"] != "eth_call from must be a 20-byte hex address" {
+				t.Fatalf("unexpected response for invalid caller: %v", response)
+			}
+		})
+	}
+	t.Run("public-network", func(t *testing.T) {
+		cfg := chain.DefaultNetworkConfig("devnet")
+		cfg.IsPublicNet = true
+		public := httptest.NewServer(NewServer(chain.NewDevnet(cfg)))
+		defer public.Close()
+		var response map[string]any
+		call := map[string]string{"to": artifact.Address, "data": "0x" + selector, "from": caller}
+		doRPC(t, public.URL, "eth_call", []any{call, "latest"}, &response)
+		rpcError, ok := response["error"].(map[string]any)
+		if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
+			rpcError["message"] != "eth_call from is supported only on the local devnet" {
+			t.Fatalf("unexpected response on public-network configuration: %v", response)
+		}
+	})
+
+}
+
+func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-preview-panics.json", "")
 	server := httptest.NewServer(NewServer(d))
 	defer server.Close()
 
 	const word9 = "0000000000000000000000000000000000000000000000000000000000000009"
-	allocation := "0x" + compiled.MethodIdentifiers["allocationSize(uint256)"]
+	allocation := "0x" + methods["allocationSize(uint256)"]
 	assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": allocation + word9}, "latest"}, "0x"+word9)
 	t.Run("ide-success", func(t *testing.T) {
 		var got chain.ContractCallResult
@@ -234,7 +320,7 @@ func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 	oversized := allocation + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16)
 	for _, tc := range []struct{ name, calldata, function, code, reason string }{
 		{"allocation", oversized, oversized, "41", "memory allocation exceeds Solidity limits"},
-		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "callBeforeAssignment", "51", "uninitialized internal function pointer"},
+		{"callback", "0x" + methods["callBeforeAssignment()"], "callBeforeAssignment", "51", "uninitialized internal function pointer"},
 	} {
 		want := "0x4e487b71" + strings.Repeat("0", 62) + tc.code
 		message := "local EVM subset execution reverted: Panic(0x" + tc.code + "): " + tc.reason
