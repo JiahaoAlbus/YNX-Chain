@@ -367,6 +367,18 @@ test('editing a saved JSONC project configuration during compilation prevents st
  const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);config.version++;config.isDirty=true;
  f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
 }));
+test('a newly opened dirty project dependency prevents launching a stale TypeScript build', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
+ f.api.workspace.textDocuments=[f.document];const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);
+ f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:2,isDirty:true});f.emit('process',{execution:task,exitCode:0});
+ await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
+}));
+test('new clean project inputs and dirty unrelated documents do not block a TypeScript run', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
+ f.api.workspace.textDocuments=[f.document];const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);
+ f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false},{uri:{scheme:'file',fsPath:path.join(root,'notes.md')},isDirty:true},{uri:{scheme:'file',fsPath:path.join(root,'..','other.ts')},isDirty:true});
+ f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);assert.equal(f.calls.length,2);f.emit('debugEnd',f.debugSessions[0]);
+}));
 test('cancel retires a pending TypeScript save before its reply and allows retry without late revival', () => lifecycle(async f => {
  let reply,result;const save=()=>new Promise(resolve=>reply=resolve);f.document.save=save;f.api.workspace.saveAll=save;
  const pending=f.runner.start().then(v=>{result=v;return v},e=>{result=e.message;return e.message});await waitUntil(()=>reply);f.runner.cancel();

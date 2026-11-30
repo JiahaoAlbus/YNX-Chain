@@ -156,13 +156,24 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const epoch = ++generation;
     const document = api.window.activeTextEditor?.document;
     const folder = document && api.workspace.getWorkspaceFolder(document.uri);
-    let version, job, failure;
+    let version, job, failure, savedInputsReady = false;
     const request = { epoch }, savedDocuments = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
+    const within = (file, root) => {
+      if (typeof file !== 'string' || typeof root !== 'string') return false;
+      const relative = path.relative(root, file);
+      return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    };
+    const isInput = file => typeof file === 'string' && /\.(?:[cm]?[jt]sx?|jsonc?)$/i.test(file);
     const validate = () => {
       if (disposed || generation !== epoch) throw Error('TypeScript run was cancelled.');
       if (environment.YNX_LOCAL_WORKSPACE !== workspacePath || folder?.uri?.fsPath !== folderPath || document?.uri?.fsPath !== originalFile) throw Error('The active project or file changed. Run the intended TypeScript file again.');
       for (const saved of savedDocuments) if (saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version || saved.document.uri.scheme !== 'file' || saved.document.uri.fsPath !== saved.path) throw Error('The TypeScript file changed after saving. Run it again.');
+      if (savedInputsReady) for (const candidate of api.workspace.textDocuments || []) {
+        const file = candidate?.uri?.fsPath;
+        if (candidate?.uri?.scheme === 'file' && candidate.isDirty && isInput(file) && (within(file, folderPath) || within(file, workspacePath)))
+          throw Error('The TypeScript file changed after saving. Run it again.');
+      }
       if (!api.workspace.isTrusted || !path.isAbsolute(workspacePath || '') || environment.YNX_WORKSPACE_MODE !== 'local' || !folder || folder.uri.scheme !== 'file'
         || !document || document.isClosed || document.uri.scheme !== 'file'
         || !['typescript', 'typescriptreact'].includes(document.languageId) || !/\.(?:tsx?|mts|cts)$/i.test(document.uri.fsPath)) throw Error('Open a trusted local TypeScript file.');
@@ -179,10 +190,6 @@ function createTsCurrentFile(api, context, environment = process.env) {
       // Save only admitted project files, including imported sources and config.
       // The global saveAll API also touches models from unrelated projects.
       const documents = new Set([document, ...(api.workspace.textDocuments || [])]);
-      const within = (file, root) => {
-        const relative = path.relative(root, file);
-        return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-      };
       for (const candidate of documents) {
         if (candidate?.uri?.scheme !== 'file' || !within(candidate.uri.fsPath, folderPath) && !within(candidate.uri.fsPath, location.realWorkspace)) continue;
         validate();
@@ -201,9 +208,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
         if (!saved) return false;
         if (candidate.isClosed || candidate.isDirty || candidate.uri.fsPath !== candidatePath) throw Error('The TypeScript file changed after saving. Run it again.');
         // Fence compilation inputs; unrelated project notes may still be edited.
-        if (candidate === document || /\.(?:[cm]?[jt]sx?|jsonc?)$/i.test(candidatePath))
+        if (candidate === document || isInput(candidatePath))
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
       }
+      savedInputsReady = true;
       version = document.version; validate();
       const compiler = path.resolve(__dirname, '../runtime/typescript/lib/typescript.js');
       await fs.access(compiler);
