@@ -33,6 +33,10 @@ func main() {
 	runtimePlan := flag.String("runtime-upgrade-plan", "", "runtime upgrades require the in-process ynx-comet checkpoint channel")
 	runtimePin := flag.String("runtime-upgrade-plan-hash", "", "independent runtime upgrade pin (not supported by external ABCI transport)")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected positional arguments; use --help for ABCI startup options")
+		os.Exit(2)
+	}
 	if err := rejectExternalRuntimeUpgrade(*runtimePlan, *runtimePin); err != nil {
 		log.Fatal(err)
 	}
