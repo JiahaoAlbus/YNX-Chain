@@ -125,7 +125,14 @@ export function dapDecoder(receive) {
     buffer = Buffer.concat([buffer, data]);
     while (buffer.length) {
       const end = buffer.indexOf('\r\n\r\n');
-      if (end < 0) { if (buffer.length > 8192) throw Error('Invalid DAP header'); return; }
+      if (end < 0) {
+        // A split CRLF delimiter does not belong to the header. Account for
+        // its partial suffix so the limit is independent of socket chunks.
+        const n = buffer.length, suffix = n >= 3 && buffer[n-3] === 13 && buffer[n-2] === 10 && buffer[n-1] === 13 ? 3 :
+          n >= 2 && buffer[n-2] === 13 && buffer[n-1] === 10 ? 2 : n >= 1 && buffer[n-1] === 13 ? 1 : 0;
+        if (n - suffix > 8192) throw Error('Invalid DAP header'); return;
+      }
+      if (end > 8192) throw Error('Invalid DAP header');
       const header = buffer.subarray(0, end).toString('ascii');
       const matches = header.split('\r\n').map(line => /^Content-Length: (\d+)$/i.exec(line)).filter(Boolean);
       if (matches.length !== 1) throw Error('Invalid DAP length');
