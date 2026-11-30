@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.startTimeoutMs = 10000; this.openTimeoutMs = 10000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.terminalBindings = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.startTimeoutMs = 10000; this.openTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -95,6 +95,7 @@ class LocalJsDebugTerminalContribution {
           try { await Promise.race([Promise.resolve().then(() => terminal.start()), new Promise((_, reject) => {
             startTimer = setTimeout(() => { startUnknown = true; reject(Error('Original JavaScript terminal start timed out; its outcome is unconfirmed.')); }, owner.startTimeoutMs);
           })]); } finally { clearTimeout(startTimer); }
+          owner.terminalBindings.set(terminal, { id: terminal.terminalId, server: terminal.shellTerminalServer });
           record.terminals.add(terminal);
           await ensureProject();
           let openTimer;
@@ -156,6 +157,11 @@ class LocalJsDebugTerminalContribution {
   async closeTerminal(terminal) {
     // Closing the backend shell preserves the widget and its output evidence.
     if (this.closedTerminals.has(terminal)) return this.closedTerminals.get(terminal);
+    const binding = this.terminalBindings.get(terminal);
+    if (binding && (terminal.terminalId !== binding.id || terminal.shellTerminalServer !== binding.server)) {
+      const unknown = Promise.reject(Error('Original JavaScript terminal identity changed; shell close is unconfirmed.'));
+      this.closedTerminals.set(terminal, unknown); return unknown;
+    }
     if (!Number.isSafeInteger(terminal.terminalId) || terminal.terminalId < 0) {
       // No backend identity means no close was dispatched or confirmed. Keep
       // this outcome even if an identity appears later; it must not authorize

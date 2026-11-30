@@ -171,6 +171,20 @@ test('a missing shell identity after start is an unresolved close, not permissio
   await assert.rejects(value.runInTerminal(request),/unresolved/i);terminal.terminalId=456;await assert.rejects(contribution.closeTerminal(terminal),/identity.*unavailable/i);assert.equal(created,1);assert.equal(closes,0);
  }finally{manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
 });
+test('a replaced terminal identity is never closed as the original debug shell',async()=>{
+ const {manager,contribution}=fixture(),value=session(),failure=Error('open failed');let created=0;const closes=[];
+ const terminal={terminalId:456,async start(){},shellTerminalServer:{async close(id){closes.push(id);}}};value.terminalServer={async newTerminal(){created++;return terminal;},async open(){terminal.terminalId=789;throw failure;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}};
+ try{await assert.rejects(value.runInTerminal(request),error=>error instanceof AggregateError&&error.cause===failure&&/identity.*changed/i.test(error.errors[1].message));
+  await assert.rejects(value.runInTerminal(request),/unresolved/i);assert.equal(created,1);assert.deepEqual(closes,[]);
+ }finally{manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
+});
+test('a replaced terminal server is never used to close the original debug shell',async()=>{
+ const {manager,contribution}=fixture(),value=session(),failure=Error('open failed');const closes=[];
+ const terminal={terminalId:456,async start(){},shellTerminalServer:{async close(id){closes.push(['original',id]);}}};value.terminalServer={async newTerminal(){return terminal;},async open(){terminal.shellTerminalServer={async close(id){closes.push(['replacement',id]);}};throw failure;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ try{await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error instanceof AggregateError&&error.cause===failure&&/identity.*changed/i.test(error.errors[1].message));assert.deepEqual(closes,[]);}
+ finally{manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
+});
 test('destroy while the debug terminal is opening never executes its original command',async()=>{
  const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
