@@ -1127,6 +1127,8 @@ jobs:
       - run: npm run contracts:selectors
       - name: Verify compiler output preserves controlled evidence and scanner failures
         run: node --test scripts/contracts/hardhat-output.test.mjs
+      - name: Verify selector index publication with incomplete builds
+        run: node --test scripts/contracts/generate-selector-metadata.test.mjs
       - run: make static-check
       - name: Verify bounded wallet policy parsing in the original signer
         run: |

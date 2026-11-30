@@ -7,7 +7,7 @@ const artifactsRoot = path.join(repoRoot, "artifacts", "contracts");
 const outputPath = path.join(repoRoot, "artifacts", "ynx-selector-metadata.json");
 
 function walkJsonFiles(dir) {
-  const entries = fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
@@ -23,6 +23,9 @@ function walkJsonFiles(dir) {
 }
 
 const artifacts = {};
+if (!fs.existsSync(artifactsRoot)) {
+  throw new Error("Compiled contract artifacts are missing. Run npm run hardhat:build first.");
+}
 for (const artifactPath of walkJsonFiles(artifactsRoot)) {
   const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
   if (!Array.isArray(artifact.abi) || typeof artifact.deployedBytecode !== "string") {
@@ -59,6 +62,10 @@ for (const artifactPath of walkJsonFiles(artifactsRoot)) {
   };
 }
 
+if (Object.keys(artifacts).length === 0) {
+  throw new Error("No compiled contract artifacts found. Run npm run hardhat:build first.");
+}
+
 const metadata = {
   generatedBy: "scripts/contracts/generate-selector-metadata.mjs",
   generatedFrom: "artifacts/contracts",
@@ -66,5 +73,12 @@ const metadata = {
   artifacts,
 };
 
-fs.writeFileSync(outputPath, `${JSON.stringify(metadata, null, 2)}\n`);
+const staging = fs.mkdtempSync(path.join(path.dirname(outputPath), ".ynx-selector-"));
+try {
+  const stagedOutput = path.join(staging, path.basename(outputPath));
+  fs.writeFileSync(stagedOutput, `${JSON.stringify(metadata, null, 2)}\n`);
+  fs.renameSync(stagedOutput, outputPath);
+} finally {
+  fs.rmSync(staging, { recursive: true, force: true });
+}
 console.log(`wrote ${path.relative(repoRoot, outputPath)} with ${Object.keys(artifacts).length} artifacts`);
