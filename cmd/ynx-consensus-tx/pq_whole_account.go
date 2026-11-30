@@ -95,28 +95,43 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 	return json.NewEncoder(output).Encode(observation)
 }
 
-func parseWholeRPCURL(raw string) (string, error) {
+func parseWholeRPCURL(raw string) (*url.URL, error) {
 	endpoint, err := url.Parse(raw)
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
 		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
-		return "", errors.New("-rpc must be an HTTP or HTTPS Comet URL without credentials or a fragment")
+		return nil, errors.New("-rpc must be an HTTP or HTTPS Comet URL without credentials or a fragment")
 	}
-	return endpoint.String(), nil
+	return endpoint, nil
 }
 
-func newWholeHTTPClient(endpoint string) (*http.Client, error) {
-	client, err := jsonrpcclient.DefaultHTTPClient(endpoint)
+func newWholeHTTPClient(endpoint *url.URL) (*http.Client, error) {
+	client, err := jsonrpcclient.DefaultHTTPClient(endpoint.String())
 	if err != nil {
 		return nil, fmt.Errorf("open Comet RPC client: %w", err)
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Transport = wholeRPCTransport{client.Transport}
+	client.Transport = wholeRPCTransport{
+		RoundTripper: client.Transport,
+		rawQuery:     endpoint.RawQuery,
+		forceQuery:   endpoint.ForceQuery,
+	}
 	return client, nil
 }
 
-type wholeRPCTransport struct{ http.RoundTripper }
+type wholeRPCTransport struct {
+	http.RoundTripper
+	rawQuery   string
+	forceQuery bool
+}
 
 func (transport wholeRPCTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	// Comet's JSON-RPC client builds the HTTP URL from the scheme, host and
+	// path. Preserve the configured proxy selector as supplied by the caller.
+	if transport.rawQuery != "" || transport.forceQuery {
+		request = request.Clone(request.Context())
+		request.URL.RawQuery = transport.rawQuery
+		request.URL.ForceQuery = transport.forceQuery
+	}
 	response, err := transport.RoundTripper.RoundTrip(request)
 	if err != nil || response.StatusCode == http.StatusOK {
 		return response, err
@@ -163,12 +178,12 @@ func readWholeRPCIdentity(ctx context.Context, client *rpchttp.HTTP, nativeGenes
 	return identity, nil
 }
 
-func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAccountSnapshot, error) {
+func observeWholeOwnerAccount(endpoint *url.URL, owner, nativeGenesis string) (*pqWholeAccountSnapshot, error) {
 	httpClient, err := newWholeHTTPClient(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	client, err := rpchttp.NewWithClient(endpoint, "/websocket", httpClient)
+	client, err := rpchttp.NewWithClient(endpoint.String(), "/websocket", httpClient)
 	if err != nil {
 		return nil, err
 	}

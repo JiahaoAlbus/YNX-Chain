@@ -77,11 +77,11 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client, err := rpchttp.NewWithClient(endpoint, "/websocket", httpClient)
+	client, err := rpchttp.NewWithClient(endpoint.String(), "/websocket", httpClient)
 	if err != nil {
 		return err
 	}
-	broadcastClient, err := jsonrpcclient.NewWithHTTPClient(endpoint, httpClient)
+	broadcastClient, err := jsonrpcclient.NewWithHTTPClient(endpoint.String(), httpClient)
 	if err != nil {
 		return err
 	}

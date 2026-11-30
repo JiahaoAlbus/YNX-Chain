@@ -34,6 +34,7 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 		wantBroadcasts int32
 	}{
 		{"accepted", "checktx_accepted", 0, 1},
+		{"routed-accepted", "checktx_accepted", 0, 1},
 		{"rejected", "checktx_rejected", 17, 1},
 		{"lost-response", "unknown", 0, 1},
 		{"broadcast-http-unavailable", "unknown", 0, 1},
@@ -80,7 +81,16 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			wantPath, wantQuery := "/", ""
+			if tc.name == "routed-accepted" {
+				wantPath, wantQuery = "/comet/rpc", "network=local&label=a%2Fb&label=c+d"
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != wantPath || r.URL.RawQuery != wantQuery {
+					t.Errorf("RPC request changed the configured path or selector: %q %q", r.URL.Path, r.URL.RawQuery)
+					http.NotFound(w, r)
+					return
+				}
 				var request struct {
 					ID     json.RawMessage
 					Method string
@@ -161,7 +171,11 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": json.RawMessage(raw)})
 			}))
 			defer server.Close()
-			args := []string{"-wire", wirePath, "-rpc", server.URL, "-attempt-dir", dir}
+			endpoint := server.URL + wantPath
+			if wantQuery != "" {
+				endpoint += "?" + wantQuery
+			}
+			args := []string{"-wire", wirePath, "-rpc", endpoint, "-attempt-dir", dir}
 			var output bytes.Buffer
 			err = runSubmitPQWhole(args, &output, io.Discard)
 			if (err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != tc.wantBroadcasts || queries.Load() != wantQueries {

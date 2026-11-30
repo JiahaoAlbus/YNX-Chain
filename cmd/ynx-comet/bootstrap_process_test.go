@@ -10,6 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,6 +136,25 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	destination, err := url.Parse(rpcURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const routedPath = "/comet/rpc"
+	const routeSelector = "network=local&label=fixture%2Fread&label=committed+state"
+	reverseProxy := httputil.NewSingleHostReverseProxy(destination)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != routedPath || r.URL.RawQuery != routeSelector {
+			t.Logf("configured RPC selector missing: path=%q query=%q", r.URL.Path, r.URL.RawQuery)
+			http.Error(w, "configured RPC selector missing", http.StatusNotFound)
+			return
+		}
+		r.URL.Path, r.URL.RawPath, r.URL.RawQuery = "/", "", ""
+		reverseProxy.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	routedRPC := proxy.URL + routedPath + "?" + routeSelector
+
 	// The original fixture's recipient remains unfunded because this test
 	// only reads the signed local intent and never submits it.
 	network, err := hex.DecodeString(f.migration.OriginalGenesisHash)
@@ -189,9 +212,9 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 		}
 	}
 
-	read := func(status string) []byte {
+	read := func(endpoint, status string) []byte {
 		t.Helper()
-		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", path, "-rpc", rpcURL)
+		read := exec.CommandContext(ctx, txTool, "read-pq-whole-account", "-wire", path, "-rpc", endpoint)
 		var diagnostics bytes.Buffer
 		read.Stderr = &diagnostics
 		raw, err := read.Output()
@@ -223,11 +246,14 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 		t.Logf("read-pq-whole-account %s: %s", status, bytes.TrimSpace(raw))
 		return raw
 	}
-	before := read("absent")
+	before := read(rpcURL, "absent")
+	if !bytes.Equal(read(routedRPC, "absent"), before) {
+		t.Fatal("configured RPC route changed the original Whole account absence")
+	}
 	stop()
-	read("unknown")
+	read(routedRPC, "unknown")
 	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
-	if !bytes.Equal(read("absent"), before) {
+	if !bytes.Equal(read(routedRPC, "absent"), before) {
 		t.Fatal("cold restart changed original Whole account absence")
 	}
 	stopCold()
