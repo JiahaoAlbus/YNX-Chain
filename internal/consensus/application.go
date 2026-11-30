@@ -410,6 +410,24 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		return queryFeeHistory(height, events, req.Data)
 	}
+	if rawAddress, detail := strings.CutPrefix(req.Path, "/ide/contracts/"); detail {
+		address := strings.TrimSpace(rawAddress)
+		// Sealing deep-copies each contract's storage and arguments. Capture
+		// that committed record together with its height before encoding.
+		a.mu.RLock()
+		height, contracts := a.committed.Height, a.committed.Contracts
+		a.mu.RUnlock()
+
+		index, ok := bftContractIndex(contracts, address)
+		if !ok {
+			return &abcitypes.ResponseQuery{Code: 1, Height: height, Log: "IDE contract not found"}, nil
+		}
+		value, err := json.Marshal(contracts[index])
+		if err != nil {
+			return nil, err
+		}
+		return &abcitypes.ResponseQuery{Height: height, Key: []byte(address), Value: value}, nil
+	}
 	if req.Path == "/evm/logs" {
 		// Sealing detaches logs and their topics before publishing them.
 		// Capture one committed height and encode its immutable logs outside the lock.
@@ -771,19 +789,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		return response, nil
 	case req.Path == "/ide/contracts":
 		response.Value, _ = json.Marshal(a.committed.Contracts)
-		return response, nil
-	case strings.HasPrefix(req.Path, "/ide/contracts/"):
-		address := strings.TrimSpace(strings.TrimPrefix(req.Path, "/ide/contracts/"))
-		index, ok := bftContractIndex(a.committed.Contracts, address)
-		if !ok {
-			response.Code, response.Log = 1, "IDE contract not found"
-			return response, nil
-		}
-		payload, err := json.Marshal(a.committed.Contracts[index])
-		if err != nil {
-			return nil, err
-		}
-		response.Key, response.Value = []byte(address), payload
 		return response, nil
 	case strings.HasPrefix(req.Path, "/ide/verifier/"):
 		address := strings.TrimPrefix(req.Path, "/ide/verifier/")

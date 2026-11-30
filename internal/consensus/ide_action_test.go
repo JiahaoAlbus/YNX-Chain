@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,6 +277,35 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 		t.Fatalf("second IDE call failed: %v %v", result, err)
 	}
 	logQuery := &abcitypes.RequestQuery{Path: "/evm/logs"}
+	contractQuery := &abcitypes.RequestQuery{Path: "/ide/contracts/" + address}
+	checkContract := func(got *abcitypes.ResponseQuery, err error) error {
+		if err != nil || got.Code != 0 || string(got.Key) != address {
+			return fmt.Errorf("contract read failed: %v %v", got, err)
+		}
+		var value BFTContract
+		if err := json.Unmarshal(got.Value, &value); err != nil {
+			return err
+		}
+		wantHash, wantStorage := callHash, "c"
+		switch got.Height {
+		case height + 1:
+		case height + 2:
+			wantHash, wantStorage = secondHash, "11"
+		default:
+			return fmt.Errorf("unexpected contract response height %d", got.Height)
+		}
+		slot := "0x" + strings.Repeat("0", 64)
+		wantWord := "0x" + strings.Repeat("0", 64-len(wantStorage)) + wantStorage
+		if value.Address != address || value.LastUpdatedHeight != got.Height || value.LastCallTxHash != wantHash ||
+			value.RuntimeStorage[slot] != wantWord || len(value.ConstructorArgs) != 1 || value.ConstructorArgs[0] != "7" {
+			return fmt.Errorf("contract storage or metadata differs at height %d: %+v", got.Height, value)
+		}
+		return nil
+	}
+	contractPending, err := app.Query(ctx, contractQuery)
+	if err := checkContract(contractPending, err); err != nil || contractPending.Height != height+1 {
+		t.Fatalf("pending contract changes leaked: %v", err)
+	}
 	firstJSON := mustJSON(t, logs)
 	pending, err := app.Query(ctx, logQuery)
 	if err != nil || pending.Height != height+1 || !bytes.Equal(pending.Value, firstJSON) {
@@ -293,6 +323,10 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 			}
 		}()
 		for {
+			if err := checkContract(app.Query(ctx, contractQuery)); err != nil {
+				t.Error(err)
+				return
+			}
 			got, err := app.Query(ctx, logQuery)
 			if err != nil || got.Code != 0 {
 				t.Errorf("concurrent log read failed: %v %v", got, err)
@@ -348,6 +382,15 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	cold, err := NewPersistentApplication(migration, statePath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	finalContract, err := app.Query(ctx, contractQuery)
+	if err := checkContract(finalContract, err); err != nil || finalContract.Height != height+2 {
+		t.Fatalf("committed contract read failed: %v", err)
+	}
+	coldContract, err := cold.Query(ctx, contractQuery)
+	if err := checkContract(coldContract, err); err != nil || coldContract.Height != finalContract.Height ||
+		!bytes.Equal(coldContract.Value, finalContract.Value) {
+		t.Fatalf("cold contract response differs: %v", err)
 	}
 	coldLogs, err := cold.Query(ctx, logQuery)
 	if err != nil || coldLogs.Height != committed.Height || coldLogs.Code != committed.Code ||
