@@ -698,7 +698,7 @@ test('repeated package task enumeration retains unique execution IDs and uses re
   // Toolchain admission has separate tests. Keep it deterministic here while
   // exercising the real task provider, filesystem binding and presentation.
   const source=await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8');
-  vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='./go-toolchain.cjs'?{verifyToolchain:async()=>toolchain}:require(name)});
+  vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-toolchain.cjs'?{verifyToolchain:async()=>toolchain}:require(name)});
   let provider;
   const folder={uri:{scheme:'file',fsPath:root}},config={toolchain,target:'.',mode:'package'};
   class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
@@ -725,7 +725,7 @@ test('first Go run proceeds while its informational notification stays open or r
    const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'};
    const helpers=require('./go-toolchain.cjs');
    const source=await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8');
-   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,require:name=>name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
+   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
    const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
    const folder={uri:{scheme:'file',fsPath:root}},listeners=new Set();let saved,launches=0,notices=0;
    class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
@@ -1291,7 +1291,8 @@ test('Go recovery bounds stuck scope queries and permits a fresh check after one
  const f=await recoveredTaskFixture(),other=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-stalled-scope-'))),releases=[];try{
   f.ext.taskExecutions[0].task.scope={uri:{scheme:'file',fsPath:other}};f.hooks.scopeTimeoutMs=20;
   f.hooks.realpath=value=>value===other?new Promise(resolve=>releases.push(resolve)):realpath(value);
-  for(let i=0;i<3;i++)await assert.rejects(f.workflow.test(),/task.*terminal/i);
+  for(let i=0;i<2;i++)await assert.rejects(f.workflow.test(),/task.*terminal/i);
+  f.workflow.dispose();f.open();await assert.rejects(f.workflow.test(),/task.*terminal/i);
   assert.equal(releases.length,2);assert.deepEqual(f.executions,[]);assert.equal(f.terminations(),0);
   releases[0](other);await new Promise(resolve=>setImmediate(resolve));f.hooks.realpath=value=>realpath(value);
   await f.workflow.test();assert.deepEqual(f.executions,['test']);f.end();
@@ -1319,6 +1320,17 @@ function restorationGate(f) {
  f.hooks.restoration=expected=>{calls.push(expected);entered();return promise;};
  return {resolve,calls,async wait(pending){await Promise.race([started,pending.then(()=>{throw Error('Go command completed without waiting for restoration');},error=>{throw error;})]);}};
 }
+test('Go restoration barrier bounds stalled queries across reopen and never dispatches on late replies',async()=>{
+ const f=await requestFixture(),releases=[];let pending;try{
+  f.hooks.scopeTimeoutMs=20;f.hooks.restoration=()=>new Promise(resolve=>releases.push(resolve));
+  pending=f.workflow.test();const first=await Promise.race([pending.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({stalled:true}),150))]);
+  assert.match(first.error?.message||'',/task.*terminal/i);assert.deepEqual(f.executions,[]);
+  await assert.rejects(f.workflow.test(),/task.*terminal/i);
+  f.workflow.dispose();f.open();await assert.rejects(f.workflow.test(),/task.*terminal/i);assert.equal(releases.length,2);
+  releases[0](1);await new Promise(resolve=>setImmediate(resolve));delete f.hooks.restoration;
+  await f.workflow.test();assert.deepEqual(f.executions,['test']);releases[1](1);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.executions,['test']);
+ }finally{for(const release of releases)release(1);f.workflow.dispose();await pending?.catch(()=>{});await f.close();}
+});
 for(const method of ['run','test','configure'])test('Go restoration barrier: '+method+' waits for an acknowledged empty snapshot before any work',async()=>{
  const f=await requestFixture(),gate=restorationGate(f);let pending;
  try{

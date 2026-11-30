@@ -2,14 +2,16 @@
 const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
+const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
- const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),scopeReads=new Set(),menuControllers=new Map();
+ const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),menuControllers=new Map();
  async function resolveForeignScopes(signal) {
   const executions=api.tasks?.taskExecutions,root=environment.YNX_LOCAL_WORKSPACE;
-  if(!Array.isArray(executions))throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  if(!Array.isArray(executions) || !api.commands || typeof api.commands!=='object')throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  let scopeReads=pendingScopeQueries.get(api.commands);if(!scopeReads){scopeReads=new Set();pendingScopeQueries.set(api.commands,scopeReads);}
   for(const execution of executions){
    const task=execution?.task,definition=task?.definition,scope=task?.scope,uri=scope?.uri,file=uri?.fsPath,type=definition?.type,source=task?.source;
    if((type!=='ynx-go' && source!=='YNX Go') || uri?.scheme!=='file' || typeof file!=='string' || file===root)continue;
@@ -29,7 +31,15 @@ function createGoTasks(api,context,environment,t=text=>text) {
   // The owned workbench command resolves only after the current task snapshot
   // and queued lifecycle events have reached this plugin session. A synchronous
   // empty taskExecutions array alone cannot establish that restoration finished.
-  const generation=await waitForSignal(()=>api.commands.executeCommand('ynx.workbench.awaitTaskRestoration',owner.taskRestorationGeneration),signal);
+  signal.throwIfAborted();const commands=api.commands;let pending=pendingRestorationQueries.get(commands);
+  if(!pending){pending=new Set();pendingRestorationQueries.set(commands,pending);}
+  // Retain unresolved read-only requests across workflow reopen. A timeout or
+  // cancellation never turns a late acknowledgement into proof for a retry.
+  if(pending.size>=2)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
+  const original=Promise.resolve().then(()=>{signal.throwIfAborted();return commands.executeCommand('ynx.workbench.awaitTaskRestoration',owner.taskRestorationGeneration);});pending.add(original);
+  void original.then(()=>pending.delete(original),()=>pending.delete(original));let timer,generation;
+  try{generation=await waitForSignal(()=>Promise.race([original,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(t('Go task did not return a live execution. Check its task terminal before retrying.'))),5000);})]),signal);}
+  finally{clearTimeout(timer);}
   if(!Number.isSafeInteger(generation) || generation<=0)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   if(owner.taskRestorationGeneration!==undefined && owner.taskRestorationGeneration!==generation)throw Error(t('The Go project changed. Configure or run it again.'));
   owner.taskRestorationGeneration=generation;
