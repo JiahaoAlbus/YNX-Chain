@@ -117,7 +117,7 @@ test('EVM lost launch receipt is not resolved by a token-matching end alone',()=
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;const failure=Error('task receipt lost');let original;
  f.api.tasks.executeTask=async task=>{original=await execute(task);throw failure;};
  await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;
- await assert.rejects(f.app.build(),/already running/);f.end({task:{definition:{ynxEvmRequest:'unrelated'}}});
+ await assert.rejects(f.app.build(),error=>/start is unresolved/.test(error.message) && error.cause===failure);f.end({task:{definition:{ynxEvmRequest:'unrelated'}}});
  await assert.rejects(f.app.build(),/already running/);f.end(original);await assert.rejects(f.app.build(),/already running/);assert.equal(f.calls.length,1);
 }));
 

@@ -66,8 +66,11 @@ function createEvmProject(api, context, environment, t = value => value) {
   }
   async function run(action) {
     if (!['build', 'test'].includes(action)) throw Error(t('Choose Build or Test for this EVM project.'));
-    if (unresolved) reconcileOriginal(unresolved);
-    if (pending || active || unresolved) throw Error(t('An EVM task is already running. Stop it before starting another.'));
+    if (unresolved) {
+      reconcileOriginal(unresolved);
+      throw Error(t('An EVM task is already running or its start is unresolved. Wait for the original task to end.'), { cause: unresolved.startError });
+    }
+    if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'));
     const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
     pending = request;
     let toolOperation = false;
@@ -153,6 +156,7 @@ function createEvmProject(api, context, environment, t = value => value) {
         started = await api.tasks.executeTask(task);
         if (!started || typeof started !== 'object' || typeof started.terminate !== 'function') throw Error('Original EVM task receipt is unavailable.');
       } catch (error) {
+        request.startError = error;
         unresolved = request;
         reconcileOriginal(request);
         throw error;
