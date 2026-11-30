@@ -348,6 +348,15 @@ test('real compiler process binds its original task output and refuses a replace
  const inPlaceOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),inPlaceId=await fsp.lstat(inPlaceOutput,{bigint:true});await fsp.writeFile(source,'console.log(999);');const inPlace=run(inPlaceOutput,inPlaceId);assert.notEqual(inPlace.status,0);assert.match(inPlace.stderr,/source changed/i);assert.deepEqual(await fsp.readdir(inPlaceOutput),[]);await fsp.writeFile(source,'console.log(42);');sourceIdentity=await fsp.lstat(source,{bigint:true});
  const sourceOld=source+'-original',sourceOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),outputId=await fsp.lstat(sourceOutput,{bigint:true});await fsp.rename(source,sourceOld);await fsp.writeFile(source,'console.log(999);');
  const sourceRefused=run(sourceOutput,outputId);assert.notEqual(sourceRefused.status,0);assert.match(sourceRefused.stderr,/source changed/i);assert.deepEqual(await fsp.readdir(sourceOutput),[]);assert.equal(await fsp.readFile(sourceOld,'utf8'),'console.log(42);');
+ for(const encoding of ['le','be']) {
+  const text=Buffer.from('console.log("文本 🧪");','utf16le');if(encoding==='be')text.swap16();
+  const valid=Buffer.concat([Buffer.from(encoding==='le'?[0xff,0xfe]:[0xfe,0xff]),text]);await fsp.writeFile(source,valid);sourceIdentity=await fsp.lstat(source,{bigint:true});
+  const validOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),validId=await fsp.lstat(validOutput,{bigint:true}),compiled=run(validOutput,validId);
+  assert.equal(compiled.status,0,compiled.stderr);const executed=spawnSync(process.execPath,[path.join(validOutput,'main.js')],{encoding:'utf8'});assert.equal(executed.status,0,executed.stderr);assert.equal(executed.stdout.trim(),'文本 🧪');
+  const truncated=Buffer.concat([valid,Buffer.from([0])]);await fsp.writeFile(source,truncated);sourceIdentity=await fsp.lstat(source,{bigint:true});
+  const badOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),badId=await fsp.lstat(badOutput,{bigint:true}),refused=run(badOutput,badId);
+  assert.notEqual(refused.status,0);assert.match(refused.stderr,/truncated UTF-16/i);assert.deepEqual(await fsp.readdir(badOutput),[]);assert.deepEqual(await fsp.readFile(source),truncated);
+ }
 }));
 test('filesystem-root workspace compiles and runs the selected TypeScript through the descriptor owner',{skip},()=>fixture(async f=>{
  const source=path.join(f.base,'main.ts');await fsp.writeFile(source,'console.log(42);');const root=path.parse(f.base).root;
