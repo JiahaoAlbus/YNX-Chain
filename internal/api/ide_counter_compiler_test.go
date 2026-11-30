@@ -587,6 +587,58 @@ func TestIDEDevnetEthCallNativeTarget(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetDeployRequiresDeclaredContract(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const source = `pragma solidity ^0.8.24;
+interface PreviewInterface {}
+contract First {}
+// contract PreviousName {}
+contract /* selected target */ Second {
+    function value() external pure returns (uint256) { return 7; }
+}`
+	for _, name := range []string{"PreviousName", "PreviewInterface", "second"} {
+		t.Run(name, func(t *testing.T) {
+			deployer := "ynx_test_deploy_preflight_" + name
+			if _, err := d.Faucet(deployer, 10); err != nil {
+				t.Fatal(err)
+			}
+			var result compileResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+				"name": name, "source": source, "deployer": deployer,
+			}, http.StatusBadRequest, &result)
+			if result.OK || result.Name != name ||
+				!reflect.DeepEqual(result.Errors, []string{"source does not declare the requested contract " + name}) {
+				t.Fatalf("unexpected deployment preflight: %+v", result)
+			}
+		})
+	}
+
+	t.Run("later-declaration", func(t *testing.T) {
+		const deployer = "ynx_test_deploy_preflight"
+		if _, err := d.Faucet(deployer, 10); err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"name": "Second", "source": source, "deployer": deployer,
+		}, http.StatusCreated, &result)
+		if result.Contract.Name != "Second" || result.Contract.Address == "" {
+			t.Fatalf("unexpected deployment: %+v", result)
+		}
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": result.Contract.Address, "function": "value",
+		}, http.StatusOK, &preview)
+		if preview.ReturnValue != "7" {
+			t.Fatalf("unexpected preview: %+v", preview)
+		}
+	})
+}
+
 func TestIDEDevnetDeployUsesCompiledName(t *testing.T) {
 	d, registered, _ := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
 	payload, err := os.ReadFile(registered.CompilerArtifact.ArtifactPath)

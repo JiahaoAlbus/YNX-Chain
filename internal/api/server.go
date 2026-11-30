@@ -2563,13 +2563,13 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			case "contract":
 				if declarations.firstContract == "" {
 					declarations.firstContract = word
-					if !checkTarget {
-						return declarations
-					}
 				} else {
 					declarations.multipleContracts = true
 				}
-				declarations.hasRequestedName = declarations.hasRequestedName || checkTarget && word == requestedName
+				declarations.hasRequestedName = declarations.hasRequestedName || word == requestedName
+				if !checkTarget && (requestedName == "" || declarations.hasRequestedName) {
+					return declarations
+				}
 			case "interface", "library":
 				if checkTarget {
 					if declarations.firstNonContract == "" {
@@ -2621,6 +2621,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source is required"}
 	case inferredName == "":
 		result.Errors = []string{"source must contain a Solidity contract declaration"}
+	case !checkTarget && name != "" && !declarations.hasRequestedName:
+		result.Errors = []string{"source does not declare the requested contract " + name}
 	}
 	if len(result.Errors) != 0 {
 		result.Compiler = chain.SolidityCompilerConfig()
