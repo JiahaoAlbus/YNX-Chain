@@ -85,6 +85,8 @@ test('JavaScript admission rechecks an unconfirmed cleanup after port allocation
  unavailable=true;finish();await assert.rejects(pending,/admission is unavailable/);assert.equal(allocations,1);assert.equal(leased.size,0);assert.equal(created,0);
  unavailable=false;const port=await reserveJsDebugPort(async()=>{leased.add(41235);return 41235;},()=>unavailable,value=>leased.delete(value),value=>{created++;return value;});
  assert.equal(port,41235);assert.equal(leased.has(port),true);assert.equal(created,1);
+ assert.throws(()=>assertJsDebugLaunchActive(()=>false,{},()=>true),/admission is unavailable/);
+ assert.doesNotThrow(()=>assertJsDebugLaunchActive(()=>false,{},()=>false));
 });
 test('JavaScript debug queued messages are bounded while admission is pending',async()=>{
  let release,entered;const ready=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),seen=[],errors=[];

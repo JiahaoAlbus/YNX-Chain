@@ -32,8 +32,9 @@ export async function reserveJsDebugPort(allocate, unavailable, release, create 
   if (unavailable()) { release(port); throw Error('JavaScript debug session admission is unavailable'); }
   return create(port);
 }
-export function assertJsDebugLaunchActive(isClosed, entry) {
+export function assertJsDebugLaunchActive(isClosed, entry, unavailable = () => false) {
   if (isClosed() || entry.stopping) throw Error('JavaScript debug connection closed before target launch');
+  if (unavailable()) throw Error('JavaScript debug session admission is unavailable');
 }
 export function createJsDebugOutputFlow(entry, socket) {
   let paused=false,disposed=false;
@@ -253,7 +254,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           for(const key of Object.keys(targetEnv))if(key.startsWith('YNX_JS_DEBUG_')||key==='YNX_JS_ORIGINAL_NODE_OPTIONS')delete targetEnv[key];
           for(const key of ['TMPDIR','TMP','TEMP','XDG_RUNTIME_DIR'])targetEnv[key]=context.ipcTemporary;
           for(const proof of pathIdentities)await assertWorkspacePathIdentity(proof);
-          assertJsDebugLaunchActive(isClosed,entry);
+          assertJsDebugLaunchActive(isClosed,entry,()=>faulted);
           if(message.inputReceipts!==undefined&&message.inputReceipts!==true)throw Error('Invalid JavaScript input receipt capability');
           entry.inputReceipts=entry.consoleMode==='internalConsole'&&message.inputReceipts===true;
           clearTimeout(entry.timer);entry.phase='running';entry.timer=setTimeout(()=>retire(entry).catch(warn),deadlineMs);entry.timer.unref();
