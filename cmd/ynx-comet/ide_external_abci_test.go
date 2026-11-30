@@ -247,9 +247,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	update := signCall("0x7cf5dab0"+strings.Repeat("0", 63)+"5", "external-abci-ide-increment")
 	written, writtenRaw := mutate(execute, update, owner, consensus.ActionIDEContractCall, http.StatusOK)
 	updatedWord := "0x" + strings.Repeat("0", 63) + "c"
+	callerTopic := "0x" + strings.Repeat("0", 24) + strings.TrimPrefix(owner, "0x")
 	if written.To != receipt.ContractAddress || written.EncodedResult != updatedWord ||
 		len(written.StorageWrites) != 1 || written.StorageWrites[0].NewValue != updatedWord ||
-		len(written.Logs) != 1 || len(written.Logs[0].Topics) == 0 {
+		len(written.Logs) != 1 || len(written.Logs[0].Topics) != 2 ||
+		written.Logs[0].Topics[1] != callerTopic || written.Logs[0].Data != updatedWord {
 		t.Fatalf("unexpected committed counter change: %s", writtenRaw)
 	}
 	detailBody = request(http.MethodGet, detail, "", http.StatusOK)
