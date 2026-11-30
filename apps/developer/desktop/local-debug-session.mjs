@@ -388,7 +388,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
               }
               args.env = normalizePythonLaunchEnvironment(args.env); launch = args;
             }
-            if (terminated || stopped || socket.destroyed) throw Error('The original debug session ended before forwarding the request');
+            if (terminated || stopped || stopRequested || socket.destroyed) throw Error('The original debug session ended before forwarding the request');
             if (!child.stdin.write(encodeDap(dap)) && child.stdin.writableLength > MAX_FRAME) throw Error('Debug adapter input exceeded buffer bound');
           } else if (message.op === 'terminal') {
             if (!launch || !reverse || terminal || message.requestSeq !== reverse.seq || reverse.arguments?.kind !== 'integrated' || reverse.arguments?.argsCanBeInterpretedByShell) throw Error('Terminal request is not bound to this debug launch');
@@ -411,7 +411,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
                 return terminal;
               },
             });
-            if (terminated || stopped || socket.destroyed) throw Error('The original debug session ended during terminal launch');
+            if (terminated || stopped || stopRequested || socket.destroyed) throw Error('The original debug session ended during terminal launch');
             child.stdin.write(encodeDap({ type: 'response', seq: 0, request_seq: reverse.seq, command: 'runInTerminal', success: true, body: { processId: terminal.pid } }));
             send({ kind: 'terminalReady', pid: terminal.pid });
           } else if (forwardDebugTerminalControl(message, terminal, terminalEnded)) { /* Already delivered or the original PTY has exited. */ }
