@@ -1472,6 +1472,46 @@ func TestIDEStaticArtifactBytecodeReadCompatibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("project-discovery-and-file-replacement", func(t *testing.T) {
+		write := func(name, content string) {
+			t.Helper()
+			if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expect := func(want string, wantOK bool) {
+			t.Helper()
+			got, ok := hardhatDeployedBytecode(artifactPath)
+			if got != want || ok != wantOK {
+				t.Errorf("runtime file = (%q, %v), want (%q, %v)", got, ok, want, wantOK)
+			}
+		}
+		parent := t.TempDir()
+		nested := filepath.Join(parent, "workspace")
+		if err := os.Mkdir(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		parentArtifact := filepath.Join(parent, artifactPath)
+		nestedMarker := filepath.Join(nested, contractCompilerConfigPath)
+		write(filepath.Join(parent, contractCompilerConfigPath), "")
+		write(parentArtifact, `{"deployedBytecode":"0x5f00"}`)
+		write(filepath.Join(nested, artifactPath), `{"deployedBytecode":"0x6000"}`)
+		t.Chdir(nested)
+
+		expect("0x5f00", true)
+		write(nestedMarker, "")
+		expect("0x6000", true)
+		write(artifactPath, `{"deployedBytecode":"0x6001"}`)
+		expect("0x6001", true)
+		if err := os.Remove(artifactPath); err != nil {
+			t.Fatal(err)
+		}
+		expect("", false)
+		if err := os.Remove(nestedMarker); err != nil {
+			t.Fatal(err)
+		}
+		expect("0x5f00", true)
+	})
 }
 
 func TestIDECompiledCodeCopy(t *testing.T) {

@@ -379,11 +379,22 @@ func hardhatDeployedBytecode(artifactPath string) (string, bool) {
 }
 
 func readHardhatRuntimeArtifact(artifactPath string) (hardhatRuntimeArtifact, bool) {
-	root, ok := repoRoot()
-	if !ok || artifactPath == "" {
+	if artifactPath == "" {
 		return hardhatRuntimeArtifact{}, false
 	}
-	payload, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(artifactPath)))
+	path := filepath.FromSlash(artifactPath)
+	// Starting from a project root is common for the IDE daemon. A relative
+	// read can use that root directly after checking its current config marker.
+	if _, err := os.Stat(contractCompilerConfigPath); err == nil && filepath.IsLocal(path) {
+		path = filepath.Clean(path)
+	} else {
+		root, ok := repoRoot()
+		if !ok {
+			return hardhatRuntimeArtifact{}, false
+		}
+		path = filepath.Join(root, path)
+	}
+	payload, err := os.ReadFile(path)
 	if err != nil {
 		return hardhatRuntimeArtifact{}, false
 	}
