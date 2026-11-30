@@ -1155,9 +1155,8 @@ func (a *Application) cloneTransactionState(state executionState) executionState
 }
 
 // Classic Ethereum validation and account movement do not touch traceLots.
-// Borrow it only until applyAuthorizedEthereumValueTransfer makes its original
-// detached copy immediately before updating provenance. Other transaction
-// types retain the complete original clone and their own ownership rules.
+// The execution path detaches it before writing, or reuses the block's already
+// private map. Other transaction types retain their own ownership rules.
 func (a *Application) cloneClassicEthereumState(state executionState) executionState {
 	trace := state.traceLots
 	state.traceLots = nil
@@ -1223,10 +1222,12 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 	if err := validateHistoricalRuntimeEnvelope(state, kind); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
+	classicEthereum := kind == EthereumLegacyTransferType || kind == EthereumAccessListTransferType || kind == EthereumDynamicFeeTransferType
 	// Reuse a private trace map only within a run of classic transfers.
-	if blockOwnsTrace != nil && kind != SignedTransactionType {
+	if blockOwnsTrace != nil && kind != SignedTransactionType && !classicEthereum {
 		*blockOwnsTrace = false
 	}
+	traceOwned := blockOwnsTrace != nil && *blockOwnsTrace
 	if kind == PQWholeType {
 		state = a.cloneWholeTransactionState(state)
 	} else if kind == ValidatorRegistryTransactionType || kind == PQActionType || kind == PQTransferType || kind == PQMigrationType || kind == PQInitialRegistrationType || kind == PQRevocationType || kind == SignedActionType {
@@ -1255,7 +1256,7 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 		}
 		return next, execution, nil
 	}
-	if kind == EthereumLegacyTransferType || kind == EthereumAccessListTransferType || kind == EthereumDynamicFeeTransferType {
+	if classicEthereum {
 		if checkTx {
 			// Duplicate detection reads the committed receipts under the lock.
 			// CheckTx owns the mutable accounts and never inserts a receipt.
@@ -1263,9 +1264,13 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 			state.evmReceipts = nil
 			state = a.cloneClassicEthereumState(state)
 			state.evmReceipts = receipts
-			return a.executeEthereumValueTransfer(state, payload, height, blockTime, true)
+			return a.executeEthereumValueTransfer(state, payload, height, blockTime, true, false)
 		}
-		return a.applyEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime)
+		next, execution, err := a.executeEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime, false, traceOwned)
+		if err == nil && blockOwnsTrace != nil {
+			*blockOwnsTrace = true
+		}
+		return next, execution, err
 	}
 	tx, err := a.decodeVerifiedNativeTransaction(payload)
 	if err != nil {
@@ -1277,10 +1282,7 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 	if err := requireConsensusLegacy(state.accountPolicy, tx.From, height); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	options := nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx}
-	if blockOwnsTrace != nil {
-		options.traceOwned = *blockOwnsTrace
-	}
+	options := nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx, traceOwned: traceOwned}
 	next, execution, err := a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, options)
 	// A successful classic transfer has detached the trace map or reused
 	// the same private map. All fallible work precedes its trace writes.
@@ -1417,10 +1419,10 @@ func (a *Application) executeNativeTransfer(state executionState, tx SignedTrans
 }
 
 func (a *Application) applyEthereumValueTransfer(state executionState, payload []byte, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
-	return a.executeEthereumValueTransfer(state, payload, height, blockTime, false)
+	return a.executeEthereumValueTransfer(state, payload, height, blockTime, false, false)
 }
 
-func (a *Application) executeEthereumValueTransfer(state executionState, payload []byte, height int64, blockTime time.Time, checkOnly bool) (executionState, transactionExecution, error) {
+func (a *Application) executeEthereumValueTransfer(state executionState, payload []byte, height int64, blockTime time.Time, checkOnly, traceOwned bool) (executionState, transactionExecution, error) {
 	tx, err := DecodeEthereumValueTransfer(payload)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
@@ -1447,7 +1449,7 @@ func (a *Application) executeEthereumValueTransfer(state executionState, payload
 		EnvelopeType: tx.EnvelopeType, From: tx.From, To: tx.To, Hash: tx.Hash,
 		Nonce: tx.Nonce, GasLimit: tx.GasLimit, Value: tx.Value, Fee: tx.Fee,
 		MaximumGasFee: maximumGasFee, OriginalAdapter: tx.OriginalAdapter,
-	}, height, blockTime, checkOnly)
+	}, height, blockTime, checkOnly, traceOwned)
 }
 
 // This private business view contains no signature or recovered ECDSA fields.
@@ -1461,10 +1463,10 @@ type authorizedEthereumValueTransfer struct {
 }
 
 func (a *Application) applyAuthorizedEthereumValueTransfer(state executionState, tx authorizedEthereumValueTransfer, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
-	return a.executeAuthorizedEthereumValueTransfer(state, tx, height, blockTime, false)
+	return a.executeAuthorizedEthereumValueTransfer(state, tx, height, blockTime, false, false)
 }
 
-func (a *Application) executeAuthorizedEthereumValueTransfer(state executionState, tx authorizedEthereumValueTransfer, height int64, blockTime time.Time, checkOnly bool) (executionState, transactionExecution, error) {
+func (a *Application) executeAuthorizedEthereumValueTransfer(state executionState, tx authorizedEthereumValueTransfer, height int64, blockTime time.Time, checkOnly, traceOwned bool) (executionState, transactionExecution, error) {
 	if a.bootstrap.refusesUnregisteredInitialRecipient(state.accountPolicy, tx.To) {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, errors.New("reserved PQ recipient must complete its Genesis-bound initial registration before funding"))
 	}
@@ -1549,7 +1551,9 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 		return executionState{}, transactionExecution{typeName: tx.EnvelopeType, hash: tx.Hash, gas: int64(actualGas)}, nil
 	}
 
-	state.traceLots = cloneTraceLots(state.traceLots)
+	if !traceOwned {
+		state.traceLots = cloneTraceLots(state.traceLots)
+	}
 	for lotID, oldAmount := range senderLotsBefore {
 		if accounts[senderIndex].Lots[lotID] < oldAmount {
 			if lot, ok := state.traceLots[lotID]; ok {
