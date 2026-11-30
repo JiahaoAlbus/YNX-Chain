@@ -128,6 +128,14 @@ test('draft recovery refuses an identical archive at a different inode',async()=
  finally{io.open=oldOpen;}
  assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(target),before);
 });
+test('draft recovery does not present a snapshot replaced after its final descriptor check',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'b.json'),retained=target+'-original',open=io.open;let raced=false;
+ try{
+  await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'older draft'});await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'newer draft'});const before=await readFile(target);
+  io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===target){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(target,retained);await writeFile(target,before,{mode:0o600});}return value;};}return handle;};
+  const result=await new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}).list();assert.equal(raced,true);assert.equal(result.status,'unavailable');assert.deepEqual(result.entries,[]);assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(target),before);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
 test('draft recovery bounds archive reads and retains an archive growing during the read',async()=>{
  const f=await fixture();await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original draft'});
  const io=createRequire(import.meta.url)('node:fs/promises'),target=join(f.archive,'a.json'),before=await readFile(target),oldOpen=io.open;let raced=false;

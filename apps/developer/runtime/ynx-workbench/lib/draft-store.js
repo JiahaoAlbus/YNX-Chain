@@ -103,6 +103,8 @@ class DraftRecoveryStore {
       const buffer=Buffer.alloc(before.size+1);let used=0;
       while(used<buffer.length){const {bytesRead}=await handle.read(buffer,used,buffer.length-used,null);if(!bytesRead)break;used+=bytesRead;}
       if(used!==before.size || !same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');
+      let current;try{current=await fs.lstat(path);}catch(error){if(error.code==='ENOENT')throw Object.assign(fault('RECOVERY_SCOPE','Draft archive changed during reading. Existing backups were kept.'),{cause:error});throw error;}
+      if(!same(current) || current.isSymbolicLink())throw fault('RECOVERY_SCOPE','Draft archive changed during reading. Existing backups were kept.');
       try { return new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(buffer.subarray(0,used)); }
       catch (error) { throw Object.assign(fault('RECOVERY_DAMAGED', 'Draft archive encoding is damaged. Existing backups were kept.'), { cause:error }); }
     }finally{await handle.close();}
