@@ -9,9 +9,12 @@ class PythonTerminalWidget extends TerminalWidgetImpl {
   get ownedPythonStartFailure() { const state = starts.get(this); return state?.failed ? { error: state.failure } : undefined; }
   start(id) {
     let state = starts.get(this); if (!state) { state = { pending: new Set(), failed: false }; starts.set(this, state); }
-    const original = super.start(id); let observed;
-    observed = Promise.resolve(original).then(() => { state.pending.delete(observed); }, error => { state.pending.delete(observed); state.failed = true; state.failure = error; });
-    state.pending.add(observed); return original;
+    let release; const pending = new Promise(resolve => { release = resolve; }); state.pending.add(pending);
+    let original;
+    try { original = super.start(id); }
+    catch (error) { state.failed = true; state.failure = error; state.pending.delete(pending); release(); throw error; }
+    void Promise.resolve(original).then(() => { state.pending.delete(pending); release(); }, error => { state.failed = true; state.failure = error; state.pending.delete(pending); release(); });
+    return original;
   }
   async whenOwnedPythonStartsSettled() {
     const state = starts.get(this); if (!state) return;

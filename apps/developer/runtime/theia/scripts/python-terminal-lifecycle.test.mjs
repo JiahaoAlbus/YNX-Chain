@@ -129,6 +129,18 @@ test('Python abandon waits for the original in-flight Theia terminal start',asyn
  try{assert.throws(()=>f.lifecycle.abandon(cap),/start.*pending/i);assert.equal(widget.isDisposed,false);assert.equal(widget.killCalls||0,0);resolve(77);assert.equal(await start,77);for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(done=>setImmediate(done));assert.equal(observed,77);assert.equal(widget.isDisposed,true);assert.equal(calls,1);f.lifecycle.abandon(cap);assert.equal(calls,1);f.lifecycle.onStop();}
  finally{resolve(77);await start.catch(()=>{});widget.dispose=original;if(!widget.isDisposed)widget.dispose();}
 });
+test('synchronous reentry during Python terminal start cannot dispose before tracking begins',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false),original=widget.dispose;let resolve,failure,calls=0;widget.dispose=function(){calls++;return original.call(widget);};
+ widget.createTerminal=()=>{try{f.lifecycle.abandon(cap);}catch(error){failure=error;}return new Promise(done=>resolve=done);};widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+ const start=widget.start();try{assert.match(failure?.message||'',/start.*pending/i);assert.equal(widget.isDisposed,false);assert.equal(calls,0);resolve(77);assert.equal(await start,77);for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(done=>setImmediate(done));assert.equal(widget.isDisposed,true);assert.equal(calls,1);f.lifecycle.onStop();}
+ finally{resolve?.(77);await start.catch(()=>{});widget.dispose=original;if(!widget.isDisposed)widget.dispose();}
+});
+test('synchronous Python shutdown during terminal start retains and later closes the original widget',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false),original=widget.dispose;let resolve,failure,calls=0;widget.dispose=function(){calls++;return original.call(widget);};
+ widget.createTerminal=()=>{try{f.lifecycle.onStop();}catch(error){failure=error;}return new Promise(done=>resolve=done);};widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+ const start=widget.start();try{assert.ok(failure instanceof AggregateError);assert.ok(failure.errors.some(error=>/start.*pending/i.test(error.message)));assert.equal(widget.isDisposed,false);assert.equal(calls,0);resolve(77);assert.equal(await start,77);for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(done=>setImmediate(done));assert.equal(widget.isDisposed,true);assert.equal(calls,1);}
+ finally{resolve?.(77);await start.catch(()=>{});widget.dispose=original;if(!widget.isDisposed)widget.dispose();}
+});
 test('a failed in-flight Python start retains its original terminal without a disposal retry',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false),original=widget.dispose,log=console.error,failure=Error('original terminal creation outcome unknown');let reject,calls=0;console.error=()=>{};
  widget.dispose=function(){calls++;return original.call(widget);};widget.createTerminal=()=>new Promise((_,fail)=>reject=fail);const start=widget.start();
