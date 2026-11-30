@@ -5,6 +5,20 @@ const LIMIT = 2 * 1024 * 1024;
 // A lost reply retires the stream, and no original request is resent.
 function createTaskRelayClient(stream) {
   let closed = false, buffer = '', active, queue = []; const cancellations = new Map();
+  const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+  function validReply(frame, result) {
+    if (!frame || typeof frame !== 'object' || !result || typeof result !== 'object' || Array.isArray(result)) return false;
+    if (['input', 'resize', 'cancel', 'ack'].includes(frame.op)) return result.op === (frame.op === 'ack' ? 'acknowledged' : 'control-accepted') && result.request === frame.request && Object.keys(result).sort().join(',') === 'op,request';
+    if (frame.op === 'list') return result.op === 'list' && (result.active === null || uuid(result.active)) && result.unreviewed && typeof result.unreviewed === 'object' && !Array.isArray(result.unreviewed) && Object.entries(result.unreviewed).every(([id, code]) => uuid(id) && Number.isInteger(code) && code >= 0 && code <= 0xffffffff);
+    if (frame.op !== 'inspect' || result.op !== 'snapshot' || result.request !== frame.request || !Number.isSafeInteger(frame.cursor) || frame.cursor < 0 || !Number.isSafeInteger(result.first) || !Number.isSafeInteger(result.next) || result.first < 0 || result.next < result.first || typeof result.gap !== 'boolean' || result.gap !== (frame.cursor < result.first) || typeof result.ended !== 'boolean' || typeof result.unknown !== 'boolean' || typeof result.outputUnavailable !== 'boolean' || typeof result.draining !== 'boolean' || result.draining && result.ended || result.ended && (!Number.isInteger(result.code) || result.code < 0 || result.code > 0xffffffff) || !Array.isArray(result.output)) return false;
+    let cursor = Math.max(frame.cursor, result.first);
+    for (const chunk of result.output) {
+      if (!chunk || chunk.offset !== cursor || typeof chunk.data !== 'string') return false;
+      const bytes = Buffer.from(chunk.data, 'base64'); if (bytes.toString('base64') !== chunk.data) return false;
+      cursor += bytes.length; if (!Number.isSafeInteger(cursor) || cursor > result.next) return false;
+    }
+    return cursor === result.next;
+  }
   function failure(message, sent) { return Object.assign(Error(message), { sent }); }
   function close() {
     if (closed) return; closed = true; stream.destroy();
@@ -23,9 +37,9 @@ function createTaskRelayClient(stream) {
     const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
     if (!active || buffer) return close();
     let result; try { result = JSON.parse(line); } catch { return close(); }
-    if (!result || typeof result !== 'object' || typeof result.op !== 'string') return close();
+    if (!validReply(active.requestFrame, result)) return close();
     const row = active; active = undefined; clearTimeout(row.timer);
-    if (result.op === 'error') row.reject(failure('The original task remains unresolved.', row.sent)); else row.resolve(result);
+    row.resolve(result);
     pump();
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
@@ -34,7 +48,8 @@ function createTaskRelayClient(stream) {
     if (cancellation && cancellations.has(request)) return cancellations.get(request);
     if (closed || queue.length >= 8) return Promise.reject(failure('The original task channel is unavailable.', false));
     const value = JSON.stringify(frame) + '\n'; if (Buffer.byteLength(value) > 1024 * 1024) return Promise.reject(failure('The original task request exceeds its limit.', false));
-    const operation = new Promise((resolve, reject) => { queue.push({ frame: value, resolve, reject, sent: false }); pump(); });
+    const requestFrame = JSON.parse(value);
+    const operation = new Promise((resolve, reject) => { queue.push({ frame: value, requestFrame, resolve, reject, sent: false }); pump(); });
     if (cancellation) {
       cancellations.set(request, operation);
       void operation.catch(error => { if (error?.sent === false && cancellations.get(request) === operation) cancellations.delete(request); });
