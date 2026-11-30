@@ -1,7 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { debugSessionPolicy, dapDecoder } from './local-debug-session.mjs';
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } from './local-debug-session.mjs';
+
+test('Python debug cwd resolves relative to the original project and rejects escapes',async()=>{
+ const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-python-cwd-'))),root=join(base,'project'),outside=join(base,'outside');
+ try {
+  await mkdir(root);await mkdir(outside);await mkdir(join(root,'子 # %'));
+  assert.equal(await resolveDebugWorkingDirectory(root,root,'.'),root);
+  assert.equal(await resolveDebugWorkingDirectory(root,root,'子 # %'),join(root,'子 # %'));
+  assert.equal(await resolveDebugWorkingDirectory(root,root,join(root,'子 # %')),join(root,'子 # %'));
+  assert.equal(await resolveDebugWorkingDirectory(root,join(root,'子 # %'),'..'),root);
+  await assert.rejects(resolveDebugWorkingDirectory(root,root,'../outside'),/outside/);
+  await assert.rejects(resolveDebugWorkingDirectory(root,join(root,'子 # %'),'../../outside'),/outside/);
+  await symlink(outside,join(root,'linked'));await assert.rejects(resolveDebugWorkingDirectory(root,root,'linked'),/canonical|outside/);
+ } finally {await rm(base,{recursive:true,force:true});}
+});
 
 test('debug policy escapes quotes and backslashes consistently in bootstrap ancestor paths', () => {
   const bootstrap = '/private/tmp/YNX\\work "project"/nested/bootstrap.py';

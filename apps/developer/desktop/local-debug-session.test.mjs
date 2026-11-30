@@ -72,9 +72,9 @@ async function admitted(f, extra = {}) {
   rpc.send({ op: 'start', credential: f.supervisor.credential, projectId: f.context.id, requestId: randomUUID(), ...f.descriptor, ...extra });
   await rpc.message('ready'); return rpc;
 }
-async function launch(f, console, rpc) {
+async function launch(f, console, rpc, cwd = f.project) {
   assert.equal((await rpc.request('initialize', { adapterID: 'debugpy', linesStartAt1: true, columnsStartAt1: true, pathFormat: 'path', supportsRunInTerminalRequest: true, supportsVariableType: true })).success, true);
-  const response = rpc.request('launch', { name: 'Real bounded Python', type: 'debugpy', request: 'launch', program: console === 'internalConsole' ? f.target : join(f.project, f.target), cwd: f.project, console, python, justMyCode: true, subProcess: true });
+  const response = rpc.request('launch', { name: 'Real bounded Python', type: 'debugpy', request: 'launch', program: console === 'internalConsole' ? f.target : join(f.project, f.target), cwd, console, python, justMyCode: true, subProcess: true });
   if (console === 'integratedTerminal' && !rpc.autoTerminal) { const reverse = await rpc.message('dap', m => m.message.type === 'request' && m.message.command === 'runInTerminal'); rpc.send({ op: 'terminal', requestSeq: reverse.message.seq }); await rpc.message('terminalReady'); }
   await rpc.event('initialized');
   const bp = await rpc.request('setBreakpoints', { source: { path: join(f.project, f.target) }, breakpoints: [{ line: 2 }] });
@@ -102,7 +102,7 @@ async function launch(f, console, rpc) {
 }
 test('official debugpy internalConsole retains launch/breakpoint/variables/step/normal exit under exact three-port policy', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'internalConsole', rpc); rpc.close(); }));
 test('official debugpy integratedTerminal uses real node-pty and same standard launch lifecycle', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }));
-test('official debugpy debugs a Python file in a special-character project path', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }, {}, { project: '项目 # % space', target: '目标 # %?.py' }));
+test('official debugpy debugs a Python file in a special-character project path', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc, '.'); rpc.close(); }, {}, { project: '项目 # % space', target: '目标 # %?.py' }));
 test('ordinary host still denies fixed debug ports, bind zero, and session cannot bind or connect another endpoint', async () => fixture(async f => {
   const a = await admitted(f), b = await admitted(f);
   const portsA = (await a.message('ready')).ports, portsB = (await b.message('ready')).ports;

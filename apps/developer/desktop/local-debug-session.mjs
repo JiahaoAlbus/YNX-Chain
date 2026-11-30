@@ -100,6 +100,13 @@ async function canonical(path, directory = false) {
   if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile())) throw Error('Unsupported debug path');
   return stat;
 }
+export async function resolveDebugWorkingDirectory(workspace, adapterCwd, requested) {
+  if (typeof requested !== 'string' || !requested || requested.includes('\0')) throw Error('Invalid debug working directory');
+  const candidate = resolve(adapterCwd, requested);
+  await canonical(candidate, true);
+  if (!inside(workspace, candidate)) throw Error('Debug working directory is outside this project');
+  return candidate;
+}
 function environment(base, extra = {}) {
   if (!extra || typeof extra !== 'object' || Array.isArray(extra) || Object.keys(extra).length > 256) throw Error('Invalid debug environment');
   const result = { ...base };
@@ -276,7 +283,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
               if (launch || dap.command !== 'launch') throw Error('This supervisor admits one local launch');
               const args = dap.arguments || {};
               if (args.console === 'externalTerminal' || args.sudo || args.debugAdapterHost && !['127.0.0.1', 'localhost'].includes(args.debugAdapterHost)) throw Error('Only local internal/integrated Python launch is supported');
-              if (args.cwd) await within(args.cwd);
+              if (args.cwd) args.cwd = await resolveDebugWorkingDirectory(context.workspace, data.cwd, args.cwd);
               if (args.program) {
                 const p = await realpath(resolve(args.cwd || data.cwd, args.program)); await canonical(p);
                 if (!inside(context.workspace, p) && !inside(plugins, p)) throw Error('Python program is outside this project');
