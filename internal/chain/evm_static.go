@@ -20,6 +20,7 @@ type evmStaticResult struct {
 
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
+var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
 
 type evmStateTransitionResult struct {
 	EncodedResult string
@@ -112,6 +113,7 @@ type evmSubsetVM struct {
 	stack           []*big.Int
 	caller          *big.Int
 	contractAddress string
+	chainID         int64
 	pc              int
 	steps           int
 	readOnly        bool
@@ -411,6 +413,11 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			clear(target[copied:])
 		case op == 0x38 && vm.allowIDEOpcodes: // CODESIZE
 			vm.stack = append(vm.stack, big.NewInt(int64(len(code))))
+		case op == 0x46 && vm.allowIDEOpcodes: // CHAINID
+			if vm.chainID <= 0 {
+				return evmStaticResult{}, errEVMStaticChainIDUnavailable
+			}
+			vm.stack = append(vm.stack, big.NewInt(vm.chainID))
 		case op == 0x50: // POP
 			if _, err := vm.pop(); err != nil {
 				return evmStaticResult{}, err

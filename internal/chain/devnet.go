@@ -2947,6 +2947,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					vm := evmSubsetVM{
 						storage:         artifact.RuntimeStorage,
 						contractAddress: artifact.Address,
+						chainID:         d.cfg.ChainID,
 						allowIDEOpcodes: true,
 					}
 					staticResult, err := vm.runStatic(bytecode, callData)
@@ -2973,8 +2974,13 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 							Limitations:             artifact.Limitations,
 						}, nil
 					}
-					if callSelector == "" && (errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMStaticAddressUnavailable)) {
-						return ContractCallResult{}, err
+					if callSelector == "" {
+						switch {
+						case errors.Is(err, errEVMExecutionReverted),
+							errors.Is(err, errEVMStaticAddressUnavailable),
+							errors.Is(err, errEVMStaticChainIDUnavailable):
+							return ContractCallResult{}, err
+						}
 					}
 					if callSelector != "" || len(candidate.Inputs) > 0 {
 						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)

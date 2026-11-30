@@ -573,6 +573,52 @@ func TestIDECompiledCodeSize(t *testing.T) {
 	})
 }
 
+func TestIDECompiledLocalChainID(t *testing.T) {
+	fixture, address, methods := ideCompiledABIFixture(t, "ide-local-chain-id.json", 1)
+	selector := "0x" + methods["localChainId()"]
+	if len(selector) != 10 {
+		t.Fatal("missing compiler selector for localChainId()")
+	}
+	artifact := fixture.contracts[address]
+	for _, chainID := range []int64{7425, 1<<40 + 123} {
+		t.Run(strconv.FormatInt(chainID, 10), func(t *testing.T) {
+			cfg := DefaultNetworkConfig("devnet")
+			cfg.ChainID = chainID
+			devnet := NewDevnet(cfg)
+			devnet.contracts[address] = artifact
+			for _, call := range []string{"localChainId", "localChainId()", selector} {
+				got, err := devnet.CallContract(address, call)
+				if err != nil || got.ReturnValue != strconv.FormatInt(chainID, 10) ||
+					got.EncodedResult != fmt.Sprintf("0x%064x", chainID) ||
+					got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+					t.Errorf("configured chain ID %d via %s returned %+v (%v)", chainID, call, got, err)
+				}
+			}
+		})
+	}
+	for _, chainID := range []int64{0, -1} {
+		cfg := DefaultNetworkConfig("devnet")
+		cfg.ChainID = chainID
+		devnet := NewDevnet(cfg)
+		devnet.contracts[address] = artifact
+		if _, err := devnet.CallContract(address, "localChainId"); !errors.Is(err, errEVMStaticChainIDUnavailable) {
+			t.Errorf("named call with chain ID %d returned %v", chainID, err)
+		}
+	}
+}
+
+func TestIDEStaticChainIDRequiresConfig(t *testing.T) {
+	const code = "0x465f5260205ff3"
+	const selector = "0x12345678"
+	if _, err := runStaticEVMSubset(code, selector, nil, true); !errors.Is(err, errEVMStaticChainIDUnavailable) {
+		t.Errorf("CHAINID without a network returned %v", err)
+	}
+	if _, _, err := CallBoundedContract(code, selector, nil); err == nil ||
+		err.Error() != "unsupported opcode 0x46 in local EVM subset" {
+		t.Errorf("ordinary bounded read returned %v", err)
+	}
+}
+
 func TestIDECompiledSelfAddress(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-self-address.json", 1)
 	selector := "0x" + methods["self()"]
