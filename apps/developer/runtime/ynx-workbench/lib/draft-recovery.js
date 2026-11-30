@@ -421,6 +421,10 @@ class DraftRecoveryContribution {
     // it cannot prove that those entries are the complete original archive.
     if (!result || !Array.isArray(result.entries) || !['ready', 'read-only', 'unavailable'].includes(result.status) || result.status === 'unavailable' && result.entries.length !== 0)
       throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
+    // Older recovery providers may omit a generation, but a supplied value
+    // must satisfy the store contract before any editor or migration changes.
+    if (result.generation !== undefined && (!Number.isSafeInteger(result.generation) || result.generation < 0 || result.entries.length && result.generation === 0))
+      throw Error('Draft recovery returned an invalid listing. Existing backups were kept.');
     const identities = new Set();
     for (const entry of result.entries) {
       if (!entry || typeof entry.uri !== 'string' || typeof entry.text !== 'string' ||
