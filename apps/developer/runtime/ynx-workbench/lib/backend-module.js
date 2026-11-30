@@ -21,6 +21,7 @@ const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, tsTaskWitness);
 const evmTaskWitness = require('./ts-task-witness').createEvmTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, evmTaskWitness, 'ynx-evm');
+require('./ts-task-witness').installManager(require('@theia/task/lib/node/task-manager').TaskManager.prototype, evmTaskWitness, 'ynx-evm');
 require('./cpp-task-supervision').install(require('@theia/task/lib/node/process/process-task-runner').ProcessTaskRunner.prototype);
 if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local')
   require('./windows-http-stream-bridge.cjs').installInheritedBackend();

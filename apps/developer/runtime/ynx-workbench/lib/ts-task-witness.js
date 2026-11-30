@@ -7,7 +7,7 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a
 // A missing record or backend restart is never evidence of non-execution.
 // Only the server's own pre-dispatch refusal or Task exit is conclusive.
 function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive = false }) {
-  const entries = new Map();
+  const entries = new Map(), boundTasks = new WeakSet();
   const root = env.YNX_WORKSPACE_MODE === 'local' ? env.YNX_LOCAL_WORKSPACE : env.YNX_CORE_WORKSPACE;
   function admit(config) {
     let scope;try { scope = typeof config?._scope === 'string' ? fileURLToPath(config._scope) : undefined; } catch {}
@@ -16,7 +16,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
       throw Error(`Original ${label} task identity is unavailable.`);
     // Reservation is synchronous and precedes the original server dispatch.
     // A pending reservation remains busy until the exact owned task exits.
-    if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running')) {
+    if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running' || entry.state==='ended' && entry.managerBound && !entry.runSettled)) {
       entries.set(request,{state:'not-started',reason:'busy'});
       throw Error(`An ${label} task is already running or awaiting confirmation.`);
     }
@@ -31,23 +31,53 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     // an exit is proof only after that exact object has been observed.
     if(!entry.task && (ended || server?.taskManager?.get?.(task.id)!==task)) return;
     entry.task=task;entry.taskId=task.id;
-    if(ended) entry.state='ended'; else if(entry.state!=='ended') entry.state='running';
+    if(ended) { entry.state='ended'; entry.exitEvent=event; } else if(entry.state!=='ended') entry.state='running';
   }
   function query(request) {
     if(!uuid(request)) throw Error(`Invalid ${label} task identity.`);
     const entry=entries.get(request);
-    if(!entry || entry.state==='pending') return {request,status:'unknown'};
+    if(!entry || entry.state==='pending' || entry.state==='ended' && entry.managerBound && !entry.runSettled) return {request,status:'unknown'};
     if(entry.state==='not-started') return {request,status:'not-started',reason:entry.reason};
     return {request,status:entry.state,taskId:entry.taskId};
   }
-  return {admit,observe,query};
+  function bindManagerTask(manager,task,id) {
+    const config=task?.options?.config,entry=entries.get(config?.[requestKey]);
+    if(!entry || config?.type!==type || config._source!=='YNX' || config[markerKey]!==entry.marker || !Number.isSafeInteger(id) || id<0 || task.id!==id || manager?.get?.(id)!==task || boundTasks.has(task) || typeof task.onExit!=='function')return;
+    boundTasks.add(task);entry.managerBound=true;observe({taskId:id},task,false,{taskManager:manager});
+    let subscription;subscription=task.onExit(event=>{try{observe(event,task,true,{taskManager:manager});}finally{subscription?.dispose();}});
+  }
+  function noteForwarded(event,task) {
+    const entry=entries.get(task?.options?.config?.[requestKey]);
+    if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId)entry.forwarded=true;
+  }
+  function afterRun(server,request,result) {
+    const entry=entries.get(request),event=entry?.exitEvent,task=entry?.task;
+    if(!exclusive || !entry || result?.taskId!==entry.taskId)return;
+    if(entry.state!=='ended') { entry.runSettled=true; return; }
+    if(entry.forwarded) { entry.runSettled=true; return; }
+    if(entry.replaying || !event || event.taskId!==entry.taskId || server.taskManager?.get?.(entry.taskId)!==task)return;
+    // The runner returned after the original Task had already emitted exit,
+    // before TaskServer subscribed. Replay that exact event only after the
+    // server's normal created event, and retire only its still-owned object.
+    entry.replaying=true;server.taskManager.delete(task);server.fireTaskExitedEvent(event,task);
+    server.removedCachedProblemCollector?.(event.ctx || '',event.taskId);server.disposeByTaskId?.(event.taskId);entry.runSettled=true;
+  }
+  return {admit,observe,query,bindManagerTask,noteForwarded,afterRun};
 }
 function createTsTaskWitness(env=process.env) { return createTaskWitness(env,{type:'ynx-typescript',requestKey:'ynxTsRequest',markerKey:'__ynxTsWitness',label:'TypeScript'}); }
 function createEvmTaskWitness(env=process.env) { return createTaskWitness(env,{type:'ynx-evm',requestKey:'ynxEvmRequest',markerKey:'__ynxEvmWitness',label:'EVM',exclusive:true}); }
 function install(prototype,witness,type='ynx-typescript') {
   const run=prototype.run,created=prototype.fireTaskCreatedEvent,exited=prototype.fireTaskExitedEvent;
-  prototype.run=async function(config,...args){return run.call(this,config?.type===type?witness.admit(config):config,...args);};
+  prototype.run=async function(config,...args){if(config?.type!==type)return run.call(this,config,...args);const admitted=witness.admit(config),result=await run.call(this,admitted,...args);witness.afterRun(this,admitted[type==='ynx-evm'?'ynxEvmRequest':'ynxTsRequest'],result);return result;};
   prototype.fireTaskCreatedEvent=function(event,task){witness.observe(event,task,false,this);return created.call(this,event,task);};
-  prototype.fireTaskExitedEvent=function(event,task){witness.observe(event,task,true,this);return exited.call(this,event,task);};
+  prototype.fireTaskExitedEvent=function(event,task){witness.observe(event,task,true,this);witness.noteForwarded(event,task);return exited.call(this,event,task);};
 }
-module.exports={createTsTaskWitness,createEvmTaskWitness,install};
+function installManager(prototype,witness,type) {
+  const register=prototype.register;
+  prototype.register=function(task,...args) {
+    const id=register.call(this,task,...args),manager=this;
+    if(task?.options?.config?.type===type) queueMicrotask(()=>{try{witness.bindManagerTask(manager,task,id);}catch{/* Unconfirmed remains UNKNOWN. */}});
+    return id;
+  };
+}
+module.exports={createTsTaskWitness,createEvmTaskWitness,install,installManager};
