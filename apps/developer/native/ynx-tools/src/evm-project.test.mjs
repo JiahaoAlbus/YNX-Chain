@@ -220,3 +220,9 @@ test('EVM lost receipt resolves only with backend proof for the original request
  proof=()=>({request:'other',status:'ended',taskId:4});f.end(original);await new Promise(r=>setImmediate(r));await assert.rejects(f.app.build(),/already running/);
  await new Promise(r=>setImmediate(r));proof=token=>({request:token,status:'ended',taskId:4});f.end(original);await new Promise(r=>setImmediate(r));await f.app.build();assert.equal(f.calls.length,2);
 }));
+test('EVM backend pre-dispatch busy proof permits a later fresh attempt',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');let attempts=0;
+ f.api.commands.executeCommand=async(name,token)=>name==='ynx.workbench.awaitTaskRestoration'?1:{request:token,status:'not-started',reason:'busy'};
+ f.api.tasks.executeTask=async task=>{if(++attempts===1)throw Error('backend busy');const execution={task,terminate(){}};f.calls.push(execution);return execution;};
+ await assert.rejects(f.app.build(),/backend busy/);await new Promise(resolve=>setImmediate(resolve));await f.app.build();assert.equal(attempts,2);
+}));

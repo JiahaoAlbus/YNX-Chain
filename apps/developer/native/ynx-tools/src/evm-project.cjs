@@ -23,7 +23,7 @@ function createEvmProject(api, context, environment, t = value => value) {
         try { proof = await api.commands.executeCommand('ynx.internal.evmTaskWitness', request.token); }
         catch (error) { if (!Object.hasOwn(request, 'proofError')) request.proofError = error; continue; }
         if (unresolved !== request) return;
-        if (proof?.request === request.token && proof.status === 'ended' && Number.isSafeInteger(proof.taskId) && proof.taskId >= 0) {
+        if (proof?.request === request.token && (proof.status === 'ended' && Number.isSafeInteger(proof.taskId) && proof.taskId >= 0 || proof.status === 'not-started' && proof.reason === 'busy')) {
           unresolved = undefined; return;
         }
       } while (request.proofDirty && unresolved === request);
