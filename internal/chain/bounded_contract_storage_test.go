@@ -370,6 +370,7 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 		{"return-wide-padded", "6102005ff3", wordBytes + strings.Repeat("00", 480)},
 		{"return-empty", "60006020f3", ""},
 		{"return-across-words", "7f" + strings.Repeat("01", 32) + "60205260406000f3", wordBytes + strings.Repeat("01", 32)},
+		{"return-one-byte-beyond-two-words", "7f" + strings.Repeat("01", 32) + "60205260416000f3", wordBytes + strings.Repeat("01", 32) + "00"},
 		{"hash-full", "602060002060005260206000f3", digest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

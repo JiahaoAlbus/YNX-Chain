@@ -421,7 +421,15 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 	if size == 0 {
 		return "0x"
 	}
-	encoded := make([]byte, 2+hex.EncodedLen(size))
+	const smallOutputBytes = 64
+	var scratch [2 + smallOutputBytes*2]byte
+	length := 2 + hex.EncodedLen(size)
+	var encoded []byte
+	if size <= smallOutputBytes {
+		encoded = scratch[:length]
+	} else {
+		encoded = make([]byte, length)
+	}
 	encoded[0], encoded[1] = '0', 'x'
 	start := intFromBig(offset)
 	written := 2
