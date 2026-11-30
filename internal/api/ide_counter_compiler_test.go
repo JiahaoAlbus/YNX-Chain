@@ -542,6 +542,38 @@ contract MixedSource {
 			})
 		}
 	})
+	t.Run("event-statement-token", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24;
+contract EventTokens {
+    // event Documented(uint256 value);
+    /* event Example(bool ready); */
+    string constant Description = "event TextExample(uint256 value);";
+    event Reading(uint256 indexed /* brace } and semicolon ; */ sequence, bool ready);
+    event Reset();
+    function sample() public pure returns (uint256) { return 7; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "EventTokens", "source": source,
+		}, http.StatusOK, &result)
+		if !result.OK || len(result.Events) != 2 || len(result.ABI) != 3 || len(result.Functions) != 1 {
+			t.Fatalf("unexpected preflight projections: events=%+v ABI=%+v functions=%+v", result.Events, result.ABI, result.Functions)
+		}
+		reading, reset := result.Events[0], result.Events[1]
+		wantInputs := []chain.ContractEventInput{
+			{Name: "sequence", Type: "uint256", Indexed: true},
+			{Name: "ready", Type: "bool"},
+		}
+		if reading.Signature != "Reading(uint256,bool)" || reading.Topic == "" || !reflect.DeepEqual(reading.Inputs, wantInputs) ||
+			reset.Signature != "Reset()" || reset.Topic == "" || len(reset.Inputs) != 0 {
+			t.Fatalf("unexpected declared events: %+v", result.Events)
+		}
+		for i, event := range result.Events {
+			if result.ABI[i].Signature != event.Signature || result.ABI[i].Topic != event.Topic {
+				t.Fatalf("ABI event differs from the source event: ABI=%+v source=%+v", result.ABI[i], event)
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

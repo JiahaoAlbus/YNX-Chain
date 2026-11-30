@@ -4370,12 +4370,12 @@ func erc20TransferLogFromMemo(tx Transaction, txIndex, logIndex uint64) (EVMLog,
 	}, true
 }
 
-var contractEventPattern = regexp.MustCompile(`(?s)event\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;`)
-
 const solidityCommentOrString = `(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)`
 
+var solidityEventTokens = regexp.MustCompile(solidityCommentOrString + `|\bevent\b`)
 var solidityFunctionTokens = regexp.MustCompile(solidityCommentOrString + `|\bfunction\b`)
 var solidityDeclarationTokens = regexp.MustCompile(solidityCommentOrString + `|[;{}]`)
+var contractEventPattern = regexp.MustCompile(`(?s)^event\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;\z`)
 var contractFunctionPattern = regexp.MustCompile(`(?s)^function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{\z`)
 var solidityBraceTokens = regexp.MustCompile(solidityCommentOrString + `|[{}]`)
 
@@ -4697,13 +4697,21 @@ func contractVerificationEvidence(artifact ContractArtifact) ContractVerificatio
 }
 
 func extractContractEvents(source string) []ContractEventABI {
-	matches := contractEventPattern.FindAllStringSubmatch(source, -1)
-	events := make([]ContractEventABI, 0, len(matches))
-	for _, match := range matches {
-		if len(match) != 3 {
+	events := []ContractEventABI{}
+	for source != "" {
+		var declaration string
+		declaration, source = nextSolidityDeclaration(source, solidityEventTokens, "event")
+		if declaration == "" {
+			break
+		}
+		if declaration[len(declaration)-1] != ';' {
 			continue
 		}
-		name := strings.TrimSpace(match[1])
+		match := contractEventPattern.FindStringSubmatch(declaration)
+		if match == nil {
+			continue
+		}
+		name := match[1]
 		inputs := parseContractEventInputs(match[2])
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
@@ -4743,34 +4751,25 @@ func parseContractEventInputs(raw string) []ContractEventInput {
 
 func extractContractFunctions(source string) []ContractFunctionABI {
 	functions := []ContractFunctionABI{}
-	for offset := 0; offset < len(source); {
-		token := solidityFunctionTokens.FindStringIndex(source[offset:])
-		if token == nil {
+	for source != "" {
+		var declaration string
+		declaration, source = nextSolidityDeclaration(source, solidityFunctionTokens, "function")
+		if declaration == "" {
 			break
 		}
-		start := offset + token[0]
-		offset += token[1]
-		if source[start:offset] != "function" || (start > 0 && source[start-1] == '$') {
+		if declaration[len(declaration)-1] != '{' {
 			continue
 		}
-		end := solidityFunctionDeclarationEnd(source[offset:])
-		if end < 0 {
-			break
-		}
-		offset += end + 1
-		if source[offset-1] != '{' {
-			continue
-		}
-		signatureParts := contractFunctionPattern.FindStringSubmatch(source[start:offset])
+		signatureParts := contractFunctionPattern.FindStringSubmatch(declaration)
 		if signatureParts == nil {
 			continue
 		}
-		bodyEnd := solidityFunctionBodyEnd(source[offset:])
+		bodyEnd := solidityFunctionBodyEnd(source)
 		if bodyEnd < 0 {
 			break
 		}
-		body := source[offset : offset+bodyEnd]
-		offset += bodyEnd + 1
+		body := source[:bodyEnd]
+		source = source[bodyEnd+1:]
 
 		name := signatureParts[1]
 		inputs := parseContractEventInputs(signatureParts[2])
@@ -4798,9 +4797,30 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 	return functions
 }
 
+func nextSolidityDeclaration(source string, tokens *regexp.Regexp, keyword string) (declaration, rest string) {
+	for offset := 0; offset < len(source); {
+		token := tokens.FindStringIndex(source[offset:])
+		if token == nil {
+			break
+		}
+		start := offset + token[0]
+		offset += token[1]
+		if source[start:offset] != keyword || (start > 0 && source[start-1] == '$') {
+			continue
+		}
+		end := solidityDeclarationEnd(source[offset:])
+		if end < 0 {
+			break
+		}
+		end += offset + 1
+		return source[start:end], source[end:]
+	}
+	return "", ""
+}
+
 // A bodyless declaration ends at its semicolon, even when the next function
 // in the same source file has a body.
-func solidityFunctionDeclarationEnd(source string) int {
+func solidityDeclarationEnd(source string) int {
 	for offset := 0; offset < len(source); {
 		match := solidityDeclarationTokens.FindStringIndex(source[offset:])
 		if match == nil {
