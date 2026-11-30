@@ -37,9 +37,9 @@ test('task connection failure retains original output for another attachment',as
  }
 });
 test('a mismatched attachment response never closes or releases an unowned process',async()=>{
- const f=fixture({connect:false,timeout:10}),calls=[];f.widget.attachTerminal=async()=>18;
+ const f=fixture({connect:false,timeout:10}),calls=[];let connects=0;const attach=async()=>18;f.widget.attachTerminal=attach;f.widget.connectTerminalProcess=()=>{connects++;};
  f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
- await assert.rejects(f.widget.start(17),/attachment identity changed/);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
+ await assert.rejects(f.widget.start(17),/attachment identity changed/);assert.equal(connects,0);assert.equal(f.widget.attachTerminal,attach);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
 });
 test('a new shell created by the framework after a missing attachment remains owned',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10}),calls=[];

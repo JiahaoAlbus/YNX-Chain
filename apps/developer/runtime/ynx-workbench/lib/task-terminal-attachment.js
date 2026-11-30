@@ -88,6 +88,12 @@ function installOn(prototype, timeoutMs = 10000) {
     const server = this.shellTerminalServer, widget = this;
     const started = Date.now();
     let failed = false, creationDispatched = false, attachmentStarted = false;
+    const ownAttach = Object.getOwnPropertyDescriptor(widget, 'attachTerminal'), originalAttach = widget.attachTerminal;
+    const guardedAttach = typeof originalAttach === 'function' ? async function (id) {
+      const actual = await originalAttach.call(this, id);
+      if (!creationDispatched && actual !== -1 && actual !== id) throw Error('Original terminal attachment identity changed.');
+      return actual;
+    } : undefined;
     const provider = this.connectionProvider;
     // Retained listen() drops openChannel rejection. Bridge it to the same
     // widget Deferred instead of leaving commands queued forever. Terminal
@@ -165,9 +171,12 @@ function installOn(prototype, timeoutMs = 10000) {
         if (cleanupFailures.length) { uncertainStarts.set(widget, cleanupFailures[0]); throw cleanupFailures[0]; }
       };
     }});
-    this.shellTerminalServer = wrapped;
-    if (connections) this.connectionProvider = connections;
-    try { return await start.apply(this, args); }
+    try {
+      this.shellTerminalServer = wrapped;
+      if (connections) this.connectionProvider = connections;
+      if (guardedAttach) this.attachTerminal = guardedAttach;
+      return await start.apply(this, args);
+    }
     catch (error) {
       // A create request may already have started a process even when its
       // response or the subsequent metadata lookup was lost.
@@ -177,6 +186,9 @@ function installOn(prototype, timeoutMs = 10000) {
     finally {
       if (this.shellTerminalServer === wrapped) this.shellTerminalServer = server;
       if (this.connectionProvider === connections) this.connectionProvider = provider;
+      if (guardedAttach && this.attachTerminal === guardedAttach) {
+        if (ownAttach) Object.defineProperty(this, 'attachTerminal', ownAttach); else delete this.attachTerminal;
+      }
     }
   }
   prototype.start = function (...args) {
