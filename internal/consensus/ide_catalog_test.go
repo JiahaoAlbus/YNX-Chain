@@ -1,12 +1,63 @@
 package consensus
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+
+	abci "github.com/cometbft/cometbft/abci/types"
 )
 
 func TestIDEContractNamePageSkipsUnrelatedRows(t *testing.T) {
+	t.Run("maximum-page-boundary", func(t *testing.T) {
+		const height = 23
+		owner := fmt.Sprintf("0x%040x", 1)
+		records := make([]BFTContract, 0, 205)
+		all := make([]IDEContractSummary, 0, 102)
+		for i := 1; i <= cap(records); i++ {
+			record := BFTContract{Address: fmt.Sprintf("0x%040x", i), Name: "Other", Deployer: owner}
+			if i%2 == 0 {
+				record.Name = "Counter"
+				all = append(all, IDEContractSummary{Address: record.Address, Name: record.Name, Deployer: owner})
+			}
+			records = append(records, record)
+		}
+		app := &Application{committed: CommittedState{Height: height, Contracts: records}}
+		query := IDEContractPageQuery{
+			Limit: MaxIDEContractPageSize, Name: "Counter", NamePrefix: "Count", Prefix: "0x0", Deployer: owner,
+		}
+		for _, test := range []struct {
+			name  string
+			count int
+			after string
+			want  IDEContractPage
+		}{
+			{"full-with-next", 205, "", IDEContractPage{Contracts: all[:100], NextAfter: all[99].Address}},
+			{"full-with-no-match-after", 201, "", IDEContractPage{Contracts: all[:100]}},
+			{"remainder", 205, all[99].Address, IDEContractPage{Contracts: all[100:]}},
+			{"empty-after-last-match", 205, all[101].Address, IDEContractPage{Contracts: []IDEContractSummary{}}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				app.committed.Contracts = records[:test.count]
+				query.After = test.after
+				data, err := json.Marshal(query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(test.want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := app.Query(context.Background(), &abci.RequestQuery{Path: "/ide/contracts", Data: data})
+				if err != nil || got.Code != 0 || got.Height != height || string(got.Value) != string(want) {
+					t.Fatalf("committed catalog page differs: %v (%v), want %s", got, err, want)
+				}
+			})
+		}
+	})
+
 	address := func(last string) string { return "0x" + strings.Repeat("0", 39) + last }
 	contracts := []BFTContract{
 		{Address: address("1"), Name: "Other"},

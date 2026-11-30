@@ -70,11 +70,13 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		response.Value = []byte(emptyPageJSON)
 		return response, nil
 	}
-	var page IDEContractPage
 	// Contracts are sorted by canonical address. The cursor is exclusive.
 	start := sort.Search(len(contracts), func(i int) bool {
 		return contracts[i].Address > query.After && contracts[i].Address >= query.Prefix
 	})
+	var indices [MaxIDEContractPageSize]int
+	matches := indices[:0:query.Limit]
+	var nextAfter string
 	for i := start; i < len(contracts); i++ {
 		contract := &contracts[i]
 		if !strings.HasPrefix(contract.Address, query.Prefix) {
@@ -85,29 +87,24 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 			(query.Deployer != "" && contract.Deployer != query.Deployer) {
 			continue
 		}
-		if cap(page.Contracts) == 0 {
-			capacity := min(query.Limit, len(contracts)-i)
-			if query.Prefix != "" && !strings.HasPrefix(contracts[i+capacity-1].Address, query.Prefix) {
-				// Matching addresses are contiguous after the first matching row.
-				capacity = sort.Search(capacity, func(offset int) bool {
-					return !strings.HasPrefix(contracts[i+offset].Address, query.Prefix)
-				})
-			}
-			page.Contracts = make([]IDEContractSummary, 0, capacity)
-		}
-		if len(page.Contracts) == query.Limit {
-			page.NextAfter = page.Contracts[len(page.Contracts)-1].Address
+		if len(matches) == query.Limit {
+			nextAfter = contracts[matches[len(matches)-1]].Address
 			break
 		}
-		summary := IDEContractSummary{Address: contract.Address, Name: contract.Name}
-		if query.IncludeDeployer || query.Deployer != "" {
-			summary.Deployer = contract.Deployer
-		}
-		page.Contracts = append(page.Contracts, summary)
+		matches = append(matches, i)
 	}
-	if len(page.Contracts) == 0 {
+	if len(matches) == 0 {
 		response.Value = []byte(emptyPageJSON)
 		return response, nil
+	}
+	page := IDEContractPage{Contracts: make([]IDEContractSummary, len(matches)), NextAfter: nextAfter}
+	includeDeployer := query.IncludeDeployer || query.Deployer != ""
+	for row, index := range matches {
+		contract := &contracts[index]
+		page.Contracts[row] = IDEContractSummary{Address: contract.Address, Name: contract.Name}
+		if includeDeployer {
+			page.Contracts[row].Deployer = contract.Deployer
+		}
 	}
 	var err error
 	response.Value, err = json.Marshal(page)
