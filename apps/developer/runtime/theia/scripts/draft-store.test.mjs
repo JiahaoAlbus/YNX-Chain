@@ -194,6 +194,20 @@ test('draft baseline rejects an in-place change during descriptor reading',async
  finally{io.open=originalOpen;}
  assert.equal(await readFile(f.path,'utf8'),'changed while reading');
 });
+test('draft baseline refuses an identical file replacement after its final descriptor check',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),open=io.open,retained=f.path+'-original';let raced=false;
+ try{
+  io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===f.path){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(f.path,retained);await writeFile(f.path,f.original,{mode:0o600});}return value;};}return handle;};
+  await assert.rejects(f.store.getBaseline(f.uri,f.original),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.equal(await readFile(retained,'utf8'),f.original);assert.equal(await readFile(f.path,'utf8'),f.original);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
+test('draft baseline does not bind a file that vanishes after its final descriptor check',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),open=io.open,retained=f.path+'-original';let raced=false;
+ try{
+  io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===f.path){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(f.path,retained);}return value;};}return handle;};
+  await assert.rejects(f.store.getBaseline(f.uri,f.original),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.equal(await readFile(retained,'utf8'),f.original);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
 test('draft baseline does not treat a file that vanished after path admission as deleted',async()=>{
  const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),oldStat=io.stat,retained=f.path+'-retained';let raced=false;
  try{io.stat=async(file,...args)=>{if(file===f.path&&!raced){raced=true;await io.rename(f.path,retained);}return oldStat(file,...args);};await assert.rejects(f.store.getBaseline(f.uri,f.original),/changed/);assert.equal(raced,true);}

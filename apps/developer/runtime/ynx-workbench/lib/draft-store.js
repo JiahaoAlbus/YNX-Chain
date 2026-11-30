@@ -175,6 +175,8 @@ class DraftRecoveryStore {
       while(used<buffer.length){const {bytesRead}=await handle.read(buffer,used,buffer.length-used,null);if(!bytesRead)break;used+=bytesRead;}
       if(used!==before.size)throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
       if(!same(await handle.stat()))throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
+      let current;try{current=await fs.stat(path);}catch(error){throw Object.assign(fault('RECOVERY_SCOPE','The original draft baseline changed during reading.'),{cause:error});}
+      if(!same(current))throw fault('RECOVERY_SCOPE','The original draft baseline changed during reading.');
       const raw=buffer.subarray(0,used);
       const normalized = text => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
       return { hash: typeof loadedText === 'string' && normalized(raw.toString('utf8')) === normalized(loadedText) ? hash(raw) : null, exists: true };
