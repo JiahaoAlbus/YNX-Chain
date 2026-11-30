@@ -69,6 +69,15 @@ test('native descriptor output maps special-character source names to their orig
  const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,['--enable-source-maps',program],{encoding:'utf8'});
  assert.equal(run.status,1);assert.ok(run.stderr.includes(`${source}:2:`),run.stderr);
 }));
+test('native descriptor output preserves NodeNext package imports and self-references',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});
+ const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(src,'main.ts');
+ await fsp.writeFile(path.join(project,'package.json'),JSON.stringify({name:'ynx-local-descriptor-test',type:'module',imports:{'#helper':'./src/helper.js'},exports:'./src/helper.js'}));
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext'},include:['src']}));
+ await fsp.writeFile(source,'import { value } from "#helper"; import { value as self } from "ynx-local-descriptor-test"; console.log(value + self);\n');
+ await fsp.writeFile(path.join(src,'helper.ts'),'export const value: number = 21;\n');
+ const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+}));
 test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');
  await fsp.writeFile(source,'console.log(42);');
