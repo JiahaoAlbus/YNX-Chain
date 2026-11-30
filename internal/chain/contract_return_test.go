@@ -2229,6 +2229,8 @@ func TestIDECompiledSignedShift(t *testing.T) {
 		{"positive-with-small-low-word", word("10000000000000001"), word("0"), word("10000000000000001"), "18446744073709551617"},
 		{"minimum-no-shift", minimum, word("0"), minimum, "-57896044618658097711785492504343953926634992332820282019728792003956564819968"},
 		{"minimum-shift-once", minimum, word("1"), "c" + minimum[1:], "-28948022309329048855892746252171976963317496166410141009864396001978282409984"},
+		{"maximum-shift-once", maximum, word("1"), "3" + maximum[1:], "28948022309329048855892746252171976963317496166410141009864396001978282409983"},
+		{"minimum-254", minimum, word("fe"), strings.Repeat("f", 63) + "e", "-2"},
 		{"minimum-255", minimum, word("ff"), minusOne, "-1"},
 		{"maximum-255", maximum, word("ff"), word("0"), "0"},
 		{"negative-256", minimum, word("100"), minusOne, "-1"},

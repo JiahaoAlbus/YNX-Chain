@@ -176,6 +176,9 @@ const maxIDEMemory = 1 << 20
 
 var uint256Mod = new(big.Int).Lsh(big.NewInt(1), 256)
 
+// uint256Max is a read-only stack word, like ideSmallStackWords.
+var uint256Max = new(big.Int).Sub(uint256Mod, big.NewInt(1))
+
 // IDE stack words are read-only operands. Arithmetic uses a new result receiver.
 var ideSmallStackWords = func() [256]big.Int {
 	var words [256]big.Int
@@ -436,16 +439,32 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			if shift.Sign() == 0 {
+				vm.stack = append(vm.stack, value)
+				continue
+			}
+			negative := value.Bit(255) != 0
 			// Shifting by 255 already fills the word with copies of its sign bit.
-			distance := uint(255)
-			if shift.IsUint64() && shift.Uint64() < 255 {
-				distance = uint(shift.Uint64())
+			if !shift.IsUint64() || shift.Uint64() >= 255 {
+				if negative {
+					vm.stack = append(vm.stack, uint256Max)
+				} else {
+					vm.pushIDEUint64(0)
+				}
+				continue
 			}
-			result := new(big.Int).Set(value)
-			if value.Bit(255) != 0 {
+			distance := uint(shift.Uint64())
+			if !negative && value.IsUint64() {
+				vm.pushIDEUint64(value.Uint64() >> distance)
+				continue
+			}
+			if negative {
+				result := new(big.Int).Set(value)
 				result.Sub(result, uint256Mod)
+				vm.pushArithmetic(result.Rsh(result, distance))
+			} else {
+				vm.stack = append(vm.stack, new(big.Int).Rsh(value, distance))
 			}
-			vm.pushArithmetic(result.Rsh(result, distance))
 		case op == 0x20: // SHA3
 			offset, size, err := vm.pop2()
 			if err != nil {
