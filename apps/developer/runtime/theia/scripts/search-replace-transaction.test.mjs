@@ -115,6 +115,18 @@ test('a swallowed real reference-collection model disposal failure remains uncon
  assert.equal(disposals,1);assert.equal(f.collection.get('a'),f.documents.get('a'));
  assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(disposals,1);
 });
+test('model release validation uses the normalized key passed to the real model service',async()=>{
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
+ const raw='file:///project/%61.txt',key='file:///project/a.txt',f=fixture([raw]),failure=Error('model disposal failed');
+ f.documents.get(raw).dispose=()=>{throw failure;};f.collection.factory=async()=>f.documents.get(raw);
+ f.deps.uri=value=>({toString:()=>value.replace('%61','a')});
+ const models=f.widget.ynxSearchWorkspace.textModelService;models._models=f.collection;
+ models.createModelReference=async uri=>{f.gate.entered();await f.gate.wait;return f.collection.acquire(uri.toString());};
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ const previous=console.error;console.error=()=>{};try{f.documents.get(raw).setDirty(false);}finally{console.error=previous;}
+ assert.equal(f.collection.get(key),f.documents.get(raw));assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+});
 for(const cleanDuringRelease of [false,true])test(`an unknown second reference release stays unconfirmed when clean=${cleanDuringRelease}`,async()=>{
  const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
  const f=fixture(['a']),acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;let acquired=0,first=0,second=0;

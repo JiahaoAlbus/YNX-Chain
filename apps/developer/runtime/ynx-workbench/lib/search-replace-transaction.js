@@ -2,14 +2,14 @@
 // extension edits. Saving remains a separate operation; a save error must not
 // discard the search results or pretend that all files reached disk.
 const activeReplacements = new Set(), retainedModels = new Map();
-function releaseModelReference(document, reference, resource, modelService) {
+function releaseModelReference(document, reference, modelKey, modelService) {
   reference.dispose();
   // The retained Theia ReferenceCollection logs exceptions from its final
   // model disposal instead of throwing them through reference.dispose().
   // A zero-reference collection still holding the model is not a receipt.
   const models = modelService?._models;
-  if (models && typeof models.get === 'function' && typeof models.toKey === 'function' && models.get(resource) === document) {
-    const refs = models.references?.get(models.toKey(resource));
+  if (models && typeof models.get === 'function' && typeof models.toKey === 'function' && models.get(modelKey) === document) {
+    const refs = models.references?.get(models.toKey(modelKey));
     if (!refs || !Array.isArray(refs.disposables) || refs.disposed || refs.disposables.includes(reference))
       throw Error('Original search model release was not confirmed.');
   }
@@ -20,22 +20,22 @@ function releaseCleanModel(record) {
   // outcome unknown instead of dispatching that same release a second time.
   record.releaseDispatched = true;
   try {
-    releaseModelReference(record.document, record.reference, record.resource, record.modelService);
+    releaseModelReference(record.document, record.reference, record.modelKey, record.modelService);
   } catch (error) { record.releaseError = error; return; }
   if (record.additionalReleaseErrors?.length) return;
   retainedModels.delete(record.document);
   try { record.listener?.dispose(); } catch {}
 }
-function retainDirtyModel(reference, resource, modelService) {
+function retainDirtyModel(reference, resource, modelKey, modelService) {
   const document = reference.object, prior = retainedModels.get(document);
   if (prior) {
     prior.additionalPending = (prior.additionalPending || 0) + 1;
-    try { releaseModelReference(document, reference, resource, modelService); }
+    try { releaseModelReference(document, reference, modelKey, modelService); }
     catch (error) { (prior.additionalReleaseErrors ||= []).push(error); }
     finally { prior.additionalPending--; releaseCleanModel(prior); }
     return prior;
   }
-  const record = { document, reference, resource, modelService }; retainedModels.set(document, record);
+  const record = { document, reference, resource, modelKey, modelService }; retainedModels.set(document, record);
   try { if (typeof document.onDirtyChanged === 'function') record.listener = document.onDirtyChanged(() => releaseCleanModel(record)); } catch {}
   releaseCleanModel(record);
   return retainedModels.get(document);
@@ -220,8 +220,9 @@ async function replaceBatch(widget, node, dependencies) {
     const models = new Map(), documents = new Map(), versions = new Map();
     for (const target of targets) {
       if (!models.has(target.resource)) {
-        const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(target.resource));
-        references.push({ ref, resource: target.resource }); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
+        const modelUri = dependencies.uri(target.resource), modelKey = modelUri.toString();
+        const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(modelUri);
+        references.push({ ref, resource: target.resource, modelKey }); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
         if (explicitEditor && opened?.editor?.document !== ref.object) throw Error('The original search editor changed. Review the results again.');
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
@@ -275,8 +276,8 @@ async function replaceBatch(widget, node, dependencies) {
     failed = true; failure = error;
   } finally {
     try {
-      for (const { ref, resource } of references.reverse()) {
-        if (dispatched && ref.object.dirty !== false) { const record = retainDirtyModel(ref, resource, widget.ynxSearchWorkspace.textModelService); if (record) retained.push(record); }
+      for (const { ref, resource, modelKey } of references.reverse()) {
+        if (dispatched && ref.object.dirty !== false) { const record = retainDirtyModel(ref, resource, modelKey, widget.ynxSearchWorkspace.textModelService); if (record) retained.push(record); }
         else try { ref.dispose(); } catch {}
       }
     } finally { activeReplacements.delete(operation); widget.ynxReplacing = false; }
