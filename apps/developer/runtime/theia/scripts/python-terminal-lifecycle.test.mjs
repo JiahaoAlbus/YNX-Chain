@@ -62,8 +62,8 @@ function fixture(mode = 'local') {
  const lifecycle = new PythonTerminalLifecycle({getContext:async()=>({mode,workspace:'/private/tmp/project'})},service,watcher,{getSession:id=>sessions.get(id)});
  const registry = new CommandRegistry({getContributions:()=>[]});lifecycle.registerCommands(registry);lifecycle.initialize();
  let nextId=1;
- const create = (capability,pseudo=true) => {
-  const widget = new PythonTerminalWidget();widget.id='plugin-terminal-'+nextId;widget._terminalId=nextId++;
+ const create = (capability,pseudo=true,opened=true) => {
+  const widget = new PythonTerminalWidget();widget.id='plugin-terminal-'+nextId;widget._terminalId=opened?nextId:-1;nextId++;
   widget.options={isPseudoTerminal:pseudo,attributes:capability?{'ynx-debug-terminal-creation':capability}:{}};
   widget.terminalWatcher=watcher;widget.shellTerminalServer={close:()=>{widget.killCalls=(widget.killCalls||0)+1;}};
   subscribeNativeExit.call(widget);widgets.set(widget.id,widget);created.fire(widget);return widget;
@@ -130,6 +130,26 @@ for(const change of ['capability','terminal-id'])test(`a Python exit cannot be d
  if(change==='capability')widget.options.attributes['ynx-debug-terminal-creation']='replacement';else widget._terminalId=NaN;
  try{assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);assert.equal(deliveries,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
  finally{widget._terminalId=originalId;widget.options.attributes['ynx-debug-terminal-creation']=originalCapability;f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
+test('a Python exit cannot be delivered after the original numeric terminal is replaced',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const original=widget._terminalId;let deliveries=0;f.watcher.getTerminalClient=()=>({onTerminalExitChanged(){deliveries++;}});widget._terminalId=original+1;
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);assert.equal(deliveries,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
+ finally{widget._terminalId=original;f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
+test('a Python terminal can bind before its original numeric terminal opens',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ widget._terminalId=51;widget.onDidOpenEmitter.fire();assert.equal(f.lifecycle.finish(cap,0),true);assert.equal(f.lifecycle.status(cap,0),true);widget.close();f.lifecycle.onStop();
+});
+test('a Python terminal does not infer an unobserved open or accept a later replacement',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ widget._terminalId=51;assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);widget.onDidOpenEmitter.fire();
+ widget._terminalId=52;widget.onDidOpenEmitter.fire();widget._terminalId=51;assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);
+ f.lifecycle.abandon(cap);f.lifecycle.onStop();
+});
+test('a Python exit receipt cannot confirm a terminal whose numeric identity changed',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);f.lifecycle.finish(cap,0);
+ const original=widget._terminalId;widget._terminalId=original+1;assert.equal(f.lifecycle.status(cap,0),false);widget._terminalId=original;widget.close();f.lifecycle.onStop();
 });
 test('unconfirmed Python exit zero cannot be abandoned or killed by lifecycle shutdown',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('zero exit outcome unknown');

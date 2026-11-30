@@ -33,6 +33,14 @@ class PythonTerminalLifecycle {
       if (!entry || entry.widget || entry.phase !== 'prepared' || this.stopped) return;
       entry.widget = widget;
       entry.close = widget.onDidDispose(() => this.release(capability));
+      const captureTerminal = () => {
+        const id = widget.terminalId;
+        if (!Number.isSafeInteger(id) || id < 0) return;
+        if (entry.terminalId === undefined) entry.terminalId = id;
+        else if (entry.terminalId !== id) entry.terminalIdentityChanged = true;
+      };
+      entry.open = widget.onDidOpen(captureTerminal);
+      captureTerminal();
     });
   }
   async prepare(sessionId) {
@@ -138,7 +146,7 @@ class PythonTerminalLifecycle {
     const entry = this.entries.get(capability), widget = entry?.widget;
     if (entry?.phase === 'finish-unknown') throw entry.finishError;
     if (this.stopped || entry?.phase !== 'running' || !widget || widget.isDisposed || this.terminals.getById(widget.id) !== widget ||
-        widget.ownedPythonCreation !== capability || !Number.isSafeInteger(widget.terminalId) || widget.terminalId < 0 ||
+        widget.ownedPythonCreation !== capability || entry.terminalIdentityChanged || !Number.isSafeInteger(entry.terminalId) || entry.terminalId < 0 || widget.terminalId !== entry.terminalId ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
     // The session may have just ended normally. Its established creation binding
     // survives that ordering, but cannot be reused after widget close or finish.
@@ -152,11 +160,11 @@ class PythonTerminalLifecycle {
   status(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     return !this.stopped && entry?.phase === 'completed' && entry.completedCode === code && !!widget && !widget.isDisposed &&
-      widget.ownedPythonCreation === capability && this.terminals.getById(widget.id) === widget && widget.exitStatus?.reason === 2 && widget.exitStatus?.code === code;
+      widget.ownedPythonCreation === capability && !entry.terminalIdentityChanged && widget.terminalId === entry.terminalId && this.terminals.getById(widget.id) === widget && widget.exitStatus?.reason === 2 && widget.exitStatus?.code === code;
   }
   release(capability) {
     const entry = this.entries.get(capability); if (!entry) return;
-    this.entries.delete(capability); clearTimeout(entry.timeout); entry.close?.dispose();
+    this.entries.delete(capability); clearTimeout(entry.timeout); entry.close?.dispose(); entry.open?.dispose();
   }
   abandon(capability) {
     const entry = this.entries.get(capability); if (!entry) return;
