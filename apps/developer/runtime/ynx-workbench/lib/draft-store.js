@@ -36,8 +36,7 @@ class DraftRecoveryStore {
       if (localProjectId !== undefined) {
         if (!/^[a-f0-9-]{36}$/.test(localProjectId)) throw fault('RECOVERY_UNBOUND', 'Local project binding is invalid.');
         const bindingFile = join(profile, 'ynx-local-project.json');
-        if (!(await fs.lstat(bindingFile)).isFile() || await fs.realpath(bindingFile) !== bindingFile || (await fs.stat(bindingFile)).size > 16384) throw fault('RECOVERY_UNBOUND', 'Local project binding is unavailable.');
-        const binding = JSON.parse(await fs.readFile(bindingFile, 'utf8'));
+        const binding = await this.readProjectBinding(bindingFile, 'RECOVERY_UNBOUND');
         if (binding.schemaVersion !== 1 || binding.projectId !== localProjectId || binding.workspace !== workspace || binding.profile !== profile) throw fault('RECOVERY_UNBOUND', 'Draft recovery profile belongs to a different local project.');
       } else if (dirname(workspace) !== dirname(profile)) throw fault('RECOVERY_UNBOUND', 'Draft recovery profile must belong to this project.');
       const directory = join(profile, 'ynx-draft-recovery-v1');
@@ -56,11 +55,19 @@ class DraftRecoveryStore {
     if (identities.some((identity, index) => identity.dev !== scope.identities[index].dev || identity.ino !== scope.identities[index].ino)) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
     if (this.inputs.localProjectId !== undefined) {
       const file = join(scope.profile, 'ynx-local-project.json');
-      if (!(await fs.lstat(file)).isFile() || await fs.realpath(file) !== file || (await fs.stat(file)).size > 16384) throw fault('RECOVERY_SCOPE', 'Local project binding changed.');
-      const binding = JSON.parse(await fs.readFile(file, 'utf8'));
+      const binding = await this.readProjectBinding(file, 'RECOVERY_SCOPE');
       if (binding.schemaVersion !== 1 || binding.projectId !== this.inputs.localProjectId || binding.workspace !== scope.workspace || binding.profile !== scope.profile) throw fault('RECOVERY_SCOPE', 'Local project binding changed.');
     }
     return scope;
+  }
+  async readProjectBinding(file, code) {
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384 || await fs.realpath(file) !== file) throw Error('Invalid project binding file.');
+      const value = JSON.parse(await this.readArchive(file, stat));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid project binding data.');
+      return value;
+    } catch (error) { throw Object.assign(fault(code, 'Local project binding is unavailable or changed. Existing backups were kept.'), { cause: error }); }
   }
   async path(uri, checkTarget = false, observation) {
     if (typeof uri !== 'string' || uri.length > 8192) throw fault('RECOVERY_SCOPE', 'Invalid draft location.');

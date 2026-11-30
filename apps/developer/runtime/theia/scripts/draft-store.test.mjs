@@ -33,6 +33,17 @@ test('a real external local folder recovers only under its exact persistent prof
   await assert.rejects(store.upsert({uri:f.uri,baseHash:f.baseHash,text:'wrong binding'}),{code:'RECOVERY_SCOPE'});
   await assert.rejects(new DraftRecoveryStore({workspace:f.workspace,profile,localProjectId:projectId}).scope(),{code:'RECOVERY_UNBOUND'});
 });
+test('damaged UTF-8 in the original project binding blocks draft access without replacing backups',async()=>{
+ const f=await fixture(),projectId='cccccccc-cccc-cccc-cccc-cccccccccccc',binding=join(f.profile,'ynx-local-project.json');
+ try{
+  await writeFile(binding,JSON.stringify({schemaVersion:1,projectId,workspace:f.workspace,profile:f.profile}),{mode:0o600});
+  const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId,processLease:async(_dir,task)=>task()});
+  await store.upsert({uri:f.uri,baseHash:f.baseHash,text:'original 草稿'});const archive=join(f.archive,'a.json'),before=await readFile(archive),original=await readFile(binding);
+  const damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);await writeFile(binding,damaged);
+  await assert.rejects(store.scope(),{code:'RECOVERY_SCOPE'});await assert.rejects(new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,localProjectId:projectId}).scope(),{code:'RECOVERY_UNBOUND'});
+  assert.deepEqual(await readFile(binding),damaged);assert.deepEqual(await readFile(archive),before);await writeFile(binding,original);assert.equal((await store.list()).entries[0].text,'original 草稿');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 test('new store instance recovers latest fsynced draft without touching saved Unicode file', async () => {
   const f = await fixture();
   await f.store.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'draft one' });
