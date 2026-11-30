@@ -23,7 +23,7 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 	if err != nil || !maps.Equal(input, original) || written.EncodedResult != word("c") ||
 		written.Storage[slot] != word("c") || written.Storage[word("1")] != word("8") ||
 		len(written.StorageWrites) != 1 || written.StorageWrites[0].PreviousValue != word("7") ||
-		written.StorageWrites[0].NewValue != word("c") || len(written.Logs) != 1 {
+		written.StorageWrites[0].NewValue != word("c") || len(written.Logs) != 1 || len(written.Logs[0].Topics) != 2 {
 		t.Fatalf("unexpected counter transition: %+v (%v)", written, err)
 	}
 	next, err := ExecuteBoundedContract(bytecode, calldata, caller, written.Storage)
@@ -31,14 +31,21 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 		t.Fatalf("second transition changed the first output: %+v (%v)", next, err)
 	}
 	written.Storage[slot] = word("5")
-	if !maps.Equal(input, original) || next.Storage[slot] != word("11") {
-		t.Fatal("changing a returned map affected another call")
+	written.StorageWrites[0].NewValue = word("5")
+	written.Logs[0].Data = "0x"
+	written.Logs[0].Topics[0] = word("5")
+	if !maps.Equal(input, original) || next.Storage[slot] != word("11") ||
+		len(next.StorageWrites) != 1 || next.StorageWrites[0].NewValue != word("11") ||
+		len(next.Logs) != 1 || next.Logs[0].Data != word("11") ||
+		len(next.Logs[0].Topics) != 2 || next.Logs[0].Topics[0] == word("5") ||
+		next.Logs[0].Topics[1] != word(caller[2:]) {
+		t.Fatal("changing a returned transition affected another call")
 	}
 
-	// SSTORE followed by REVERT does not publish a working map.
-	reverted, err := ExecuteBoundedContract("0x600160005560006000fd", "0x00000000", caller, input)
+	// SSTORE and LOG0 followed by REVERT do not publish a transition.
+	reverted, err := ExecuteBoundedContract("0x600160005560006000a060006000fd", "0x00000000", caller, input)
 	if err == nil || !strings.Contains(err.Error(), "execution reverted") ||
-		reverted.Storage != nil || !maps.Equal(input, original) {
+		reverted.Storage != nil || reverted.StorageWrites != nil || reverted.Logs != nil || !maps.Equal(input, original) {
 		t.Fatalf("reverted call exposed state: %+v (%v)", reverted, err)
 	}
 	// Two writes to slot ten first read the historical key, then the newly written canonical key.
@@ -57,7 +64,7 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 	}
 
 	empty, err := ExecuteBoundedContract("0x00", "0x00000000", caller, nil)
-	if err != nil || empty.Storage == nil || len(empty.Storage) != 0 {
+	if err != nil || empty.Storage == nil || len(empty.Storage) != 0 || empty.StorageWrites != nil || empty.Logs != nil {
 		t.Fatalf("empty storage must remain writable: %+v (%v)", empty, err)
 	}
 	empty.Storage[slot] = word("1")

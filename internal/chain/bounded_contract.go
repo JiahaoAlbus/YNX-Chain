@@ -94,14 +94,13 @@ func ExecuteBoundedContract(deployedBytecode, calldata, caller string, storage m
 	if err != nil {
 		return BoundedContractTransition{}, err
 	}
-	logs := append([]ExecutionLog(nil), transition.Logs...)
+	// The finished VM owns its trace slices and detached storage.
 	return BoundedContractTransition{
 		EncodedResult: transition.EncodedResult,
 		StepCount:     transition.StepCount,
-		StorageWrites: append([]StorageWrite(nil), transition.StorageWrites...),
-		Logs:          logs,
-		// The stateful VM already detached this map from the caller's storage.
-		Storage: transition.Storage,
+		StorageWrites: transition.StorageWrites,
+		Logs:          transition.Logs,
+		Storage:       transition.Storage,
 	}, nil
 }
 
