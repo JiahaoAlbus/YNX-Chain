@@ -24,6 +24,13 @@ test('an unpublished original terminal cannot start a child',{timeout:5000},asyn
   await assert.rejects(owner.start(),/publication/i);assert.equal(spawns,0);
  });
 });
+test('a post-spawn output setup failure still records the original exit as incomplete',async()=>{
+ const modulePath=require.resolve('../../ynx-workbench/lib/cpp-pty-owner.cjs'),compiled=new Module(modulePath);compiled.filename=modulePath;compiled.paths=Module._nodeModulePaths(dirname(modulePath));const server=new EventEmitter();server.listen=(_path,callback)=>callback();server.close=callback=>callback?.();
+ const originalRequire=compiled.require;compiled.require=function(name){return name==='node:net'?{createServer:()=>server}:originalRequire.call(this,name);};compiled._compile(await readFile(modulePath,'utf8'),modulePath);
+ let exitListener,recorded;const terminal={pid:12345,on(){},onData(){throw Error('original output setup failed');},onExit(fn){exitListener=fn;},write(){},resize(){},kill(){}};
+ const owner=compiled.exports.createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:'/fixture',env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:'/fixture/socket',onListening(){},onStarted(pid){assert.equal(pid,12345);},onExit(value){recorded=value;},onAcknowledge(){throw Error('unconfirmed output cannot be retired');}});
+ await assert.rejects(owner.start(),/original output setup failed/);assert.equal(owner.hasSpawned,true);assert.equal(typeof exitListener,'function');exitListener({exitCode:7});assert.deepEqual(recorded,{code:7,signal:null});assert.match(owner.exited.recoveryError,/output setup failed/i);await owner.shutdown();
+});
 function client(path, token, request, cursor=0) {
  const socket=createConnection(path),frames=[];let pending='';socket.setEncoding('utf8');socket.on('error',()=>{});socket.on('data',data=>{pending+=data;for(let at;(at=pending.indexOf('\n'))>=0;){frames.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);}});
  socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));

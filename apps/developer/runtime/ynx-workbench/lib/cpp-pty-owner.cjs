@@ -109,17 +109,24 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     // ConPTY exposes its original child PID only after the data pipe is ready.
     // Never invent a PID or treat its initial absence as a completed task.
     rememberIdentity();
-    if (platform === 'darwin' && typeof child.on === 'function') child.on('ynxWriteError',failControl);
-    if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', rememberIdentity);
-    child.onData(data => { rememberIdentity(); push(data); });
-    child.onExit(event => {
+    let installing = true, deferredExit, setupFailure;
+    const finishExit = event => {
+      if (exited) return;
       rememberIdentity();
       const signal = event.signal ? signalName(event.signal) : null;
       const validExit = Number.isSafeInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= (platform === 'win32' ? 0xffffffff : 255);
       exited = { code: event.signal ? null : validExit ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
       try { if (identityError) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); confirmRecord(onExit, exited, 'Original task completion'); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
+      if (setupFailure && !exited.recoveryError) exited = { ...exited, recoveryError: 'Original terminal output setup failed: ' + (setupFailure.message || String(setupFailure)) };
       if (controller && !controller.destroyed) controller.write(JSON.stringify({ op: 'exit', ...exited }) + '\n');
-    });
+    };
+    child.onExit(event => { if (installing) { deferredExit ||= event; return; } finishExit(event); });
+    try {
+      if (platform === 'darwin' && typeof child.on === 'function') child.on('ynxWriteError',failControl);
+      if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', rememberIdentity);
+      child.onData(data => { rememberIdentity(); push(data); });
+    } catch (error) { setupFailure = error; throw error; }
+    finally { installing = false; if (deferredExit) finishExit(deferredExit); }
     return { pid: child.pid };
   }
   function shutdown() { if (closed) return Promise.resolve(); if (child && !exited) throw Error('Cannot close an active original C/C++ terminal.'); closed = true; for (const client of clients) client.destroy(); return new Promise(resolve => server.close(resolve)); }
