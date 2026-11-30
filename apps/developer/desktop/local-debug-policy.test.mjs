@@ -48,6 +48,19 @@ test('debug endpoint release drains all real servers but preserves an unconfirme
  const allocation=await supervisor.allocateDebugEndpoints(leased,factory);await assert.rejects(allocation.release(),error=>error instanceof AggregateError&&error.errors.includes(failure));
  assert.equal(closed,3);assert.equal(leased.size,3);
 });
+test('a delayed real endpoint close receipt times out without replay or releasing leases',async()=>{
+ const leased=new Set(),callbacks=[];let closeCalls=0;
+ const factory=()=>{const server=createServer(),close=server.close;server.close=function(callback){closeCalls++;return close.call(this,error=>callbacks.push(()=>callback(error)));};return server;};
+ const allocation=await supervisor.allocateDebugEndpoints(leased,factory),original=allocation.release();while(callbacks.length<3)await new Promise(resolve=>setImmediate(resolve));
+ try{
+  await assert.rejects(supervisor.waitForDebugReceipt(original,20,'Debug endpoint release'),/release.*unconfirmed/i);
+  assert.equal(closeCalls,3);assert.equal(allocation.release(),original);assert.equal(leased.size,3);assert.equal(callbacks.length,3);
+ }finally{for(const callback of callbacks)callback();await original;}
+});
+test('a failed debug cleanup receipt retains the original error',async()=>{
+ const failure=Error('original close failure');await assert.rejects(supervisor.waitForDebugReceipt(Promise.reject(failure),100,'Debug endpoint release'),error=>error===failure);
+ assert.equal(await supervisor.waitForDebugReceipt(Promise.resolve('closed'),100,'Debug endpoint release'),'closed');
+});
 test('a duplicate leased port with an unconfirmed close refuses further allocation',async()=>{
  const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
  const leased=new Set([port]),failure=Error('duplicate close receipt failed');let created=0;

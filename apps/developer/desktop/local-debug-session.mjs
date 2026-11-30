@@ -46,6 +46,14 @@ export function createDebugRpcQueue(receive, isClosed, fail) {
     return queue;
   };
 }
+export async function waitForDebugReceipt(operation, timeoutMs, label) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(`${label} is unconfirmed.`)), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 export function createDebugPreparationTracker() {
   const pending = new Set();
   return {
@@ -285,7 +293,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       try {
         data = await descriptor(request); if (socket.destroyed || stopped) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
         if (socket.destroyed || stopped) {
-          try { await allocation.release(); } catch (error) { faulted = true; reportCleanup(error); throw error; }
+          try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { faulted = true; reportCleanup(error); throw error; }
           allocation.ports.forEach(port => leased.delete(port));
           throw Error('Debug session was cancelled during endpoint allocation');
         }
@@ -301,7 +309,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           clearTimeout(timer);
           const failures = [];
           try {
-            try { await allocation.release(); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
+            try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
             for (const pid of [terminal?.pid, child?.pid].filter(Boolean)) {
               try { await exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [String(pid), '--force'], { timeout: cleanupTimeoutMs }); }
               catch (error) { failures.push(new Error('Debug descendant cleanup could not be verified', { cause: error })); }
@@ -324,7 +332,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       session = { id: randomUUID(), ports: allocation.ports, stop }; sessions.add(session);
       preparing--;
       try {
-        await allocation.release();
+        await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release');
         for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
         if (socket.destroyed || stopped) throw Error('Debug session was cancelled before spawn');
         child = spawn('/usr/bin/sandbox-exec', ['-p', policy, data.command, ...data.flags, bootstrap, JSON.stringify({ debugpy: data.debugpy, ports: allocation.ports, args: data.args })], { env: data.env, cwd: data.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
