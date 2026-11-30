@@ -6,9 +6,21 @@ import { join, resolve, relative, dirname, isAbsolute, sep } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
-import { loadSealedDebugPty } from './local-debug-session.mjs';
+import { loadSealedDebugPty, createDebugRpcQueue } from './local-debug-session.mjs';
 import { assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 const exec = promisify(execFile), MAX_FRAME = 1024 * 1024;
+export function createJsDebugRpcQueue(receive, isClosed, fail) {
+  return createDebugRpcQueue(receive, isClosed, fail, { maxBytes: MAX_FRAME });
+}
+export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
+  if (isClosed()) throw Error('JavaScript debug connection closed before preparation');
+  const prepared = await prepare();
+  if (isClosed()) { await retire(prepared); return undefined; }
+  return prepared;
+}
+export function assertJsDebugLaunchActive(isClosed, entry) {
+  if (isClosed() || entry.stopping) throw Error('JavaScript debug connection closed before target launch');
+}
 export const JS_DEBUG_PINS = Object.freeze({
   'src/extension.js': '06ec7bec3fc7023f09c1ee2ebad2f0e360f62abb5ecc77401a89e4a8fa11b846',
   'src/bootloader.js': 'd5d4ca4d1e87d5840042a4ad93221bae84596d69c459e9c3d3210d77a4401ff2',
@@ -111,11 +123,10 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     }).finally(()=>{preparing--;});
   }
   const server=createServer(socket=>{
-    connections.add(socket);socket.setEncoding('utf8');let buffer='',entry,guard=false,chain=Promise.resolve();const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
+    connections.add(socket);socket.setEncoding('utf8');let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
     const cleanup=()=>{connections.delete(socket);if(entry)retire(entry).catch(warn);};socket.on('error',()=>{});socket.on('close',cleanup);
-    socket.on('data',chunk=>{buffer+=chunk;if(Buffer.byteLength(buffer)>MAX_FRAME){socket.destroy();return;}
-      for(let end;(end=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);chain=chain.then(async()=>{
-        const message=JSON.parse(line);
+    const isClosed=()=>stopped||socket.destroyed||socket.writableEnded;
+    const receive=async message=>{
         if(!entry && message.op!=='input' && message.op!=='resize' && message.op!=='stop') {
           if(message.credential!==credential||message.projectId!==context.id||stopped)throw Error('JavaScript debug project admission was refused');
           if(message.op==='guard'){
@@ -135,7 +146,9 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
               if(source.dev!==canonicalSource.dev||source.ino!==canonicalSource.ino)throw Error('JavaScript entry source alias changed');
               await assertWorkspacePathIdentity(workspaceProof);
             }
-            const prepared=await prepare(message.console,message.noDebug);reply({kind:'prepared',launchId:prepared.id,sourceMapping});return;
+            const prepared=await prepareConnectedJsLaunch(isClosed,()=>prepare(message.console,message.noDebug),retire);
+            if(!prepared)return;
+            reply({kind:'prepared',launchId:prepared.id,sourceMapping});return;
           }
           if(message.op!=='start')throw Error('Invalid JavaScript debug request');
           entry=launches.get(message.launchId);if(!entry||entry.phase!=='prepared')throw Error('JavaScript launch request expired or was replayed');
@@ -161,6 +174,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           for(const key of Object.keys(targetEnv))if(key.startsWith('YNX_JS_DEBUG_')||key==='YNX_JS_ORIGINAL_NODE_OPTIONS')delete targetEnv[key];
           for(const key of ['TMPDIR','TMP','TEMP','XDG_RUNTIME_DIR'])targetEnv[key]=context.ipcTemporary;
           for(const proof of pathIdentities)await assertWorkspacePathIdentity(proof);
+          assertJsDebugLaunchActive(isClosed,entry);
           clearTimeout(entry.timer);entry.phase='running';entry.timer=setTimeout(()=>retire(entry).catch(warn),deadlineMs);entry.timer.unref();
           entry.targetArgs=[...(entry.noDebug?[]:[`--inspect=127.0.0.1:${entry.port}`]),...message.args];entry.targetEnv=targetEnv;entry.targetCwd=cwd;
           const guardianEnv={...targetEnv,YNX_JS_DEBUG_SOCKET:path,YNX_JS_DEBUG_CREDENTIAL:credential,YNX_JS_DEBUG_LAUNCH:entry.id,YNX_LOCAL_PROJECT_ID:context.id};delete guardianEnv.NODE_OPTIONS;delete guardianEnv.VSCODE_INSPECTOR_OPTIONS;
@@ -179,7 +193,10 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         if(message.op==='eof'){endJsDebugInput(entry);return;}
         if(message.op==='resize'){if(!Number.isInteger(message.columns)||!Number.isInteger(message.rows)||message.columns<1||message.columns>1000||message.rows<1||message.rows>1000)throw Error('Invalid JavaScript terminal size');if(entry.consoleMode==='integratedTerminal')entry.child.resize(message.columns,message.rows);return;}
         throw Error('Unsupported JavaScript debug request');
-      }).catch(error=>{reply({kind:'error',message:error.message});socket.end();});}
+    };
+    const enqueue=createJsDebugRpcQueue(receive,isClosed,error=>{reply({kind:'error',message:error.message});socket.end();});
+    socket.on('data',chunk=>{buffer+=chunk;if(Buffer.byteLength(buffer)>MAX_FRAME){socket.destroy();return;}
+      for(let end;(end=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);enqueue(line);}
     });
   });
   await new Promise((ok,bad)=>{server.once('error',bad);server.listen(path,ok);});await chmod(path,0o600);

@@ -39,13 +39,13 @@ export function forwardDebugTerminalControl(message, terminal, ended) {
   }
   return false;
 }
-export function createDebugRpcQueue(receive, isClosed, fail) {
+export function createDebugRpcQueue(receive, isClosed, fail, { maxBytes = MAX_FRAME, maxPending = 1024 } = {}) {
   let queue = Promise.resolve(), pending = 0, bytes = 0, failed = false;
   const abort = error => { if (!failed) { failed = true; fail(error); } };
   return line => {
     if (failed || isClosed()) return Promise.resolve();
     const size = Buffer.byteLength(line, 'utf8');
-    if (pending >= 1024 || size > MAX_FRAME || bytes + size > MAX_FRAME) {
+    if (pending >= maxPending || size > maxBytes || bytes + size > maxBytes) {
       abort(Error('Debug RPC queue exceeded its bound'));
       return Promise.resolve();
     }

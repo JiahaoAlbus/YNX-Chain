@@ -2,8 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
-import {writeJsDebugInput,observeJsDebugInputFailure} from './local-js-debug-session.mjs';
+import {createServer,createConnection} from 'node:net';
+import {once} from 'node:events';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+
+test('JavaScript debug socket rejects invalid input before any queued launch',async()=>{
+ let started=0,failures=0;const server=createServer(socket=>{
+  let buffer='';socket.setEncoding('utf8');const enqueue=createJsDebugRpcQueue(async message=>{if(message.op==='start')started++;},()=>socket.destroyed||socket.writableEnded,()=>{failures++;socket.end();});
+  socket.on('data',chunk=>{buffer+=chunk;for(let at;(at=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,at);buffer=buffer.slice(at+1);enqueue(line);}});
+ });server.listen(0,'127.0.0.1');await once(server,'listening');const socket=createConnection({host:'127.0.0.1',port:server.address().port});
+ try{await once(socket,'connect');socket.end('{bad json\n{"op":"start"}\n');await once(socket,'close');assert.equal(failures,1);assert.equal(started,0);}
+ finally{socket.destroy();await new Promise(resolve=>server.close(resolve));}
+});
+test('JavaScript debug connection loss retires pending preparation and prevents target launch',async()=>{
+ let closed=false,release,retired=0;const original={id:'original'},pending=prepareConnectedJsLaunch(()=>closed,()=>new Promise(resolve=>release=()=>resolve(original)),async value=>{assert.equal(value,original);retired++;});
+ closed=true;release();assert.equal(await pending,undefined);assert.equal(retired,1);assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{}),/closed before target launch/);
+ closed=false;assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{stopping:Promise.resolve()}),/closed before target launch/);assert.doesNotThrow(()=>assertJsDebugLaunchActive(()=>closed,{}));
+});
+test('JavaScript debug queued messages are bounded while admission is pending',async()=>{
+ let release,entered;const ready=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),seen=[],errors=[];
+ const enqueue=createJsDebugRpcQueue(async message=>{seen.push(message.op);if(message.op==='prepare'){entered();await gate;}},()=>false,error=>errors.push(error));
+ const first=enqueue('{"op":"prepare"}');await ready;const pending=[];for(let i=0;i<1100;i++)pending.push(enqueue('{"op":"start"}'));
+ assert.equal(errors.length,1);assert.match(errors[0].message,/queue.*bound/i);release();await Promise.all([first,...pending]);assert.deepEqual(seen,['prepare']);
+});
 
 test('split UTF-8 input reaches the real JavaScript PTY without replacement characters',{skip:process.platform!=='darwin',timeout:10000},async t=>{
  const pty=require('node-pty'),terminal=pty.spawn(process.execPath,['-e',"process.stdin.once('data',d=>{process.stdout.write('BYTES:'+d.toString('hex'),()=>process.exit(0))})"],{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}});
