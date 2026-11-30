@@ -65,6 +65,38 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 			})
 		}
 	})
+	t.Run("calldata-format", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": selector[2:],
+		}, "latest"}, want)
+		for _, tc := range []struct{ name, field, data string }{
+			{"function-name", "data", "ping"},
+			{"signature", "input", "ping()"},
+			{"odd-length", "data", selector + "f"},
+			{"non-hex", "input", selector + "gg"},
+			{"empty-bytes", "data", "0x"},
+			{"short-selector", "data", "0x123456"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var response map[string]any
+				doRPC(t, server.URL, "eth_call", []any{map[string]string{
+					"to": artifact.Address, tc.field: tc.data,
+				}, "latest"}, &response)
+				rpcError, ok := response["error"].(map[string]any)
+				if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
+					rpcError["message"] != "eth_call calldata must be hex bytes including a 4-byte selector" {
+					t.Fatalf("unexpected calldata response: %v", response)
+				}
+			})
+		}
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "ping",
+		}, http.StatusOK, &preview)
+		if preview.EncodedResult != want {
+			t.Fatalf("unexpected named IDE preview: %+v", preview)
+		}
+	})
 	t.Run("state-selection", func(t *testing.T) {
 		call := map[string]string{"to": artifact.Address, "data": selector}
 		assertRPCResultValue(t, server.URL, "eth_call", []any{call}, want)
