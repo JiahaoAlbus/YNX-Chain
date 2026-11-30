@@ -8,8 +8,15 @@ import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import * as supervisor from './local-debug-session.mjs';
+import { observeJsDebugOutputFailure, jsDebugRetirementFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('JavaScript debugger retains the original output stream failure',async()=>{
+ const stdout=new PassThrough(),stderr=new PassThrough(),entry={child:{stdout,stderr}},failure=Error('original output failure'),observed=[];
+ observeJsDebugOutputFailure(entry,error=>observed.push(error));
+ const closed=new Promise(resolve=>stderr.once('close',resolve));stderr.destroy(failure);await closed;
+ assert.equal(entry.outputFailure,failure);assert.deepEqual(observed,[failure]);const result=jsDebugRetirementFailure(entry);assert.match(result.message,/output.*verified/i);assert.equal(result.cause,failure);stdout.destroy();
+});
 test('debug adapter stderr preserves Unicode split across stream chunks',async()=>{
  const stream=new PassThrough(),messages=[];supervisor.forwardDebugAdapterStderr(stream,message=>messages.push(message));
  const bytes=Buffer.from('编译错误 🙂\n');for(const byte of bytes)stream.write(Buffer.from([byte]));stream.end();await once(stream,'end');

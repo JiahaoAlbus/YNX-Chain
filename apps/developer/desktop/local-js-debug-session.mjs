@@ -111,6 +111,14 @@ export function endJsDebugInput(entry) {
 export function observeJsDebugInputFailure(entry, onFailure) {
   entry.child.stdin.on('error', error => {entry.inputEnded=true;if(!entry.inputFailure){entry.inputFailure=error;onFailure(error);}});
 }
+export function observeJsDebugOutputFailure(entry, onFailure) {
+  for (const stream of [entry.child.stdout, entry.child.stderr]) stream.on('error', error => {
+    if (!Object.hasOwn(entry, 'outputFailure')) { entry.outputFailure = error; onFailure(error); }
+  });
+}
+export function jsDebugRetirementFailure(entry, failure) {
+  return failure || (Object.hasOwn(entry,'outputFailure') ? Error('Original JavaScript output could not be verified',{cause:entry.outputFailure}) : undefined);
+}
 // The guardian is intentionally retired after the target completes; its
 // termination signal is not evidence about the user's program.
 export function jsTargetExitFrame(targetExit) {
@@ -175,13 +183,14 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   async function retire(entry) {
     if(entry.stopping)return entry.stopping;
     entry.stopping=(async()=>{
-      clearTimeout(entry.timer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
+      clearTimeout(entry.timer);let failure=Object.hasOwn(entry,'outputFailure')?Error('Original JavaScript output could not be verified',{cause:entry.outputFailure}):entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
       if(entry.child && !entry.closed) {
-        try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=error;}
+        try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure ||= error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
         }
       entry.data?.dispose();entry.exit?.dispose();
       entry.outputFlow?.dispose();
+      failure=jsDebugRetirementFailure(entry,failure);
       if(!failure){launches.delete(entry.id);leased.delete(entry.port);retired.add(entry.id);if(retired.size>256)retired.delete(retired.values().next().value);}
       for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
@@ -266,7 +275,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
           const ended=(code,signal)=>{if(entry.closed)return;if(!entry.stopping&&Number.isSafeInteger(entry.child?.pid)&&entry.child.pid>0)entry.guardianLost=true;entry.closed=true;resolveDone();void reportJsDebugExit(entry.targetExit,()=>retire(entry),reply).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
-          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
+          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));observeJsDebugOutputFailure(entry,()=>{reply({kind:'error',message:'JavaScript target output could not be verified.'});socket.destroy();});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
