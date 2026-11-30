@@ -56,7 +56,13 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     if (send({ op: 'input', sequence: inputPending.sequence, data: item.data })) armInputTimeout();
     else markInputUnknown();
   }
-  const unavailable = () => { if (!closed && !warned) { warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n'); } };
+  const unavailable = () => {
+    if (!closed && !warned) {
+      warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n');
+      if (typeof control.firstFailure === 'string') write('[Original task first failure: ' + control.firstFailure.slice(0, 2048).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') + ']\r\n');
+      else if (control.firstFailureUnavailable === true) write('[Original task failure record could not be read; it was retained.]\r\n');
+    }
+  };
   const reconnect = () => {
     if (closed || acknowledged || scopeInvalid) return;
     if (!ackRequested && !retirementUncertain && attempts++ < 120) { retry = setTimeout(connect, 250); retry.unref?.(); }

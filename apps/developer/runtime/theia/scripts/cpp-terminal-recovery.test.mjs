@@ -16,6 +16,12 @@ const {createPtyOwner:createProductionPtyOwner}=require('../../ynx-workbench/lib
 const createPtyOwner=options=>createProductionPtyOwner({onListening(){},...options});
 function emitter(){const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for recovered terminal');await new Promise(resolve=>setTimeout(resolve,20));}}
+test('unavailable terminal shows a bounded first failure without terminal control bytes',()=>{
+ for(const control of [{firstFailure:'first\u001b[31m failure\nsecond'}, {firstFailureUnavailable:true}]){
+  let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+  const view=createRecoveredTerminal(vscode,{terminalLocation(){throw Error('socket unavailable');}},{request:randomUUID(),...control});try{assert.match(text,/task record is retained/i);if(control.firstFailure){assert.match(text,/first.*failure.*second/);assert.equal(text.includes('\u001b'),false);}else assert.match(text,/failure record could not be read/i);}finally{view.pty.close();}
+ }
+});
 test('a receipt after project invalidation keeps the original input unknown and never confirms it',{timeout:5000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-scope-receipt-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),frames=[],clients=new Set();let current=true,clientSocket,text='';
  const server=createServer(client=>{clientSocket=client;clients.add(client);client.on('close',()=>clients.delete(client));let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);frames.push(frame);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');}});});

@@ -213,7 +213,16 @@ function createCppTaskIntent(env) {
       if (done) { if (!matches(done, request) || done.outcome !== 'acknowledged') throw retained('C/C++ terminal acknowledgement is invalid.'); continue; }
       // A missing original session is an unavailable record, not evidence of
       // completion. Retain its identity so the UI can report the first cause.
-      result.push(value);
+      let firstFailure, firstFailureUnavailable = false;
+      for (const folder of ['backend-failures', 'failures']) {
+        try {
+          const parent = join(dir, folder); privateDirectory(parent);
+          const failure = readPrivate(join(parent, name), 2 * 1024 * 1024);
+          if (!matches(failure, request) || typeof failure.message !== 'string') throw retained('Original task failure record is invalid.');
+          firstFailure = failure.message.slice(0, 2048); break;
+        } catch (error) { if (error.code === 'ENOENT') continue; firstFailureUnavailable = true; break; }
+      }
+      result.push({ ...value, ...(firstFailure !== undefined ? { firstFailure } : {}), ...(firstFailureUnavailable ? { firstFailureUnavailable: true } : {}) });
     }
     return result;
   }
