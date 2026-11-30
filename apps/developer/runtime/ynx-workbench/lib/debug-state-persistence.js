@@ -65,8 +65,22 @@ function trackConfigurationSave(prototype) {
     return original.apply(this, args);
   };
 }
+// Reuse the pinned Theia serializer with a private sink: transient marker
+// notifications need not change any of the data that actually gets saved.
+function breakpointSnapshot(manager) {
+  let count = 0, snapshot;
+  const facade = Object.create(manager);
+  Object.defineProperty(facade, 'storage', { value: { setData(key, value) {
+    if (key !== 'breakpoints' || ++count !== 1) throw Error('Unexpected breakpoint persistence contract.');
+    snapshot = JSON.stringify(value);
+  } } });
+  const result = manager.save.call(facade);
+  if (count !== 1 || typeof snapshot !== 'string' || result !== undefined) throw Error('Unexpected breakpoint persistence contract.');
+  return snapshot;
+}
 async function persistDebugState(managers, assertCurrent = () => {}) {
   const savedLoads = new Map();
+  const savedBreakpoints = new Map();
   const listeners = [];
   let changed = false;
   const dispose = () => { for (const listener of listeners.splice(0)) listener.dispose(); };
@@ -74,6 +88,12 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
     assertCurrent();
     for (const [manager, record] of savedLoads) if (loads.get(manager) !== record) throw Error('Debug state was restored again during window close. Review it before closing.');
     if (changed) throw Error('Debug state changed during window close. Review it before closing.');
+    for (const [manager, state] of savedBreakpoints) {
+      if (state.dirty) {
+        if (breakpointSnapshot(manager) !== state.snapshot) throw Error('Breakpoints changed during window close. Review them before closing.');
+        state.dirty = false;
+      }
+    }
   };
   assertSavedLoads.dispose = dispose;
   try {
@@ -94,6 +114,11 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
       // flush and session shutdown are asynchronous. Keep the saved snapshot
       // valid until the host is actually allowed to close the window.
       if (typeof manager.onDidChange === 'function') listeners.push(manager.onDidChange(() => { changed = true; }));
+      if (typeof manager.onDidChangeMarkers === 'function') {
+        const state = { snapshot: breakpointSnapshot(manager), dirty: false };
+        savedBreakpoints.set(manager, state);
+        listeners.push(manager.onDidChangeMarkers(() => { state.dirty = true; }));
+      }
       await manager.save();
       assertSavedLoads();
     }

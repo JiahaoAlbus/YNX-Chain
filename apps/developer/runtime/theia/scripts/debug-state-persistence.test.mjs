@@ -38,6 +38,35 @@ test('changing a real watch expression during final flush prevents closing with 
  } finally { release?.(); close.onStop(); }
 });
 
+test('breakpoint mutations during close are preserved while transient marker events do not veto close', async () => {
+ const source = readFileSync(require.resolve('@theia/debug/lib/browser/breakpoint/breakpoint-manager'), 'utf8');
+ const method = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+ const methods = vm.runInNewContext('({' + method('    applySourceBreakpoints(', '    removeBreakpoints()').trim() + ',' + method('    save() {', '\n};\nexports.BreakpointManager').trim() + '})');
+ const { Emitter } = require('@theia/core/lib/common/event');
+ class Breakpoints {
+  constructor() { this.markers = new Emitter(); this.onDidChangeBreakpointsEmitter = new Emitter(); this.sourceBreakpoints = new Map(); this._breakpointsEnabled = true; this.functionBreakpoints = []; this.exceptionBreakpoints = []; this.instructionBreakpoints = []; this.dataBreakpoints = []; }
+  get onDidChangeMarkers() { return this.markers.event; }
+  fireOnDidChangeMarkers(uri) { this.markers.fire(uri); }
+  getUris() { return this.sourceBreakpoints.keys(); }
+  async load() {}
+ }
+ Object.assign(Breakpoints.prototype, methods); trackLoad(Breakpoints.prototype);
+ for (const mutation of [true, false]) {
+  let release, entered, flushes = 0; const waiting = new Promise(resolve => { entered = resolve; });
+  const bp = new Breakpoints(), writes = []; bp.storage = { setData(_key, data) { writes.push(JSON.parse(JSON.stringify(data))); } }; await bp.load();
+  const uri = 'file:///project/main.cpp'; bp.applySourceBreakpoints(uri, [{ id: 'first', origin: { id: 'first', raw: { line: 1 } } }], []);
+  const messages = [], ui = target(messages), storage = { flush() { if (++flushes === 2) { entered(); return new Promise(resolve => { release = resolve; }); } return Promise.resolve(); } };
+  const close = new NativeWindowClose({ isSafeToShutDown: async () => true }, ui, undefined, storage, current => persistDebugState([bp], current));
+  try {
+   close.onStart({}); const closing = ui.__ynxLocalWorkbenchClose(requestId); await waiting;
+   if (mutation) bp.applySourceBreakpoints(uri, [{ id: 'second', origin: { id: 'second', raw: { line: 2 } } }], bp.sourceBreakpoints.get(uri));
+   else bp.fireOnDidChangeMarkers(uri);
+   release(); assert.equal(await closing, !mutation);
+   if (mutation) { assert.equal(await ui.__ynxLocalWorkbenchClose(requestId), true); assert.equal(writes.at(-1).breakpoints[uri][0].raw.line, 2); }
+  } finally { release?.(); close.onStop(); }
+ }
+});
+
 test('clearing the last debug configuration persists an empty selection across restart', async () => {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-empty-')));
  try {
