@@ -432,7 +432,10 @@ test("authenticated container bridge fixes Python, Rust, Go and Node adapter lau
   nodeSocket.close();
 });
 
-test("installed debugpy stops a real Python process and exposes local variables", async (t) => {
+for (const [label, sourcePath] of [
+  ["installed debugpy stops a real Python process and exposes local variables", "src/main.py"],
+  ["installed debugpy debugs a real Python file with spaces and URL characters", "src/space + @/my script.py"],
+]) test(label, async (t) => {
   const pythonRoot =
       process.env.YNX_CODE_TEST_DEBUGPY_ROOT ||
       fileURLToPath(new URL("../../../.ynx-debugpy", import.meta.url)),
@@ -496,15 +499,15 @@ test("installed debugpy stops a real Python process and exposes local variables"
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { "src/main.py": "value = 7\nprint(value)\n" },
-        open: ["src/main.py"],
-        active: "src/main.py",
+        files: { [sourcePath]: "value = 7\nprint(value)\n" },
+        open: [sourcePath],
+        active: sourcePath,
       },
     }),
   });
   const messages = [],
     websocket = new WebSocket(
-      `ws://127.0.0.1:${address.port}/runtime/debug?projectId=debugpy-project&activePath=src%2Fmain.py`,
+      `ws://127.0.0.1:${address.port}/runtime/debug?projectId=debugpy-project&activePath=${encodeURIComponent(sourcePath)}`,
       "ynx-code-dap-v1",
       { headers: { cookie, origin: base } },
     );
@@ -551,7 +554,7 @@ test("installed debugpy stops a real Python process and exposes local variables"
   );
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
-    source: { path: "src/main.py" },
+    source: { path: sourcePath },
     breakpoints: [{ line: 2 }],
   });
   await waitFor(
