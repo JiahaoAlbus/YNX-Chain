@@ -110,26 +110,31 @@ func TestEVMMigratedContractPQUpdateReadAndRestart(t *testing.T) {
 	if _, err = f.app.Commit(context.Background(), &abci.RequestCommit{}); err != nil {
 		t.Fatal(err)
 	}
-	live := newABCICometFixture(t, f.app, height)
-	upstream := httptest.NewServer(live)
-	defer upstream.Close()
-	gateway, err := New(Config{CometRPCURL: upstream.URL, MigrationHeight: f.migration.Height, MigrationBlockHash: f.migration.LastBlockHash})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(gateway.Handler())
-	defer server.Close()
-	read := func() {
+	read := func(t *testing.T, app *consensus.Application) {
 		t.Helper()
+		upstream := httptest.NewServer(newABCICometFixture(t, app, height))
+		defer upstream.Close()
+		gateway, err := New(Config{CometRPCURL: upstream.URL, MigrationHeight: f.migration.Height, MigrationBlockHash: f.migration.LastBlockHash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(gateway.Handler())
+		defer server.Close()
 		assertRPCResult(t, server.URL+"/evm", `{"jsonrpc":"2.0","id":1,"method":"eth_getCode","params":["`+address+`","latest"]}`, bytecode)
 		assertRPCResult(t, server.URL+"/evm", `{"jsonrpc":"2.0","id":2,"method":"eth_getStorageAt","params":["`+address+`","0x0","latest"]}`, "0x"+strings.Repeat("0", 63)+"9")
 		assertRPCResult(t, server.URL+"/evm", `{"jsonrpc":"2.0","id":3,"method":"eth_call","params":[{"to":"`+address+`","data":"0x06661abd"},"latest"]}`, "0x"+strings.Repeat("0", 63)+"9")
 	}
-	read()
-	cold, err := consensus.NewPersistentApplicationWithBootstrap(f.migration, f.statePath, f.bootstrap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	live.app = cold
-	read()
+	t.Run("committed", func(t *testing.T) {
+		read(t, f.app)
+	})
+	t.Run("cold-without-compiler-workspace", func(t *testing.T) {
+		// Reopen only the migration and durable application state from a
+		// directory outside the source and compiler workspace.
+		t.Chdir(t.TempDir())
+		cold, err := consensus.NewPersistentApplicationWithBootstrap(f.migration, f.statePath, f.bootstrap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read(t, cold)
+	})
 }

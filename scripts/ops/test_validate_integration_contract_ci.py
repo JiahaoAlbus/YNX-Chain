@@ -131,9 +131,20 @@ def validate_go_pr_security_job(workflow):
 def validate_ide_fee_job(workflow):
     job = workflow.split('\n  integration-ide-fee:\n', 1)[1].split('\n  contract-tooling-scope:\n', 1)[0]
     steps = job.split('    steps:\n', 1)[1]
-    if re.search(r'^ {8,}if:', steps, re.M) or 'continue-on-error' in steps:
+    diagnostics = (
+        '      - name: Retain failed synthetic Wallet gateway evidence\n'
+        "        if: ${{ failure() && !cancelled() && (steps.wallet_gateway_events.outcome == 'failure' || "
+        "steps.wallet_gateway_data.outcome == 'failure') }}\n"
+        '        uses: actions/upload-artifact@'
+    )
+    required_steps = steps.replace(diagnostics, '      - name: Retain failed synthetic Wallet gateway evidence\n')
+    if re.search(r'^ {8,}if:', required_steps, re.M) or 'continue-on-error' in steps:
         raise AssertionError('IDE controls cannot conditionally skip or soften a step')
-    build = steps.split('      - name: Build the original contract fixture from locked source\n', 1)[1].split('\n      - name:', 1)[0]
+    build_step = '      - name: Build the original contract fixture from locked source\n'
+    migration_step = '      - name: Verify original migrated contract reads and cold recovery\n'
+    if migration_step not in steps or steps.index(build_step) > steps.index(migration_step):
+        raise AssertionError('original contract build must precede migration readback')
+    build = steps.split(build_step, 1)[1].split('\n      - name:', 1)[0]
     expected = ('        run: |\n'
                 '          set -euo pipefail\n'
                 '          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\n'
@@ -142,6 +153,15 @@ def validate_ide_fee_job(workflow):
                 '          test -s artifacts/contracts/devtools/SampleEVMWriteCounter.sol/SampleEVMWriteCounter.json')
     if build != expected:
         raise AssertionError('IDE contract build must execute the original locked source commands')
+    migration = steps.split(migration_step, 1)[1].split('\n      - name:', 1)[0]
+    expected_migration_start = (
+        '        run: |\n'
+        '          set -euo pipefail\n'
+        '          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\n'
+        '          npm run contracts:selectors\n'
+    )
+    if not migration.startswith(expected_migration_start):
+        raise AssertionError('migration readback must generate selectors from the locked compiler output')
     if steps.index('Build the original contract fixture from locked source') > steps.index('Verify signed IDE fee projection and original transaction readback'):
         raise AssertionError('IDE contract fixture must precede readback controls')
 
@@ -248,18 +268,22 @@ class IntegrationContractCI(unittest.TestCase):
     def test_original_ide_fee_controls_build_the_source_contract_first(self):
         validate_ide_fee_job(self.workflow)
         job = self.workflow.split('\n  integration-ide-fee:\n', 1)[1].split('\n  contract-tooling-scope:\n', 1)[0]
+        fee = job.split('      - name: Verify signed IDE fee projection and original transaction readback\n', 1)[1].split('\n      - name:', 1)[0]
         for required in ('ref: ${{ github.sha }}', 'go-version-file: go.mod',
                          'node-version: "24"', 'npm ci', 'npm run hardhat:build',
-                         'test -s artifacts/contracts/devtools/SampleEVMWriteCounter.sol/SampleEVMWriteCounter.json',
-                         'go test -mod=readonly -json -p 1 -count=1 -timeout=120s',
-                         'IDE fee test did not uniquely run and pass'):
+                         'test -s artifacts/contracts/devtools/SampleEVMWriteCounter.sol/SampleEVMWriteCounter.json'):
             self.assertEqual(job.count(required), 1, required)
-        self.assertEqual(job.count('TestGatewayCommitsBoundedIDEAndReturnsEVMLogs'), 2)
-        self.assertLess(job.index('npm run hardhat:build'), job.index('go test -mod=readonly -json'))
+        for required in ('go test -mod=readonly -json -p 1 -count=1 -timeout=120s',
+                         'IDE fee test did not uniquely run and pass'):
+            self.assertEqual(fee.count(required), 1, required)
+        self.assertEqual(fee.count('TestGatewayCommitsBoundedIDEAndReturnsEVMLogs'), 2)
         self.assertNotIn('continue-on-error', job)
         self.assertNotIn('if: false', job)
         for old, new in (('          npm ci\n', '          npm ci || true\n'),
                          ('          npm run hardhat:build\n', '          true\n'),
+                         ('          npm run contracts:selectors\n', '          true\n'),
+                         ('      - name: Verify original migrated contract reads and cold recovery\n',
+                          '      - name: Verify original migrated contract reads and cold recovery\n        if: false\n'),
                          ('      - name: Build the original contract fixture from locked source\n',
                           '      - name: Build the original contract fixture from locked source\n        if: false\n'),
                          ('      - name: Verify signed IDE fee projection and original transaction readback\n',
