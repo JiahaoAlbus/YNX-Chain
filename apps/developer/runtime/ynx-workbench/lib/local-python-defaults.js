@@ -1,6 +1,6 @@
 const CLT = '/Library/Developer/CommandLineTools/';
 const KEY = 'python.defaultInterpreterPath';
-const { readProjectContext } = require('./bounded-project-context');
+const { readProjectContext, retryWhenProjectContextAvailable } = require('./bounded-project-context');
 class LocalPythonDefaults {
   constructor(contextApi, schema, options = {}) { this.contextApi = contextApi; this.schema = schema; this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
   initialize() {
@@ -23,7 +23,8 @@ class LocalPythonDefaults {
     try { context = await this.readContext(pendingContexts); }
     catch {
       if (this.stopped) return;
-      try { context = await this.readContext(pendingContexts); } catch {
+      try { context = await this.readContext(pendingContexts); } catch (error) {
+        retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}));
         // Late replies are only a signal that the backend may be ready. The
         // interpreter must come from a new query of the current project.
         for (const pending of pendingContexts) void pending.then(() => {

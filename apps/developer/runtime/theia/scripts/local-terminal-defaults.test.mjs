@@ -249,6 +249,23 @@ test('a replacement terminal owner can recover when an earlier owner filled the 
  for(let index=0;index<16;index++)await first.initialize();first.onStop();await second.initialize();assert.equal(reads,16);assert.equal(second.registration,undefined);
  release();for(let index=0;index<100&&!second.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(second.registration);
 });
+test('terminal defaults recover after another component fills the shared context limit',async t=>{
+ const f=await fixture(t),{readProjectContext}=require('../../ynx-workbench/lib/bounded-project-context'),pending=[];let calls=0;
+ const context={getContext(){if(++calls<=16)return new Promise(resolve=>pending.push(resolve));return Promise.resolve({mode:'local'});}};
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(context,1),/timed out/);
+ const contribution=new LocalTerminalDefaults(context,f.schema,{contextTimeoutMs:2});t.after(()=>{contribution.onStop();for(const resolve of pending)resolve({mode:'hosted'});});
+ for(let index=0;index<3;index++)await contribution.initialize();assert.equal(calls,16);assert.equal(contribution.registration,undefined);pending.shift()({mode:'hosted'});
+ for(let index=0;index<100&&!contribution.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.ok(contribution.registration);assert.equal(calls,18);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
+test('terminal defaults recover when schema capacity was filled by a different component',async t=>{
+ const f=await fixture(t),{readProjectContext}=require('../../ynx-workbench/lib/bounded-project-context');let release,reads=0;
+ const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?(reads++,ready):Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext({getContext:()=>ready},1,schema),/timed out/);
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:2});t.after(()=>{contribution.onStop();release();});
+ await contribution.initialize();assert.equal(reads,0);assert.equal(contribution.registration,undefined);release();
+ for(let index=0;index<100&&!contribution.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(contribution.registration);
+});
 test('delayed terminal schema readiness does not block startup and restores defaults when ready',async t=>{
  const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
  const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:10});t.after(()=>contribution.onStop());

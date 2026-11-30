@@ -36,6 +36,25 @@ test('unavailable context service cannot prevent IDE startup', async () => {
   await new defaults.LocalPythonDefaults({ getContext: async () => { throw new Error('offline'); } }, { registerOverride: () => assert.fail('unexpected override') }).initialize();
 });
 async function actualSchema(){const schema=new PreferenceSchemaServiceImpl();schema.logger={warn(){}};schema.validScopes=[PreferenceScope.Default,PreferenceScope.User,PreferenceScope.Workspace,PreferenceScope.Folder];schema.preferenceContributions={getContributions:()=>[]};schema.init();await schema.ready;schema.addSchema({properties:{[key]:{type:'string',default:'python'}}});return schema;}
+test('Python defaults recover after another component fills the shared context limit',async()=>{
+ const {readProjectContext}=require('../ynx-workbench/lib/bounded-project-context'),schema=await actualSchema(),pending=[];let calls=0;
+ const context={getContext(){if(++calls<=16)return new Promise(resolve=>pending.push(resolve));return Promise.resolve({mode:'local',pythonDefault:executable});}};
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(context,1),/timed out/);
+ const contribution=new defaults.LocalPythonDefaults(context,schema,{contextTimeoutMs:2});
+ try {for(let index=0;index<3;index++)await contribution.initialize();assert.equal(calls,16);assert.equal(schema.getDefaultValue(key),'python');
+  pending.shift()({mode:'local',pythonDefault:'/Library/Developer/CommandLineTools/old-python'});
+  for(let index=0;index<100&&!contribution.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.equal(calls,17);assert.equal(schema.getDefaultValue(key),executable);
+ } finally {contribution.onStop();for(const resolve of pending)resolve({mode:'hosted'});}
+});
+test('a stopped Python defaults owner does not restart when shared context capacity returns',async()=>{
+ const {readProjectContext}=require('../ynx-workbench/lib/bounded-project-context'),schema=await actualSchema(),pending=[];let calls=0;
+ const context={getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}};
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(context,1),/timed out/);
+ const contribution=new defaults.LocalPythonDefaults(context,schema,{contextTimeoutMs:2});await contribution.initialize();contribution.onStop();
+ for(const resolve of pending)resolve({mode:'local',pythonDefault:executable});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls,16);assert.equal(contribution.registration,undefined);assert.equal(schema.getDefaultValue(key),'python');
+});
 test('stopped Python default does not register after delayed context arrives',async()=>{
  const schema=await actualSchema();let resolve;const context=new Promise(ok=>resolve=ok),contribution=new defaults.LocalPythonDefaults({getContext:()=>context},schema);
  const pending=contribution.initialize();contribution.onStop();resolve({mode:'local',pythonDefault:executable});await pending;assert.equal(schema.getDefaultValue(key),'python');

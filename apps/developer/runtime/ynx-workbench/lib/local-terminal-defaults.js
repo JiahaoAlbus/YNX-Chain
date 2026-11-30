@@ -2,7 +2,7 @@
 const SHELL_ARGS_PREFERENCE = 'terminal.integrated.shellArgs.osx';
 const SHELL_PREFERENCE = 'terminal.integrated.shell.osx';
 const QUIET_BASH_ARGS = Object.freeze(['--noprofile', '--norc']);
-const { readProjectContext } = require('./bounded-project-context');
+const { readProjectContext, retryWhenProjectContextAvailable } = require('./bounded-project-context');
 const readinessSources = new WeakMap();
 function observeReadiness(source) { const value = source.ready; if (value && (typeof value === 'object' || typeof value === 'function')) readinessSources.set(source, value); return value; }
 
@@ -88,7 +88,13 @@ class LocalTerminalDefaults {
   onStart() { return this.initialize(); }
   retryWhenReady(source, observed, error) {
     if (this.stopped) return;
-    if (observed === undefined && error?.code === 'PROJECT_CONTEXT_PENDING_LIMIT') observed = readinessSources.get(source);
+    if (observed === undefined && error?.code === 'PROJECT_CONTEXT_PENDING_LIMIT') {
+      observed = readinessSources.get(source);
+      if (observed === undefined) {
+        retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}));
+        return;
+      }
+    }
     else if (observed === undefined) { try { observed = observeReadiness(source); } catch { return; } }
     if (observed === undefined) return;
     const pending = Promise.resolve(observed); if (this.readinessHooks.has(pending)) return;
@@ -106,7 +112,8 @@ class LocalTerminalDefaults {
     try { context = await query(); }
     catch {
       if (this.stopped) return;
-      try { context = await query(); } catch {
+      try { context = await query(); } catch (error) {
+        retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}));
         // A timed-out context query can still establish that the backend is
         // responsive later. Never use its stale value: retry initialization,
         // which queries and verifies the current project again.
@@ -142,7 +149,9 @@ class LocalTerminalDefaults {
     }
     if (this.stopped) return;
     let current;
-    try { current = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
+    try { current = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch (error) {
+      retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}));return false;
+    }
     if (this.stopped || !current || Object.keys(binding).some(key => current[key] !== binding[key])) return false;
     if (!(this.schema.defaultOverrides instanceof Map) || typeof this.schema.getDefaultValue !== 'function'
       || typeof this.schema.changeFor !== 'function' || typeof this.schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the retained terminal default cleanup contract.');
