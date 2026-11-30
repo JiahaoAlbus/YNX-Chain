@@ -34,6 +34,13 @@ function observe(promise) {
   void result.catch(() => {});
   return { promise: result, get settled() { return settled; } };
 }
+async function waitAfterOriginal(restoration) {
+  for (let attempt=0;attempt<100;attempt++) {
+    try { return await restoration.wait(); }
+    catch (error) { if (error?.code!=='TASK_RESTORATION_UNCONFIRMED') throw error; await new Promise(ok=>setTimeout(ok,2)); }
+  }
+  throw Error('Original restoration did not settle.');
+}
 function config(label = 'old Go task', extra = {}) {
   return { type: 'ynx-go', stage: 'run', runId: '11111111-2222-4333-8444-555555555555', target: '.',
     label, _source: 'YNX Go', _scope: 'file:///project', executionType: 'process',
@@ -125,6 +132,36 @@ test('delayed empty snapshot blocks readiness until actual Ext acknowledgement a
   assert.deepEqual(f.snapshots, [[], []]);
   assert.equal(await f.restoration.wait(generation), generation);
   assert.equal(f.queries, 3); assert.deepEqual(f.ext.taskExecutions, []);
+});
+test('a stalled original restore reports unconfirmed without starting a second restore',async t=>{
+ const query=deferred(),restoration=createTaskRestoration({waitTimeoutMs:20}),f=fixture({query:()=>query.promise},restoration);t.after(f.close);
+ const first=f.restoration.wait().then(()=>null,error=>error),observed=await Promise.race([first,new Promise(ok=>setTimeout(()=>ok('still pending'),80))]);
+ if(observed==='still pending')query.resolve([]);assert.notEqual(observed,'still pending');assert.match(observed.message,/unconfirmed/i);assert.equal(f.queries,1);
+ await assert.rejects(f.restoration.wait(),/unconfirmed/i);assert.equal(f.queries,1);query.resolve([]);assert.equal(typeof await waitAfterOriginal(f.restoration),'number');assert.equal(f.snapshots[0].length,0);
+});
+test('a stalled refresh stays attached to its original snapshot query after timeout',async t=>{
+ const pending=deferred();let calls=0;const restoration=createTaskRestoration({waitTimeoutMs:20}),f=fixture({query:()=>++calls===1?Promise.resolve([]):pending.promise},restoration);t.after(f.close);
+ const first=f.restoration.wait().then(()=>null,error=>error),observed=await Promise.race([first,new Promise(ok=>setTimeout(()=>ok('still pending'),80))]);
+ if(observed==='still pending')pending.resolve([]);assert.notEqual(observed,'still pending');assert.match(observed.message,/unconfirmed/i);assert.equal(calls,2);
+ await assert.rejects(f.restoration.wait(),/unconfirmed/i);assert.equal(calls,2);pending.resolve([]);assert.equal(typeof await waitAfterOriginal(f.restoration),'number');
+});
+test('a timed-out original task initialization is never replayed',async t=>{
+ const ack=deferred(),task=config('retained original'),restoration=createTaskRestoration({waitTimeoutMs:20});
+ const f=fixture({snapshot:[{taskId:119,config:task}],init:(_values,count)=>count===1?ack.promise:undefined},restoration);t.after(f.close);
+ await assert.rejects(f.restoration.wait(),/unconfirmed/i);await assert.rejects(f.restoration.wait(),/unconfirmed/i);assert.deepEqual(f.snapshots,[[119]]);
+ ack.resolve();assert.equal(typeof await waitAfterOriginal(f.restoration),'number');assert.deepEqual([...f.ext.executions.keys()],[119]);assert.equal(f.snapshots.filter(row=>row.includes(119)).length,1);
+});
+test('a later task check cannot accept a snapshot taken before its request',async t=>{
+ const pending=deferred(),task=config('new original'),restoration=createTaskRestoration({waitTimeoutMs:1000});let calls=0,visible=false;
+ const f=fixture({query:()=>{calls++;return calls===3?pending.promise:Promise.resolve(visible?[{taskId:117,config:task}]:[]);}},restoration);t.after(f.close);
+ const generation=await f.restoration.wait(),earlier=f.restoration.wait(generation);await tick();assert.equal(calls,3);visible=true;
+ await assert.rejects(f.restoration.wait(generation),/unconfirmed/i);pending.resolve([]);await earlier;
+ assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual([...f.ext.executions.keys()],[117]);
+});
+test('retiring the original session after a timeout cannot revive its late task snapshot',async t=>{
+ const query=deferred(),restoration=createTaskRestoration({waitTimeoutMs:20}),f=fixture({query:()=>query.promise},restoration);t.after(f.close);
+ await assert.rejects(f.restoration.wait(),/unconfirmed/i);assert.equal(f.queries,1);f.mainRpc.dispose();query.resolve([{taskId:17,config:config('retired')}]);
+ await tick();await tick();assert.equal(f.ext.taskExecutions.length,0);await assert.rejects(f.restoration.wait(),/session changed/i);
 });
 test('a concurrent task snapshot request waits for original restoration acknowledgement',async t=>{
  const query=deferred(),ack=deferred(),f=fixture({query:()=>query.promise,init:(_values,count)=>count===1?ack.promise:undefined});t.after(f.close);

@@ -7,9 +7,10 @@ const stableJson = value => JSON.stringify(value, (_key, item) => {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   const sorted=Object.create(null);for(const key of Object.keys(item).sort())sorted[key]=item[key];return sorted;
 });
-function createTaskRestoration() {
+function createTaskRestoration(options = {}) {
   const records = new Map(), installed = new WeakSet(), proxySessions = new WeakMap();
-  let generation = 0;
+  const waitTimeoutMs = options.waitTimeoutMs ?? 15000;
+  let generation = 0, pendingWait;
   function installOn(prototype, rpcPrototype) {
     if (installed.has(prototype)) return;
     if (!installed.has(rpcPrototype)) {
@@ -187,7 +188,7 @@ function createTaskRestoration() {
       return dispose.apply(this, args);
     };
   }
-  async function wait(expected) {
+  async function waitOriginal(expected) {
     const version = generation, current = [...records.values()];
     const changed = () => generation !== version || !current.length || expected !== undefined && expected !== version;
     if (changed()) throw Error('Task restoration session changed. Reload the window before retrying.');
@@ -211,6 +212,27 @@ function createTaskRestoration() {
     for (const record of current) if (record.failed) throw record.error;
     if (current.some(record => record.earlyProcessEnds.size)) throw Error('Original task process identity is unresolved. Wait for its original task to end.');
     return version;
+  }
+  function wait(expected) {
+    const version = generation;
+    if (!records.size || expected !== undefined && expected !== version) return Promise.reject(Error('Task restoration session changed. Reload the window before retrying.'));
+    // A timeout is not evidence that the original query or acknowledgement
+    // stopped. A later caller must not accept an earlier snapshot as fresh.
+    if (pendingWait?.version === version) return Promise.reject(Object.assign(Error('Original task restoration is unconfirmed. Wait for its original state before retrying.'), { code: 'TASK_RESTORATION_UNCONFIRMED' }));
+    if (!pendingWait || pendingWait.version !== version) {
+      const entry = { version, operation: waitOriginal(expected), waiters: new Set() }; pendingWait = entry;
+      const finish = (failed, value) => {
+        if (pendingWait === entry) pendingWait = undefined;
+        for (const waiter of entry.waiters) { clearTimeout(waiter.timer); failed ? waiter.reject(value) : waiter.resolve(value); }
+        entry.waiters.clear();
+      };
+      void entry.operation.then(value => finish(false, value), error => finish(true, error));
+    }
+    const entry = pendingWait;
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: undefined }; entry.waiters.add(waiter);
+      waiter.timer = setTimeout(() => { entry.waiters.delete(waiter); reject(Object.assign(Error('Original task restoration is unconfirmed. Wait for its original state before retrying.'), { code: 'TASK_RESTORATION_UNCONFIRMED' })); }, waitTimeoutMs);
+    });
   }
   return { installOn, wait, registerCommands(registry) { registry.registerCommand({ id: COMMAND }, { execute: expected => wait(expected) }); } };
 }
