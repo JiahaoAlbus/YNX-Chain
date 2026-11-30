@@ -250,13 +250,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
   }
   return new Set();
  }
- async function descriptorIdentity(file,allowMissing=false) {
+ async function descriptorIdentity(file,allowMissing=false,expectedPath=file) {
   if(await fs.realpath(path.dirname(file))!==path.dirname(file))throw Error(t('Save the Go sources before running.'));
   try {
    const stat=await fs.lstat(file,{bigint:true});
-   if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(file)!==file)throw Error(t('Save the Go sources before running.'));
+   if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(file)!==expectedPath)throw Error(t('Save the Go sources before running.'));
    return ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key])).join(':');
-  } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'));}
+  } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'),{cause:error});}
  }
  async function tasks(binding,config,runId=randomUUID(),prepare=true,needsOutput=true) {
   const toolchain=await verifyToolchain(config.toolchain,environment),cwd=await targetDirectory(binding,config.target);
@@ -307,9 +307,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
    operation.verify=async(allowEditorSwitch=false)=>{
     await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
     for(const [file,identity] of operation.descriptorProofs) {
-     let current;try{current=await descriptorIdentity(file,identity==='absent');}catch(error){if(operation.embedInputs?.has(file))throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});throw error;}
+     let current;try{current=await descriptorIdentity(file,identity==='absent',operation.descriptorCanonical?.get(file)||file);}catch(error){if(operation.embedInputs?.has(file))throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});throw error;}
      if(current!==identity)throw Error(t(operation.embedInputs?.has(file)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     }
+    if(operation.verifyEmbeds)await operation.verifyEmbeds();
     await resolveForeignScopes(operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
@@ -378,27 +379,73 @@ function createGoTasks(api,context,environment,t=text=>text) {
     try { await fs.lstat(file); } catch(error) { if(error.code==='ENOENT')throw Error(t('Save new project files before running a package with embedded resources.')); throw error; }
    }
    for(const file of embedInputs)operation.inputDescriptors.add(file);
-   const embedEditors=new Map();
-   for(const document of api.workspace.textDocuments||[]) {
-    const file=document?.uri?.fsPath;if(document?.uri?.scheme!=='file' || !embedInputs.includes(file) || document.isClosed)continue;
-    if(embedEditors.has(file) && embedEditors.get(file)!==document)throw Error(t('The Go embedded resource has multiple open editors. Review them before running.'));
-    embedEditors.set(file,document);
-   }
-   for(const document of api.workspace.textDocuments||[]) {
-    const file=document?.uri?.fsPath;
-    if(document?.uri?.scheme!=='file' || !operation.inputDescriptors.has(file) || !embedInputs.includes(file) || operation.savedSources.some(saved=>saved.document===document))continue;
+   const collectEmbedEditors=async()=>{
+    const editors=new Map(),identities=new Map(),key=stat=>`${stat.dev}:${stat.ino}`;
+    for(const file of embedInputs) {
+     const stat=await fs.lstat(file,{bigint:true});if(!stat.isFile() || stat.isSymbolicLink())throw Error(t('Go embedded resource changed. Review it and run again.'));
+     const values=identities.get(key(stat))||[];values.push(file);identities.set(key(stat),values);
+    }
+    if(!embedInputs.length)return editors;
+    for(const document of api.workspace.textDocuments||[]) {
+     const file=document?.uri?.fsPath;if(document?.uri?.scheme!=='file' || typeof file!=='string' || document.isClosed)continue;
+     if(!containsPath(binding.root,file)) {
+      // A path outside this workspace is not an input. Permit case-only
+      // workspace aliases to reach the identity check without probing wholly
+      // unrelated locations that the sandbox may not allow us to read.
+      if(!containsPath(binding.root.normalize('NFC').toLowerCase(),file.normalize('NFC').toLowerCase()))continue;
+      let parent;try{parent=await fs.realpath(path.dirname(file));}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(!containsPath(binding.root,parent))continue;
+     }
+     let input=embedInputs.includes(file)?file:undefined;
+     if(!input) {
+      let stat;try{stat=await fs.lstat(file,{bigint:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(stat.isSymbolicLink()) {
+       let target;try{target=await fs.stat(file,{bigint:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
+       if(identities.has(key(target)))throw Error(t('Go embedded resource changed. Review it and run again.'));
+       continue;
+      }
+      const matches=stat.isFile()?identities.get(key(stat)):undefined;
+      if(matches?.length>1)throw Error(t('The Go embedded resource has multiple open editors. Review them before running.'));
+      input=matches?.[0];
+     }
+     if(!input)continue;
+     if(editors.has(input) && editors.get(input)!==document)throw Error(t('The Go embedded resource has multiple open editors. Review them before running.'));
+     editors.set(input,document);
+    }
+    return editors;
+   };
+   const embedEditors=await collectEmbedEditors();
+   const embeddedIdentity=async(file,expected=file)=>{
+    try{return await descriptorIdentity(file,false,expected);}
+    catch(error){throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});}
+   };
+   for(const [input,document] of embedEditors) {
+    const file=document.uri.fsPath;
     await operation.verify();if(document.isClosed)throw Error(t('Save the Go sources before running.'));
-    await descriptorIdentity(file);
-    const saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);
-    if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
-    operation.savedSources.push({document,path:file,version:document.version});
-    operation.descriptorProofs.set(file,await descriptorIdentity(file));
+    if(await embeddedIdentity(file,input)!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
+    if(!operation.savedSources.some(saved=>saved.document===document)) {
+     const saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);
+     if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
+     operation.savedSources.push({document,path:file,version:document.version});
+    }
+    const identity=await embeddedIdentity(file,input);
+    if(identity!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
+    operation.descriptorCanonical ||= new Map();operation.descriptorCanonical.set(file,input);
+    operation.embedInputs.add(file);operation.inputDescriptors.add(file);
+    operation.descriptorProofs.set(file,identity);operation.descriptorProofs.set(input,identity);
    }
+   operation.verifyEmbeds=async()=>{
+    const current=await collectEmbedEditors();
+    if(current.size!==embedEditors.size || [...current].some(([file,document])=>embedEditors.get(file)!==document))throw Error(t('Go embedded resource changed. Review it and run again.'));
+   };
    for(const file of embedInputs)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file));
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
-   const currentEmbedInputs=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
-   if(currentEmbedInputs.length!==embedInputs.length || currentEmbedInputs.some((file,index)=>file!==embedInputs[index]))throw Error(t('Go embedded resource changed. Review it and run again.'));
+   const verifyEmbedSet=async()=>{
+    const current=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
+    if(current.length!==embedInputs.length || current.some((file,index)=>file!==embedInputs[index]))throw Error(t('Go embedded resource changed. Review it and run again.'));
+   };
+   await verifyEmbedSet();
    await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
    await operation.verify();
@@ -422,7 +469,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(exitCode===undefined) { await binding.verify();return {unknown:true}; }
     // Once the test has ended, browsing another tab does not change the
     // original project or its saved inputs. All other identity checks remain.
-    try { await operation.verify(true); }
+    try { await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {
      const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
      error.code='YNX_GO_TEST_UNVERIFIED';error.exitCode=exitCode;throw error;
@@ -431,6 +478,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    }
    const buildExit=await executeGoTask(api,prepared.build,operation);await binding.verify();
    if(operation.cancelled)return {cancelled:true};
+   if(buildExit===0)await verifyEmbedSet();
    await operation.verify();
    if(buildExit===undefined)return {unknown:true};
    if(kind==='build')return {exitCode:buildExit};

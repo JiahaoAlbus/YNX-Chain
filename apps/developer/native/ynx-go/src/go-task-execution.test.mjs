@@ -190,10 +190,70 @@ test('Go build saves an open go:embed input before dispatch',async()=>{
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');
  }finally{await f.close();}
 });
+test('Go build saves an embedded file opened with alternate path casing',async t=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'Message.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(alternate,'new');document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
+  assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');
+ }finally{await f.close();}
+});
+test('two differently cased editors of one embedded file cannot overwrite one another',async t=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'Message.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const make=file=>({uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}});
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,make(asset),make(alternate)];
+  await assert.rejects(f.workflow.build(),/multiple open editors/i);assert.equal(saves,0);assert.equal(await readFile(asset,'utf8'),'original');assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a differently cased embedded editor opened during build prevents program launch',async t=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'Message.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document];
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);
+   f.api.workspace.textDocuments.push(document);setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/embedded resource changed/i);assert.equal(saves,0);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(asset,'utf8'),'original');
+ }finally{await f.close();}
+});
+test('an embedded editor with alternate parent casing cannot be silently ignored',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,asset=join(root,'Message.txt'),alternate=join(root.toLowerCase(),'message.txt');await writeFile(asset,'original');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  if(alternate===asset){t.skip('no distinct alternate path');return;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];
+  await assert.rejects(f.workflow.build(),error=>/embedded resource changed/i.test(error.message) && !!error.cause);assert.equal(saves,0);assert.deepEqual(f.executions,[]);assert.equal(await readFile(asset,'utf8'),'original');
+ }finally{await f.close();}
+});
+test('a different hard-link path cannot authorize an embedded resource save',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'resource.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'other.txt');await writeFile(asset,'original');await (await import('node:fs/promises')).link(asset,alternate);
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];
+  await assert.rejects(f.workflow.build(),error=>/embedded resource changed/i.test(error.message) && !!error.cause);assert.equal(saves,0);assert.equal(await readFile(asset,'utf8'),'original');assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('a changing embed listing prevents Go build dispatch',async()=>{
  const f=await requestFixture();try{
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');let calls=0;
   f.hooks.embedInputs=()=>++calls===1?[asset]:[];await assert.rejects(f.workflow.build(),/embedded resource changed/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('an embed wildcard gaining a file during build prevents program launch',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,first=join(root,'first.txt'),later=join(root,'later.txt');await writeFile(first,'first');let calls=0;
+  f.hooks.embedInputs=()=>++calls<=2?[first]:[first,later];
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);await writeFile(later,'later');
+   setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/embedded resource changed/i);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(later,'utf8'),'later');
  }finally{await f.close();}
 });
 test('an embedded resource changed during Go build prevents program launch',async()=>{
@@ -206,15 +266,15 @@ test('an embedded resource changed during Go build prevents program launch',asyn
   await assert.rejects(f.workflow.run(),/embedded resource changed/i);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(asset,'utf8'),'changed during build');
  }finally{await f.close();}
 });
-for(const phase of [1,2])test(`cancelling Go embed discovery ${phase} reports cancellation without starting a build`,async()=>{
+for(const phase of [1,2,3])test(`cancelling Go embed discovery ${phase} stops the original workflow`,async()=>{
  const f=await requestFixture();try{
   let entered,calls=0;const started=new Promise(resolve=>{entered=resolve;});
   f.hooks.embedInputs=(_go,_cwd,_env,_root,_test,signal)=>++calls!==phase?[]:new Promise((_resolve,reject)=>{
    signal.addEventListener('abort',()=>reject(Object.assign(Error('Go list aborted'),{code:'ABORT_ERR'})),{once:true});entered();
   });
   const pending=f.workflow.build();await started;assert.equal(f.workflow.cancel(),true);
-  assert.equal((await pending).cancelled,true);assert.deepEqual(f.executions,[]);assert.equal(f.workflow.status().running,false);
-  f.hooks.embedInputs=()=>[];assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
+  assert.equal((await pending).cancelled,true);assert.deepEqual(f.executions,phase===3?['build']:[]);assert.equal(f.workflow.status().running,false);
+  f.hooks.embedInputs=()=>[];assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,phase===3?['build','build']:['build']);
  }finally{await f.close();}
 });
 test('a Go embed discovery failure keeps the original error without starting a build',async()=>{
@@ -326,6 +386,28 @@ test('admitted Go task saves an embedded input in a local dependency before buil
   let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
   f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('admitted Go listing binds a differently cased embedded editor to its original file',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async t=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  const workspace=f.environment.YNX_LOCAL_WORKSPACE,asset=join(workspace,'Message.txt'),alternate=join(workspace,'message.txt');await writeFile(asset,'old');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed Message.txt\nvar message string\nfunc main(){println(message)}\n');
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(alternate,'new');document.isDirty=false;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('admitted Go listing notices a new wildcard input before program launch',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  const workspace=f.environment.YNX_LOCAL_WORKSPACE,assets=join(workspace,'assets');await mkdir(assets);await writeFile(join(assets,'first.txt'),'first');
+  await writeFile(f.document.uri.fsPath,'package main\nimport "embed"\n//go:embed assets/*.txt\nvar data embed.FS\nfunc main(){}\n');
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);await writeFile(join(assets,'later.txt'),'later');
+   setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/embedded resource changed/i);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(join(assets,'later.txt'),'utf8'),'later');
  }finally{await f.close();}
 });
 test('Go task provider builds the current editor contents with the real toolchain',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
