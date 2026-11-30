@@ -409,8 +409,8 @@ func TestIDERevertReasonFallback(t *testing.T) {
 		})
 	}
 	t.Run("ordinary-static-call", func(t *testing.T) {
-		// Store Panic(0x11) followed by its argument and revert with that data.
-		const code = "0x634e487b7160e01b5f52601160045260245ffd"
+		// Store the Panic selector and its 0x32 argument, then revert with that data.
+		const code = "0x634e487b7160e01b5f52603260045260245ffd"
 		if _, _, err := CallBoundedContract(code, "0x12345678", nil); err != errEVMExecutionReverted {
 			t.Fatalf("ordinary static call returned %v, want the generic revert error", err)
 		}
@@ -694,8 +694,10 @@ func TestIDECompiledByteIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := devnet.CallContract(address, "0x"+selector+input+tc.index)
 			if tc.want == "" {
-				if err == nil || !strings.Contains(err.Error(), "execution reverted") {
-					t.Fatalf("compiled byte access returned %+v (%v), want revert", got, err)
+				const wantPanic = "Panic(0x32): index out of bounds"
+				if !errors.Is(err, errEVMExecutionReverted) || !strings.HasSuffix(err.Error(), wantPanic) ||
+					got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Fatalf("compiled byte access returned %+v (%v), want %s", got, err, wantPanic)
 				}
 				return
 			}
