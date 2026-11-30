@@ -45,6 +45,26 @@ test('real Monaco revalidates regex context and zero-width matches at their orig
  assert.equal(matchesCurrentSearch(document(5),range(1,4),'cat',{matchWholeWord:true},' '),false);
  assert.equal(matchesCurrentSearch(document(6),range(1,4),'\\s+',{useRegExp:true},''),true);
 });
+test('open-editor search records actual regex match lengths and multiline ranges from real Monaco',async t=>{
+ await import('./python-terminal-test-fixture.mjs');require('reflect-metadata');
+ const {SearchInWorkspaceResultTreeWidget}=require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget');
+ const {findEditorMatches}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['aa bbb\nnext']),model=h.models.get(h.resources[0].toString());
+ const document={textEditorModel:model,getLineContent:line=>model.getLineContent(line),findMatches:options=>model.findMatches(options.searchString,false,options.isRegex,options.matchCase,null,true).map(match=>({matches:match.matches,range:{start:{line:match.range.startLineNumber,character:match.range.startColumn},end:{line:match.range.endLineNumber,character:match.range.endColumn}}}))};
+ const widget={editor:{document}},options={useRegExp:true,matchCase:true};
+ const original=SearchInWorkspaceResultTreeWidget.prototype.findMatches.call({},'b+',widget,options);assert.equal(original[0].length,2);
+ const variable=findEditorMatches(document,'b+',options);assert.equal(variable[0].length,3);assert.equal(variable[0].lineText,'aa bbb');
+ const zero=findEditorMatches(document,'(?=bbb)',options);assert.equal(zero[0].length,0);assert.equal(zero[0].character,4);
+ const multiline=findEditorMatches(document,'bbb\nnext',options);assert.equal(multiline[0].length,8);assert.equal(multiline[0].lineText,'aa bbb\nnext');
+});
+test('open-editor regex results drive the real replacement and undo path with variable match lengths',async t=>{
+ const {findEditorMatches,replaceBatch,matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['b bb','bbb bbbb']),errors=[];
+ const documents=new Map(h.resources.map(uri=>{const model=h.models.get(uri.toString());return[uri.toString(),{textEditorModel:model,dirty:false,getLineContent:line=>model.getLineContent(line),findMatches:options=>model.findMatches(options.searchString,false,options.isRegex,options.matchCase,null,true).map(match=>({range:{start:{line:match.range.startLineNumber,character:match.range.startColumn},end:{line:match.range.endLineNumber,character:match.range.endColumn}}}))}];}));
+ const options={useRegExp:true,matchCase:true},root={folderUri:'project',children:[]};
+ for(const uri of h.resources){const file={parent:root,children:[]};for(const match of findEditorMatches(documents.get(uri.toString()),'b+',options)){const row={...match,fileUri:uri.toString(),parent:file};file.children.push(row);}root.children.push(file);}
+ const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'b+',searchOptions:options,_replaceTerm:'x',confirmReplaceAll:async()=>true,findEndCharacterPosition:row=>({line:row.line-1,character:row.character-1+row.length}),ynxSearchWorkspace:{textModelService:{async createModelReference(uri){return{object:documents.get(uri.toString()),dispose(){}};}},async applyBulkEdit(edits){await applyTextTransaction(h.workspace,edits,h.dependencies);return{isApplied:true};},async saveAll(){}},ynxSearchMessages:{error:message=>errors.push(message)},removeNode(){}};
+ const dependencies={isFile:node=>Array.isArray(node.children),isLine:node=>!!node.fileUri,uri:value=>URI.parse(value),range:(row,end)=>new Range(row.line,row.character,end.line+1,end.character+1),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version}),findCurrentMatch:(document,range,query,opts)=>matchesCurrentSearch(document,range,query,opts,'')};
+ await replaceBatch(widget,undefined,dependencies);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['x x','x x']);await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['b bb','bbb bbbb']);
+});
 test('multi-file replacement refuses stale regex context in real Monaco models',async t=>{
  const {replaceBatch,matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb']);let applies=0;const errors=[];
  const rows=h.resources.map(uri=>({fileUri:uri.toString(),line:1,character:2,length:1,lineText:'ab'}));

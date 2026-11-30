@@ -59,6 +59,18 @@ function searchRowSnapshot(row) {
 function sameSearchRow(row, snapshot) {
   return searchRowSnapshot(row).every((value, index) => value === snapshot[index]);
 }
+function findEditorMatches(document, searchTerm, searchOptions) {
+  if (typeof document?.findMatches !== 'function') return [];
+  const results = document.findMatches({ searchString: searchTerm, isRegex: !!searchOptions.useRegExp,
+    matchCase: !!searchOptions.matchCase, matchWholeWord: !!searchOptions.matchWholeWord, limitResultCount: searchOptions.maxResults });
+  return results.map(result => {
+    const { start, end } = result.range;
+    const range = { startLineNumber: start.line, startColumn: start.character, endLineNumber: end.line, endColumn: end.character };
+    const text = document.textEditorModel.getValueInRange(range).replace(/\r\n/g, '\n'), lines = [];
+    for (let line = start.line; line <= end.line; line++) lines.push(document.getLineContent(line));
+    return { line: start.line, character: start.character, length: text.length, lineText: lines.join('\n') };
+  });
+}
 function matchesCurrentSearch(document, range, query, options, defaultWordSeparators) {
   const model = document?.textEditorModel;
   if (typeof query !== 'string' || typeof model?.findNextMatch !== 'function' || !range ||
@@ -203,7 +215,11 @@ function install() {
   inject(MonacoWorkspace)(Widget.prototype, 'ynxSearchWorkspace');
   inject(MessageService)(Widget.prototype, 'ynxSearchMessages');
   inject(DraftRecoveryContribution)(Widget.prototype, 'ynxSearchDraftRecovery');
-  const original = Widget.prototype.replace;
+  const original = Widget.prototype.replace, originalFindMatches = Widget.prototype.findMatches;
+  Widget.prototype.findMatches = function (searchTerm, widget, searchOptions) {
+    if (typeof widget.editor.document?.textEditorModel?.getValueInRange !== 'function') return originalFindMatches.call(this, searchTerm, widget, searchOptions);
+    return findEditorMatches(widget.editor.document, searchTerm, searchOptions);
+  };
   Widget.prototype.replace = function (node) {
     return replaceBatch(this, node, {
       original, isFile: SearchInWorkspaceFileNode.is, isLine: SearchInWorkspaceResultLineNode.is,
@@ -218,4 +234,4 @@ function install() {
   };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, matchesCurrentSearch, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
