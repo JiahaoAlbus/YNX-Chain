@@ -17,7 +17,7 @@ const boundPath = '/private/tmp/YNX 项目 #one';
 const bound = URI.fromComponents({ scheme: 'file', path: boundPath });
 const wrong = URI.fromComponents({ scheme: 'file', path: '/private/tmp/other-project' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, { native = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs } = {}) {
+function fixture(t, { native = true, windows = false, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs } = {}) {
   const commands = new CommandRegistry({ getContributions: () => [] }), changed = new Emitter();
   const posted = [], warnings = [], opened = [], choices = [];
   let roots = [{ resource: bound }], listeners = 0;
@@ -30,7 +30,7 @@ function fixture(t, { native = true, getContext = async () => ({ mode: 'local', 
     },
     async open(uri, options) { opened.push({ uri, options }); },
   };
-  const target = native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
+  const target = windows ? { chrome: { webview: { postMessage: value => posted.push(value) } } } : native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
   const messages = { async warn(...args) { warnings.push(args); return choices.shift(); } };
   const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs });
   contribution.registerCommands(commands);
@@ -44,6 +44,17 @@ test('canonical bound URI with spaces, Unicode and hash never warns on normal wo
   assert.equal(f.listeners, 1); assert.equal(f.contribution.boundRoot.toString(), bound.toString());
   f.change([bound]); await settle();
   assert.deepEqual(f.warnings, []); assert.deepEqual(f.posted, []); assert.deepEqual(f.opened, []);
+});
+test('bound Windows project exposes only the native folder picker request',async t=>{
+ const f=fixture(t,{windows:true,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),true);
+ await f.commands.executeCommand('ynx.workbench.openFolder','C:\\other');assert.deepEqual(f.posted,['ynx-open-folder']);
+ f.choices.push('Open Folder…');f.change([wrong]);await settle();assert.deepEqual(f.posted,['ynx-open-folder','ynx-open-folder']);
+});
+test('Windows browser without a bound local Windows project cannot request the picker',async t=>{
+ for(const getContext of [async()=>({mode:'hosted'}),async()=>({mode:'core'}),async()=>({mode:'local',platform:'darwin',workspace:boundPath})]){
+  const f=fixture(t,{windows:true,getContext});await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'));assert.deepEqual(f.posted,[]);
+ }
 });
 test('backend-bound Windows drive and UNC workspaces recover their exact file URI', async t => {
   for (const [workspace, workspaceUri] of [

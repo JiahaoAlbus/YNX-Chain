@@ -69,6 +69,7 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
             Browser.CoreWebView2.Settings.AreHostObjectsAllowed = false;
             Browser.CoreWebView2.Settings.IsWebMessageEnabled = false;
+            Browser.CoreWebView2.WebMessageReceived += LocalWebMessage;
             Browser.CoreWebView2.NavigationStarting += (_, args) =>
             {
                 if (localRetirementStarted || localStartupFailure != null) { args.Cancel = true; return; }
@@ -79,6 +80,7 @@ public partial class MainWindow : Window
                     return;
                 }
                 if (localSession != null ? !LocalDocument(args.Uri) : !HostPolicy.BrowserDocument(args.Uri)) { args.Cancel = true; Status.Text = "This address cannot open in the current workspace. Saved projects are retained."; return; }
+                Browser.CoreWebView2.Settings.IsWebMessageEnabled = localSession != null && LocalDocument(args.Uri);
                 generation++; ready = false; LocalRetryDraft.Visibility = Visibility.Collapsed; LocalLeaveDraft.Visibility = Visibility.Collapsed;
                 LocalLoadingMessage.Text = "Preparing the local project…";
                 Status.Text = "Opening " + new Uri(args.Uri).Host + "…";
@@ -240,6 +242,14 @@ public partial class MainWindow : Window
         if (closed || Browser.CoreWebView2 == null || expected != generation || (localSession != null ? !LocalDocument(Browser.CoreWebView2.Source) : !HostPolicy.TrustedDocument(Browser.CoreWebView2.Source))) throw new InvalidOperationException("Workspace document changed; command stopped.");
     }
     bool LocalDocument(string? address) => localSession != null && Uri.TryCreate(address, UriKind.Absolute, out var uri) && localSession.Owns(uri);
+    void LocalWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        string? message; try { message = args.TryGetWebMessageAsString(); } catch { return; }
+        var current = Browser.CoreWebView2?.Source;
+        if (!WindowsWorkbenchMessagePolicy.MayOpenFolder(localSession != null && !localPreparing && !localRetirementStarted && localStartupFailure == null,
+            ready && localPresented, closing || closed, LocalDocument(args.Source), LocalDocument(current), args.Source, current, message)) return;
+        OpenLocalFolder(this, new RoutedEventArgs());
+    }
     internal async Task<JsonElement> Evaluate(string expression, long? expectedGeneration = null)
     {
         var expected = expectedGeneration ?? generation; AssertDocument(expected);

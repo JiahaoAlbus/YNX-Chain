@@ -3,10 +3,11 @@ const { readProjectContext } = require('./bounded-project-context');
 // A URL fragment is navigation, not a newly opened native project.
 class LocalWorkspaceContext {
   constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
+  canOpenFolder() { return !this.stopped && (!!this.target.webkit?.messageHandlers?.ynxLocalWorkbench || this.windowsNative && !!this.boundRoot && typeof this.target.chrome?.webview?.postMessage === 'function'); }
   registerCommands(registry) {
     registry.registerCommand({ id: 'ynx.workbench.openFolder', label: this.translate('openFolder', 'Open Folder…'), category: 'YNX' }, {
-      isEnabled: () => !this.stopped && !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench,
-      execute: () => { if(this.stopped || !this.target.webkit?.messageHandlers?.ynxLocalWorkbench) throw Error('The original project window is unavailable.'); return this.target.webkit.messageHandlers.ynxLocalWorkbench.postMessage({ action: 'open-folder' }); },
+      isEnabled: () => this.canOpenFolder(),
+      execute: () => { if (!this.canOpenFolder()) throw Error('The original project window is unavailable.'); const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench; return bridge ? bridge.postMessage({ action: 'open-folder' }) : this.target.chrome.webview.postMessage('ynx-open-folder'); },
     });
     registry.registerCommand({ id: 'ynx.workbench.returnToProject', label: this.translate('returnToProject', 'Return to Open Project'), category: 'YNX' }, {
       isEnabled: () => !this.stopped && !!this.boundRoot,
@@ -89,7 +90,7 @@ class LocalWorkspaceContext {
       if (this.lastWarning === signature) { if (this.warningOwner) this.warningOwner.sequence = sequence; return; }
       this.lastWarning = signature;
       const owner = { sequence }; this.warningOwner = owner;
-      const native = !!this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
+      const native = this.canOpenFolder();
       const openLabel = this.translate('openFolder', 'Open Folder…'), returnLabel = this.translate('returnToProject', 'Return to Open Project');
       let choice;
       try {
@@ -119,7 +120,7 @@ class LocalWorkspaceContext {
     try { await this.workspace.ready; }
     catch { this.reportVerificationFailure(); return; }
     if (this.stopped) return;
-    this.boundRoot = boundRoot;
+    this.boundRoot = boundRoot; this.windowsNative = context.platform === 'win32';
     this.listener = this.workspace.onWorkspaceChanged(() => check().catch(() => {}));
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});

@@ -16,6 +16,18 @@ if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
+    const string local = "http://127.0.0.1:4321/workbench", foreign = "https://developer.ynxweb4.com/";
+    Check(WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, "ynx-open-folder"), "Bound local picker request was rejected.");
+    Check(!WindowsWorkbenchMessagePolicy.MayOpenFolder(false, true, false, true, true, local, local, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, false, false, true, true, local, local, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, true, true, true, local, local, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, false, true, foreign, local, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, false, local, foreign, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local + "?old", local, "ynx-open-folder") &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, "ynx-open-folder:C:\\other"), "Foreign, stale or path-bearing picker request was accepted.");
+    Console.WriteLine("Only the current ready local workbench can request the native folder picker.");
+}
+{
     var identityConflictCalls = 0; var identityConflictContent = Encoding.UTF8.GetBytes("original");
     var conflictBroker = new WindowsProjectFileBroker(_ => new WindowsProjectFiles.Snapshot(identityConflictContent, new string('a', 64)), _ => throw new IOException(), _ => throw new IOException(),
         (_, _, _) => throw new IOException(), () => Array.Empty<WindowsProjectFiles.PendingSave>(), (_, _) => { }, (_, _) => throw new IOException(),

@@ -44,6 +44,14 @@ test('Windows recovery shield retains the session until retry readiness or expli
  const retry=window.slice(window.indexOf('async void RetryLocalDraft'),window.indexOf('async void LeaveLocalDraft'));assert.match(retry,/__ynxWindowsWorkbenchRetryDraft/);assert.match(retry,/JsonValueKind.True\) PresentLocalWorkbench/);assert.match(retry,/expected != generation \|\| localSession != original/);
  const leave=window.slice(window.indexOf('async void LeaveLocalDraft'),window.indexOf('void AssertDocument'));assert.match(leave,/await original.DisposeAsync\(\)/);assert.ok(leave.indexOf('await original.DisposeAsync()')<leave.indexOf('localSession = null'));assert.match(window,/localSession != null && ready\) \{ LocalLoadingShield.Visibility = Visibility.Collapsed/);assert.match(window,/localSession != null && !ready\) \{ Status.Text = \"Resolve or leave/);assert.match(window,/Browser.IsEnabled = localSession == null \|\| ready/);
 });
+test('Windows folder picker messages are enabled only for the bound local document',async()=>{
+ const window=await read('MainWindow.xaml.cs');
+ assert.match(window,/Settings\.IsWebMessageEnabled = false/);assert.match(window,/WebMessageReceived \+= LocalWebMessage/);
+ assert.match(window,/IsWebMessageEnabled = localSession != null && LocalDocument\(args\.Uri\)/);
+ const handler=window.slice(window.indexOf('void LocalWebMessage('),window.indexOf('internal async Task<JsonElement> Evaluate'));
+ assert.match(handler,/TryGetWebMessageAsString/);assert.match(handler,/ready && localPresented/);assert.match(handler,/LocalDocument\(args\.Source\), LocalDocument\(current\)/);
+ assert.match(handler,/WindowsWorkbenchMessagePolicy\.MayOpenFolder/);assert.match(handler,/OpenLocalFolder\(this, new RoutedEventArgs\(\)\)/);
+});
 test('Windows project changes disable the original editor before session retirement',async()=>{
  const window=await read('MainWindow.xaml.cs');
  for(const [start,end] of [['async void OpenLocalFolder','async Task LocalCommand'],['async Task NavigateWorkspace','async void WalletProjects'],['async void Stop','async Task FinishAcceptance']]){
