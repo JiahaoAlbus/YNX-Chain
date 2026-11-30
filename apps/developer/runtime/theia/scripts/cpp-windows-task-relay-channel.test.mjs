@@ -72,6 +72,18 @@ test('task cancellation and recovery clients share one original cancel request',
  const recovery=createRecoveryRpc(f.channel),[first,second]=await Promise.all([f.channel.call({op:'cancel',request}),recovery.call({op:'cancel',request})]);
  assert.equal(first.op,'control-accepted');assert.equal(second.request,request);assert.deepEqual(seen.map(row=>row.op),['cancel']);f.channel.close();
 });
+test('cancel deduplication uses the same serialized request sent to the original relay',async()=>{
+ const seen=[],firstId='12345678-1234-1234-1234-123456789abc',sentId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ const f=fixture((frame,out)=>{seen.push(frame);setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});
+ const original={op:'cancel',request:firstId,toJSON(){return{op:'cancel',request:sentId};}};
+ try{const first=f.channel.call(original),second=f.channel.call({op:'cancel',request:sentId});assert.equal((await first).request,sentId);assert.equal((await second).request,sentId);assert.deepEqual(seen,[{op:'cancel',request:sentId}]);}
+ finally{f.channel.close();}
+});
+test('synchronous relay reentry cannot dispatch an original cancellation twice',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc';let reentrant,channel;
+ const f=fixture((frame,out)=>{seen.push(frame);if(seen.length===1)reentrant=channel.call({op:'cancel',request});setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});channel=f.channel;
+ try{const first=channel.call({op:'cancel',request});await first;assert.equal((await reentrant).request,request);assert.deepEqual(seen,[{op:'cancel',request}]);}finally{channel.close();}
+});
 test('a lost original cancellation reply is returned again without another dispatch',async()=>{
  const seen=[],request='12345678-1234-1234-1234-123456789abc',f=fixture((frame,out)=>{seen.push(frame);out.end();});
  const first=f.channel.call({op:'cancel',request}),original=await first.then(()=>undefined,error=>error);assert.equal(original.sent,true);

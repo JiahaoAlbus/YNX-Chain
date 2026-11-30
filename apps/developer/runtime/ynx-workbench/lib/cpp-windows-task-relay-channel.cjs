@@ -52,20 +52,26 @@ function createTaskRelayClient(stream) {
   });
   stream.on('error', close); stream.on('end', close); stream.on('close', close);
   return { call(frame) {
-    const request = frame?.request, cancellation = frame?.op === 'cancel' && typeof request === 'string' && Object.keys(frame).sort().join(',') === 'op,request';
+    let value, requestFrame;
+    try {
+      const encoded=JSON.stringify(frame);
+      if (typeof encoded !== 'string') throw Error('invalid request');
+      value=encoded+'\n';if (Buffer.byteLength(value) > 1024 * 1024) return Promise.reject(failure('The original task request exceeds its limit.', false));
+      requestFrame=JSON.parse(encoded);
+    } catch { return Promise.reject(failure('The original task request is invalid.', false)); }
+    const request = requestFrame?.request, cancellation = requestFrame?.op === 'cancel' && typeof request === 'string' && Object.keys(requestFrame).sort().join(',') === 'op,request';
     if (cancellation && cancellations.has(request)) return cancellations.get(request);
-    if (['input', 'resize'].includes(frame?.op) && unavailable.has(request)) return Promise.reject(failure('The original task is not ready for terminal input.', false));
+    if (['input', 'resize'].includes(requestFrame?.op) && unavailable.has(request)) return Promise.reject(failure('The original task is not ready for terminal input.', false));
     if (closed || queue.length >= 8) return Promise.reject(failure('The original task channel is unavailable.', false));
-    const value = JSON.stringify(frame) + '\n'; if (Buffer.byteLength(value) > 1024 * 1024) return Promise.reject(failure('The original task request exceeds its limit.', false));
-    const requestFrame = JSON.parse(value);
-    const operation = new Promise((resolve, reject) => { queue.push({ frame: value, requestFrame, resolve, reject, sent: false }); pump(); });
+    const operation = new Promise((resolve, reject) => { queue.push({ frame: value, requestFrame, resolve, reject, sent: false }); });
     if (cancellation) {
       cancellations.set(request, operation);
       void operation.catch(error => { if (error?.sent === false && cancellations.get(request) === operation) cancellations.delete(request); });
-    } else if (frame?.op === 'ack' && typeof request === 'string') {
+    } else if (requestFrame?.op === 'ack' && typeof request === 'string') {
       const original = cancellations.get(request);
       void operation.then(reply => { if (reply?.op === 'acknowledged' && reply.request === request && cancellations.get(request) === original) cancellations.delete(request); }, () => {});
     }
+    pump();
     return operation;
   }, close };
 }
