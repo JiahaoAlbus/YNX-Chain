@@ -112,3 +112,11 @@ test('a debug adapter ignoring both filters does not create duplicate variable I
   const result=await new ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,namedVariables:1,indexedVariables:1}).doResolve();
   assert.equal(requests.length,2);assert.equal(result.length,1);assert.equal(result[0].name,'value');
 });
+test('a successful setVariable response can replace the old display with an empty string', async () => {
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableValue(DebugVariable.prototype);adapter.fixVariableValue(DebugVariable.prototype);
+ let changes=0;const requests=[],session={capabilities:{supportsSetVariable:true},async sendRequest(command,args){requests.push({command,args});return {body:{value:'',variablesReference:0}};},fireDidChange(){changes++;}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3});
+ const variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ assert.equal(variable.value,'old');await variable.setValue('""');assert.equal(variable.value,'');assert.equal(changes,1);
+ assert.equal(requests.length,1);assert.equal(requests[0].command,'setVariable');assert.equal(requests[0].args.variablesReference,3);
+});

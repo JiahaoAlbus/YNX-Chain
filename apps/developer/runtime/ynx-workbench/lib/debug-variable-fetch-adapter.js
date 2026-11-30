@@ -1,4 +1,14 @@
 const installed = Symbol.for('ynx.debug-variable-fetch');
+const valueInstalled = Symbol.for('ynx.debug-variable-empty-value');
+function fixVariableValue(prototype) {
+  if (Object.hasOwn(prototype, valueInstalled)) return;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
+  if (typeof descriptor?.get !== 'function' || !descriptor.configurable) throw Error('Review the retained debug variable value contract.');
+  Object.defineProperty(prototype, 'value', { ...descriptor, get() {
+    return this._value === '' ? '' : descriptor.get.call(this);
+  } });
+  Object.defineProperty(prototype, valueInstalled, { value: true });
+}
 function uniqueVariableIds(items) {
   const seen = new Set();
   return items.filter(item => {
@@ -33,7 +43,8 @@ function fixNamedVariableFetch(prototype) {
   Object.defineProperty(prototype, installed, { value: true });
 }
 function install() {
-  const { ExpressionContainer } = require('@theia/debug/lib/browser/console/debug-console-items');
+  const { ExpressionContainer, DebugVariable } = require('@theia/debug/lib/browser/console/debug-console-items');
   fixNamedVariableFetch(ExpressionContainer.prototype);
+  fixVariableValue(DebugVariable.prototype);
 }
-module.exports = { fixNamedVariableFetch, install };
+module.exports = { fixNamedVariableFetch, fixVariableValue, install };
