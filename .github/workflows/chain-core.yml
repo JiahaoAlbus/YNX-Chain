@@ -258,7 +258,7 @@ jobs:
           go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestCometStartRejectsPositionalsBeforeConfig$' ./cmd/ynx-comet
           go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestGatewayHealth(UsesOneUpstreamBudget|ReportsTransportFailureSafely)$' ./internal/bftgateway
           go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestGatewayFee(ListValidatesAndKeepsNewestMatches|ListConsumesBoundedPage|ListRejectsPageThatIgnoredCursor|ListReportsUnavailable|DetailDistinguishesMissingFromUnavailable|ListPreservesReplyContract)$' ./internal/bftgateway
-          go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestFee(HistoryPage(ReturnsBoundedCommittedProjection|ContinuesBeforeMatchingEvent)|EventQueryPreservesCommittedDetail)$' ./internal/consensus
+          go test -mod=readonly -p 1 -count=1 -timeout=30s -run '^TestFee(HistoryPage(ReturnsBoundedCommittedProjection|ContinuesBeforeMatchingEvent|KeepsCommittedHeightDuringWrites)|EventQueryPreservesCommittedDetail)$' ./internal/consensus
           fee_abci="$RUNNER_TEMP/ynx-fee-test-abci"
           go build -buildvcs=true -mod=readonly -p 1 -o "$fee_abci" ./cmd/ynx-abci
           go version -m "$fee_abci" > "$RUNNER_TEMP/ynx-fee-test-abci.buildinfo.txt"

@@ -19,6 +19,28 @@ var feeEventIDPattern = regexp.MustCompile(`^fee_[0-9a-f]{24}$`)
 
 func IsFeeEventID(id string) bool { return feeEventIDPattern.MatchString(id) }
 
+func queryFeeHistory(height int64, events []BFTFeeEvent, data []byte) (*abci.ResponseQuery, error) {
+	response := &abci.ResponseQuery{Code: abci.CodeTypeOK, Height: height}
+	if len(data) != 0 {
+		var query FeeHistoryQuery
+		if len(data) > 160 || json.Unmarshal(data, &query) != nil ||
+			query.Limit < 1 || query.Limit > MaxFeeHistoryPageSize || (query.Payer != "" && !IsNativeAddress(query.Payer)) ||
+			(query.Before != "" && !IsFeeEventID(query.Before)) {
+			response.Code, response.Log = 1, "invalid fee history page query"
+			return response, nil
+		}
+		page, err := FeeHistory(events, query)
+		if err != nil {
+			response.Code, response.Log = 1, err.Error()
+			return response, nil
+		}
+		response.Value, err = json.Marshal(page)
+		return response, err
+	}
+	response.Value, _ = json.Marshal(events)
+	return response, nil
+}
+
 func queryFeeEvent(response *abci.ResponseQuery, id string, events []BFTFeeEvent) (*abci.ResponseQuery, error) {
 	for i := range events {
 		if events[i].ID == id {
