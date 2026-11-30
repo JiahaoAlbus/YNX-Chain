@@ -39,7 +39,7 @@ func newCometJournalFixture(t *testing.T) *cometJournalFixture {
 	return newCometJournalFixtureWithAccountPQ(t, false)
 }
 
-func newCometJournalFixtureWithAccountPQ(t *testing.T, accountPQ bool) *cometJournalFixture {
+func newCometJournalFixtureWithAccountPQ(t *testing.T, accountPQ bool, prepare ...func(*chain.Devnet, string)) *cometJournalFixture {
 	t.Helper()
 	key := secp256k1.PrivKeyFromBytes(bytes.Repeat([]byte{63}, 32))
 	defer key.Zero()
@@ -62,6 +62,9 @@ func newCometJournalFixtureWithAccountPQ(t *testing.T, accountPQ bool) *cometJou
 		if err := d.EnableAccountPQ(2); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, addOriginalState := range prepare {
+		addOriginalState(d, owner)
 	}
 	migration, err := d.ExportConsensusMigrationState()
 	if err != nil {
