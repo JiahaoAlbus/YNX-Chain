@@ -451,6 +451,28 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				}
 			}
 		case op == 0x5b: // JUMPDEST
+		case op == 0x5e && vm.allowIDEOpcodes: // MCOPY
+			destination, source, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			size, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			if size.Sign() == 0 {
+				continue
+			}
+			if !destination.IsUint64() || !source.IsUint64() || !size.IsUint64() {
+				return evmStaticResult{}, errors.New("MCOPY range exceeds local IDE memory limit")
+			}
+			last := max(destination.Uint64(), source.Uint64())
+			if last >= maxIDEMemory || size.Uint64() > maxIDEMemory-last {
+				return evmStaticResult{}, errors.New("MCOPY range exceeds local IDE memory limit")
+			}
+			to, from, count := int(destination.Uint64()), int(source.Uint64()), int(size.Uint64())
+			vm.growMemory(int(last) + count)
+			copy(vm.memory[to:to+count], vm.memory[from:from+count])
 		case op == 0x5f: // PUSH0
 			vm.stack = append(vm.stack, new(big.Int))
 		case op >= 0x60 && op <= 0x7f:

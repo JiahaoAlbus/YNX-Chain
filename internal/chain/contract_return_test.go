@@ -165,7 +165,16 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 }
 
 func TestIDECompiledBytesEcho(t *testing.T) {
-	devnet, address, methods := ideCompiledABIFixture(t, "ide-bytes-echo.json", 1)
+	testIDECompiledBytesEcho(t, "ide-bytes-echo.json")
+}
+
+func TestIDECompiledMemoryEcho(t *testing.T) {
+	testIDECompiledBytesEcho(t, "ide-memory-echo.json")
+}
+
+func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
+	t.Helper()
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 1)
 	selector := methods["echo(bytes)"]
 	if len(selector) != 8 {
 		t.Fatal("missing compiler selector for echo(bytes)")
@@ -193,6 +202,46 @@ func TestIDECompiledBytesEcho(t *testing.T) {
 			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
 		}
 	})
+}
+
+func TestIDEStaticMemoryCopy(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	const initialize = "0x640102030405601b52"
+	const read = "60056036f3"
+	for _, tc := range []struct{ name, code, want string }{
+		{"forward-overlap", initialize + "6004603660375e" + read, "0x0101020304"},
+		{"backward-overlap", initialize + "6004603760365e" + read, "0x0203040505"},
+		{"zero-filled-source", initialize + "6004603a60365e" + read, "0x0500000005"},
+		{"zero-length", initialize + "5f62100000621000005e" + read, "0x0102030405"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStaticEVMSubset(tc.code, calldata, nil, true)
+			if err != nil || got.EncodedResult != tc.want {
+				t.Fatalf("MCOPY returned %+v (%v), want %s", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := runStaticEVMSubset("0x5f5f5e", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Errorf("IDE short stack returned %v", err)
+	}
+	for _, code := range []string{"0x60025f620fffff5e", "0x6002620fffff5f5e"} {
+		if _, err := runStaticEVMSubset(code, calldata, nil, true); err == nil ||
+			err.Error() != "MCOPY range exceeds local IDE memory limit" {
+			t.Errorf("IDE out-of-range copy returned %v", err)
+		}
+	}
+	const code = "0x60015f5f5e"
+	const unsupported = "unsupported opcode 0x5e in local EVM subset"
+	if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	if _, _, err := CallBoundedContractAs(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful call returned %v", err)
+	}
 }
 
 func TestIDEStaticCalldataCopy(t *testing.T) {
