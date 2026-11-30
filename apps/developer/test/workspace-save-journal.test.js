@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createWorkspaceRuntime } from '../services/workspace-agent/src/runtime.mjs';
 import { createWorkspaceStore } from '../services/workspace-manager/src/store.mjs';
 import { createWorkspaceSave, resumeWorkspaceSave } from '../frontend/src/runtime/workspaceSave.ts';
+import { adoptRecoveredWorkspace } from '../frontend/src/runtime/workspaceSaveAdoption.ts';
 
 const compiled = await build({ entryPoints: [fileURLToPath(new URL('../frontend/src/runtime/workspaceSaveJournal.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
 const { createWorkspaceSaveJournal } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
@@ -120,4 +121,31 @@ test('a different save cannot share an in-flight save acknowledgement', async ()
   const first = coordinator.save(0, workspace);
   assert.deepEqual(await coordinator.save(0, { ...workspace, files: { 'a.ts': 'later' } }), { state: 'unknown', code: 'save_in_progress' });
   release(); assert.equal((await first).state, 'unknown');
+});
+
+test('real routed recovery keeps the original until current local edits are preserved', async () => {
+  const store = createWorkspaceStore({ filename: ':memory:' });
+  const runtime = createWorkspaceRuntime({ workspaceStore: store, sessionKey: Buffer.alloc(32, 7), guestAdmission: { admit: () => true, close() {}, revoke() {} } });
+  const server = createServer((req, res) => runtime.handler(req, res).then(handled => { if (!handled) res.writeHead(404).end(); }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`, cookie = (await fetch(`${base}/runtime/health`)).headers.get('set-cookie').split(';')[0];
+    let loseFirst = true, writes = 0, release;
+    const request = async (url, init) => {
+      const response = await fetch(base + url, { ...init, headers: { ...init.headers, cookie } });
+      if (init.method === 'PUT') { writes++; if (loseFirst) { loseFirst = false; await response.text(); throw Error('reply lost'); } }
+      return response;
+    };
+    const original = createWorkspaceSaveCoordinator('fixture-project', request);
+    assert.equal((await original.save(0, workspace)).state, 'unknown');
+    const restarted = createWorkspaceSaveCoordinator('fixture-project', request), recovered = await restarted.recover();
+    assert.equal(recovered.state, 'recovered');
+    const journal = createWorkspaceSaveJournal(request), local = { id: 'fixture-project', files: { 'a.ts': 'new local edit' } };
+    let persisted; const wait = new Promise(resolve => { release = resolve; });
+    const adoption = adoptRecoveredWorkspace(recovered, () => local, async value => { await wait; persisted = structuredClone(value); }, restarted.confirmSaved);
+    assert.ok(await journal.load('fixture-project'));
+    release(); const adopted = await adoption;
+    assert.equal(persisted.files['a.ts'], 'new local edit'); assert.equal(adopted.revision, 1);
+    assert.equal(await journal.load('fixture-project'), null); assert.equal(writes, 1);
+  } finally { await new Promise(resolve => server.close(resolve)); store.close(); }
 });
