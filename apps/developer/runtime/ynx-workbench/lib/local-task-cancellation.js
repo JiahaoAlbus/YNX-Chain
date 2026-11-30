@@ -22,7 +22,9 @@ function install(prototype, options = {}) {
     let failedBeforeSpawn = false;
     const operation = new Promise((resolve, reject) => {
       let closed = false, helperDone = false, settled = false, timer;
-      const subscription = taskProcess.onClose(() => { closed = true; finish(); });
+      let subscription;
+      try { subscription = taskProcess.onClose(() => { closed = true; finish(); }); }
+      catch (error) { failedBeforeSpawn = true; reject(error); return; }
       function finish(error) {
         if (settled || (!error && (!closed || !helperDone))) return;
         settled = true; clearTimeout(timer);

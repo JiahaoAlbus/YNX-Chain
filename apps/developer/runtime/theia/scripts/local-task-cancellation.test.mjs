@@ -119,12 +119,21 @@ test('listener cleanup failure never reports a confirmed cancellation or repeats
  const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(callback){queueMicrotask(callback);return{dispose(){throw cleanup;}};}};task.logger={error(){}};
  const first=task.kill();await assert.rejects(first,error=>error===cleanup);const second=task.kill();assert.equal(second,first);await assert.rejects(second,error=>error===cleanup);assert.equal(readFileSync(calls,'utf8'),'x');
 });
+test('listener registration failure before helper dispatch permits an explicit retry',async()=>{
+ const app=join(root,'listener-registration-before-dispatch'),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\nexit 0\n`,{mode:0o755});const failure=Error('listener registration failed');let registrations=0,killed=false,stale;
+ const prototype={};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1500,helperTimeoutMs:1000});
+ const task=Object.create(prototype);task.process={pid:process.pid,get killed(){return killed;},onClose(callback){if(++registrations===1){stale=callback;throw failure;}queueMicrotask(()=>{killed=true;callback();});return{dispose(){}};}};task.logger={error(){}};
+ await assert.rejects(task.kill(),error=>error===failure);stale();assert.throws(()=>readFileSync(calls),{code:'ENOENT'});await task.kill();assert.equal(registrations,2);assert.equal(readFileSync(calls,'utf8'),'x');
+});
 
 test('helper timeout and missing close retain their original unresolved cancellation', { skip: process.platform !== 'darwin' }, async () => {
   for (const [name, script, pattern] of [['hang', '#!/bin/sh\nexec /bin/sleep 10\n', /cleanup failed/], ['no-close', '#!/bin/sh\nexit 0\n', /exit was not confirmed/]]) {
     const app = join(root, name); mkdirSync(join(app, 'lib/backend'), { recursive: true });
     writeFileSync(join(app, 'lib/backend/ynx-process-tree'), script, { mode: 0o755 });
-    const prototype = Object.create(ProcessTask.prototype); install(prototype, { mode: 'local', platform: 'darwin', applicationPath: app, timeoutMs: 300, helperTimeoutMs: 100 });
+    // The no-close case must first observe a successful helper exit. Allow
+    // ordinary shell startup under load; the hang case still tests 100 ms.
+    const prototype = Object.create(ProcessTask.prototype); install(prototype, { mode: 'local', platform: 'darwin', applicationPath: app, timeoutMs: name === 'no-close' ? 2500 : 300, helperTimeoutMs: name === 'no-close' ? 1500 : 100 });
     const fixture = launch();
     try { await fixture.ready; Object.setPrototypeOf(fixture.task, prototype);
       await assert.rejects(fixture.task.kill(), pattern); assert.equal(fixture.task.process.killed, false); assert.equal(alive(fixture.child.pid), true);
