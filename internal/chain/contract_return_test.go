@@ -16,7 +16,7 @@ func TestContractABIDynamicReturn(t *testing.T) {
 		data := hex.EncodeToString([]byte(value))
 		return "0x" + abiWord(32) + abiWord(len(value)) + data + strings.Repeat("00", (32-len(value)%32)%32)
 	}
-	for _, plaintext := range []string{"hello", "你好", "", strings.Repeat("a", 33)} {
+	for _, plaintext := range []string{"hello", "你好", "", strings.Repeat("a", 32), strings.Repeat("a", 33)} {
 		word := encode(plaintext)
 		if got := decodeContractReturn(word, []string{"string"}); got != plaintext {
 			t.Errorf("decode %q = %q, want %q", word, got, plaintext)

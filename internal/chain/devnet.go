@@ -5141,7 +5141,9 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	if len(outputs) == 0 {
 		return ""
 	}
-	payload, err := hex.DecodeString(strings.TrimPrefix(encoded, "0x"))
+	// Three ABI words cover scalar results and dynamic results up to 32 bytes.
+	var scratch [3 * 32]byte
+	payload, err := decodeEVMInput(encoded, scratch[:])
 	if err != nil || len(payload) < 32 {
 		return ""
 	}
