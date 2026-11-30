@@ -2072,17 +2072,30 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 				return nil, rpcInvalidParams("eth_call value must be omitted or 0x0")
 			}
 		}
-		var result chain.ContractCallResult
-		var err error
-		if rawFrom, present := call["from"]; present {
+		var caller [20]byte
+		rawFrom, hasCaller := call["from"]
+		if hasCaller {
 			if s.networkConfig.IsPublicNet {
 				return nil, rpcInvalidParams("eth_call from is supported only on the local devnet")
 			}
 			from, _ := rawFrom.(string)
-			caller, ok := parseIDECallAddress(from)
+			var ok bool
+			caller, ok = parseIDECallAddress(from)
 			if !ok {
 				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
 			}
+		}
+		prefix := accountaddress.HRP + "1"
+		if !s.networkConfig.IsPublicNet && len(to) >= len(prefix) && strings.EqualFold(to[:len(prefix)], prefix) {
+			address, err := normalizeIDEReadAddress(to)
+			if err != nil {
+				return nil, errors.New("contract not found")
+			}
+			to = address
+		}
+		var result chain.ContractCallResult
+		var err error
+		if hasCaller {
 			result, err = s.devnet.CallContractAs(to, data, caller)
 		} else {
 			result, err = s.devnet.CallContract(to, data)

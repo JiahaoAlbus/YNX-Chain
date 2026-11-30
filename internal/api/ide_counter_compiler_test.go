@@ -501,6 +501,75 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetEthCallNativeTarget(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
+	alias, err := accountaddress.Encode(artifact.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent, err := accountaddress.Encode("0x0000000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badChecksum := alias[:len(alias)-1] + "q"
+	if badChecksum == alias {
+		badChecksum = alias[:len(alias)-1] + "p"
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+	selector := methods["observedTime()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for observedTime()")
+	}
+	params := func(target string) []any {
+		return []any{map[string]string{"to": target, "data": "0x" + selector}, "latest"}
+	}
+	var preview chain.ContractCallResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+		"address": alias, "function": "observedTime",
+	}, http.StatusOK, &preview)
+	want := fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix())
+	if preview.EncodedResult != want {
+		t.Fatalf("unexpected named preview: %+v", preview)
+	}
+	checkMissing := func(t *testing.T, serverURL, target string) {
+		t.Helper()
+		var response map[string]any
+		doRPC(t, serverURL, "eth_call", params(target), &response)
+		rpcErr, ok := response["error"].(map[string]any)
+		if _, result := response["result"]; result || !ok || rpcErr["code"] != float64(-32603) ||
+			rpcErr["message"] != "contract not found" {
+			t.Fatalf("unexpected unresolved target response: %v", response)
+		}
+	}
+	t.Run("canonical", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_call", params(artifact.Address), want)
+	})
+	t.Run("native-address", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_call", params(alias), want)
+	})
+	t.Run("uppercase-padded", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_call", params(" "+strings.ToUpper(alias)+" "), want)
+	})
+	for _, tc := range []struct{ name, target string }{
+		{"mixed-case", "Y" + alias[1:]},
+		{"wrong-checksum", badChecksum},
+		{"absent-contract", absent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMissing(t, server.URL, tc.target)
+		})
+	}
+	t.Run("public-rpc", func(t *testing.T) {
+		public := newServerWithConfig(d, ServerConfig{})
+		public.networkConfig.IsPublicNet = true
+		endpoint := httptest.NewServer(public.withHeaders(public.mux))
+		defer endpoint.Close()
+		assertRPCResultValue(t, endpoint.URL, "eth_call", params(artifact.Address), want)
+		checkMissing(t, endpoint.URL, alias)
+	})
+}
+
 func TestIDEDevnetReadCompiledCode(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
 	path := artifact.CompilerArtifact.ArtifactPath
