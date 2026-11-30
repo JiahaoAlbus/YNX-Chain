@@ -4,6 +4,7 @@ import { dirname, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { detectSandbox, resolveExecutable, sandboxLaunch } from "../../workspace-agent/src/sandbox.mjs";
+import { isWorkspacePath as safePath } from "../../workspace-agent/src/workspace-path.mjs";
 
 const OPERATIONS=new Set(["completion","definition","references","rename","format","diagnostics","documentSymbols"]),CPP_EXTENSIONS=new Set([".c",".cc",".cpp",".cxx",".h",".hh",".hpp",".hxx"]);
 const LSP_CONCURRENCY=bounded(process.env.YNX_CODE_LSP_CONCURRENCY,2,1,16),LSP_QUEUE_LIMIT=bounded(process.env.YNX_CODE_LSP_QUEUE,64,1,256);let activeLsp=0;const lspWaiters=[];
@@ -44,7 +45,6 @@ class LspRpc{constructor(child,signal){this.child=child;this.signal=signal;this.
 }}
 
 function validate(files,activePath,operation,position,newName,config){if(!files||typeof files!=="object"||Array.isArray(files)||Object.keys(files).length<1||Object.keys(files).length>256||!Object.hasOwn(files,activePath)||!OPERATIONS.has(operation)||!config.extensions.has(extname(activePath).toLowerCase()))throw fault(`A valid ${config.label} workspace and supported LSP operation are required.`,"invalid_language_request",400);if(!["format","diagnostics","documentSymbols"].includes(operation)&&(!position||!Number.isInteger(position.line)||!Number.isInteger(position.character)||position.line<0||position.character<0))throw fault("A zero-based LSP position is required.","invalid_language_position",400);if(operation==="rename"&&(typeof newName!=="string"||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newName)))throw fault("A valid replacement symbol is required.","invalid_rename_symbol",400);for(const[path,content]of Object.entries(files)){if(!safePath(path)||typeof content!=="string")throw fault("Language workspace contains an invalid file.","invalid_language_workspace",400)}}
-function safePath(value){return typeof value==="string"&&value.length>0&&value.length<=240&&!value.startsWith("/")&&!value.includes("\\")&&!value.split("/").some(part=>!part||part==="."||part==="..")&&/^[A-Za-z0-9_./ +@-]+$/.test(value)}
 function killGroup(child){try{if(process.platform!=="win32"&&child.pid)process.kill(-child.pid,"SIGKILL")}catch{}try{child.kill("SIGKILL")}catch{}}
 function fault(message,code,status){return Object.assign(new Error(message),{code,status})}
 function bounded(value,fallback,min,max){const parsed=Number(value||fallback);return Number.isInteger(parsed)&&parsed>=min&&parsed<=max?parsed:fallback}
