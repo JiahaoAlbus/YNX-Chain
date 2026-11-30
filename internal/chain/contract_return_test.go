@@ -470,6 +470,37 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 	})
 }
 
+func TestIDECompiledAllocationAndCallPanics(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-preview-panics.json", 2)
+	allocate := methods["allocationSize(uint256)"]
+	callback := methods["callBeforeAssignment()"]
+	if len(allocate) != 8 || len(callback) != 8 {
+		t.Fatal("missing compiler selectors")
+	}
+	t.Run("ordinary-allocation", func(t *testing.T) {
+		got, err := devnet.CallContract(address, "0x"+allocate+fmt.Sprintf("%064x", 9))
+		if err != nil || got.ReturnValue != "9" || got.EncodedResult != fmt.Sprintf("0x%064x", 9) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("compiled allocation returned %+v (%v), want 9", got, err)
+		}
+	})
+	// The compiler rejects lengths that do not fit uint64 before allocation.
+	tooWide := new(big.Int).Lsh(big.NewInt(1), 64)
+	for _, tc := range []struct{ name, call, want string }{
+		{"allocation-limit", "0x" + allocate + fmt.Sprintf("%064x", tooWide), "Panic(0x41): memory allocation exceeds Solidity limits"},
+		{"uninitialized-function-name", "callBeforeAssignment", "Panic(0x51): uninitialized internal function pointer"},
+		{"uninitialized-function-selector", "0x" + callback, "Panic(0x51): uninitialized internal function pointer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.call)
+			if !errors.Is(err, errEVMExecutionReverted) || !strings.Contains(err.Error(), tc.want) ||
+				got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Fatalf("compiled call returned %+v (%v), want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIDERevertReasonFallback(t *testing.T) {
 	reason := func(value string) []byte {
 		t.Helper()

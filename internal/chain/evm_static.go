@@ -600,6 +600,10 @@ func (vm *evmSubsetVM) ideRevertError() error {
 			return fmt.Errorf("%w: Panic(0x21): enum conversion out of bounds", errEVMExecutionReverted)
 		case 0x32:
 			return fmt.Errorf("%w: Panic(0x32): index out of bounds", errEVMExecutionReverted)
+		case 0x41:
+			return fmt.Errorf("%w: Panic(0x41): memory allocation exceeds Solidity limits", errEVMExecutionReverted)
+		case 0x51:
+			return fmt.Errorf("%w: Panic(0x51): uninitialized internal function pointer", errEVMExecutionReverted)
 		}
 	}
 	if !bytes.HasPrefix(data, []byte{0x08, 0xc3, 0x79, 0xa0}) { // Error(string)
