@@ -45,11 +45,20 @@ export function writeJsDebugInput(entry, bytes) {
   if(entry.inputEnded)throw Error('JavaScript target input is already closed');
   if(entry.consoleMode==='integratedTerminal') {
     const text=(entry.inputDecoder ||= new StringDecoder('utf8')).write(bytes);
-    if(text)entry.child.write(text);
-  } else entry.child.stdin.write(bytes);
+    if(text)entry.child.write(text);return true;
+  } else return entry.child.stdin.write(bytes);
+}
+// An acknowledgement means only that the original pipe accepted the bytes,
+// not that the target program consumed them. Never resend an unacknowledged frame.
+export function acceptJsDebugInput(entry, bytes, sequence, acknowledge, active) {
+  if(entry.consoleMode!=='internalConsole'||!Number.isSafeInteger(sequence)||sequence<1||sequence!==(entry.inputSequence||0)+1||entry.inputPending)throw Error('Invalid JavaScript input sequence');
+  entry.inputSequence=sequence;entry.inputPending=sequence;
+  const ready=writeJsDebugInput(entry,bytes);
+  const complete=()=>{if(entry.inputPending!==sequence)return;entry.inputPending=undefined;if(active()&&!entry.inputEnded)acknowledge(sequence);};
+  if(ready===false)entry.child.stdin.once('drain',complete);else complete();
 }
 export function endJsDebugInput(entry) {
-  if(entry.consoleMode!=='internalConsole'||entry.inputEnded)throw Error('JavaScript target input cannot be closed');
+  if(entry.consoleMode!=='internalConsole'||entry.inputEnded||entry.inputPending)throw Error('JavaScript target input cannot be closed');
   entry.inputEnded=true;entry.child.stdin.end();
 }
 export function observeJsDebugInputFailure(entry, onFailure) {
@@ -188,6 +197,8 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           for(const key of ['TMPDIR','TMP','TEMP','XDG_RUNTIME_DIR'])targetEnv[key]=context.ipcTemporary;
           for(const proof of pathIdentities)await assertWorkspacePathIdentity(proof);
           assertJsDebugLaunchActive(isClosed,entry);
+          if(message.inputReceipts!==undefined&&message.inputReceipts!==true)throw Error('Invalid JavaScript input receipt capability');
+          entry.inputReceipts=entry.consoleMode==='internalConsole'&&message.inputReceipts===true;
           clearTimeout(entry.timer);entry.phase='running';entry.timer=setTimeout(()=>retire(entry).catch(warn),deadlineMs);entry.timer.unref();
           entry.targetArgs=[...(entry.noDebug?[]:[`--inspect=127.0.0.1:${entry.port}`]),...message.args];entry.targetEnv=targetEnv;entry.targetCwd=cwd;
           const guardianEnv={...targetEnv,YNX_JS_DEBUG_SOCKET:path,YNX_JS_DEBUG_CREDENTIAL:credential,YNX_JS_DEBUG_LAUNCH:entry.id,YNX_LOCAL_PROJECT_ID:context.id};delete guardianEnv.NODE_OPTIONS;delete guardianEnv.VSCODE_INSPECTOR_OPTIONS;
@@ -197,12 +208,17 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();reply(jsTargetExitFrame(entry.targetExit));retire(entry).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
           else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
-          reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode});return;
+          reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
         if(guard){if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};await retire(entry);return;}
         if(message.op==='stop'){await retire(entry);return;}
-        if(message.op==='input'){writeJsDebugInput(entry,decodeJsDebugInput(message.data));return;}
+        if(message.op==='input'){
+          const bytes=decodeJsDebugInput(message.data);
+          if(entry.inputReceipts)acceptJsDebugInput(entry,bytes,message.sequence,sequence=>reply({kind:'input-accepted',sequence}),()=>!isClosed()&&!entry.closed&&!entry.stopping);
+          else {if(message.sequence!==undefined||entry.inputPending)throw Error('Original JavaScript input is unconfirmed');writeJsDebugInput(entry,bytes);}
+          return;
+        }
         if(message.op==='eof'){endJsDebugInput(entry);return;}
         if(message.op==='resize'){if(!Number.isInteger(message.columns)||!Number.isInteger(message.rows)||message.columns<1||message.columns>1000||message.rows<1||message.rows>1000)throw Error('Invalid JavaScript terminal size');if(entry.consoleMode==='integratedTerminal')entry.child.resize(message.columns,message.rows);return;}
         throw Error('Unsupported JavaScript debug request');
