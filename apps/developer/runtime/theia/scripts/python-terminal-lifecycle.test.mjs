@@ -116,6 +116,41 @@ test('an unconfirmed Python exit notification retains its first error and is nev
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.deepEqual(widget.exitStatus,{code:17,reason:2});
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.equal(deliveries,1);f.lifecycle.onStop();
 });
+test('a failed Python terminal disposal retains its original owner without replay',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose,failure=Error('original terminal disposal outcome unknown');let calls=0;
+ widget.dispose=()=>{calls++;throw failure;};
+ try{assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);assert.equal(f.lifecycle.entries.get(cap)?.phase,'abandon-unknown');assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);assert.equal(calls,1);f.lifecycle.onStop();assert.equal(calls,1);assert.ok(f.lifecycle.entries.has(cap));}
+ finally{widget.dispose=original;widget.dispose();}
+ assert.equal(f.lifecycle.entries.has(cap),false);
+});
+test('a Python disposal without a disposal event stays unconfirmed',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose;let calls=0,error;widget.dispose=()=>{calls++;};
+ try{assert.throws(()=>f.lifecycle.abandon(cap),value=>{error=value;return /disposal is unconfirmed/i.test(value.message);});assert.equal(f.lifecycle.entries.get(cap)?.phase,'abandon-unknown');assert.throws(()=>f.lifecycle.abandon(cap),value=>value===error);assert.equal(calls,1);f.lifecycle.onStop();}
+ finally{widget.dispose=original;widget.dispose();}
+});
+test('an observed Python disposal is not repeated when disposal subsequently throws',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose,failure=Error('late disposal failure');let calls=0;
+ widget.dispose=function(){calls++;original.call(widget);throw failure;};
+ try{assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);assert.equal(widget.isDisposed,true);assert.equal(f.lifecycle.entries.has(cap),false);f.lifecycle.abandon(cap);assert.equal(calls,1);f.lifecycle.onStop();}
+ finally{widget.dispose=original;if(!widget.isDisposed)widget.dispose();}
+});
+test('Python shutdown continues other terminal cleanup after one uncertain disposal',async()=>{
+ const f=fixture(),first=await f.lifecycle.prepare('one'),firstWidget=f.create(first),second=await f.lifecycle.prepare('two'),secondWidget=f.create(second),original=firstWidget.dispose,failure=Error('first disposal failed');let calls=0;
+ firstWidget.dispose=()=>{calls++;throw failure;};
+ try{assert.throws(()=>f.lifecycle.onStop(),error=>error instanceof AggregateError&&error.errors.includes(failure));assert.equal(calls,1);assert.equal(firstWidget.isDisposed,false);assert.equal(f.lifecycle.entries.get(first)?.phase,'abandon-unknown');assert.equal(secondWidget.isDisposed,true);assert.equal(f.lifecycle.entries.has(second),false);}
+ finally{firstWidget.dispose=original;firstWidget.dispose();if(!secondWidget.isDisposed)secondWidget.dispose();}
+});
+test('Python preparation timeout retains a failed disposal without an uncaught exception',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose,log=console.error,failure=Error('original timed disposal failure'),reported=[];let calls=0;
+ widget.dispose=()=>{calls++;throw failure;};console.error=(...args)=>reported.push(args);
+ try{const timeout=f.lifecycle.entries.get(cap).timeout;assert.doesNotThrow(()=>timeout._onTimeout());assert.equal(calls,1);assert.equal(f.lifecycle.entries.get(cap)?.phase,'abandon-unknown');assert.equal(f.lifecycle.entries.get(cap)?.timeout,undefined);assert.ok(reported.some(args=>args.includes(failure)));assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);assert.equal(calls,1);f.lifecycle.onStop();}
+ finally{console.error=log;widget.dispose=original;widget.dispose();}
+});
+test('reentrant Python shutdown does not dispose an already disposing terminal twice',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose;let calls=0;
+ widget.dispose=function(){calls++;f.lifecycle.onStop();return original.call(widget);};
+ try{f.lifecycle.abandon(cap);assert.equal(calls,1);assert.equal(widget.isDisposed,true);assert.equal(f.lifecycle.entries.has(cap),false);}finally{widget.dispose=original;if(!widget.isDisposed)widget.dispose();}
+});
 test('a replaced terminal widget cannot receive the original Python exit notification',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
  const client=f.watcher.getTerminalClient.bind(f.watcher);let deliveries=0;f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){deliveries++;client().onTerminalExitChanged(event);}});

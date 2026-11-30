@@ -56,7 +56,7 @@ class PythonTerminalLifecycle {
     this.installThreadLifecycle(session);
     const capability = globalThis.crypto.randomUUID();
     const entry = { sessionId, session, identity, workspace: context.workspace, projectId:context.projectId, phase: 'prepared' };
-    entry.timeout = setTimeout(() => this.abandon(capability), 30000); entry.timeout.unref?.();
+    entry.timeout = setTimeout(() => { try { this.abandon(capability); } catch (error) { try { console.error('Python terminal preparation cleanup is unconfirmed.', error); } catch {} } }, 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
   installThreadLifecycle(session) {
@@ -183,15 +183,30 @@ class PythonTerminalLifecycle {
     // Keep the original widget and error until its own disposal resolves it.
     if (entry.phase === 'finish-unknown') throw entry.finishError;
     if (entry.phase === 'finishing') throw Error('Python terminal exit delivery is in progress.');
+    if (entry.phase === 'abandon-unknown') throw entry.abandonError;
+    if (entry.phase === 'abandoning') throw Error('Python terminal disposal is in progress.');
+    clearTimeout(entry.timeout); entry.timeout = undefined;
     const widget = entry.widget;
-    this.release(capability);
-    if (entry.phase !== 'completed' && widget && !widget.isDisposed) widget.dispose();
+    if (entry.phase === 'completed' || !widget || widget.isDisposed) { this.release(capability); return; }
+    entry.phase = 'abandoning';
+    try {
+      widget.dispose();
+      if (this.entries.get(capability) === entry) {
+        if (!widget.isDisposed) throw Error('Python terminal disposal is unconfirmed.');
+        this.release(capability);
+      }
+    } catch (error) {
+      if (this.entries.get(capability) === entry) { entry.phase = 'abandon-unknown'; entry.abandonError = error; }
+      throw error;
+    }
   }
   onStop() {
-    this.stopped = true; this.creationListener?.dispose();
-    for (const session of [...this.threadLifecycles.keys()]) this.releaseThreadLifecycle(session);
-    for (const [capability, entry] of this.entries) if (entry.phase !== 'finish-unknown' && entry.phase !== 'finishing') this.abandon(capability);
-    for (const disposable of this.disposables.splice(0)) disposable.dispose();
+    this.stopped = true; const failures = [];
+    try { this.creationListener?.dispose(); } catch (error) { failures.push(error); }
+    for (const session of [...this.threadLifecycles.keys()]) try { this.releaseThreadLifecycle(session); } catch (error) { failures.push(error); }
+    for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','abandon-unknown','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
+    for (const disposable of this.disposables.splice(0)) try { disposable.dispose(); } catch (error) { failures.push(error); }
+    if (failures.length) throw new AggregateError(failures, 'Python terminal shutdown was not fully confirmed.');
   }
 }
 module.exports = { PythonTerminalLifecycle, COMMANDS };
