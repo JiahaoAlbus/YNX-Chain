@@ -644,6 +644,8 @@ func TestStaticEVMIdentifiersDoNotWaitForDevnetWriteLock(t *testing.T) {
 		{"/", "net_version", `[]`, "6423", ""},
 		{"/evm", "eth_chainId", `["unexpected"]`, "", "eth_chainId accepts no parameters"},
 		{"/", "net_version", `["unexpected"]`, "", "net_version accepts no parameters"},
+		{"/evm", "eth_call", `[]`, "", "eth_call requires a call object"},
+		{"/evm", "eth_call", `[{"to":"0x0000000000000000000000000000000000000001","data":"0x12345678"},"pending"]`, "", "eth_call supports only latest state"},
 	} {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":%q,"params":%s}`, tc.method, tc.params)
 		resp, err := client.Post(server.URL+tc.path, "application/json", strings.NewReader(body))

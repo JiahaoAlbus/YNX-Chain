@@ -1902,7 +1902,8 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 		}
 		return code, nil
 	}
-	if method == "ynx_getFeeModel" || s.devnet.EthereumNativeTransfersEnabled() {
+	// The native adapter does not handle contract previews.
+	if method != "eth_call" && (method == "ynx_getFeeModel" || s.devnet.EthereumNativeTransfersEnabled()) {
 		if result, handled, err := s.ethereumNativeResult(method, params); handled {
 			return result, err
 		}
@@ -1911,13 +1912,12 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 }
 
 func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
-	latestHeight := s.devnet.LatestHeight()
 	switch method {
 	case "eth_blockNumber":
 		if len(params) != 0 {
 			return nil, rpcInvalidParams("eth_blockNumber accepts no parameters")
 		}
-		return hexQuantity(latestHeight), nil
+		return hexQuantity(s.devnet.LatestHeight()), nil
 	case "eth_getBalance", "eth_getTransactionCount":
 		if len(params) < 1 || len(params) > 2 {
 			return nil, rpcInvalidParams(method + " requires an address and optional latest/pending block tag")
@@ -2092,7 +2092,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		}
 		return result.EncodedResult, nil
 	case "eth_getLogs":
-		filter, err := parseEVMLogFilter(params, latestHeight)
+		filter, err := parseEVMLogFilter(params, s.devnet.LatestHeight())
 		if err != nil {
 			return nil, rpcInvalidParams(err.Error())
 		}
