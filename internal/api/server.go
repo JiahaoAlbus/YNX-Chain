@@ -2316,6 +2316,9 @@ func preflightContract(name, source string) compileResult {
 	result.CompilerConfigHash = artifact.CompilerConfigHash
 	result.Compiler = artifact.Compiler
 	result.CompilerArtifact = artifact.CompilerArtifact
+	if result.CompilerArtifact != nil {
+		result.TruthfulNote = "Local devnet source preflight matched bytecode from an existing pinned Solidity compiler artifact."
+	}
 	result.CompilerExecutionStatus = artifact.CompilerExecutionStatus
 	result.RuntimeMode = artifact.RuntimeMode
 	result.VerifierMode = artifact.VerifierMode

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -128,6 +129,13 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 			}, http.StatusOK, &result)
 			if result.ArtifactKind != tc.want || (result.CompilerArtifact != nil) != (tc.want == "pinned-solc-bytecode-artifact") {
 				t.Fatalf("artifact kind = %q, want %q (compiler status = %s)", result.ArtifactKind, tc.want, result.CompilerExecutionStatus)
+			}
+			wantNote := "Bytecode is analyzer metadata"
+			if result.CompilerArtifact != nil {
+				wantNote = "matched bytecode from an existing pinned Solidity compiler artifact"
+			}
+			if !strings.Contains(result.TruthfulNote, wantNote) {
+				t.Fatalf("preflight note = %q, want it to describe %q", result.TruthfulNote, wantNote)
 			}
 		})
 	}
