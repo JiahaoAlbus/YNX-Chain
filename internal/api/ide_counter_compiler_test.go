@@ -724,6 +724,20 @@ contract JoinedHex {
 			t.Fatalf("preflight did not preserve the source literals: %+v", result.Functions)
 		}
 	})
+	t.Run("fixed-hex-numeric-spelling", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24; contract GroupedHex {
+    function leadingZero() public pure returns (bytes4) { return 0x00_01_02_03; }
+    function unevenGroups() public pure returns (bytes4) { return 0x1_2345678; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "GroupedHex", "source": source,
+		}, http.StatusOK, &result)
+		if !result.OK || len(result.Functions) != 2 ||
+			result.Functions[0].ReturnValue != "0x00_01_02_03" || result.Functions[1].ReturnValue != "0x1_2345678" {
+			t.Fatalf("preflight did not preserve the source literals: %+v", result.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

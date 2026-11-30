@@ -99,6 +99,25 @@ func TestContractFixedBytesABIReturn(t *testing.T) {
 	if got := decodeContractReturn(multi, []string{"bytes4", "bool"}); got != multi {
 		t.Errorf("decode multiple outputs: %q, want original bytes %q", got, multi)
 	}
+	t.Run("numeric-separators", func(t *testing.T) {
+		outputs := []string{"bytes4"}
+		for _, tc := range []struct{ literal, digits string }{
+			{"0x12_34_56_78", "12345678"}, {"0x1_2345678", "12345678"},
+			{"0x00_01_02_03", "00010203"}, {"0x12_ab_CD_ef", "12abcdef"},
+		} {
+			want := "0x" + tc.digits + strings.Repeat("00", 28)
+			if got := encodeContractReturn(tc.literal, outputs); got != want {
+				t.Errorf("encode %s: %q, want %q", tc.literal, got, want)
+			}
+		}
+		for _, value := range []string{
+			"0x12_34", "0x12_34_56_78_90", "0x_12345678", "0x1234__5678", "0x12345678_", "0x12_34_56_7z",
+		} {
+			if got, want := encodeContractReturn(value, outputs), evmHexData(value); got != want {
+				t.Errorf("encode unsupported %s: %q, want original fallback %q", value, got, want)
+			}
+		}
+	})
 }
 
 func TestContractQuotedHexABIReturn(t *testing.T) {

@@ -4955,6 +4955,7 @@ scan:
 
 func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {
 	if digits, numeric := strings.CutPrefix(value, "0x"); numeric {
+		digits = withoutSolidityNumericSeparators(digits)
 		if len(digits) != 2*width {
 			return word, false
 		}
@@ -5071,14 +5072,9 @@ func solidityIntegerLiteralDigits(value string) (string, int) {
 	if hexLiteral {
 		base, maxDigits = 16, 64
 	}
+	digits = withoutSolidityNumericSeparators(digits)
 	if digits == "" {
 		return "", 0
-	}
-	if strings.Contains(digits, "_") {
-		if digits[0] == '_' || digits[len(digits)-1] == '_' || strings.Contains(digits, "__") {
-			return "", 0
-		}
-		digits = strings.ReplaceAll(digits, "_", "")
 	}
 	digits = strings.TrimLeft(digits, "0")
 	if digits == "" {
@@ -5088,6 +5084,16 @@ func solidityIntegerLiteralDigits(value string) (string, int) {
 		return "", 0
 	}
 	return digits, base
+}
+
+func withoutSolidityNumericSeparators(digits string) string {
+	if !strings.Contains(digits, "_") {
+		return digits
+	}
+	if digits[0] == '_' || digits[len(digits)-1] == '_' || strings.Contains(digits, "__") {
+		return ""
+	}
+	return strings.ReplaceAll(digits, "_", "")
 }
 
 func decodeContractReturn(encoded string, outputs []string) string {
