@@ -10,6 +10,13 @@ import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assert
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), MAX_FRAME = 8 * 1024 * 1024;
+// Verification can yield while the owning socket is closed. Never create a
+// terminal after the supervisor has begun retiring the original session.
+export async function launchVerifiedDebugTerminal({ verify, active, spawn }) {
+  await verify();
+  if (!active()) throw Error('The original debug session ended before terminal launch');
+  return spawn();
+}
 // node-pty can report exitCode 0 together with a termination signal. The
 // signal is authoritative; an ordinary process exit code was not observed.
 export function pythonTerminalExitEvent(exit) {
@@ -293,6 +300,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
               }
               environment(data.env, args.env); launch = args;
             }
+            if (terminated || stopped || socket.destroyed) throw Error('The original debug session ended before forwarding the request');
             if (!child.stdin.write(encodeDap(dap)) && child.stdin.writableLength > MAX_FRAME) throw Error('Debug adapter input exceeded buffer bound');
           } else if (message.op === 'terminal') {
             if (!launch || !reverse || terminal || message.requestSeq !== reverse.seq || reverse.arguments?.kind !== 'integrated' || reverse.arguments?.argsCanBeInterpretedByShell) throw Error('Terminal request is not bound to this debug launch');
@@ -303,10 +311,19 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
             if (at < 1 || args.slice(1, at).some(a => !['-E', '-s', '-S', '-u', '-B', '-I'].includes(a)) || args[at + 1] !== String(allocation.ports[2]) || args[at + 2] !== '--') throw Error('Terminal command is not the pinned session launcher');
             const cwd = await within(request.cwd || launch.cwd || context.workspace);
             const terminalEnv = environment(data.env, request.env);
-            for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
-            terminal = pty.spawn('/usr/bin/sandbox-exec', ['-p', policy, command, ...args.slice(1)], { name: 'xterm-256color', cols: 80, rows: 24, cwd, env: terminalEnv });
-            terminal.onData(data => send({ kind: 'terminalData', data }));
-            terminal.onExit(exit => { terminalEnded = true; send(pythonTerminalExitEvent(exit)); });
+            await launchVerifiedDebugTerminal({
+              verify: async () => { for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof); },
+              active: () => !terminated && !stopped && !socket.destroyed,
+              // Register the exact terminal and its exit observer before
+              // yielding so stop() can see and retire the spawned process.
+              spawn: () => {
+                terminal = pty.spawn('/usr/bin/sandbox-exec', ['-p', policy, command, ...args.slice(1)], { name: 'xterm-256color', cols: 80, rows: 24, cwd, env: terminalEnv });
+                terminal.onData(data => send({ kind: 'terminalData', data }));
+                terminal.onExit(exit => { terminalEnded = true; send(pythonTerminalExitEvent(exit)); });
+                return terminal;
+              },
+            });
+            if (terminated || stopped || socket.destroyed) throw Error('The original debug session ended during terminal launch');
             child.stdin.write(encodeDap({ type: 'response', seq: 0, request_seq: reverse.seq, command: 'runInTerminal', success: true, body: { processId: terminal.pid } }));
             send({ kind: 'terminalReady', pid: terminal.pid });
           } else if (forwardDebugTerminalControl(message, terminal, terminalEnded)) { /* Already delivered or the original PTY has exited. */ }

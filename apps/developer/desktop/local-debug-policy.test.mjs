@@ -4,7 +4,16 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } from './local-debug-session.mjs';
+import * as supervisor from './local-debug-session.mjs';
+const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
+
+test('Python terminal is not spawned when its session closes during path verification',async()=>{
+ let release,entered,live=true,spawned=0;
+ const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const start=supervisor.launchVerifiedDebugTerminal({verify:async()=>{entered();await gate;},active:()=>live,spawn:()=>++spawned});
+ await waiting;live=false;release();await assert.rejects(start,/ended|closed|cancel/i);assert.equal(spawned,0);
+ live=true;assert.equal(await supervisor.launchVerifiedDebugTerminal({verify:async()=>{},active:()=>live,spawn:()=>++spawned}),1);
+});
 
 test('Python debug cwd resolves relative to the original project and rejects escapes',async()=>{
  const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-python-cwd-'))),root=join(base,'project'),outside=join(base,'outside');
