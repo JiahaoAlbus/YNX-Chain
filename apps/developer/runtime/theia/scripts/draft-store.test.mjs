@@ -340,6 +340,22 @@ test('a missing fresh-archive workspace binding cannot be treated as a legacy ar
   await assert.rejects(restarted.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'replacement draft'},null),{code:'RECOVERY_SCOPE'});
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+test('a retained workspace binding without its snapshots cannot be treated as an empty archive',async()=>{
+ const f=await fixture(),archive=join(f.archive,'a.json'),retained=join(f.archive,'saved-original');try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);const before=await readFile(archive),markerBefore=await readFile(join(f.archive,'workspace-identity.json'));await rename(archive,retained);
+  const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await reopened.list()).status,'unavailable');
+  await assert.rejects(reopened.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'replacement'},null),{code:'RECOVERY_DAMAGED'});assert.deepEqual(await readFile(retained),before);assert.deepEqual(await readFile(join(f.archive,'workspace-identity.json')),markerBefore);
+  await rename(retained,archive);const restored=await reopened.list();assert.equal(restored.status,'ready');assert.equal(restored.entries[0].text,'original unsaved draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('an interrupted first checkpoint with a complete pending snapshot remains recoverable',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),originalRename=io.rename,failure=Object.assign(Error('test checkpoint interruption'),{code:'EIO'});let interrupted=false;
+ try {
+  io.rename=async function(source,...args){if(typeof source==='string'&&source.includes('/.pending-')){interrupted=true;throw failure;}return originalRename.call(this,source,...args);};
+  await assert.rejects(f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'interrupted original draft'},null),error=>error===failure);assert.equal(interrupted,true);
+  io.rename=originalRename;const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});const result=await reopened.list();assert.equal(result.status,'read-only');assert.equal(result.entries[0].text,'interrupted original draft');assert.equal(await readFile(f.path,'utf8'),f.original);
+ }finally{io.rename=originalRename;await rm(f.root,{recursive:true,force:true});}
+});
 test('a capacity failure before the first checkpoint does not write a workspace binding',async()=>{
  const f=await fixture();try{
   const state=await f.store.load();await assert.rejects(f.store.persist(Array.from({length:65},(_,i)=>({uri:`untitled:${i}`,baseHash:null,text:'draft'})),state),{code:'RECOVERY_LIMIT'});
