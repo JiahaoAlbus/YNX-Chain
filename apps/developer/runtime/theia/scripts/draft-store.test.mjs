@@ -299,6 +299,41 @@ test('a live draft store does not adopt a replacement workspace at the same path
   await rm(f.workspace,{recursive:true});await rename(original,f.workspace);const restored=await f.store.list();assert.equal(restored.status,'ready');assert.equal(restored.entries[0].text,'original unsaved draft');
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+test('a fresh archive remains bound to its original workspace across a backend restart',async()=>{
+ const f=await fixture(),original=f.workspace+'-original';try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);await rename(f.workspace,original);await mkdir(f.workspace,{mode:0o700});await writeFile(f.path,f.original);
+  const restarted=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await restarted.list()).status,'unavailable');
+  await assert.rejects(restarted.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'replacement draft'},null),{code:'RECOVERY_SCOPE'});
+  await rm(f.workspace,{recursive:true});await rename(original,f.workspace);const recovered=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile});const result=await recovered.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'original unsaved draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('a missing fresh-archive workspace binding cannot be treated as a legacy archive',async()=>{
+ const f=await fixture();try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);const marker=join(f.archive,'workspace-identity.json');await rm(marker);
+  const restarted=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await restarted.list()).status,'unavailable');
+  await assert.rejects(restarted.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'replacement draft'},null),{code:'RECOVERY_SCOPE'});
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('a capacity failure before the first checkpoint does not write a workspace binding',async()=>{
+ const f=await fixture();try{
+  const state=await f.store.load();await assert.rejects(f.store.persist(Array.from({length:65},(_,i)=>({uri:`untitled:${i}`,baseHash:null,text:'draft'})),state),{code:'RECOVERY_LIMIT'});
+  await assert.rejects(readFile(join(f.archive,'workspace-identity.json')),{code:'ENOENT'});await f.store.upsertSnapshot({uri:'untitled:ok',baseHash:null,text:'retained'},null);assert.equal((await f.store.list()).entries[0].text,'retained');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('a linked workspace binding is refused without reading or modifying its target',async()=>{
+ const f=await fixture(),target=join(f.other,'foreign'),marker=join(f.archive,'workspace-identity.json');try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);await writeFile(target,'foreign content');await rm(marker);await symlink(target,marker);
+  const restarted=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await restarted.list()).status,'unavailable');
+  await assert.rejects(restarted.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'replacement'},null),{code:'RECOVERY_SCOPE'});assert.equal(await readFile(target,'utf8'),'foreign content');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+test('an existing legacy draft remains readable without assigning unproved workspace identity',async()=>{
+ const f=await fixture();try{
+  const data={schema:1,workspaceHash:hash(f.workspace),generation:1,entries:[{uri:f.uri,baseHash:f.baseHash,text:'legacy draft'}]};await writeFile(join(f.archive,'a.json'),JSON.stringify({data,sha256:hash(JSON.stringify(data))}));
+  const store=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile,processLease:async(_directory,task)=>task()});assert.equal((await store.list()).entries[0].text,'legacy draft');
+  await store.upsertSnapshot({uri:'untitled:other',baseHash:null,text:'new draft'},null);await assert.rejects(readFile(join(f.archive,'workspace-identity.json')),{code:'ENOENT'});
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 for(const kind of ['profile','archive'])test(`a live draft store retains its original ${kind} when that directory is replaced`,async()=>{
  const f=await fixture(),target=kind==='profile'?f.profile:f.archive,original=target+'-original';try{
   await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);await rename(target,original);await mkdir(target,{mode:0o700});

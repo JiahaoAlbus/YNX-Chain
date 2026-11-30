@@ -82,8 +82,9 @@ class DraftRecoveryStore {
     if (!entry || typeof entry.text !== 'string' || Buffer.byteLength(entry.text) > MAX_DRAFT || entry.baseHash !== null && !/^[a-f0-9]{64}$/.test(entry.baseHash || '')) throw fault('RECOVERY_LIMIT', 'This draft exceeds the automatic backup limit. Save it before closing.');
     await this.path(entry.uri);
   }
-  async readArchive(path) {
+  async readArchive(path, expected) {
     const before=await fs.lstat(path);if(!before.isFile() || before.isSymbolicLink() || !Number.isSafeInteger(before.size) || before.size<0 || before.size>MAX_ARCHIVE)throw fault('RECOVERY_DAMAGED','Draft archive changed or exceeds its limit.');
+    if(expected && ['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].some(key=>before[key]!==expected[key]))throw fault('RECOVERY_SCOPE','Draft workspace identity changed. Existing backups were kept.');
     const flags=require('node:fs').constants;let handle;
     try{handle=await fs.open(path,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);}catch(error){if(['ENOENT','ELOOP'].includes(error.code))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');throw error;}
     try{const same=stat=>stat.isFile()&&stat.size<=MAX_ARCHIVE&&['dev','ino','uid','gid','mode','nlink','size','mtimeMs','ctimeMs'].every(key=>stat[key]===before[key]);
@@ -95,8 +96,21 @@ class DraftRecoveryStore {
       return buffer.subarray(0,used).toString('utf8');
     }finally{await handle.close();}
   }
+  async workspaceBinding(scope) {
+    const file = join(scope.directory, 'workspace-identity.json');
+    let stat;
+    try { stat = await fs.lstat(file); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) || stat.size > 1024 || typeof process.getuid === 'function' && stat.uid !== process.getuid()) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
+    let binding;
+    try { binding = JSON.parse(await this.readArchive(file, stat)); } catch (error) { throw Object.assign(fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.'), { cause: error }); }
+    const identity = scope.identities[0];
+    if (binding?.schema !== 1 || typeof binding.device !== 'string' || typeof binding.inode !== 'string' || !/^[0-9]+$/.test(binding.device) || !/^[0-9]+$/.test(binding.inode) || binding.device !== String(identity.dev) || binding.inode !== String(identity.ino))
+      throw fault('RECOVERY_SCOPE', 'Draft workspace identity changed. Existing backups were kept.');
+    return binding;
+  }
   async load() {
     const scope = await this.scope(), valid = [], damaged = [];
+    const binding = await this.workspaceBinding(scope);
     const names = await fs.readdir(scope.directory), pending = names.filter(name => /^\.pending-[a-f0-9-]+$/.test(name));
     if (pending.length > 8) throw fault('RECOVERY_DAMAGED', 'Interrupted draft backups were kept for review.');
     for (const name of ['a.json', 'b.json', ...pending]) {
@@ -104,10 +118,13 @@ class DraftRecoveryStore {
       try {
         const envelope = JSON.parse(await this.readArchive(path)), data = envelope.data;
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 || !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES || envelope.sha256 !== hash(JSON.stringify(data))) throw Error('Invalid archive');
+        if (data.workspaceIdentityRequired === true && !binding) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
+        if (data.workspaceIdentityRequired !== undefined && data.workspaceIdentityRequired !== true) throw Error('Invalid workspace identity requirement');
         const identities = new Set();
         for (const entry of data.entries) { await this.validate(entry); if (identities.has(entry.uri)) throw Error('Duplicate draft'); identities.add(entry.uri); }
         valid.push(data);
       } catch (error) {
+        if (error?.code === 'RECOVERY_SCOPE') throw error;
         // I/O and permission failures do not prove that this archive is bad;
         // returning an older snapshot would conceal a potentially newer one.
         // A missing archive retains the existing read-only recovery behavior.
@@ -118,7 +135,7 @@ class DraftRecoveryStore {
     valid.sort((a, b) => b.generation - a.generation);
     if (valid.some((entry, index) => index > 0 && entry.generation === valid[index - 1].generation && JSON.stringify(entry) !== JSON.stringify(valid[index - 1]))) damaged.push('conflicting-snapshots');
     if (!valid.length && damaged.length) throw fault('RECOVERY_DAMAGED', 'Draft backups need review. Existing backups have been kept.');
-    return { generation: valid[0]?.generation || 0, entries: valid[0]?.entries || [], damaged: [...new Set([...damaged, ...pending.map(name => join(scope.directory, name))])] };
+    return { generation: valid[0]?.generation || 0, entries: valid[0]?.entries || [], damaged: [...new Set([...damaged, ...pending.map(name => join(scope.directory, name))])], binding };
   }
   async list() {
     try { const state = await this.operation(() => this.load(), true); return { status: state.damaged.length ? 'read-only' : 'ready', entries: state.entries, generation: state.generation, warning: state.damaged.length ? 'An older draft snapshot was recovered; damaged backups were kept for review.' : undefined }; }
@@ -149,9 +166,18 @@ class DraftRecoveryStore {
   async persist(entries, state) {
     if (state.damaged.length) throw fault('RECOVERY_DAMAGED', 'Damaged backups were kept. Save changes manually before closing.');
     const scope = await this.scope(), generation = state.generation + 1;
-    const data = { schema: 1, workspaceHash: scope.workspaceHash, generation, entries };
+    const createBinding = !state.binding && state.generation === 0;
+    const data = { schema: 1, workspaceHash: scope.workspaceHash, generation, entries, ...(state.binding || createBinding ? { workspaceIdentityRequired: true } : {}) };
     const serialized = JSON.stringify({ data, sha256: hash(JSON.stringify(data)) });
     if (Buffer.byteLength(serialized) > MAX_ARCHIVE || entries.length > MAX_ENTRIES) throw fault('RECOVERY_LIMIT', 'Automatic draft backup is full. Save changes before closing.');
+    if (createBinding) {
+      const marker = join(scope.directory, 'workspace-identity.json'), identity = scope.identities[0];
+      const handle = await fs.open(marker, 'wx', 0o600);
+      try { await handle.writeFile(JSON.stringify({ schema: 1, device: String(identity.dev), inode: String(identity.ino) })); await handle.sync(); } finally { await handle.close(); }
+      const directory = await fs.open(scope.directory, 'r');
+      try { await directory.sync(); } catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; } finally { await directory.close(); }
+      if (!await this.workspaceBinding(scope)) throw fault('RECOVERY_SCOPE', 'Draft workspace identity is unavailable. Existing backups were kept.');
+    }
     const target = join(scope.directory, generation % 2 ? 'a.json' : 'b.json'), temporary = join(scope.directory, `.pending-${randomUUID()}`);
     const handle = await fs.open(temporary, 'wx', 0o600);
     try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }

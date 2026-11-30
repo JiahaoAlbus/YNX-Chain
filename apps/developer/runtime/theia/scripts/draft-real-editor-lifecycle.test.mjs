@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {mkdtemp,mkdir,realpath,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,realpath,writeFile,readFile,rename,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -56,6 +56,18 @@ test('a malformed recovery listing leaves the real saved archive and editor unto
  const service={...api,async list(){const listing=await api.list();return {...listing,entries:[...listing.entries,{uri:'file:///other.js',text:42,baseHash:null}]};},async upsertSnapshot(...args){writes++;return api.upsertSnapshot(...args);},async removeSnapshot(...args){writes++;return api.removeSnapshot(...args);}};
  const recovery=new DraftRecoveryContribution({all:[],async open(){opens++;throw Error('unexpected editor open');}},service,{warn(){},info(){}},{});
  await assert.rejects(recovery.restore(),/recovery.*invalid/i);assert.equal(opens,0);assert.equal(writes,0);assert.deepEqual(await readFile(archive),before);assert.equal(await readFile(file,'utf8'),'disk contents');assert.equal((await store.list()).entries[0].text,'unsaved draft');
+});
+test('a replaced workspace never receives a previous workspace draft after restart',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-workspace-replaced-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),original=join(root,'workspace-original'),profile=join(root,'profile'),file=join(workspace,'main.js'),lease=async(_directory,task)=>task();await mkdir(workspace);await mkdir(profile);await writeFile(file,'same saved content');
+ const uri=pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile,processLease:lease}),baseline=await store.getBaseline(uri,'same saved content');await store.upsertSnapshot({uri,text:'original unsaved draft',baseHash:baseline.hash},null);
+ await rename(workspace,original);await mkdir(workspace);await writeFile(file,'same saved content');let opens=0;
+ const replacement=new DraftRecoveryContribution({all:[],async open(){opens++;throw Error('replacement must not open');}},createDraftApi(new DraftRecoveryStore({workspace,profile,processLease:lease})),{warn(){},info(){}},{});
+ assert.equal(await replacement.restore(),'unavailable');assert.equal(opens,0);assert.equal(await readFile(file,'utf8'),'same saved content');
+ await rm(workspace,{recursive:true});await rename(original,workspace);
+ const recovered={dirty:false,version:1,text:'same saved content',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};
+ const originalRecovery=new DraftRecoveryContribution({all:[],async open(){return{editor:{document:recovered}};}},createDraftApi(new DraftRecoveryStore({workspace,profile,processLease:lease})),{warn(){},info(){}},{});
+ assert.equal(await originalRecovery.restore(),'ready');assert.equal(recovered.text,'original unsaved draft');assert.equal(await readFile(file,'utf8'),'same saved content');
 });
 test('real editor views preserve both sides when a user opens a conflict recovery copy',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-conflict-')));t.after(()=>rm(root,{recursive:true,force:true}));
