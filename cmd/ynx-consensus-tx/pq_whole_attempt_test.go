@@ -162,8 +162,17 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 				return
 			}
 			if tc.name == "outcome-conflict" {
-				if !errors.Is(err, os.ErrExist) || output.Len() != 0 {
-					t.Fatalf("publication failure reported a CheckTx outcome: %v", err)
+				if !errors.Is(err, os.ErrExist) {
+					t.Fatalf("publication failure cause was lost: %v", err)
+				}
+				var observed pqWholeAttempt
+				if decodeErr := json.Unmarshal(output.Bytes(), &observed); decodeErr != nil ||
+					observed.Status != "unknown" || observed.RecordBinding != "unverified" ||
+					observed.ABCITransactionHash != original.ABCITransactionHash || observed.BatchHash != original.BatchHash ||
+					observed.NativeGenesisHash != original.NativeGenesisHash || observed.AttemptID != "" ||
+					observed.CheckTxCode != nil || observed.CheckTxLog != "" ||
+					!strings.Contains(observed.Error, "could not retain CheckTx outcome") {
+					t.Fatalf("publication failure did not report the original UNKNOWN: %+v %v", observed, decodeErr)
 				}
 				after, err := os.ReadFile(outcomePath)
 				if err != nil || !bytes.Equal(after, conflictingOutcome) {

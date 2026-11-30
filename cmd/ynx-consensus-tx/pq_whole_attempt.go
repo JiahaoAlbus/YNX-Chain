@@ -134,9 +134,11 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	if err := publishWholeAttempt(root, wholeAttemptOutcomeName(name), attempt); err != nil {
 		retainErr := fmt.Errorf("could not retain CheckTx outcome for %s; read original attempt before any further action: %w", attempt.ABCITransactionHash, err)
 		if attempt.Error != "" {
-			return errors.Join(retainErr, errors.New(attempt.Error))
+			retainErr = errors.Join(retainErr, errors.New(attempt.Error))
 		}
-		return retainErr
+		// Report UNKNOWN using the identity derived from the signed original.
+		unresolved := unverifiedWholeAttempt(original, retainErr.Error())
+		return errors.Join(retainErr, json.NewEncoder(output).Encode(unresolved))
 	}
 	return writeSubmissionResult(output, attempt)
 }

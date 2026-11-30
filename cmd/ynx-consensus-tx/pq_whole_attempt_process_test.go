@@ -152,13 +152,15 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 	if err := os.WriteFile(wirePath, signedWholeFixture(t, ynxauth.TransactionPurpose), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"legacy-truncated", "interrupted-checktx"} {
+	for _, name := range []string{"legacy-truncated", "interrupted-checktx", "outcome-write-conflict"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			original, payload, attemptPath, err := originalWholeAttempt(wirePath, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
+			const truncatedRecord = `{"schema":"ynx-consensus-pq-whole-attempt/v1",`
+			outcomePath := filepath.Join(dir, wholeAttemptOutcomeName(filepath.Base(attemptPath)))
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			var queries, broadcasts atomic.Int32
@@ -205,6 +207,13 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 					if !bytes.Equal(request.Params.Tx, payload) {
 						t.Error("CLI changed the signed original")
 					}
+					if name == "outcome-write-conflict" {
+						if err := os.WriteFile(outcomePath, []byte(truncatedRecord), 0600); err != nil {
+							t.Error(err)
+						}
+						http.Error(w, "CheckTx response unavailable", http.StatusBadGateway)
+						return
+					}
 					close(received)
 					select {
 					case <-r.Context().Done():
@@ -217,11 +226,33 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 			defer server.Close()
 			defer close(release)
 			submitArgs := []string{"submit-pq-whole", "-wire", wirePath, "-rpc", server.URL, "-attempt-dir", dir}
-			if name == "legacy-truncated" {
-				if err := os.WriteFile(attemptPath, []byte(`{"schema":"ynx-consensus-pq-whole-attempt/v1",`), 0600); err != nil {
+			switch name {
+			case "legacy-truncated":
+				if err := os.WriteFile(attemptPath, []byte(truncatedRecord), 0600); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			case "outcome-write-conflict":
+				submit := exec.CommandContext(ctx, binary, submitArgs...)
+				var diagnostics bytes.Buffer
+				submit.Stderr = &diagnostics
+				output, err := submit.Output()
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+					t.Fatalf("unretained CheckTx outcome did not fail: %v", err)
+				}
+				var observed pqWholeAttempt
+				if err := json.Unmarshal(output, &observed); err != nil || observed.Status != "unknown" ||
+					observed.BatchHash != original.BatchHash || observed.ABCITransactionHash != original.ABCITransactionHash ||
+					observed.NativeGenesisHash != original.NativeGenesisHash || observed.CheckTxCode != nil ||
+					observed.CheckTxLog != "" || observed.RecordBinding != "unverified" || observed.AttemptID != "" {
+					t.Fatalf("failed outcome write did not report the original UNKNOWN: stdout=%q stderr=%q", output, diagnostics.String())
+				}
+				for _, cause := range []string{"Status: 502 Bad Gateway", "could not retain CheckTx outcome"} {
+					if !strings.Contains(observed.Error, cause) || !strings.Contains(diagnostics.String(), cause) {
+						t.Fatalf("failed outcome write lost %q: %+v stderr=%q", cause, observed, diagnostics.String())
+					}
+				}
+			default:
 				submit := exec.CommandContext(ctx, binary, submitArgs...)
 				if err := submit.Start(); err != nil {
 					t.Fatal(err)
@@ -257,9 +288,9 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 				observed.BatchHash != original.BatchHash || observed.ABCITransactionHash != original.ABCITransactionHash {
 				t.Fatalf("offline recovery lost original unknown: %+v %v", observed, err)
 			}
-			if name == "legacy-truncated" && (observed.RecordBinding != "unverified" || observed.AttemptID != "" ||
+			if name != "interrupted-checktx" && (observed.RecordBinding != "unverified" || observed.AttemptID != "" ||
 				!strings.Contains(observed.Error, "unexpected end of JSON input")) {
-				t.Fatalf("legacy truncation cause or unverified binding was lost: %+v", observed)
+				t.Fatalf("stored truncation cause or unverified binding was lost: %+v", observed)
 			}
 			if name == "interrupted-checktx" && (observed.RecordBinding != "" || observed.AttemptID == "") {
 				t.Fatalf("interrupted original lost its complete initial record: %+v", observed)
@@ -279,6 +310,12 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 			after, err := os.ReadFile(attemptPath)
 			if err != nil || !bytes.Equal(originalRecord, after) {
 				t.Fatalf("recovery changed the saved attempt bytes: %v", err)
+			}
+			if name == "outcome-write-conflict" {
+				after, err := os.ReadFile(outcomePath)
+				if err != nil || string(after) != truncatedRecord {
+					t.Fatalf("recovery changed the conflicting outcome bytes: %v", err)
+				}
 			}
 			t.Logf("original status=unknown identities=%d test submissions=%d unchanged record", queries.Load(), broadcasts.Load())
 		})
