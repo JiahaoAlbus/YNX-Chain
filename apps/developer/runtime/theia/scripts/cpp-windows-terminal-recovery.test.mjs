@@ -147,6 +147,16 @@ test('lost acknowledgement is never resent or concurrently duplicated',async()=>
   assert.equal(await first,false);const outcome=await Promise.race([second,new Promise(resolve=>setTimeout(()=>resolve('pending'),100))]);assert.equal(outcome,false);assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
  } finally {view.pty.close();}
 });
+test('a stalled Windows acknowledgement stays unknown without replay and accepts its late original receipt',async()=>{
+ const request=randomUUID(),calls=[];let release;
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:true,unknown:false,outputUnavailable:false,code:0};if(frame.op==='ack')return new Promise(resolve=>release=resolve);throw Error('unexpected');}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10,ackTimeoutMs:20});
+ try{
+  await waitFor(()=>view.ended);const first=view.acknowledge();await waitFor(()=>typeof release==='function');
+  assert.equal(await Promise.race([first,new Promise(resolve=>setTimeout(()=>resolve('stalled'),100))]),false);assert.match(viewUi.text(),/acknowledgement is unknown/i);assert.doesNotMatch(viewUi.text(),/record was retained/i);assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
+  release({op:'acknowledged',request});await waitFor(()=>viewUi.text().includes('terminal acknowledged'));assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='ack').length,1);
+ }finally{view.pty.close();}
+});
 test('a Unicode character split across input events is sent intact',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};return{op:'control-accepted',request};}};
  const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});

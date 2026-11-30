@@ -8,9 +8,9 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
-  function rpc(frame, requireOpen = false, onReply) {
+  function rpc(frame, requireOpen = false, onReply, ticket) {
     const result = queue.then(async () => {
-      if (requireOpen && (closed || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
+      if (requireOpen && (closed || ticket?.cancelled || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
         const reply = await channel.call(frame);
         if (frame.op === 'resize' && notSent(reply)) { ready = false; losePartialInput(); dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
@@ -111,6 +111,19 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
-  return { terminal, pty, get ended() { return ended && !unknown; }, async acknowledge() { if (!ended || unknown || acknowledged || ackRequested || closed) return false; ackRequested = true; try { const result = await rpc({ op: 'ack', request }, true); if (result.op !== 'acknowledged' || result.request !== request) throw Error(); acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); return true; } catch { warning('Original task acknowledgement is unknown; its record was retained.'); return false; } } };
+  return { terminal, pty, get ended() { return ended && !unknown; }, async acknowledge() {
+    if (!ended || unknown || acknowledged || ackRequested || closed) return false;
+    ackRequested = true; const ticket = { cancelled: false }; let timer;
+    const original = rpc({ op: 'ack', request }, true, undefined, ticket).then(result => {
+      if (result?.op !== 'acknowledged' || result.request !== request) throw Error('Invalid original acknowledgement.');
+      acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); return true;
+    });
+    try {
+      const confirmed = await Promise.race([original, new Promise(resolve => { timer = setTimeout(() => { ticket.cancelled = true; resolve(false); }, options.ackTimeoutMs ?? 10000); timer.unref?.(); })]);
+      if (confirmed) return true;
+    } catch {}
+    finally { clearTimeout(timer); }
+    warning('Original task acknowledgement is unknown; review its original status before retrying.'); return false;
+  } };
 }
 module.exports = { createWindowsRecoveredTerminal };
