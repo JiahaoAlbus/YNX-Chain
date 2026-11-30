@@ -15,6 +15,16 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
     ...options.messages,
   };
   const unavailable = () => Error(messages.unavailable);
+  function observe(execution) {
+    const task=execution?.task, definition=task?.definition, scope=task?.scope, uri=scope?.uri;
+    const marked=!!definition && Object.hasOwn(definition,'__ynxExecutionRequest'), request=definition?.__ynxExecutionRequest;
+    // TaskExecution and Task objects can remain the same while their exposed
+    // ownership or project fields change during an asynchronous barrier.
+    return [execution,task,definition,marked,request,typeof request==='string' && ownRequests.has(request),task?.source,task?.name,scope,uri,uri?.scheme,uri?.fsPath];
+  }
+  const same = (snapshot, executions) => Array.isArray(executions) && snapshot.length===executions.length && snapshot.every((item,index) => {
+    const current=observe(executions[index]); return item.every((value,field)=>Object.is(value,current[field]));
+  });
   async function barrier() {
     if (typeof vscode.commands?.executeCommand !== 'function') throw unavailable();
     const value = await vscode.commands.executeCommand('ynx.workbench.awaitTaskRestoration', generation);
@@ -27,19 +37,17 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
       await barrier();
       const tasks = vscode.tasks?.taskExecutions;
       if (!Array.isArray(tasks)) throw unavailable();
+      const observed = tasks.map(observe);
       const seenOwned = new Set();
-      for (const execution of tasks) {
-        const task = execution?.task, definition = task?.definition;
-        const marked = definition && Object.hasOwn(definition, '__ynxExecutionRequest');
-        const legacyOwned = task?.source === 'YNX C/C++' || /^YNX: (?:Build|Run) active C(?:\+\+)?$/.test(task?.name || '');
+      for (const item of observed) {
+        const [, , , marked, request, owned, source, name, , , scheme, path] = item;
+        const legacyOwned = source === 'YNX C/C++' || /^YNX: (?:Build|Run) active C(?:\+\+)?$/.test(name || '');
         if (!marked && !legacyOwned) continue;
-        const request = definition?.__ynxExecutionRequest;
-        if (typeof request === 'string' && ownRequests.has(request)) {
+        if (owned) {
           if (seenOwned.has(request)) throw Error(messages.ambiguous);
           seenOwned.add(request); continue;
         }
-        const uri = task?.scope?.uri, path = uri?.fsPath;
-        if (uri?.scheme === 'file' && typeof path === 'string' && isAbsolute(path)) {
+        if (scheme === 'file' && typeof path === 'string' && isAbsolute(path)) {
           let actual; try { actual = await canonical(path); } catch { throw unavailable(); }
           if (actual !== root) continue;
         }
@@ -48,12 +56,12 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
       await barrier();
       const current = vscode.tasks?.taskExecutions;
       if (!Array.isArray(current)) throw unavailable();
-      if (tasks.length === current.length && tasks.every((value, index) => value === current[index])) { checkedSnapshot = [...current]; return; }
+      if (same(observed,current)) { checkedSnapshot = observed; return; }
     }
   }
   function assertCurrent() {
     const current = vscode.tasks?.taskExecutions;
-    if (!checkedSnapshot || !Array.isArray(current) || checkedSnapshot.length !== current.length || checkedSnapshot.some((value, index) => value !== current[index])) throw Error(messages.changed);
+    if (!checkedSnapshot || !same(checkedSnapshot,current)) throw Error(messages.changed);
   }
   return { verify, assertCurrent };
 }

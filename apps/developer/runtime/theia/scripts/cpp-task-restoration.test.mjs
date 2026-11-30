@@ -96,6 +96,23 @@ test('configuration opening cannot refocus an old project after its async docume
 test('a task arriving after the asynchronous readiness check invalidates the final dispatch snapshot',async()=>{
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});await guard.verify();f.set([marked('late','/project')]);assert.throws(()=>guard.assertCurrent(),/changed|unavailable/);
 });
+test('an existing task whose request changes during the restoration barrier is rechecked',async()=>{
+ let release,entered,calls=0;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),task={task:{definition:{type:'process'},scope:{uri:{scheme:'file',fsPath:'/project'}}}};
+ const vscode={tasks:{taskExecutions:[task]},commands:{async executeCommand(){if(++calls===2){entered();await gate;}return 1;}}};
+ const guard=createCppRestorationGuard(vscode,'/project',new Set(),{realpath:async path=>path}),pending=guard.verify();await waiting;task.task.definition.__ynxExecutionRequest='old';release();await assert.rejects(pending,/previous C\/C\+\+ task/);
+});
+test('an existing task whose project or request changes after verification invalidates dispatch',async()=>{
+ for(const mutate of [task=>{task.task.definition.__ynxExecutionRequest='old';},task=>{task.task.scope.uri.fsPath='/project';},task=>{task.task.name='YNX: Build active C++';}]){
+  const f=fixture(),task={task:{definition:{type:'process'},scope:{uri:{scheme:'file',fsPath:'/other'}},name:'ordinary'}};f.set([task]);const guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});await guard.verify();mutate(task);assert.throws(()=>guard.assertCurrent(),/changed/);
+ }
+});
+test('the registered C++ run does not save or dispatch after a task handle changes identity',async t=>{
+ const f=await admissionFixture(t),task={task:{definition:{type:'process'},scope:{uri:{scheme:'file',fsPath:f.root}}}};f.vscode.tasks.taskExecutions=[task];
+ let release,entered,calls=0,saves=0;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ f.document.save=async()=>{saves++;return true;};f.vscode.commands.executeCommand=async()=>{if(++calls===2){entered();await gate;}return 1;};
+ const pending=f.commands.get('ynx.cpp.runActive')();await waiting;task.task.definition.__ynxExecutionRequest='old';release();await pending;
+ assert.equal(saves,0);assert.equal(f.state.active.size,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/previous C\/C\+\+ task/);
+});
 test('normal C++ configuration opens its existing project task file after a stable save and restoration check',async t=>{
  const expected={kind:'project task file'},f=await admissionFixture(t,{buildTasks:{existingConfiguration:async()=>'/project/tasks.json'}});let shown;
  f.document.save=async()=>true;f.vscode.workspace.openTextDocument=async uri=>{assert.equal(uri.fsPath,'/project/tasks.json');return expected;};f.vscode.window.showTextDocument=async value=>{shown=value;};
