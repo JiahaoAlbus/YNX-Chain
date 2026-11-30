@@ -33,6 +33,11 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	outputPath := filepath.Join("artifacts", "build-info", artifactInfo.BuildInfoID+".output.json")
+	compilerOutput, err := os.ReadFile(filepath.Join(root, outputPath))
+	if err != nil {
+		t.Fatal(err)
+	}
 	source, err := os.ReadFile(filepath.Join(root, sourcePath))
 	if err != nil {
 		t.Fatal(err)
@@ -54,25 +59,33 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
 	defer server.Close()
 	for _, tc := range []struct {
-		name string
-		want string
+		name   string
+		target string
+		output []byte
+		change string
+		want   string
 	}{
-		{"shanghai", "pinned-solc-bytecode-artifact"},
-		{"paris", "source-analyzer-artifact"},
-		{"missing", "source-analyzer-artifact"},
+		{"shanghai", "shanghai", compilerOutput, "", "pinned-solc-bytecode-artifact"},
+		{"paris", "paris", compilerOutput, "", "source-analyzer-artifact"},
+		{"missing-target", "", compilerOutput, "", "source-analyzer-artifact"},
+		{"mismatched-output", "shanghai", []byte(`{"id":"different-build","output":{}}`), "", "source-analyzer-artifact"},
+		{"missing-output", "shanghai", nil, "", "source-analyzer-artifact"},
+		{"mismatched-abi", "shanghai", compilerOutput, "abi", "source-analyzer-artifact"},
+		{"mismatched-creation-bytecode", "shanghai", compilerOutput, "bytecode", "source-analyzer-artifact"},
+		{"mismatched-runtime-bytecode", "shanghai", compilerOutput, "deployedBytecode", "source-analyzer-artifact"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := build
-			if tc.name != "shanghai" {
+			if tc.target != "shanghai" {
 				var changed map[string]any
 				if err := json.Unmarshal(build, &changed); err != nil {
 					t.Fatal(err)
 				}
 				settings := changed["input"].(map[string]any)["settings"].(map[string]any)
-				if tc.name == "missing" {
+				if tc.target == "" {
 					delete(settings, "evmVersion")
 				} else {
-					settings["evmVersion"] = tc.name
+					settings["evmVersion"] = tc.target
 				}
 				var err error
 				data, err = json.Marshal(changed)
@@ -83,11 +96,37 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 			if err := os.WriteFile(buildPath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if tc.output != nil {
+				if err := os.WriteFile(outputPath, tc.output, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			artifactBytes := artifact
+			if tc.change != "" {
+				var changed map[string]json.RawMessage
+				if err := json.Unmarshal(artifact, &changed); err != nil {
+					t.Fatal(err)
+				}
+				changed[tc.change] = json.RawMessage(`"0x6000"`)
+				if tc.change == "abi" {
+					changed[tc.change] = json.RawMessage(`[]`)
+				}
+				var err error
+				artifactBytes, err = json.Marshal(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(artifactPath, artifactBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			var result compileResult
 			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
 				"name": "SampleEVMWriteCounter", "source": string(source),
 			}, http.StatusOK, &result)
-			if result.ArtifactKind != tc.want || (result.CompilerArtifact != nil) != (tc.name == "shanghai") {
+			if result.ArtifactKind != tc.want || (result.CompilerArtifact != nil) != (tc.want == "pinned-solc-bytecode-artifact") {
 				t.Fatalf("artifact kind = %q, want %q (compiler status = %s)", result.ArtifactKind, tc.want, result.CompilerExecutionStatus)
 			}
 		})

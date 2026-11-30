@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -81,6 +82,7 @@ type hardhatABIEntry struct {
 }
 
 type hardhatBuildInfoFile struct {
+	ID          string `json:"id"`
 	SolcVersion string `json:"solcVersion"`
 	Input       struct {
 		Sources map[string]struct {
@@ -138,6 +140,9 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 		}
 		compiledSource, ok := hardhatBuildInfoSource(root, artifact.BuildInfoID, artifact.SourceName)
 		if !ok || (hashParts("source", compiledSource) != sourceHash && hashParts("source", strings.TrimSpace(compiledSource)) != sourceHash) {
+			return nil
+		}
+		if artifact.SourceName == migratedCounterSource && !matchesCounterCompilerOutput(root, artifact) {
 			return nil
 		}
 		relPath, _ := filepath.Rel(root, path)
@@ -294,7 +299,16 @@ func hardhatBuildInfoSource(root, buildInfoID, sourceName string) (string, bool)
 	if buildInfoID == "" || sourceName == "" {
 		return "", false
 	}
-	payload, err := os.ReadFile(filepath.Join(root, "artifacts", "build-info", buildInfoID+".json"))
+	var payload []byte
+	var err error
+	if sourceName == migratedCounterSource {
+		if !consensusBuildID.MatchString(buildInfoID) {
+			return "", false
+		}
+		payload, err = readConfinedConsensusArtifact(root, "artifacts/build-info", "artifacts/build-info/"+buildInfoID+".json", consensusBuildInfoLimit)
+	} else {
+		payload, err = os.ReadFile(filepath.Join(root, "artifacts", "build-info", buildInfoID+".json"))
+	}
 	if err != nil {
 		return "", false
 	}
@@ -306,7 +320,7 @@ func hardhatBuildInfoSource(root, buildInfoID, sourceName string) (string, bool)
 		var settings struct {
 			EVMVersion string `json:"evmVersion"`
 		}
-		if err := json.Unmarshal(buildInfo.Input.Settings, &settings); err != nil || settings.EVMVersion != "shanghai" {
+		if err := json.Unmarshal(buildInfo.Input.Settings, &settings); err != nil || buildInfo.ID != buildInfoID || settings.EVMVersion != "shanghai" {
 			return "", false
 		}
 	}
@@ -316,6 +330,44 @@ func hardhatBuildInfoSource(root, buildInfoID, sourceName string) (string, bool)
 		}
 	}
 	return "", false
+}
+
+func matchesCounterCompilerOutput(root string, artifact hardhatArtifactFile) bool {
+	if artifact.InputSourceName != migratedCounterSource && artifact.InputSourceName != "project/"+migratedCounterSource {
+		return false
+	}
+	relative := "artifacts/build-info/" + artifact.BuildInfoID + ".output.json"
+	payload, err := readConfinedConsensusArtifact(root, "artifacts/build-info", relative, consensusBuildInfoLimit)
+	if err != nil {
+		return false
+	}
+	type bytecode struct {
+		Object string `json:"object"`
+	}
+	type contract struct {
+		ABI json.RawMessage `json:"abi"`
+		EVM struct {
+			Bytecode         bytecode `json:"bytecode"`
+			DeployedBytecode bytecode `json:"deployedBytecode"`
+		} `json:"evm"`
+	}
+	var info struct {
+		ID     string `json:"id"`
+		Output struct {
+			Contracts map[string]map[string]contract `json:"contracts"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(payload, &info); err != nil || info.ID != artifact.BuildInfoID {
+		return false
+	}
+	compiled, found := info.Output.Contracts[artifact.InputSourceName][artifact.ContractName]
+	if !found || compiled.EVM.Bytecode.Object == "" || compiled.EVM.DeployedBytecode.Object == "" ||
+		artifact.Bytecode != "0x"+compiled.EVM.Bytecode.Object || artifact.DeployedBytecode != "0x"+compiled.EVM.DeployedBytecode.Object {
+		return false
+	}
+	var artifactABI, compiledABI bytes.Buffer
+	return json.Compact(&artifactABI, artifact.ABI) == nil && json.Compact(&compiledABI, compiled.ABI) == nil &&
+		bytes.Equal(artifactABI.Bytes(), compiledABI.Bytes())
 }
 
 func repoRoot() (string, bool) {
