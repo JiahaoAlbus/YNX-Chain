@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,14 @@ import { once } from 'node:events';
 import * as supervisor from './local-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('a closed adapter input reports the real pipe failure without crashing the host', {timeout:3000},async()=>{
+ const child=spawn('/bin/sh',['-c','exec 0<&-; printf ready; exec sleep 2'],{stdio:['pipe','pipe','ignore']});
+ const closed=once(child,'close');
+ try{
+  await once(child.stdout,'data');let failure;const reported=new Promise(resolve=>supervisor.observeDebugAdapterInput(child.stdin,error=>{failure=error;resolve();}));
+  child.stdin.write('debug request');await reported;assert.equal(failure.code,'EPIPE');
+ }finally{child.kill();await closed;}
+});
 test('debug failures retain a safe message even for falsy or throwing values',()=>{
  const fallback='Debug session failed; original outcome is unconfirmed';for(const value of [null,undefined,false,0,{get message(){throw Error('getter failed');}}])assert.equal(supervisor.debugFailureMessage(value),fallback);
  assert.equal(supervisor.debugFailureMessage(Error('original failure')),'original failure');assert.equal(supervisor.debugFailureMessage(null,'Debug cleanup is unconfirmed'),'Debug cleanup is unconfirmed');

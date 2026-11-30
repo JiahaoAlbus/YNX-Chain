@@ -14,6 +14,9 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
   try { if (typeof error?.message === 'string' && error.message) return error.message.slice(0, 4096); } catch {}
   return fallback;
 }
+// A pipe may fail asynchronously after write() returns. Keep the original
+// session's failure handler attached for the entire lifetime of its stdin.
+export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
 // Verification can yield while the owning socket is closed. Never create a
 // terminal after the supervisor has begun retiring the original session.
 export async function launchVerifiedDebugTerminal({ verify, active, spawn }) {
@@ -372,6 +375,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
         if (stopRequested) throw cancelled(); if (socket.destroyed || admissionUnavailable(session)) throw Error('Debug session was cancelled before spawn');
         child = spawn('/usr/bin/sandbox-exec', ['-p', policy, data.command, ...data.flags, bootstrap, JSON.stringify({ debugpy: data.debugpy, ports: allocation.ports, args: data.args })], { env: data.env, cwd: data.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        observeDebugAdapterInput(child.stdin, fail);
         childDone = new Promise(ok => child.once('close', ok));
         child.once('error', fail);
         const decode = dapDecoder(message => {
