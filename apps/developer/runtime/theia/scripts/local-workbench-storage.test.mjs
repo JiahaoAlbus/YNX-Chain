@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {mkdtemp,mkdir,readFile,writeFile,realpath,rm,symlink,lstat} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,realpath,rename,rm,symlink,lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -11,6 +11,17 @@ const require=createRequire(import.meta.url);
 const {LocalWorkbenchStorageStore,MAX_VALUE}=require('../../ynx-workbench/lib/local-workbench-storage-store');
 const {LocalWorkbenchStorage}=require('../../ynx-workbench/lib/local-workbench-storage');
 async function fixture(task){const root=await realpath(await mkdtemp('/private/tmp/ynx-local-ui-store-'));try{const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});const projectId='12345678-1234-1234-1234-123456789abc';await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,THEIA_CONFIG_DIR:profile,YNX_LOCAL_PROJECT_ID:projectId};await task({root,workspace,profile,env,store:new LocalWorkbenchStorageStore(env)});}finally{await rm(root,{recursive:true,force:true});}}
+test('live project layout refuses a replacement workspace at the original path',async()=>fixture(async({store,workspace,profile})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),original=workspace+'-original';await rename(workspace,original);await mkdir(workspace,{mode:0o700});
+ await assert.rejects(store.getData('layout'),/directory.*changed/i);await assert.rejects(store.setData('layout',{tabs:['replacement.cpp']}),/directory.*changed/i);assert.deepEqual(await readFile(archive),before);
+ await rm(workspace,{recursive:true});await rename(original,workspace);assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['original.cpp']}});
+}));
+test('live project layout refuses a replacement profile with copied binding and layout',async()=>fixture(async({store,profile})=>{
+ await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),binding=await readFile(join(profile,'ynx-local-project.json')),original=profile+'-original';await rename(profile,original);await mkdir(profile,{mode:0o700});
+ await writeFile(join(profile,'ynx-local-project.json'),binding,{mode:0o600});await writeFile(archive,before,{mode:0o600});
+ await assert.rejects(store.getData('layout'),/directory.*changed/i);await assert.rejects(store.setData('layout',{tabs:['replacement.cpp']}),/directory.*changed/i);assert.deepEqual(await readFile(archive),before);assert.deepEqual(await readFile(join(original,'ynx-workbench-ui-v1.json')),before);
+ await rm(profile,{recursive:true});await rename(original,profile);assert.deepEqual(await store.getData('layout'),{found:true,value:{tabs:['original.cpp']}});
+}));
 test('real profile UI state survives fresh store and workspace prefix; atomic file private',async()=>fixture(async({store,env,profile,workspace})=>{
  await Promise.all([store.setData('layout',{tabs:['file:///test.sol']}),store.setData(pathToFileURL(workspace).href+':perspective-layouts',{main:{widgets:[]}})]);await store.flush();
  const reopened=new LocalWorkbenchStorageStore(env);assert.deepEqual(await reopened.getData('layout'),{found:true,value:{tabs:['file:///test.sol']}});assert.equal((await lstat(join(profile,'ynx-workbench-ui-v1.json'))).mode&0o777,0o600);

@@ -11,10 +11,13 @@ class LocalWorkbenchStorageStore {
   constructor(environment=process.env,{processLease}={}) { this.mode=environment.YNX_WORKSPACE_MODE; this.workspace=environment.YNX_LOCAL_WORKSPACE; this.profile=environment.YNX_LOCAL_PROFILE; this.projectId=environment.YNX_LOCAL_PROJECT_ID; this.theiaProfile=environment.THEIA_CONFIG_DIR; this.processLease=processLease; }
   async scope() {
     if(this.mode!=='local'||this.theiaProfile!==this.profile||!this.projectId?.match(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/))throw fail('Local layout profile is not bound.');
-    for(const path of [this.workspace,this.profile]) {if(!path||!isAbsolute(path)||resolve(path)!==path||await fs.realpath(path)!==path)throw fail('Local layout path changed.');const s=await fs.lstat(path);if(!s.isDirectory()||s.isSymbolicLink())throw fail('Invalid local layout directory.');if(path===this.profile&&(s.uid!==process.getuid()||(s.mode&0o077)))throw fail('Local layout profile is not private.');}
+    const identities=[];
+    for(const path of [this.workspace,this.profile]) {if(!path||!isAbsolute(path)||resolve(path)!==path||await fs.realpath(path)!==path)throw fail('Local layout path changed.');const s=await fs.lstat(path,{bigint:true});if(!s.isDirectory()||s.isSymbolicLink())throw fail('Invalid local layout directory.');if(path===this.profile&&(s.uid!==BigInt(process.getuid())||(s.mode&0o077n)))throw fail('Local layout profile is not private.');identities.push({dev:s.dev,ino:s.ino});}
     const binding=join(this.profile,'ynx-local-project.json');
     const value=JSON.parse(await this.readRegular(binding,16384,true));
     if(value.schemaVersion!==1||value.projectId!==this.projectId||value.workspace!==this.workspace||value.profile!==this.profile)throw fail('Local layout project binding changed.');
+    if(this.identities&&identities.some((identity,index)=>identity.dev!==this.identities[index].dev||identity.ino!==this.identities[index].ino))throw fail('Local layout directory identity changed.');
+    this.identities ||= identities;
     return join(this.profile,'ynx-workbench-ui-v1.json');
   }
   async regular(path,limit=MAX_FILE,allowBindingLinks=false) {const s=await fs.lstat(path);let canonical;try{canonical=await fs.realpath(path);}catch(error){if(error.code==='ENOENT')throw fail('Local layout file changed during validation.');throw error;}if(!s.isFile()||s.isSymbolicLink()||(!allowBindingLinks&&s.nlink!==1)||s.uid!==process.getuid()||(s.mode&0o077)||!Number.isSafeInteger(s.size)||s.size<0||s.size>limit||canonical!==path)throw fail('Local layout file changed or exceeds its limit.');return s;}
