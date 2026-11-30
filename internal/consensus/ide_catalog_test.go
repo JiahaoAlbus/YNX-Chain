@@ -53,6 +53,34 @@ func TestIDEContractNamePageSkipsUnrelatedRows(t *testing.T) {
 			}
 		}
 	})
+	t.Run("empty-page-payload-ownership", func(t *testing.T) {
+		const empty = `{"contracts":[]}`
+		for _, test := range []struct {
+			name  string
+			query IDEContractPageQuery
+		}{
+			{"missing-address-prefix", IDEContractPageQuery{Limit: 50, Prefix: "0xff"}},
+			{"missing-name", IDEContractPageQuery{Limit: 50, Name: "MissingName"}},
+			{"disjoint-filters", IDEContractPageQuery{Limit: 50, Name: "Counter", NamePrefix: "Other"}},
+			{"cursor-exhausted", IDEContractPageQuery{Limit: 50, After: contracts[len(contracts)-1].Address}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				data, err := json.Marshal(test.query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, err := queryIDEContractPage(20, contracts, data)
+				if err != nil || first.Code != 0 || first.Height != 20 || string(first.Value) != empty {
+					t.Fatalf("first empty page: %v (%v)", first, err)
+				}
+				first.Value[0] = '!'
+				second, err := queryIDEContractPage(20, contracts, data)
+				if err != nil || second.Code != 0 || second.Height != 20 || string(second.Value) != empty {
+					t.Fatalf("subsequent empty page: %v (%v)", second, err)
+				}
+			})
+		}
+	})
 }
 
 func TestIDEContractDeployerPageSkipsUnrelatedRows(t *testing.T) {

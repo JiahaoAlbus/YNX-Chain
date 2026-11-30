@@ -65,11 +65,12 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		response.Code, response.Log = 1, "invalid IDE contract page query"
 		return response, nil
 	}
-	page := IDEContractPage{Contracts: []IDEContractSummary{}}
+	const emptyPageJSON = `{"contracts":[]}`
 	if query.Name != "" && !strings.HasPrefix(query.Name, query.NamePrefix) {
-		response.Value, _ = json.Marshal(page)
+		response.Value = []byte(emptyPageJSON)
 		return response, nil
 	}
+	var page IDEContractPage
 	// Contracts are sorted by canonical address. The cursor is exclusive.
 	start := sort.Search(len(contracts), func(i int) bool {
 		return contracts[i].Address > query.After && contracts[i].Address >= query.Prefix
@@ -103,6 +104,10 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 			summary.Deployer = contract.Deployer
 		}
 		page.Contracts = append(page.Contracts, summary)
+	}
+	if len(page.Contracts) == 0 {
+		response.Value = []byte(emptyPageJSON)
+		return response, nil
 	}
 	var err error
 	response.Value, err = json.Marshal(page)
