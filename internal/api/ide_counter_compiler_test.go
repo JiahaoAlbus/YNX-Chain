@@ -160,6 +160,10 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 						t.Fatalf("source form lost the pinned bytecode: %q", inspected.ArtifactKind)
 					}
 				}
+				exact := chain.AnalyzeContractSource("SampleEVMWriteCounter", string(source))
+				if result.SourceHash != exact.SourceHash || result.ArtifactHash != exact.ArtifactHash {
+					t.Fatalf("preflight changed the original pinned source identity: source=%s artifact=%s", result.SourceHash, result.ArtifactHash)
+				}
 				var edited compileResult
 				editedSource := strings.Replace(string(source), "\n", "\n\n", 1)
 				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
@@ -185,6 +189,7 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		wantWarning  bool
 	}{
 		{"ordinary", "pragma solidity ^0.8.24; contract " + body, http.StatusOK, false},
+		{"source-file-boundary-whitespace", " \npragma solidity ^0.8.24; contract " + body + "\r\n", http.StatusOK, false},
 		{"multiline-contract", "pragma solidity ^0.8.24;\ncontract\r\n\t" + body, http.StatusOK, false},
 		{"multiline-pragma", "pragma\t\nsolidity ^0.8.24;\ncontract " + body, http.StatusOK, false},
 		{"comment-after-contract", "pragma solidity ^0.8.24; contract/* example */" + body, http.StatusOK, false},
@@ -245,6 +250,8 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		}
 		const source = "  contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } function ping() public pure returns (uint256) { return 7; } }\n"
+		var compiled compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"name": "Example", "source": source}, http.StatusOK, &compiled)
 		var rejected struct{ Error string }
 		doJSON(t, http.MethodPost, baseURL, map[string]string{"deployer": deployer, "name": "Example", "source": source}, http.StatusBadRequest, &rejected)
 		if rejected.Error != "insufficient balance for contract deployment fee" {
@@ -263,6 +270,11 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		if contract.Address == "" || contract.Name != "Example" || contract.SourceHash != chain.AnalyzeContractSource("Example", source).SourceHash ||
 			contract.RuntimeStorage[word] != word[:len(word)-1]+"7" || deployed.Transaction.Fee != 10 {
 			t.Fatalf("unexpected deployment: %+v", deployed)
+		}
+		if compiled.SourceHash != contract.SourceHash || compiled.ArtifactHash != contract.ArtifactHash ||
+			compiled.BytecodeHash != contract.BytecodeHash || compiled.DeployedBytecodeHash != contract.DeployedBytecodeHash {
+			t.Fatalf("compiling and deploying the same source produced different artifact identities: compile source=%s artifact=%s, deploy source=%s artifact=%s",
+				compiled.SourceHash, compiled.ArtifactHash, contract.SourceHash, contract.ArtifactHash)
 		}
 		var stored chain.ContractArtifact
 		doJSON(t, http.MethodGet, server.URL+"/contracts/"+contract.Address, nil, http.StatusOK, &stored)

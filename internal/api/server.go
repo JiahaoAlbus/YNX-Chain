@@ -2433,7 +2433,7 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 			result.Warnings = append(result.Warnings, "source declares multiple interfaces or libraries. Provide a name for a targeted artifact lookup.")
 		}
 	}
-	artifact := chain.AnalyzeContractSource(name, trimmed)
+	artifact := chain.AnalyzeContractSource(name, source)
 	result.SourceHash = artifact.SourceHash
 	result.BytecodeHash = artifact.BytecodeHash
 	result.DeployedBytecodeHash = artifact.DeployedBytecodeHash
