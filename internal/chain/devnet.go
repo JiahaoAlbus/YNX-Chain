@@ -2979,13 +2979,12 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 							revert.reason = "custom error " + signature
 						}
 					}
-					if callSelector == "" {
-						switch {
-						case errors.Is(err, errEVMExecutionReverted),
-							errors.Is(err, errEVMStaticAddressUnavailable),
-							errors.Is(err, errEVMStaticChainIDUnavailable):
-							return ContractCallResult{}, err
-						}
+					if errors.Is(err, errEVMExecutionReverted) {
+						return ContractCallResult{}, err
+					}
+					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||
+						errors.Is(err, errEVMStaticChainIDUnavailable)) {
+						return ContractCallResult{}, err
 					}
 					if callSelector != "" || len(candidate.Inputs) > 0 {
 						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)

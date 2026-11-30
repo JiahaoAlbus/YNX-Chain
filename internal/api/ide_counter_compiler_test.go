@@ -148,19 +148,18 @@ func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 		}
 	})
 	oversized := allocation + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16)
-	for _, tc := range []struct{ name, calldata, function, code string }{
-		{"allocation", oversized, oversized, "41"},
-		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "callBeforeAssignment", "51"},
+	for _, tc := range []struct{ name, calldata, function, code, reason string }{
+		{"allocation", oversized, oversized, "41", "memory allocation exceeds Solidity limits"},
+		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "callBeforeAssignment", "51", "uninitialized internal function pointer"},
 	} {
 		want := "0x4e487b71" + strings.Repeat("0", 62) + tc.code
-		messagePrefix := "Panic(0x" + tc.code + ")"
+		message := "local EVM subset execution reverted: Panic(0x" + tc.code + "): " + tc.reason
 		t.Run("rpc-"+tc.name, func(t *testing.T) {
 			var response map[string]any
 			doRPC(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": tc.calldata}, "latest"}, &response)
 			rpcError, ok := response["error"].(map[string]any)
-			message, _ := rpcError["message"].(string)
 			if !ok || response["result"] != nil || rpcError["code"] != float64(-32603) ||
-				!strings.Contains(message, messagePrefix) || rpcError["data"] != want {
+				rpcError["message"] != message || rpcError["data"] != want {
 				t.Fatalf("unexpected RPC response: %v, want ABI payload %s", response, want)
 			}
 		})
@@ -169,7 +168,7 @@ func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
 				"address": artifact.Address, "function": tc.function,
 			}, http.StatusBadRequest, &response)
-			if !strings.Contains(response["error"], messagePrefix) || response["revertData"] != want {
+			if response["error"] != message || response["revertData"] != want {
 				t.Fatalf("unexpected IDE response: %v, want ABI payload %s", response, want)
 			}
 		})

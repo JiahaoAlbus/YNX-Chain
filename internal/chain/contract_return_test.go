@@ -454,7 +454,7 @@ func TestIDECompiledCustomErrors(t *testing.T) {
 	} {
 		_, err := devnet.CallContract(address, tc.call)
 		if !errors.Is(err, errEVMExecutionReverted) || !errors.As(err, &revert) ||
-			revert.Data != tc.data || !strings.Contains(err.Error(), "custom error "+tc.signature) {
+			revert.Data != tc.data || err.Error() != errEVMExecutionReverted.Error()+": custom error "+tc.signature {
 			t.Errorf("call %s returned (%v), want %s with %s", tc.call, err, tc.signature, tc.data)
 		}
 	}
@@ -491,7 +491,8 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 	for _, function := range []string{"fails", "fails()", "0x" + selector} {
 		t.Run(function, func(t *testing.T) {
 			got, err := devnet.CallContract(address, function)
-			if err == nil || !strings.Contains(err.Error(), `execution reverted: "preview stopped"`) ||
+			if !errors.Is(err, errEVMExecutionReverted) ||
+				err.Error() != errEVMExecutionReverted.Error()+`: "preview stopped"` ||
 				got.EncodedResult != "" || got.ExecutionStatus != "" {
 				t.Fatalf("compiled revert returned %+v (%v), want the Solidity reason", got, err)
 			}
@@ -512,6 +513,11 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 		got, err := devnet.CallContract(address, "value")
 		if err != nil || got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
 			t.Fatalf("unsupported instruction returned %+v (%v), want original preview", got, err)
+		}
+		_, err = devnet.CallContract(address, "0x"+methods["value()"])
+		const want = "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x58 in local EVM subset"
+		if err == nil || errors.Is(err, errEVMExecutionReverted) || err.Error() != want {
+			t.Fatalf("explicit unsupported instruction error = %v, want %q", err, want)
 		}
 	})
 }
