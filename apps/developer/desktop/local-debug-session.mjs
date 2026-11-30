@@ -244,9 +244,13 @@ export async function allocateDebugEndpoints(leased, makeServer = createServer) 
   try {
     while (ports.length < 3) {
       const server = makeServer(); await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
-      const port = server.address().port;
-      if (leased.has(port)) { await closeDebugEndpointServers([server]); continue; }
-      leased.add(port); servers.push(server); ports.push(port);
+      // Register the live listener before inspecting its address, so every
+      // subsequent failure passes through the same confirmed cleanup path.
+      servers.push(server);
+      const address = server.address(), port = address && typeof address === 'object' ? address.port : undefined;
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid debug endpoint address');
+      if (leased.has(port)) { servers.pop(); await closeDebugEndpointServers([server]); continue; }
+      leased.add(port); ports.push(port);
     }
     let releasing; return { ports, release: () => releasing ||= close() };
   } catch (error) {

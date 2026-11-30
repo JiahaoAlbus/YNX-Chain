@@ -59,6 +59,18 @@ test('real debug endpoints release once and can be rebound only after the releas
  finally{await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
  assert.equal(leased.size,3);
 });
+test('a bound debug listener is closed if its address cannot be obtained',async()=>{
+ const leased=new Set();let server,closes=0;
+ const factory=()=>{server=createServer();const close=server.close;server.address=()=>null;server.close=function(callback){closes++;return close.call(this,callback);};return server;};
+ try{await assert.rejects(supervisor.allocateDebugEndpoints(leased,factory));assert.equal(closes,1);assert.equal(server.listening,false);assert.equal(leased.size,0);}
+ finally{if(server?.listening)await new Promise(resolve=>server.close(resolve));}
+});
+test('an unconfirmed close after an invalid address preserves earlier leases',async()=>{
+ const leased=new Set(),failure=Error('original close receipt failure');let created=0,closed=0;
+ const factory=()=>{const server=createServer(),close=server.close,invalid=created++===1;if(invalid)server.address=()=>null;server.close=function(callback){return close.call(this,error=>{closed++;callback(invalid?failure:error);});};return server;};
+ await assert.rejects(supervisor.allocateDebugEndpoints(leased,factory),error=>error.code==='YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN'&&error.errors.some(item=>item.errors?.includes(failure)));
+ assert.equal(closed,2);assert.equal(leased.size,1);
+});
 test('debug endpoint release drains all real servers but preserves an unconfirmed close',async()=>{
  const leased=new Set(),failure=Error('simulated close receipt failure');let created=0,closed=0;
  const factory=()=>{const server=createServer(),close=server.close;const fail=created++===0;server.close=function(callback){return close.call(this,error=>{closed++;callback(fail?failure:error);});};return server;};
