@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, symlink, rename, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, symlink, link, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -206,6 +206,14 @@ test('draft baseline does not bind a file that vanishes after its final descript
  try{
   io.open=async(file,...args)=>{const handle=await open(file,...args);if(file===f.path){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(f.path,retained);}return value;};}return handle;};
   await assert.rejects(f.store.getBaseline(f.uri,f.original),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.equal(await readFile(retained,'utf8'),f.original);
+ }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
+});
+test('draft baseline refuses an outside directory substituted after its final descriptor check',async()=>{
+ const f=await fixture(),io=createRequire(import.meta.url)('node:fs/promises'),open=io.open,folder=join(f.workspace,'source'),retained=join(f.workspace,'source-original'),file=join(folder,'main.js'),outside=join(f.other,'main.js');let raced=false;
+ try{
+  await mkdir(folder);await writeFile(file,f.original,{mode:0o600});await link(file,outside);const uri=pathToFileURL(file).toString();
+  io.open=async(path,...args)=>{const handle=await open(path,...args);if(path===file){const stat=handle.stat.bind(handle);let checks=0;handle.stat=async()=>{const value=await stat();if(++checks===2){raced=true;await rename(folder,retained);await symlink(f.other,folder);}return value;};}return handle;};
+  await assert.rejects(f.store.getBaseline(uri,f.original),{code:'RECOVERY_SCOPE'});assert.equal(raced,true);assert.equal(await readFile(join(retained,'main.js'),'utf8'),f.original);assert.equal(await readFile(outside,'utf8'),f.original);
  }finally{io.open=open;await rm(f.root,{recursive:true,force:true});}
 });
 test('draft baseline does not treat a file that vanished after path admission as deleted',async()=>{
