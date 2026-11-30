@@ -74,7 +74,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	stack := startExternalABCIStack(t, ctx, migration, comet, abci, gateway)
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	request := func(method, path, body string, status int) []byte {
+	requestWithHeaders := func(method, path, body string, status int) ([]byte, http.Header) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, stack.gatewayURL+path, strings.NewReader(body))
 		if err != nil {
@@ -93,6 +93,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 			t.Fatalf("%s %s status=%d, want %d: %s (%v)", method, path, response.StatusCode, status, raw, err)
 		}
 		t.Logf("%s %s status=%d body=%s", method, path, status, bytes.TrimSpace(raw))
+		return raw, response.Header
+	}
+	request := func(method, path, body string, status int) []byte {
+		t.Helper()
+		raw, _ := requestWithHeaders(method, path, body, status)
 		return raw
 	}
 	mutate := func(route string, signed []byte, action string, status int) (consensus.BFTEVMReceipt, []byte) {
@@ -261,9 +266,16 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("name filter returned unrelated contracts: %s", body)
 	}
 	firstNamedPath := firstPagePath + "&name=" + name
-	secondNamedPath := secondPagePath + "&name=" + name
-	if !bytes.Equal(firstPageBody, request(http.MethodGet, firstNamedPath, "", http.StatusOK)) ||
-		!bytes.Equal(secondPageBody, request(http.MethodGet, secondNamedPath, "", http.StatusOK)) {
+	const nextSuffix = `>; rel="next"`
+	namedFirst, firstHeaders := requestWithHeaders(http.MethodGet, firstNamedPath, "", http.StatusOK)
+	next := firstHeaders.Get("Link")
+	nextPath := catalog + "?after=" + firstAddress + "&limit=1&name=" + name
+	if want := "<" + nextPath + nextSuffix; next != want {
+		t.Fatalf("named catalog next link = %q, want %q", next, want)
+	}
+	t.Logf("named catalog continuation: %s", next)
+	namedLast, lastHeaders := requestWithHeaders(http.MethodGet, next[1:len(next)-len(nextSuffix)], "", http.StatusOK)
+	if !bytes.Equal(firstPageBody, namedFirst) || !bytes.Equal(secondPageBody, namedLast) || lastHeaders.Get("Link") != "" {
 		t.Fatal("name filter changed matching catalog pages")
 	}
 	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
@@ -285,12 +297,16 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
 	}
+	coldNamedFirst, coldFirstHeaders := requestWithHeaders(http.MethodGet, firstNamedPath, "", http.StatusOK)
+	coldNamedLast, coldLastHeaders := requestWithHeaders(http.MethodGet, nextPath, "", http.StatusOK)
+	if !bytes.Equal(namedFirst, coldNamedFirst) || !bytes.Equal(namedLast, coldNamedLast) ||
+		coldFirstHeaders.Get("Link") != next || coldLastHeaders.Get("Link") != "" {
+		t.Fatal("cold restart changed the named catalog continuation")
+	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||
-		!bytes.Equal(firstPageBody, request(http.MethodGet, firstNamedPath, "", http.StatusOK)) ||
-		!bytes.Equal(secondPageBody, request(http.MethodGet, secondNamedPath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||

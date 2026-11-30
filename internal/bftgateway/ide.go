@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -187,6 +188,13 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		(page.NextAfter != "" && (len(page.Contracts) != query.Limit || page.NextAfter != previous)) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
 		return
+	}
+	if page.NextAfter != "" {
+		next := url.Values{"after": {page.NextAfter}, "limit": {strconv.Itoa(query.Limit)}}
+		if query.Name != "" {
+			next.Set("name", query.Name)
+		}
+		w.Header().Set("Link", `</ide/contracts?`+next.Encode()+`>; rel="next"`)
 	}
 	writeJSON(w, http.StatusOK, page)
 }
