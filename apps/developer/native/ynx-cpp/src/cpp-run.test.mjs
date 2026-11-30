@@ -76,6 +76,27 @@ test('a delayed Windows task list cannot open recovery after the original projec
   release({op:'list',active:request,unreviewed:{}});await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(views,change==='none'?1:0);assert.equal(errors.length,0);
  });
 });
+test('an open Windows recovery view cannot send input or acknowledge after its project changes',async t=>{
+ for(const ended of [false,true])await t.test(ended?'acknowledgement':'input',async()=>{
+  const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),commands=new Map(),frames=[],errors=[];let pty,inspected;
+  const ready=new Promise(resolve=>{inspected=resolve;});
+  const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder]},debug:{},window:{createTerminal(options){pty=options.pty;return{show(){pty.open();}};},showInformationMessage(){},showErrorMessage:value=>errors.push(value),showQuickPick:async items=>items[0]},commands:{registerCommand:(id,fn)=>{commands.set(id,fn);return{dispose(){}};},executeCommand:async(_id,frame)=>{frames.push(frame);if(frame.op==='list')return{op:'list',active:request,unreviewed:{}};if(frame.op==='inspect'){inspected();return{op:'snapshot',request,first:0,next:0,output:[],ended,unknown:false,outputUnavailable:false,...(ended?{code:0}:{})};}return frame.op==='ack'?{op:'acknowledged',request}:{op:'control-accepted',request};}}};
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
+  try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+  await ready;await new Promise(resolve=>setImmediate(resolve));vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];
+  if(ended)await commands.get('ynx.cpp.acknowledgeRecoveredTask')();else{pty.handleInput('must not reach other project');await new Promise(resolve=>setImmediate(resolve));}
+  assert.equal(frames.filter(frame=>frame.op===(ended?'ack':'input')).length,0);pty.close();
+ });
+});
+test('a Windows input reply after project switch stays unknown and is never replayed',async()=>{
+ const root='/private/tmp/original-cpp-project',folder={uri:{scheme:'file',fsPath:root}},request=randomUUID(),frames=[];let pty,inspected,inputStarted,release,text='';
+ const ready=new Promise(resolve=>{inspected=resolve;}),sent=new Promise(resolve=>{inputStarted=resolve;}),reply=new Promise(resolve=>{release=resolve;});
+ const vscode={env:{language:'en'},EventEmitter:function(){return {...emitter(),dispose(){}};},workspace:{isTrusted:true,workspaceFolders:[folder]},debug:{},window:{createTerminal(options){pty=options.pty;pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};},showInformationMessage(){},showErrorMessage(){}},commands:{registerCommand:()=>({dispose(){}}),executeCommand:async(_id,frame)=>{frames.push(frame);if(frame.op==='list')return{op:'list',active:request,unreviewed:{}};if(frame.op==='inspect'){inspected();return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}if(frame.op==='input'){inputStarted();return reply;}return{op:'control-accepted',request};}}};
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/private/tmp/original-profile',YNX_LOCAL_PROJECT_ID:randomUUID(),YNX_WINDOWS_TASK_RECOVERY:'1'},platform=process.platform;
+ try{Object.defineProperty(process,'platform',{value:'win32'});registerCppRun(vscode,{subscriptions:[]},env);}finally{Object.defineProperty(process,'platform',{value:platform});}
+ try{await ready;await new Promise(resolve=>setImmediate(resolve));pty.handleInput('original');await sent;vscode.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/private/tmp/other'}}];release({op:'control-accepted',request});await new Promise(resolve=>setImmediate(resolve));pty.handleInput('later');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(frames.filter(frame=>frame.op==='input').map(frame=>frame.data),['original']);assert.match(text,/outcome is unknown/i);}
+ finally{release({op:'control-accepted',request});pty?.close();}
+});
 test('default debug output is exclusive to request and rejects foreign, reused or replaced directories', async () => {
  const f = await fixture(), request = randomUUID();
  const output = await createDebugBuildTarget(f.env, request); await output.validate();

@@ -276,7 +276,16 @@ function registerCppRun(vscode, context, env) {
     if (windows) {
       const state = await taskIntent.list(), requests = [...new Set([...(state.active ? [state.active] : []), ...Object.keys(state.unreviewed)])]; let opened = 0;
       if (!current()) { if (!quiet) assertCurrent(); return; }
-      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, taskIntent, request, { onClose }))) opened++; }
+      const recoveryChannel = { async call(frame) {
+        if (!current()) {
+          if (frame.op === 'input' || frame.op === 'resize') return { op: 'not-sent', request: frame.request };
+          assertCurrent();
+        }
+        const reply = await taskIntent.call(frame);
+        assertCurrent();
+        return reply;
+      } };
+      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, recoveryChannel, request, { onClose }))) opened++; }
       if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered')); return;
     }
     if (!existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }
