@@ -244,7 +244,7 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 				t.Fatalf("unexpected deployment preflight response: %+v", result)
 			}
 		}
-		const source = "  pragma solidity ^0.8.24; contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } function ping() public pure returns (uint256) { return 7; } }\n"
+		const source = "  contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } function ping() public pure returns (uint256) { return 7; } }\n"
 		var rejected struct{ Error string }
 		doJSON(t, http.MethodPost, baseURL, map[string]string{"deployer": deployer, "name": "Example", "source": source}, http.StatusBadRequest, &rejected)
 		if rejected.Error != "insufficient balance for contract deployment fee" {

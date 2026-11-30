@@ -2344,6 +2344,9 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			case "contract":
 				if declarations.firstContract == "" {
 					declarations.firstContract = word
+					if !checkTarget {
+						return declarations
+					}
 				} else {
 					declarations.multipleContracts = true
 				}
@@ -2360,7 +2363,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			}
 		}
 		declarations.hasPragma = declarations.hasPragma || previous == "pragma" && word == "solidity"
-		targetResolved := !checkTarget || declarations.hasRequestedName || requestedName == "" && declarations.multipleContracts
+		targetResolved := declarations.hasRequestedName || requestedName == "" && declarations.multipleContracts
 		if declarations.firstContract != "" && declarations.hasPragma && targetResolved {
 			return declarations
 		}
