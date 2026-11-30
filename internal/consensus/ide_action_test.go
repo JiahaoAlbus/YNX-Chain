@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -269,12 +270,39 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	second.RequestHash = IDECallRequestHash(second.Address, second.Calldata, second.IdempotencyKey)
 	secondRaw := mustIDEAction(t, key, ActionIDEContractCall, second, 3)
 	secondHash := ApplicationActionHash(secondRaw)
+	unsupportedRaw := mustIDEAction(t, key, ActionIDEContractCall, unsupported, 3)
+	lateUnsupportedRaw := mustIDEAction(t, key, ActionIDEContractCall, unsupported, 4)
+	stale := second
+	stale.IdempotencyKey = "increment-counter-stale-nonce"
+	stale.RequestHash = IDECallRequestHash(stale.Address, stale.Calldata, stale.IdempotencyKey)
+	staleRaw := mustIDEAction(t, key, ActionIDEContractCall, stale, 3)
 	request := &abcitypes.RequestFinalizeBlock{
-		Height: height + 2, Time: time.Unix(1783872002, 0).UTC(), Txs: [][]byte{secondRaw},
+		Height: height + 2, Time: time.Unix(1783872002, 0).UTC(),
+		Txs: [][]byte{unsupportedRaw, secondRaw, staleRaw, lateUnsupportedRaw},
 	}
 	result, err := app.FinalizeBlock(ctx, request)
-	if err != nil || len(result.TxResults) != 1 || result.TxResults[0].Code != 0 {
+	if err != nil || len(result.TxResults) != len(request.Txs) || result.TxResults[1].Code != 0 {
 		t.Fatalf("second IDE call failed: %v %v", result, err)
+	}
+	for _, i := range []int{0, 3} {
+		if result.TxResults[i].Code != CodeInvalidTx ||
+			!strings.HasPrefix(result.TxResults[i].Log, "bounded IDE execution failed: ") {
+			t.Fatalf("unsupported call at index %d has unexpected result: %v", i, result.TxResults[i])
+		}
+	}
+	if result.TxResults[2].Code != CodeInvalidNonce {
+		t.Fatalf("stale nonce has unexpected result: %v", result.TxResults[2])
+	}
+	injected := errors.New("IDE fixture checkpoint write interrupted before rename")
+	app.persistenceHooks = &committedPersistenceHooks{beforeRename: func() error { return injected }}
+	_, commitErr := app.Commit(ctx, &abcitypes.RequestCommit{})
+	app.persistenceHooks = nil
+	if !errors.Is(commitErr, injected) {
+		t.Fatalf("expected checkpoint interruption, got %v", commitErr)
+	}
+	afterFailure, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(afterFailure, stateRaw) || app.committed.Height != height+1 {
+		t.Fatalf("checkpoint or published height changed after failed commit: %v", err)
 	}
 	logQuery := &abcitypes.RequestQuery{Path: "/evm/logs"}
 	receiptQuery := &abcitypes.RequestQuery{Path: "/evm/receipts/ " + secondHash + " "}
@@ -456,7 +484,7 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 		}
 	})
 	<-firstRead
-	_, commitErr := app.Commit(ctx, &abcitypes.RequestCommit{})
+	_, commitErr = app.Commit(ctx, &abcitypes.RequestCommit{})
 	close(stop)
 	readers.Wait()
 	if commitErr != nil {
@@ -492,6 +520,21 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	}
 	t.Logf("EVM receipt response SHA-256 pending=%x committed=%x",
 		sha256.Sum256(pendingReceiptBytes), sha256.Sum256(committedReceiptBytes))
+	finalizeBytes, err := result.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpointBytes, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signerIndex, found := accountIndex(cold.committed.Accounts, signer)
+	if !found || cold.committed.Accounts[signerIndex].Nonce != 3 ||
+		cold.committed.Accounts[signerIndex].Balance != 100-3*SignedActionFeeYNXT {
+		t.Fatal("a rejected IDE action changed the cold account's nonce or balance")
+	}
+	t.Logf("IDE candidate SHA-256 finalize=%x checkpoint=%x app-hash=%x",
+		sha256.Sum256(finalizeBytes), sha256.Sum256(checkpointBytes), result.AppHash)
 	if err := checkStaticCalls(cold, height+2); err != nil {
 		t.Fatal(err)
 	}

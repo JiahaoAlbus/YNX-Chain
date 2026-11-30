@@ -29,10 +29,8 @@ func (a *Application) applyIDEAction(state executionState, payload []byte, tx Si
 		}
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, errors.New("IDE request was already committed"))
 	}
-	// Candidate execution may fail after charging or after interpreting code.
-	// Detach mutable state so a rejected call cannot leak into its sibling txs.
-	state.accounts = cloneAccounts(state.accounts)
-	state.contracts = cloneBFTContracts(state.contracts)
+	// Signed-action dispatch already owns these accounts and contracts.
+	// The caller discards the candidate if charging or execution fails.
 	if err := a.chargeApplicationAction(&state, tx); err != nil {
 		return executionState{}, transactionExecution{}, err
 	}
