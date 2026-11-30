@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
-const { replaceBatch } = require('../../ynx-workbench/lib/search-replace-transaction');
+const { replaceBatch, createReplacementPreview, openSearchResult } = require('../../ynx-workbench/lib/search-replace-transaction');
 const { ReferenceCollection } = require('@theia/core/lib/common/reference');
 const { Emitter } = require('@theia/core/lib/common/event');
 function fixture(resources=['a','b']) {
@@ -28,6 +28,26 @@ function fixture(resources=['a','b']) {
   const deps={isFile:node=>node.kind==='file',isLine:node=>node.kind==='line',range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),expandReplacement:(_document,_range,_query,_options,replacement)=>replacement,original(){assert.fail('must use multi-file path');}};
   return {widget,deps,gate,errors,documents,models,rows,collection,counts:()=>({applies,saves,disposals,removed})};
 }
+test('replacement preview discards an obsolete search and releases its model',async()=>{
+ const f=fixture(['a']),pending=createReplacementPreview(f.widget,f.rows[0].parent,f.deps);await f.gate.started;f.widget.searchTerm='new search';f.gate.release();
+ await assert.rejects(pending,/changed/i);assert.equal(f.counts().disposals,1);assert.equal(f.counts().applies,0);
+});
+test('preview open failures are reported without hiding normal editor open failures',async()=>{
+ const errors=[],widget={ynxSearchMessages:{error:message=>{errors.push(message);return new Promise(()=>{});}}},failure=Error('Preview changed.');
+ assert.equal(await openSearchResult(widget,async()=>{throw failure;},[{},true,true]),undefined);assert.deepEqual(errors,['Preview changed.']);
+ await assert.rejects(openSearchResult(widget,async()=>{throw failure;},[{}]),error=>error===failure);
+});
+test('installed Theia preview uses the current model and its normal in-memory URI',async()=>{
+ await import('./python-terminal-test-fixture.mjs');require('reflect-metadata');
+ const adapter=require('../../ynx-workbench/lib/search-replace-transaction'),{SearchInWorkspaceResultTreeWidget}=require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),Module=require('node:module'),load=Module._load;
+ try{Module._load=function(id,...args){if(id==='@theia/core/shared/inversify')return{inject:()=>()=>{}};if(id==='@theia/monaco/lib/browser/monaco-workspace')return{MonacoWorkspace:class{}};if(id==='./draft-recovery')return{DraftRecoveryContribution:class{}};if(id==='@theia/monaco-editor-core/esm/vs/editor/browser/services/bulkEditService')return{ResourceTextEdit:class{}};return load.call(this,id,...args);};adapter.install();}finally{Module._load=load;}
+ const root={id:'project',folderUri:'file:///project',path:'/project',parent:{},selected:false,expanded:true,children:[]};
+ const file={id:'file',fileUri:'file:///project/file.txt',path:'/project',parent:root,selected:false,expanded:true,children:[]};root.children.push(file);
+ const row={id:'match',fileUri:file.fileUri,line:1,character:1,length:3,lineText:'old',parent:file,selected:false};file.children.push(row);
+ const model={getVersionId:()=>1,getValueInRange:()=> 'old',validateRange:range=>range,getOffsetAt:position=>position.column-1,getValue:()=> 'old',getEOL:()=> '\n'};
+ let disposed=0;const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'old',searchOptions:{useRegExp:false},_replaceTerm:'new',findEndCharacterPosition:()=>({line:0,character:3}),ynxSearchWorkspace:{textModelService:{async createModelReference(){return{object:{textEditorModel:model},dispose(){disposed++;}};}}}};
+ const result=await SearchInWorkspaceResultTreeWidget.prototype.createReplacePreview.call(widget,file);assert.equal(result.scheme,'mem-txt');assert.equal(result.query,'new');assert.equal(disposed,1);
+});
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.equal(f.counts().disposals,2);assert.match(f.errors[0],/changed/i);assert.equal(f.widget.ynxReplacing,false);

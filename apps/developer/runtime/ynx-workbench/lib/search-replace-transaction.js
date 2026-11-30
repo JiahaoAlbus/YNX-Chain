@@ -103,6 +103,67 @@ function resolveMultilineMatch(document, row, query, options, defaultWordSeparat
   if (row.length !== actual.length && row.length !== normalized.length || !normalized.startsWith(preview)) return undefined;
   return range;
 }
+function resolveTarget(target, document, query, options, dependencies) {
+  const model = document.textEditorModel;
+  if (options?.multiline) {
+    target.range = dependencies.resolveMultilineMatch?.(document, target.row, query, options);
+    if (!target.range) throw Error('A search match changed. Refresh the search before replacing.');
+    return;
+  }
+  const actual = model.getValueInRange(target.range);
+  const contextual = options?.useRegExp === true || options?.matchWholeWord === true;
+  const currentMatch = contextual && dependencies.findCurrentMatch?.(document, target.range, query, options);
+  if (contextual && !currentMatch) throw Error('A search match changed. Refresh the search before replacing.');
+  const exactLiteral = options?.useRegExp === false && options?.matchWholeWord !== true &&
+    target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length;
+  const exactContextual = currentMatch && target.expected.length < target.length && actual.length === target.length && actual.startsWith(target.expected);
+  if (actual !== target.expected && !exactLiteral && !exactContextual) throw Error('A search match changed. Refresh the search before replacing.');
+}
+async function createReplacementPreview(widget, node, dependencies) {
+  const rows = collectMatches([node], dependencies.isFile, dependencies.isLine), snapshots = rows.map(searchRowSnapshot);
+  const query = widget.searchTerm, replacement = widget._replaceTerm, options = JSON.stringify(widget.searchOptions ?? null), searchOptions = JSON.parse(options);
+  const assertCurrent = () => {
+    const current = collectMatches([node], dependencies.isFile, dependencies.isLine);
+    if (query !== widget.searchTerm || replacement !== widget._replaceTerm || options !== JSON.stringify(widget.searchOptions ?? null) ||
+        current.length !== rows.length || current.some((row, index) => row !== rows[index]) ||
+        !rows.every((row, index) => isCurrentSearchRow(widget, row) && sameSearchRow(row, snapshots[index])))
+      throw Error('Search or replacement changed. Review the results again.');
+  };
+  if (!rows.length || rows.some(row => row.fileUri !== node.fileUri)) throw Error('Search results are unavailable. Search again.');
+  const targets = rows.map(row => ({ row, resource: row.fileUri, expected: expectedMatch(row), length: row.length,
+    range: searchOptions?.multiline ? undefined : dependencies.range(row, widget.findEndCharacterPosition(row)) }));
+  assertCurrent();
+  const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(node.fileUri));
+  try {
+    assertCurrent();
+    const document = ref.object, model = document.textEditorModel, version = model.getVersionId();
+    const changes = targets.map(target => {
+      resolveTarget(target, document, query, searchOptions, dependencies);
+      const text = searchOptions?.useRegExp ? dependencies.expandReplacement(document, target.range, query, searchOptions, replacement) : replacement;
+      const valid = model.validateRange(target.range);
+      if (!['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'].every(key => valid[key] === target.range[key]))
+        throw Error('A search match changed. Refresh the search before previewing.');
+      return { start: model.getOffsetAt({ lineNumber: target.range.startLineNumber, column: target.range.startColumn }),
+        end: model.getOffsetAt({ lineNumber: target.range.endLineNumber, column: target.range.endColumn }), text: text.replace(/\r\n|\r|\n/g, model.getEOL()) };
+    }).sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 1; i < changes.length; i++) if (changes[i].start < changes[i-1].end || changes[i].start === changes[i-1].start)
+      throw Error('Overlapping search matches cannot be previewed safely.');
+    const original = model.getValue(), pieces = []; let cursor = 0;
+    for (const change of changes) { pieces.push(original.slice(cursor, change.start), change.text); cursor = change.end; }
+    pieces.push(original.slice(cursor)); const content = pieces.join('');
+    if (model.getVersionId() !== version) throw Error('A search document changed. Refresh the search before previewing.');
+    assertCurrent();
+    return dependencies.asPreview(node.fileUri, content);
+  } finally { ref.dispose(); }
+}
+async function openSearchResult(widget, original, args) {
+  try { return await original.apply(widget, args); }
+  catch (error) {
+    if (!args[1]) throw error;
+    try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'Search preview could not be opened.')).catch(() => {}); } catch {}
+    return undefined;
+  }
+}
 async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
@@ -138,24 +199,7 @@ async function replaceBatch(widget, node, dependencies) {
         if (explicitEditor && opened?.editor?.document !== ref.object) throw Error('The original search editor changed. Review the results again.');
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
-      const model = models.get(target.resource);
-      if (searchOptions?.multiline) {
-        target.range = dependencies.resolveMultilineMatch?.(documents.get(target.resource), target.row, query, searchOptions);
-        if (!target.range) throw Error('A search match changed. Refresh the search before replacing.');
-        continue;
-      }
-      const actual = model.getValueInRange(target.range);
-      // Equal match text is not enough for lookarounds, zero-width matches or
-      // word boundaries: the surrounding search context may have changed.
-      const contextual = searchOptions?.useRegExp === true || searchOptions?.matchWholeWord === true;
-      const currentMatch = contextual && dependencies.findCurrentMatch?.(documents.get(target.resource), target.range, query, searchOptions);
-      if (contextual && !currentMatch) throw Error('A search match changed. Refresh the search before replacing.');
-      // Ripgrep previews trim trailing whitespace. For a literal query, an
-      // exact full query at the original range can prove the missing suffix.
-      const exactLiteral = widget.searchOptions?.useRegExp === false && widget.searchOptions?.matchWholeWord !== true &&
-        target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length;
-      const exactContextual = currentMatch && target.expected.length < target.length && actual.length === target.length && actual.startsWith(target.expected);
-      if (actual !== target.expected && !exactLiteral && !exactContextual) throw Error('A search match changed. Refresh the search before replacing.');
+      resolveTarget(target, documents.get(target.resource), query, searchOptions, dependencies);
     }
     for (const target of targets) target.text = searchOptions?.useRegExp
       ? dependencies.expandReplacement(documents.get(target.resource), target.range, query, searchOptions, replacement) : replacement;
@@ -214,6 +258,7 @@ function install() {
   const { inject } = require('@theia/core/shared/inversify');
   const { MonacoWorkspace } = require('@theia/monaco/lib/browser/monaco-workspace');
   const { MessageService } = require('@theia/core/lib/common/message-service');
+  const { MEMORY_TEXT } = require('@theia/core/lib/common');
   const TheiaURI = require('@theia/core/lib/common/uri').default;
   const defaultWordSeparators = require('@theia/editor/lib/common/editor-generated-preference-schema').editorGeneratedPreferenceProperties['editor.wordSeparators'].default;
   const { DraftRecoveryContribution } = require('./draft-recovery');
@@ -227,13 +272,12 @@ function install() {
   inject(MonacoWorkspace)(Widget.prototype, 'ynxSearchWorkspace');
   inject(MessageService)(Widget.prototype, 'ynxSearchMessages');
   inject(DraftRecoveryContribution)(Widget.prototype, 'ynxSearchDraftRecovery');
-  const original = Widget.prototype.replace, originalFindMatches = Widget.prototype.findMatches;
+  const original = Widget.prototype.replace, originalFindMatches = Widget.prototype.findMatches, originalDoOpen = Widget.prototype.doOpen;
   Widget.prototype.findMatches = function (searchTerm, widget, searchOptions) {
     if (typeof widget.editor.document?.textEditorModel?.getValueInRange !== 'function') return originalFindMatches.call(this, searchTerm, widget, searchOptions);
     return findEditorMatches(widget.editor.document, searchTerm, searchOptions);
   };
-  Widget.prototype.replace = function (node) {
-    return replaceBatch(this, node, {
+  const dependenciesFor = widget => ({
       original, isFile: SearchInWorkspaceFileNode.is, isLine: SearchInWorkspaceResultLineNode.is,
       uri: value => URI.parse(value),
       range: (row, end) => new Range(row.line, row.character, end.line + 1, end.character + 1),
@@ -241,10 +285,17 @@ function install() {
       findCurrentMatch: (document, range, query, options) => matchesCurrentSearch(document, range, query, options, defaultWordSeparators),
       expandReplacement: (document, range, query, options, replacement) => buildRegexReplacement(document, range, query, options, replacement, parseReplaceString, defaultWordSeparators),
       resolveMultilineMatch: (document, row, query, options) => resolveMultilineMatch(document, row, query, options, defaultWordSeparators),
-      open: resource => this.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
-      backup: () => this.ynxSearchDraftRecovery.flush(),
+      open: resource => widget.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
+      backup: () => widget.ynxSearchDraftRecovery.flush(),
+      asPreview: (resource, content) => new TheiaURI(resource).withScheme('file').withScheme(MEMORY_TEXT).withQuery(content),
     });
+  Widget.prototype.replace = function (node) {
+    return replaceBatch(this, node, dependenciesFor(this));
   };
+  Widget.prototype.createReplacePreview = function (node) {
+    return createReplacementPreview(this, node, dependenciesFor(this));
+  };
+  Widget.prototype.doOpen = function (...args) { return openSearchResult(this, originalDoOpen, args); };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, buildRegexReplacement, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, buildRegexReplacement, resolveMultilineMatch, createReplacementPreview, openSearchResult, replaceBatch, assertNoPendingSearchReplacements, install };
