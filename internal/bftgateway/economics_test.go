@@ -15,6 +15,31 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
+func TestGatewayFeeListReportsUnavailable(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	gateway, err := New(Config{CometRPCURL: upstream.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/economics/fees?limit=2", nil))
+	var body struct {
+		Error   string
+		Source  string
+		Failure bool
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusBadGateway || body.Error != "fee history lookup unavailable" ||
+		body.Source != "ynx-consensus-abci" || !body.Failure {
+		t.Fatalf("unexpected upstream failure response (HTTP %d): %+v", response.Code, body)
+	}
+}
+
 func TestGatewayFeeListRejectsPageThatIgnoredCursor(t *testing.T) {
 	const cursor = "fee_000000000000000000000001"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

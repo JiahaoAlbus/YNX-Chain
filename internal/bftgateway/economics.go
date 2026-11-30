@@ -41,7 +41,7 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": queryErr.log, "failure": true})
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "source": "ynx-consensus-abci", "failure": true})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "fee history lookup unavailable", "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
 	page, err := decodeFeeHistory(raw, query)
