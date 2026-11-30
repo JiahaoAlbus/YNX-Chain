@@ -103,11 +103,12 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         if (job) { job.error = error; unresolved = job; }
         throw error;
       } finally {
-        if (job) { job.settled = true; if (job.observed && !job.sessions.size && unresolved !== job) jobs.delete(job.token); releaseListeners(); }
+        if (job) { job.settled = true; releaseListeners(); }
       }
+      if (started && job?.observed && !job.sessions.size) { jobs.delete(job.token); releaseListeners(); }
       if (disposed) throw Error('JavaScript run owner was retired.');
       if (!started && job) {
-        if (job.sessions.size) { job.error = Error('JavaScript launch was cancelled or failed.'); unresolved = job; warn(job); }
+        if (job.observed) { job.error = Error('JavaScript launch was cancelled or failed.'); unresolved = job; warn(job); }
         else { jobs.delete(job.token); releaseListeners(); }
       }
       if (!started) throw Error('JavaScript launch was cancelled or failed. Check the debug output and retry.');

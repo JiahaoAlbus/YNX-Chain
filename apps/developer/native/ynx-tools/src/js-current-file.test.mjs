@@ -124,6 +124,23 @@ test('JavaScript launch refusal after an observed session remains unresolved',()
  const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(run(),/cancelled or failed/);
  assert.match(warnings[0],/may still be running/);onEnd(session);await assert.rejects(run(),/unresolved/);
 }));
+test('JavaScript launch refusal after an early session end remains unresolved',()=>fixture(async f=>{
+ let onStart,onEnd,dispatches=0;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
+ f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){}};};
+ f.vscode.debug.startDebugging=async(_,configuration)=>{dispatches++;const session={configuration};onStart(session);onEnd(session);return false;};
+ const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(run(),/cancelled or failed/);
+ await assert.rejects(run(),/unresolved/);assert.equal(dispatches,1);assert.match(warnings[0],/may still be running/);
+}));
+test('a successful JavaScript session ending before its receipt releases its owner',()=>fixture(async f=>{
+ let onStart,onEnd,dispatches=0;
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){onStart=undefined;}};};
+ f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){onEnd=undefined;}};};
+ f.vscode.debug.startDebugging=async(_,configuration)=>{dispatches++;const session={configuration};onStart(session);onEnd(session);return true;};
+ const context={subscriptions:[]},run=createJsCurrentFile(f.vscode,f.environment,context);
+ assert.equal(await run(),true);assert.equal(await run(),true);assert.equal(dispatches,2);
+ context.subscriptions.forEach(item=>item.dispose());assert.equal(onStart,undefined);assert.equal(onEnd,undefined);
+}));
 
 for(const [name,change]of [
  ['runtime root',f=>{f.environment.YNX_LOCAL_WORKSPACE=f.root+'-other';}],
