@@ -144,7 +144,7 @@ test('the original compiler finishes and retains output when its client stops re
   let proof;for(let i=0;i<300;i++){proof=f.journal.readRequest(id);if(proof.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,10));}
   assert.equal(proof.state,'exited','an unconsumed client pipe must not prevent the original compiler from finishing');
   const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(proof.intent,{...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},proof.end.log);assert.equal(log.status,'available');assert.equal(Buffer.byteLength(log.text),1024*1024);
-  let live='';owner.stdout.setEncoding('utf8');owner.stdout.on('data',chunk=>{live+=chunk;});owner.stdout.resume();const [code]=await exited;assert.equal(code,0);assert.match(live,/Live compiler output omitted/);
+  assert.equal(proof.end.liveOutputOmitted,true);const completion=await Promise.race([exited,new Promise(resolve=>setTimeout(()=>resolve(undefined),1000))]);assert.ok(completion,'the original task supervisor must also exit without waiting for its stalled client');assert.equal(completion[0],0);
  }finally{owner.stdout.destroy();owner.stderr.destroy();if(owner.exitCode===null&&owner.signalCode===null){await Promise.race([exited,new Promise(resolve=>setTimeout(resolve,1000))]);if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}}
 }));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{

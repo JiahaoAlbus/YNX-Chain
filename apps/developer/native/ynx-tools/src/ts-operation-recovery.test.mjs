@@ -91,6 +91,13 @@ test('completed or truncated original compiler output is shown without changing 
   assert.equal(await recovery.inspect(request),record);assert.equal(reads,1);assert.equal(shown,1);assert.match(content,/compiler output/);assert.equal(/truncated/.test(content),logStatus==='truncated');recovery.dispose();assert.equal(disposed,1);
  }
 });
+test('recovery reports omitted live output even when the original log is unavailable',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='';
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(value){message=value;}}};
+ const record={state:'exited',intent:{request},end:{code:0,signal:null,log:{status:'unavailable'},liveOutputOmitted:true},outputState:'same'};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>record})});await recovery.inspect(request);
+ assert.match(message,/live compiler output was omitted/i);assert.match(message,/output could not be confirmed/i);recovery.dispose();
+});
 test('a changed output or project switch never displays an unrelated compiler log',async()=>{
  const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}},record={state:'exited',intent:{request},end:{code:0,signal:null,log:{status:'complete',bytes:0,sha256:'a'.repeat(64)}},outputState:'changed'};let reads=0,shown=0,changed,release,entered;
  const api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(fn){changed=fn;return{dispose(){}};}},window:{showInformationMessage(){},createOutputChannel(){return{clear(){},append(){},show(){shown++;},dispose(){}};}}};

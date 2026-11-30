@@ -54,6 +54,7 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
       else if (result.state === 'unknown') message = t('A retained TypeScript record cannot be attributed to this operation ID. The requested outcome remains unknown and existing data was retained.');
       else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
       else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
+      if (result.state === 'exited' && result.end?.liveOutputOmitted === true) message += t(' Some live compiler output was omitted because the client stopped reading.');
       const logStatus = result.state === 'exited' && result.intent?.request === request ? result.end?.log?.status : undefined;
       if (logStatus === 'complete' || logStatus === 'truncated') {
         let log = { status: 'unavailable' }, displayed = false;
