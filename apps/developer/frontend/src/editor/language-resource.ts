@@ -69,6 +69,10 @@ export function failRename(error: unknown): never {
   throw error instanceof Error ? error : new Error("Rename failed.");
 }
 
+export function renameSelector(language: string) {
+  return { language, scheme: "file", exclusive: true };
+}
+
 type SnapshotModel = { getVersionId(): number; getValue(): string };
 export function captureLanguageWorkspace(files: Record<string, string>, getModel: (path: string) => SnapshotModel | null) {
   const entries = Object.entries(files), models = new Map(entries.map(([path]) => {

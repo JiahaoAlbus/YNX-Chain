@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { captureLanguageWorkspace, failRename } from '../frontend/src/editor/language-resource.ts';
+import { captureLanguageWorkspace, failRename, renameSelector } from '../frontend/src/editor/language-resource.ts';
 
 globalThis.window = { addEventListener() {}, removeEventListener() {}, location: { href: 'http://localhost/' }, document: {} };
 globalThis.document = window.document;
@@ -40,4 +40,20 @@ test('a failed rename does not fall back to another Monaco provider', async () =
   ] };
   await assert.rejects(rawRename(registry, {}, { lineNumber: 1, column: 1 }, 'next'), error => error === failure);
   assert.equal(fallbackCalls, 0);
+});
+
+test('project rename provider stays exclusive when a language provider registers later', async () => {
+  const { LanguageFeatureRegistry } = await imp('editor/common/languageFeatureRegistry.js');
+  const { rawRename } = await imp('editor/contrib/rename/browser/rename.js');
+  for (const language of ['typescript', 'javascript']) {
+    const registry = new LanguageFeatureRegistry(), failure = new Error('project unavailable'); let fallbackCalls = 0;
+    const project = { provideRenameEdits: async () => failRename(failure) };
+    const fallback = { provideRenameEdits: async () => { fallbackCalls++; return { edits: [] }; } };
+    registry.register(renameSelector(language), project);
+    registry.register(language, fallback);
+    const model = { uri: URI.parse('file:///src/main.ts'), getLanguageId: () => language, isTooLargeForSyncing: () => false };
+    assert.deepEqual(registry.ordered(model), [project]);
+    await assert.rejects(rawRename(registry, model, { lineNumber: 1, column: 1 }, 'newName'), error => error === failure);
+    assert.equal(fallbackCalls, 0);
+  }
 });
