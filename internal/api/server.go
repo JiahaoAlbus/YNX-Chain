@@ -2376,8 +2376,12 @@ func preflightContract(name, source string, inferName bool) compileResult {
 	if !hasPragma {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
-	if findUniqueName && !multipleContracts {
-		name, result.Name = firstContract, firstContract
+	if findUniqueName {
+		if multipleContracts {
+			result.Warnings = append(result.Warnings, "source declares multiple contracts. Provide a contract name for a targeted artifact lookup.")
+		} else {
+			name, result.Name = firstContract, firstContract
+		}
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)
 	result.OK = true

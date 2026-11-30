@@ -204,16 +204,26 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		})
 	}
 	t.Run("name-discovery", func(t *testing.T) {
-		for _, test := range []struct{ name, source, requestName, want string }{
-			{"single", "pragma solidity ^0.8.24; /* contract Example {} */ contract " + body, "", "SpacingDemo"},
-			{"multiple", "pragma solidity ^0.8.24; contract " + body + " contract Other {}", "", ""},
-			{"multiple-explicit", "pragma solidity ^0.8.24; contract " + body + " contract Other {}", "Other", "Other"},
+		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
+		const noPragma = "missing pragma solidity declaration"
+		const multi = "contract " + body + " contract Other {}"
+		for _, test := range []struct {
+			name, source, requestName, want string
+			warnings                        []string
+		}{
+			{"single", "pragma solidity ^0.8.24; /* contract Example {} */ contract " + body, "", "SpacingDemo", nil},
+			{"multiple", "pragma solidity ^0.8.24; " + multi, "", "", []string{ambiguous}},
+			{"multiple-and-missing-pragma", multi, "", "", []string{noPragma, ambiguous}},
+			{"multiple-explicit", "pragma solidity ^0.8.24; " + multi, "Other", "Other", nil},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				var result compileResult
 				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"source": test.source, "name": test.requestName}, http.StatusOK, &result)
 				if !result.OK || result.Name != test.want || result.ArtifactKind != "source-analyzer-artifact" {
 					t.Fatalf("compile selected %q / %q, want %q / analyzer", result.Name, result.ArtifactKind, test.want)
+				}
+				if !reflect.DeepEqual(result.Warnings, test.warnings) {
+					t.Fatalf("compile warnings = %v, want %v", result.Warnings, test.warnings)
 				}
 			})
 		}
