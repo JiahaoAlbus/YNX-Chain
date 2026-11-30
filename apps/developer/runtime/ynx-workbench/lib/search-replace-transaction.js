@@ -26,11 +26,11 @@ async function replaceBatch(widget, node, dependencies) {
   try {
     if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
     if (widget.searchTerm !== query || widget._replaceTerm !== replacement) throw Error('Search or replacement changed. Review the results again.');
-    const models = new Map(), versions = new Map();
+    const models = new Map(), documents = new Map(), versions = new Map();
     for (const target of targets) {
       if (!models.has(target.resource)) {
         const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(target.resource));
-        references.push(ref); models.set(target.resource, ref.object.textEditorModel);
+        references.push(ref); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);
@@ -43,7 +43,13 @@ async function replaceBatch(widget, node, dependencies) {
     const edits = targets.map(target => dependencies.edit(target, replacement, versions.get(target.resource)));
     const result = await widget.ynxSearchWorkspace.applyBulkEdit(edits);
     if (!result.isApplied) throw Error(result.ariaSummary || 'The workspace replacement could not be applied.');
+    const appliedVersions = new Map([...models].map(([resource, model]) => [resource, model.getVersionId()]));
     await widget.ynxSearchWorkspace.saveAll(new Set(targets.map(target => target.resource)));
+    // Theia's saveAll resolves even if an individual model swallowed a save
+    // error. Keep the old matches if persistence or the saved version is not
+    // confirmed; the in-memory replacement remains available to the user.
+    for (const [resource, document] of documents) if (document.dirty !== false || models.get(resource).getVersionId() !== appliedVersions.get(resource))
+      throw Error('Some replacements could not be confirmed as saved or changed during saving. Review the open files and search results.');
     // Remove the precise old matches, rather than a root which a new search
     // may have populated while the save was pending.
     for (const row of rows) if (row.parent?.children?.includes(row)) widget.removeNode(row);
