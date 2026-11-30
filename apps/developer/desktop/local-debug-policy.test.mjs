@@ -17,6 +17,10 @@ test('JavaScript debugger retains the original output stream failure',async()=>{
  const closed=new Promise(resolve=>stderr.once('close',resolve));stderr.destroy(failure);await closed;
  assert.equal(entry.outputFailure,failure);assert.deepEqual(observed,[failure]);const result=jsDebugRetirementFailure(entry);assert.match(result.message,/output.*verified/i);assert.equal(result.cause,failure);stdout.destroy();
 });
+test('JavaScript debugger preserves output and concurrent cleanup failures',()=>{
+ const output=Error('original output failure'),cleanup=Error('original cleanup failure'),result=jsDebugRetirementFailure({outputFailure:output},cleanup);
+ assert.ok(result instanceof AggregateError);assert.ok(result.errors.includes(cleanup));assert.ok(result.errors.some(error=>error.cause===output));
+});
 test('debug adapter stderr preserves Unicode split across stream chunks',async()=>{
  const stream=new PassThrough(),messages=[];supervisor.forwardDebugAdapterStderr(stream,message=>messages.push(message));
  const bytes=Buffer.from('编译错误 🙂\n');for(const byte of bytes)stream.write(Buffer.from([byte]));stream.end();await once(stream,'end');

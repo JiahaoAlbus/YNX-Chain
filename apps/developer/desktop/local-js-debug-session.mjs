@@ -117,7 +117,9 @@ export function observeJsDebugOutputFailure(entry, onFailure) {
   });
 }
 export function jsDebugRetirementFailure(entry, failure) {
-  return failure || (Object.hasOwn(entry,'outputFailure') ? Error('Original JavaScript output could not be verified',{cause:entry.outputFailure}) : undefined);
+  if(!Object.hasOwn(entry,'outputFailure'))return failure;
+  const output=Error('Original JavaScript output could not be verified',{cause:entry.outputFailure});
+  return failure ? new AggregateError([failure,output],'JavaScript output and cleanup are unverified',{cause:failure}) : output;
 }
 // The guardian is intentionally retired after the target completes; its
 // termination signal is not evidence about the user's program.
@@ -183,9 +185,9 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   async function retire(entry) {
     if(entry.stopping)return entry.stopping;
     entry.stopping=(async()=>{
-      clearTimeout(entry.timer);let failure=Object.hasOwn(entry,'outputFailure')?Error('Original JavaScript output could not be verified',{cause:entry.outputFailure}):entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
+      clearTimeout(entry.timer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
       if(entry.child && !entry.closed) {
-        try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure ||= error;}
+        try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=failure?new AggregateError([failure,error],'JavaScript process cleanup is unverified',{cause:failure}):error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
         }
       entry.data?.dispose();entry.exit?.dispose();
@@ -194,7 +196,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
       if(!failure){launches.delete(entry.id);leased.delete(entry.port);retired.add(entry.id);if(retired.size>256)retired.delete(retired.values().next().value);}
       for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
-      if(failure){entry.cleanupError=true;faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message);}
+      if(failure){entry.cleanupError=true;faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message,{cause:failure});}
     })();return entry.stopping;
   }
   function prepare(consoleMode,noDebug) {
