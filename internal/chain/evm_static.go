@@ -656,7 +656,11 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.stack = append(vm.stack, storageValue(vm.storage, slot))
+			if vm.allowIDEOpcodes {
+				vm.stack = append(vm.stack, vm.ideStorageWord(slot))
+			} else {
+				vm.stack = append(vm.stack, storageValue(vm.storage, slot))
+			}
 		case op == 0x55: // SSTORE
 			if vm.readOnly {
 				return evmStaticResult{}, errors.New("SSTORE is not allowed in local staticcall subset")
@@ -1143,6 +1147,24 @@ func encodeHexWord(encoded *[66]byte, value *big.Int) {
 	value.FillBytes(raw[:])
 	encoded[0], encoded[1] = '0', 'x'
 	hex.Encode(encoded[2:], raw[:])
+}
+
+// ideStorageWord can use the immutable IDE stack words for canonical byte values.
+func (vm *evmSubsetVM) ideStorageWord(slot *big.Int) *big.Int {
+	if vm.storage == nil {
+		return &ideSmallStackWords[0]
+	}
+	var key [66]byte
+	encodeHexWord(&key, slot)
+	raw, ok := vm.storage[string(key[:])]
+	const lastByte = 64
+	if len(raw) == len(key) && strings.HasPrefix(raw, "0x") && strings.Count(raw[2:lastByte], "0") == lastByte-2 {
+		var value [1]byte
+		if _, err := hex.Decode(value[:], []byte(raw[lastByte:])); err == nil {
+			return &ideSmallStackWords[value[0]]
+		}
+	}
+	return decodeStorageValue(vm.storage, slot, raw, ok)
 }
 
 // storageValue returns a new word decoded from at most 32 bytes of the stored value.

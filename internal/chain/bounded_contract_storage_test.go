@@ -148,6 +148,9 @@ func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
 			storage    map[string]string
 		}{
 			{"full-hex-word", full, map[string]string{canonical: "0x" + full, "10": "0x01"}},
+			{"canonical-byte", strings.Repeat("0", 62) + "ef", map[string]string{canonical: "0x" + strings.Repeat("0", 62) + "EF", "10": "0x01"}},
+			{"invalid-canonical-byte", strings.Repeat("0", 64), map[string]string{canonical: "0x" + strings.Repeat("0", 62) + "g1", "10": "0x01"}},
+			{"nil-storage", strings.Repeat("0", 64), nil},
 			{"legacy-decimal-key", short, map[string]string{"10": "CAFE", "0xa": "0x01"}},
 			{"legacy-short-hex-key", short, map[string]string{"0xa": "0xcafe"}},
 			{"long-word", full, map[string]string{canonical: "0x" + full + "AB"}},
@@ -158,6 +161,10 @@ func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
 				got, steps, err := CallBoundedContract(bytecode, selector, tc.storage)
 				if err != nil || got != "0x"+tc.want || steps != 7 {
 					t.Fatalf("load returned %q in %d steps (%v), want %q in 7", got, steps, err, "0x"+tc.want)
+				}
+				ide, err := runStaticEVMSubset(bytecode, selector, tc.storage, true)
+				if err != nil || ide.EncodedResult != got || ide.StepCount != steps {
+					t.Fatalf("IDE static load returned %+v (%v), want %q in %d steps", ide, err, got, steps)
 				}
 			})
 		}
