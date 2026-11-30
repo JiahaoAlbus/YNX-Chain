@@ -2,7 +2,9 @@ package chain
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -42,6 +44,41 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 		t.Fatalf("empty storage must remain writable: %+v (%v)", empty, err)
 	}
 	empty.Storage[slot] = word("1")
+}
+
+func TestEVMWordEncodingMatchesCanonicalFormat(t *testing.T) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 256)
+	values := []*big.Int{
+		big.NewInt(0), big.NewInt(1), big.NewInt(-1), big.NewInt(0x1234),
+		new(big.Int).Lsh(big.NewInt(1), 255),
+		new(big.Int).Sub(limit, big.NewInt(1)),
+		limit,
+		new(big.Int).Add(limit, big.NewInt(17)),
+		new(big.Int).Sub(big.NewInt(-17), limit),
+	}
+	for _, value := range values {
+		original := new(big.Int).Set(value)
+		want := fmt.Sprintf("0x%064x", new(big.Int).Mod(value, limit))
+		if word, key := hexWord(value), storageKey(value); word != want || key != want || value.Cmp(original) != 0 {
+			t.Fatalf("encoding %s produced word %q and key %q, want %q, current input %s", original, word, key, want, value)
+		}
+	}
+}
+
+func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
+	slot := big.NewInt(10)
+	canonical := "0x" + strings.Repeat("0", 63) + "a"
+	storage := map[string]string{canonical: "0x01", "10": "0x02", "0xa": "0x03"}
+	for i, key := range []string{canonical, "10", "0xa"} {
+		if got := storageValue(storage, slot); got.Cmp(big.NewInt(int64(i+1))) != 0 {
+			t.Fatalf("storage lookup before removing %q returned %s", key, got)
+		}
+		delete(storage, key)
+	}
+	storage[canonical], storage["10"] = "invalid", "0x02"
+	if got := storageValue(storage, slot); got.Sign() != 0 {
+		t.Fatalf("invalid value at the canonical key should take precedence over legacy keys, got %s", got)
+	}
 }
 
 func boundedCounterWriteFixture(t testing.TB) (string, string) {

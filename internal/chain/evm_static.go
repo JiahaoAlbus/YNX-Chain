@@ -241,16 +241,16 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			}
 			key := storageKey(slot)
 			previous := storageValue(vm.storage, slot)
-			next := u256(value)
+			encoded := hexWord(value)
 			if vm.storage == nil {
 				vm.storage = map[string]string{}
 			}
-			vm.storage[key] = hexWord(next)
+			vm.storage[key] = encoded
 			vm.storageWrites = append(vm.storageWrites, StorageWrite{
 				Opcode:        "SSTORE",
 				Slot:          key,
 				PreviousValue: hexWord(previous),
-				NewValue:      hexWord(next),
+				NewValue:      encoded,
 			})
 		case op == 0x56: // JUMP
 			dest, err := vm.pop()
@@ -456,11 +456,19 @@ func intToBytes32(value *big.Int) []byte {
 }
 
 func storageKey(slot *big.Int) string {
-	return fmt.Sprintf("0x%064x", u256(slot))
+	return hexWord(slot)
 }
 
 func hexWord(value *big.Int) string {
-	return "0x" + hex.EncodeToString(intToBytes32(value))
+	if value.Sign() < 0 || value.BitLen() > 256 {
+		value = u256(value)
+	}
+	var raw [32]byte
+	value.FillBytes(raw[:])
+	var encoded [66]byte
+	encoded[0], encoded[1] = '0', 'x'
+	hex.Encode(encoded[2:], raw[:])
+	return string(encoded[:])
 }
 
 func storageValue(storage map[string]string, slot *big.Int) *big.Int {
