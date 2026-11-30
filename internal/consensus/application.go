@@ -773,7 +773,18 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		response.Value, _ = json.Marshal(a.committed.Contracts)
 		return response, nil
 	case strings.HasPrefix(req.Path, "/ide/contracts/"):
-		return queryPayRecord(response, strings.TrimPrefix(req.Path, "/ide/contracts/"), a.committed.Contracts, func(v BFTContract) string { return v.Address }, "IDE contract")
+		address := strings.TrimSpace(strings.TrimPrefix(req.Path, "/ide/contracts/"))
+		index, ok := bftContractIndex(a.committed.Contracts, address)
+		if !ok {
+			response.Code, response.Log = 1, "IDE contract not found"
+			return response, nil
+		}
+		payload, err := json.Marshal(a.committed.Contracts[index])
+		if err != nil {
+			return nil, err
+		}
+		response.Key, response.Value = []byte(address), payload
+		return response, nil
 	case strings.HasPrefix(req.Path, "/ide/verifier/"):
 		address := strings.TrimPrefix(req.Path, "/ide/verifier/")
 		index, ok := bftContractIndex(a.committed.Contracts, address)

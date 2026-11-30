@@ -117,6 +117,27 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 		}
 	}
 
+	// Both compound contract records and missing results retain the exact
+	// ABCI shape of the original linear query after cold recovery.
+	for _, instance := range []*Application{app, restarted} {
+		for _, id := range []string{address, " " + address + "\t", strings.ToUpper(address), "", "missing"} {
+			want, err := queryPayRecord(&abcitypes.ResponseQuery{Height: height + 1}, id,
+				instance.committed.Contracts, func(value BFTContract) string { return value.Address }, "IDE contract")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := instance.Query(ctx, &abcitypes.RequestQuery{Path: "/ide/contracts/" + id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantBytes, wantErr := want.Marshal()
+			gotBytes, gotErr := got.Marshal()
+			if wantErr != nil || gotErr != nil || !bytes.Equal(gotBytes, wantBytes) {
+				t.Fatalf("IDE contract query for %q got %v, want %v", id, got, want)
+			}
+		}
+	}
+
 	// Each consumer must be sufficient on its own to index receipt hashes.
 	logsOnly := restarted.committed
 	logsOnly.IDEIdempotency = nil
