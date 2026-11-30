@@ -606,7 +606,13 @@ func (g *Gateway) validators(ctx context.Context) (cometValidators, error) {
 }
 
 func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
-	status, err := g.status(r.Context())
+	ctx := r.Context()
+	if budget := g.client.httpClient.Timeout; budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	status, err := g.status(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "service": "ynx-bft-gatewayd", "error": err.Error(), "publicCutoverReady": false})
 		return
