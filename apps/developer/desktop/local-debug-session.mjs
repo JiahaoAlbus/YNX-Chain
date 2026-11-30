@@ -23,6 +23,12 @@ export function pythonTerminalExitEvent(exit) {
   const signalled = exit.signal !== undefined && exit.signal !== null && exit.signal !== 0;
   return { kind: 'terminalExit', exitCode: signalled ? undefined : exit.exitCode, signal: exit.signal };
 }
+export async function finishPythonDebugAdapter(code, signal, stop, send, close) {
+  let message;
+  try { await stop(); message = { kind: 'exit', code, signal }; }
+  catch { message = { kind: 'error', message: 'Python debug cleanup could not be verified' }; }
+  try { send(message); } finally { close(); }
+}
 // A terminal exit can race already queued UI input/resize messages. Validate
 // their framing, but do not touch a PTY whose original exit is confirmed.
 export function forwardDebugTerminalControl(message, terminal, ended) {
@@ -340,7 +346,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         })(); return stopPromise;
       }
       const timer = setTimeout(() => { send({ kind: 'error', message: 'Local debug session reached its two-hour limit' }); socket.end(); stop().catch(reportCleanup); }, lifetimeMs);
-      session = { id: randomUUID(), ports: allocation.ports, stop }; sessions.add(session);
+      session = { id: randomUUID(), ports: allocation.ports, stop, state: () => ({ adapterPid: child?.pid, terminalPid: terminal?.pid, stopping: terminated }) }; sessions.add(session);
       preparing--;
       try {
         await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release');
@@ -357,7 +363,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
         child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
-        child.once('close', (code, signal) => { send({ kind: 'exit', code, signal }); socket.end(); stop().catch(reportCleanup); });
+        child.once('close', (code, signal) => { void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
         session.receive = async message => {
           if (terminated) throw Error('Debug session has ended');
           if (message.op === 'dap') {
@@ -429,7 +435,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
   });
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(path, ok); }); await chmod(path, 0o600);
   let closing;
-  return { path, credential, projectId: context.id, activeSessions: () => sessions.size,
+  return { path, credential, projectId: context.id, activeSessions: () => sessions.size, sessionStates: () => [...sessions].map(session => session.state()),
     stop: () => closing ||= (async () => {
       stopped = true; sockets.forEach(s => s.destroy());
       const failures = (await Promise.allSettled([...sessions].map(s => s.stop()).concat(preparations.wait(cleanupTimeoutMs)))).filter(result => result.status === 'rejected').map(result => result.reason);

@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {forwardDebugTerminalControl,pythonTerminalExitEvent} from './local-debug-session.mjs';
+import {forwardDebugTerminalControl,pythonTerminalExitEvent,finishPythonDebugAdapter} from './local-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+test('Python adapter exit waits for cleanup and reports an unconfirmed cleanup failure',async()=>{
+ let complete;const pending=new Promise(resolve=>complete=resolve),events=[];const finished=finishPythonDebugAdapter(0,null,()=>pending,message=>events.push(message),()=>events.push('closed'));
+ await Promise.resolve();assert.deepEqual(events,[]);complete();await finished;assert.deepEqual(events,[{kind:'exit',code:0,signal:null},'closed']);
+ const failed=[];await finishPythonDebugAdapter(0,null,()=>Promise.reject(Error('original cleanup failed')),message=>failed.push(message),()=>failed.push('closed'));
+ assert.deepEqual(failed,[{kind:'error',message:'Python debug cleanup could not be verified'},'closed']);
+});
 test('Python terminal controls validate dimensions and preserve live PTY errors',()=>{
  const failure=Error('original PTY resize failure'),terminal={write(){},resize(){throw failure;}};
  assert.throws(()=>forwardDebugTerminalControl({op:'resize',columns:0,rows:24},terminal,false),/Invalid terminal dimensions/);
