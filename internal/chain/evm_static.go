@@ -351,7 +351,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			vm.stack = append(vm.stack, loadEVMWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			vm.push(big.NewInt(int64(len(calldata))))
-		case op == 0x37 && vm.allowIDEOpcodes: // CALLDATACOPY
+		case (op == 0x37 || op == 0x39) && vm.allowIDEOpcodes: // CALLDATACOPY, CODECOPY
 			destination, source, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
@@ -365,15 +365,22 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			if !destination.IsUint64() || destination.Uint64() >= maxIDEMemory ||
 				!size.IsUint64() || size.Uint64() > maxIDEMemory-destination.Uint64() {
+				if op == 0x39 {
+					return evmStaticResult{}, errors.New("CODECOPY range exceeds local IDE memory limit")
+				}
 				return evmStaticResult{}, errors.New("CALLDATACOPY range exceeds local IDE memory limit")
 			}
 			start := int(destination.Uint64())
 			end := start + int(size.Uint64())
 			vm.growMemory(end)
 			target := vm.memory[start:end]
+			data := calldata
+			if op == 0x39 {
+				data = code
+			}
 			copied := 0
-			if source.IsUint64() && source.Uint64() < uint64(len(calldata)) {
-				copied = copy(target, calldata[int(source.Uint64()):])
+			if source.IsUint64() && source.Uint64() < uint64(len(data)) {
+				copied = copy(target, data[int(source.Uint64()):])
 			}
 			clear(target[copied:])
 		case op == 0x50: // POP
