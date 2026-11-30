@@ -9,7 +9,13 @@ declare global { interface Window { ynxDesktopWorkspace?: DesktopWorkspace; __yn
 const KEY="ynx-code-project-v1";
 export type WorkspaceRecoveryProblem = { kind: "invalid"; raw: string } | { kind: "unreadable"; raw: null };
 export function installWorkspaceFlush(target: Window, currentProject: () => ProjectState): () => void {
-  const flush = () => saveProject(currentProject());
+  const flush = async () => {
+    for (;;) {
+      const snapshot = currentProject(), savedKey = JSON.stringify(snapshot);
+      await saveProject(snapshot);
+      if (JSON.stringify(currentProject()) === savedKey) return;
+    }
+  };
   target.__ynxFlushWorkspace = flush;
   return () => { if (target.__ynxFlushWorkspace === flush) delete target.__ynxFlushWorkspace; };
 }

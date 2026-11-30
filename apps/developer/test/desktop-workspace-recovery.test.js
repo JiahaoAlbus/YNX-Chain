@@ -88,6 +88,27 @@ test('close waits for the pending final editor input to reach the native save br
   dispose();
 });
 
+test('close flush saves edits that arrive while the native write is pending', async () => {
+  globalThis.localStorage = browserStorage();
+  let release, disk; const started = [], gate = new Promise(resolve => { release = resolve; });
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => {
+    started.push(structuredClone(value));
+    if (started.length === 1) await gate;
+    disk = structuredClone(value);
+  } } };
+  const workspace = await loadModule(), project = snapshot(), pending = { projectId: project.id, files: new Map() };
+  stageEditorContent(pending, project.id, 'src/proof.cpp', 'first edit');
+  const dispose = workspace.installWorkspaceFlush(window, () => mergePendingEditorContent(project, pending));
+  const flush = window.__ynxFlushWorkspace();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started.length, 1);
+  stageEditorContent(pending, project.id, 'src/proof.cpp', 'later edit');
+  release(); await flush;
+  assert.equal(started.length, 2);
+  assert.equal(disk.files['src/proof.cpp'], 'later edit');
+  dispose();
+});
+
 test('native close requires a workspace flush function before confirming save', async () => {
   const native = await readFile(new URL('../desktop/macos/main.m', import.meta.url), 'utf8');
   assert.match(native, /typeof window\.__ynxFlushWorkspace!==\x27function\x27\)throw new Error\(\x27Workspace is not ready to save\x27\)/);
