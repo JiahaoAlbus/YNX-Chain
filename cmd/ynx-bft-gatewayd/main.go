@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway"
@@ -57,20 +59,39 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	server := &http.Server{Addr: *httpAddr, Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
 
 	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", *httpAddr, *cometRPCURL)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := serveGatewayHTTP(ctx, server, 5*time.Second); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func serveGatewayHTTP(ctx context.Context, server *http.Server, timeout time.Duration) error {
+	served := make(chan error, 1)
+	go func() { served <- server.ListenAndServe() }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+
+	// Shutdown closes the listener before waiting for active requests. Wait
+	// here for that drain as well as the listener, so main cannot exit early.
+	drain, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var closeErr error
+	shutdownErr := server.Shutdown(drain)
+	if shutdownErr != nil {
+		closeErr = server.Close()
+	}
+	serveErr := <-served
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(serveErr, shutdownErr, closeErr)
 }
 
 func envBool(key string, fallback bool) (bool, error) {

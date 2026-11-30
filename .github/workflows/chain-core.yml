@@ -611,12 +611,18 @@ jobs:
           go version -m "$comet" | grep -F 'vcs.modified=false'
           go version -m "$gateway" | grep -F "vcs.revision=$GITHUB_SHA"
           go version -m "$gateway" | grep -F 'vcs.modified=false'
+          drain_events="$RUNNER_TEMP/ynx-pq-contract-gateway-drain.jsonl"
+          if ! YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestGatewayProcessDrainsActiveObservation$' ./cmd/ynx-bft-gatewayd > "$drain_events"; then
+            cat "$drain_events"
+            exit 1
+          fi
+          cat "$drain_events"
           if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessMigratedContractColdRead$' ./cmd/ynx-comet > "$processes"; then
             cat "$processes"
             exit 1
           fi
           cat "$processes"
-          python3 -B - "$events" "$deployments" "$processes" "$observations" "$observer_startup" <<'PY'
+          python3 -B - "$events" "$deployments" "$processes" "$observations" "$observer_startup" "$drain_events" <<'PY'
           import sys
           from pathlib import Path
           from scripts.verify.chain_query_detach_check import validate
@@ -647,6 +653,9 @@ jobs:
                   'default-off', 'operator-flags', 'service-environment', 'partial-environment',
                   'empty-environment-variable', 'empty-explicit-flag', 'uncanonical-service-pin', 'mixed-inputs',
               ),
+          })
+          validate(Path(sys.argv[6]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-bft-gatewayd', {
+              'TestGatewayProcessDrainsActiveObservation': ('supervisor-sigterm', 'interactive-sigint'),
           })
           PY
       - name: Verify signed IDE fee projection and original transaction readback
