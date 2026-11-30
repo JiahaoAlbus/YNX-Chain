@@ -416,7 +416,7 @@ jobs:
               'TestClassicEthereumTraceBorrowMixedSuccessor': (),
               'TestClassicEthereumTraceBorrowConcurrentChecks': (),
               'TestClassicEthereumAmountAndFeeLotOrder': ('partial-first-lot-then-fee-crosses', 'first-lot-covers-both', 'fee-sender', 'fee-recipient', 'fee-insufficient-after-value'),
-              'TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects': ('legacy', 'access-list-fee-returns-to-sender', 'dynamic-fee-recipient-alias', 'duplicate-receipt', 'fee-cap-before-receipt', 'fee-lot-fails-after-value'),
+              'TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects': ('legacy', 'access-list-fee-returns-to-sender', 'dynamic-fee-recipient-alias', 'missing-recipient-and-fee', 'missing-sender', 'duplicate-receipt', 'nonce-before-balance-and-receipt', 'fee-cap-before-receipt', 'recipient-overflow-before-lot-failure', 'fee-lot-fails-after-value', 'sender-and-recipient-must-differ'),
               'TestOriginalAdapterTraceBorrowDifferential': ('success', 'missing-policy', 'insufficient-balance'),
               'TestClassicEthereumTraceBorrowJournalUnknown': ('snapshot-journal', 'block-journal'),
               'TestEthereumClassicMovedLotProvenanceSurvivesColdRestart': ('ethereum_legacy_transfer', 'ethereum_access_list_transfer', 'ethereum_dynamic_fee_transfer'),

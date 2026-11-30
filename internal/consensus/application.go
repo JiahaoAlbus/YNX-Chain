@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1250,12 +1251,19 @@ func (a *Application) executeTransactionAt(state executionState, payload []byte,
 	}
 	if classicEthereum {
 		if checkTx {
-			// Duplicate detection reads the committed receipts under the lock.
-			// CheckTx owns the mutable accounts and never inserts a receipt.
+			// CheckTx reads receipts without changing them. It also borrows
+			// the ordered accounts when no sparse updates need materializing.
 			receipts := state.evmReceipts
 			state.evmReceipts = nil
+			var accounts []chain.ConsensusAccount
+			if state.nativeAccounts == nil {
+				accounts, state.accounts = state.accounts, nil
+			}
 			state = a.cloneClassicEthereumState(state)
 			state.evmReceipts = receipts
+			if accounts != nil {
+				state.accounts = accounts
+			}
 			return a.executeEthereumValueTransfer(state, payload, height, blockTime, true, false)
 		}
 		next, execution, err := a.executeEthereumValueTransfer(a.cloneClassicEthereumState(state), payload, height, blockTime, false, traceOwned)
@@ -1527,6 +1535,23 @@ func (a *Application) executeAuthorizedEthereumValueTransfer(state executionStat
 		if balance > math.MaxInt64-credit {
 			return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, errors.New("native recipient balance would overflow"))
 		}
+	}
+	if checkOnly {
+		// All admission checks above read the complete account view. The
+		// discarded simulation only changes the three possible participants.
+		participants := [3]chain.ConsensusAccount{sender}
+		selected := participants[:1]
+		for address := range credits {
+			if address != tx.From {
+				if index, exists := accountIndex(accounts, address); exists {
+					selected = append(selected, accounts[index])
+				}
+			}
+		}
+		slices.SortFunc(selected, func(left, right chain.ConsensusAccount) int {
+			return strings.Compare(left.Address, right.Address)
+		})
+		accounts = cloneAccounts(selected)
 	}
 	accounts, _ = ensureAccount(accounts, tx.To)
 	accounts, _ = ensureAccount(accounts, a.feeRecipient)
