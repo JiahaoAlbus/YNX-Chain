@@ -25,7 +25,7 @@ function fixture(resources=['a','b']) {
       async applyBulkEdit(){applies++;for(const document of documents.values())document.dirty=true;return {isApplied:true};},async saveAll(){saves++;for(const document of documents.values())document.dirty=false;}},
   };
   const deps={isFile:()=>false,isLine:row=>!!row.fileUri,range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),original(){assert.fail('must use multi-file path');}};
-  return {widget,deps,gate,errors,documents,models,collection,counts:()=>({applies,saves,disposals,removed})};
+  return {widget,deps,gate,errors,documents,models,rows,collection,counts:()=>({applies,saves,disposals,removed})};
 }
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
@@ -40,6 +40,23 @@ test('multi-file replacement reports errors without waiting for notification dis
 test('unchanged multi-file replacement applies and saves its original matches',async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:2,removed:2});assert.deepEqual(f.errors,[]);
+});
+test('literal trailing spaces remain replaceable when disk-search previews trim them',async()=>{
+ const f=fixture();f.widget.searchTerm='   ';f.widget.searchOptions={useRegExp:false};
+ for(const row of f.rows){row.lineText='abc';row.character=4;row.length=3;f.models.get(row.fileUri).getValueInRange=()=> '   ';}
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.deepEqual(f.errors,[]);
+});
+for(const scenario of ['different text','regular expression','whole word'])test(`trimmed search previews do not authorize ${scenario}`,async()=>{
+ const f=fixture();f.widget.searchTerm='   ';f.widget.searchOptions={useRegExp:scenario==='regular expression',matchWholeWord:scenario==='whole word'};
+ for(const row of f.rows){row.lineText='abc';row.character=4;row.length=3;f.models.get(row.fileUri).getValueInRange=()=>scenario==='different text'?'  x':'   ';}
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.match(f.errors[0],/match changed/i);
+});
+test('changed search options invalidate confirmation while documents open',async()=>{
+ const f=fixture();f.widget.searchOptions={useRegExp:false,matchCase:false};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget.searchOptions.matchCase=true;f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/changed/i);
 });
 test('native close guard rejects while a replacement is still opening models',async()=>{
  const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture();

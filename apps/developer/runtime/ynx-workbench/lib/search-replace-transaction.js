@@ -58,9 +58,11 @@ async function replaceBatch(widget, node, dependencies) {
   const replacement = widget._replaceTerm, query = widget.searchTerm;
   const references = [], retained = []; let dispatched = false, failed = false, failure;
   try {
-    const targets = rows.map(row => ({ resource: row.fileUri, expected: expectedMatch(row), range: dependencies.range(row, widget.findEndCharacterPosition(row)) }));
+    const options = JSON.stringify(widget.searchOptions ?? null);
+    const assertSearchCurrent = () => { if (widget.searchTerm !== query || widget._replaceTerm !== replacement || JSON.stringify(widget.searchOptions ?? null) !== options) throw Error('Search or replacement changed. Review the results again.'); };
+    const targets = rows.map(row => ({ resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: dependencies.range(row, widget.findEndCharacterPosition(row)) }));
     if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
-    if (widget.searchTerm !== query || widget._replaceTerm !== replacement) throw Error('Search or replacement changed. Review the results again.');
+    assertSearchCurrent();
     const models = new Map(), documents = new Map(), versions = new Map();
     for (const target of targets) {
       if (!models.has(target.resource)) {
@@ -69,12 +71,17 @@ async function replaceBatch(widget, node, dependencies) {
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);
-      if (model.getValueInRange(target.range) !== target.expected) throw Error('A search match changed. Refresh the search before replacing.');
+      const actual = model.getValueInRange(target.range);
+      // Ripgrep previews trim trailing whitespace. For a literal query, an
+      // exact full query at the original range can prove the missing suffix.
+      const exactLiteral = widget.searchOptions?.useRegExp === false && widget.searchOptions?.matchWholeWord !== true &&
+        target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length;
+      if (actual !== target.expected && !exactLiteral) throw Error('A search match changed. Refresh the search before replacing.');
     }
     for (const [resource, model] of models) if (model.getVersionId() !== versions.get(resource)) throw Error('A search document changed. Refresh the search before replacing.');
     // Opening models may await disk or an extension. A newer search or edit to
     // the replacement field must not inherit the old confirmation.
-    if (widget.searchTerm !== query || widget._replaceTerm !== replacement) throw Error('Search or replacement changed. Review the results again.');
+    assertSearchCurrent();
     const edits = targets.map(target => dependencies.edit(target, replacement, versions.get(target.resource)));
     dispatched = true;
     const result = await widget.ynxSearchWorkspace.applyBulkEdit(edits);
