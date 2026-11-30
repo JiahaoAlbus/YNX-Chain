@@ -34,9 +34,19 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherSeed := [32]byte{31: 72}
+	otherSigner := secp256k1.PrivKeyFromBytes(otherSeed[:])
+	t.Cleanup(otherSigner.Zero)
+	otherOwner, err := consensus.NativeAddress(otherSigner.PubKey().SerializeCompressed())
+	if err != nil {
+		t.Fatal(err)
+	}
 	network := chain.DefaultNetworkConfig("testnet")
 	devnet := chain.NewDevnet(network)
 	if _, err := devnet.Faucet(owner, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devnet.Faucet(otherOwner, 100); err != nil {
 		t.Fatal(err)
 	}
 	devnet.ProduceBlock()
@@ -100,7 +110,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		raw, _ := requestWithHeaders(method, path, body, status)
 		return raw
 	}
-	mutate := func(route string, signed []byte, action string, status int) (consensus.BFTEVMReceipt, []byte) {
+	mutate := func(route string, signed []byte, expectedSigner, action string, status int) (consensus.BFTEVMReceipt, []byte) {
 		t.Helper()
 		body := request(http.MethodPost, route, string(signed), status)
 		var response struct {
@@ -114,7 +124,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 			t.Fatalf("invalid IDE mutation response: %s (%v)", body, err)
 		}
 		hash := consensus.ApplicationActionHash(signed)
-		if receipt.TxHash != hash || receipt.From != owner || receipt.Action != action ||
+		if receipt.TxHash != hash || receipt.From != expectedSigner || receipt.Action != action ||
 			consensus.ValidateBFTEVMReceipt(receipt) != nil {
 			t.Fatalf("IDE mutation receipt does not match the submitted bytes: %s", response.Receipt)
 		}
@@ -143,7 +153,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if empty := request(http.MethodGet, firstPagePath, "", http.StatusOK); string(bytes.TrimSpace(empty)) != `{"contracts":[]}` {
 		t.Fatalf("empty paginated contract catalog: %s", empty)
 	}
-	receipt, _ := mutate("/ide/deploy", wire, consensus.ActionIDEContractDeploy, http.StatusCreated)
+	receipt, _ := mutate("/ide/deploy", wire, owner, consensus.ActionIDEContractDeploy, http.StatusCreated)
 	detail := catalog + "/" + receipt.ContractAddress
 	callJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"0x06661abd"}`
 	const call = "/ide/call"
@@ -202,7 +212,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	}
 
 	update := signCall("0x7cf5dab0"+strings.Repeat("0", 63)+"5", "external-abci-ide-increment")
-	written, writtenRaw := mutate(execute, update, consensus.ActionIDEContractCall, http.StatusOK)
+	written, writtenRaw := mutate(execute, update, owner, consensus.ActionIDEContractCall, http.StatusOK)
 	updatedWord := "0x" + strings.Repeat("0", 63) + "c"
 	if written.To != receipt.ContractAddress || written.EncodedResult != updatedWord ||
 		len(written.StorageWrites) != 1 || written.StorageWrites[0].NewValue != updatedWord ||
@@ -245,7 +255,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _ := mutate("/ide/deploy", secondWire, consensus.ActionIDEContractDeploy, http.StatusCreated)
+	second, _ := mutate("/ide/deploy", secondWire, owner, consensus.ActionIDEContractDeploy, http.StatusCreated)
 	firstAddress, lastAddress := receipt.ContractAddress, second.ContractAddress
 	if firstAddress > lastAddress {
 		firstAddress, lastAddress = lastAddress, firstAddress
@@ -302,7 +312,55 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if !bytes.Equal(namedFirst, request(http.MethodGet, escapedName, "", http.StatusOK)) {
 		t.Fatal("URL encoding changed the catalog name filter")
 	}
+	deploy.IdempotencyKey = "external-abci-ide-other-deployer"
+	deploy.RequestHash = consensus.IDEDeployRequestHash(deploy.Name, deploy.Source, deploy.DeployedBytecode, deploy.ConstructorArgs, deploy.IdempotencyKey)
+	otherTx, err := consensus.NewSignedApplicationAction(otherSigner, network.ChainID, consensus.ActionIDEContractDeploy, deploy, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWire, err := consensus.EncodeSignedApplicationAction(otherTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, _ := mutate("/ide/deploy", otherWire, otherOwner, consensus.ActionIDEContractDeploy, http.StatusCreated)
 	catalogBody = request(http.MethodGet, catalog, "", http.StatusOK)
+	firstPageBody = request(http.MethodGet, firstPagePath, "", http.StatusOK)
+	namedFirst, firstHeaders = requestWithHeaders(http.MethodGet, firstNamedPath, "", http.StatusOK)
+	newNamedNext := firstHeaders.Get("Link")
+	if !strings.HasPrefix(newNamedNext, "<"+catalog+"?") || !strings.HasSuffix(newNamedNext, nextSuffix) {
+		t.Fatalf("missing named continuation after third deploy: %q", newNamedNext)
+	}
+	newNamedPath := newNamedNext[1 : len(newNamedNext)-len(nextSuffix)]
+	namedLast, lastHeaders = requestWithHeaders(http.MethodGet, newNamedPath, "", http.StatusOK)
+	secondPageBody = request(http.MethodGet, secondPagePath, "", http.StatusOK)
+	prefixBody = request(http.MethodGet, prefixPath, "", http.StatusOK)
+
+	deployerPath := firstNamedPath + "&deployer=0x" + strings.ToUpper(owner[2:])
+	firstOwned, ownedHeaders := requestWithHeaders(http.MethodGet, deployerPath, "", http.StatusOK)
+	ownedPath := catalog + "?after=" + firstAddress + "&deployer=" + owner + "&limit=1&name=" + name
+	ownedLink := ownedHeaders.Get("Link")
+	if ownedLink != "<"+ownedPath+nextSuffix {
+		t.Fatalf("deployer catalog continuation = %q, want %q", ownedLink, ownedPath)
+	}
+	ownedRow := func(address, signer string) string {
+		return `{"address":"` + address + `","name":"` + name + `","deployer":"` + signer + `"}`
+	}
+	if got := string(bytes.TrimSpace(firstOwned)); got != `{"contracts":[`+ownedRow(firstAddress, owner)+`],"nextAfter":"`+firstAddress+`"}` {
+		t.Fatalf("wrong first deployer page: %s", got)
+	}
+	lastOwned, ownedLastHeaders := requestWithHeaders(http.MethodGet, ownedLink[1:len(ownedLink)-len(nextSuffix)], "", http.StatusOK)
+	if got := string(bytes.TrimSpace(lastOwned)); got != `{"contracts":[`+ownedRow(lastAddress, owner)+`]}` || ownedLastHeaders.Get("Link") != "" {
+		t.Fatalf("wrong final deployer page: %s", got)
+	}
+	otherPath := catalog + "?deployer=" + otherOwner
+	otherBody := request(http.MethodGet, otherPath, "", http.StatusOK)
+	if got := string(bytes.TrimSpace(otherBody)); got != `{"contracts":[`+ownedRow(third.ContractAddress, otherOwner)+`]}` {
+		t.Fatalf("wrong alternate deployer page: %s", got)
+	}
+	if body := request(http.MethodGet, firstPagePath+"&deployer=0x"+strings.Repeat("f", 40), "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
+		t.Fatalf("missing deployer returned contracts: %s", body)
+	}
+	request(http.MethodGet, catalog+"?deployer=", "", http.StatusBadRequest)
 
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
@@ -314,15 +372,22 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("unexpected offline bodies: %s / %s / %s", detailUnavailable, catalogUnavailable, callUnavailable)
 	}
 	stack.stopABCI()
-	stack.restart(second.BlockHeight)
+	stack.restart(third.BlockHeight)
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
 	}
+	coldOwned, coldOwnedHeaders := requestWithHeaders(http.MethodGet, deployerPath, "", http.StatusOK)
+	coldLastOwned, coldLastOwnedHeaders := requestWithHeaders(http.MethodGet, ownedPath, "", http.StatusOK)
+	if !bytes.Equal(coldOwned, firstOwned) || coldOwnedHeaders.Get("Link") != ownedLink ||
+		!bytes.Equal(coldLastOwned, lastOwned) || coldLastOwnedHeaders.Get("Link") != "" ||
+		!bytes.Equal(otherBody, request(http.MethodGet, otherPath, "", http.StatusOK)) {
+		t.Fatal("cold restart changed deployer-filtered pages or their continuation")
+	}
 	coldNamedFirst, coldFirstHeaders := requestWithHeaders(http.MethodGet, firstNamedPath, "", http.StatusOK)
-	coldNamedLast, coldLastHeaders := requestWithHeaders(http.MethodGet, nextPath, "", http.StatusOK)
-	if !bytes.Equal(namedFirst, coldNamedFirst) || !bytes.Equal(namedLast, coldNamedLast) ||
-		coldFirstHeaders.Get("Link") != next || coldLastHeaders.Get("Link") != "" {
+	coldNamedLast, coldLastHeaders := requestWithHeaders(http.MethodGet, newNamedPath, "", http.StatusOK)
+	if !bytes.Equal(namedFirst, coldNamedFirst) || coldFirstHeaders.Get("Link") != newNamedNext ||
+		!bytes.Equal(namedLast, coldNamedLast) || coldLastHeaders.Get("Link") != lastHeaders.Get("Link") {
 		t.Fatal("cold restart changed the named catalog continuation")
 	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||

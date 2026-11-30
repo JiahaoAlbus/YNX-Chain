@@ -15,15 +15,17 @@ const (
 )
 
 type IDEContractPageQuery struct {
-	Limit  int    `json:"limit"`
-	After  string `json:"after,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Prefix string `json:"prefix,omitempty"`
+	Limit    int    `json:"limit"`
+	After    string `json:"after,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
+	Deployer string `json:"deployer,omitempty"`
 }
 
 type IDEContractSummary struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
+	Address  string `json:"address"`
+	Name     string `json:"name"`
+	Deployer string `json:"deployer,omitempty"`
 }
 
 type IDEContractPage struct {
@@ -41,7 +43,8 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 	if len(data) > 640 || json.Unmarshal(data, &query) != nil ||
 		query.Limit < 1 || query.Limit > MaxIDEContractPageSize || (query.After != "" && !IsNativeAddress(query.After)) ||
 		len(query.Name) > MaxIDEContractNameBytes || query.Name != strings.TrimSpace(query.Name) ||
-		(query.Prefix != "" && !IsIDEContractPrefix(query.Prefix)) {
+		(query.Prefix != "" && !IsIDEContractPrefix(query.Prefix)) ||
+		(query.Deployer != "" && !IsNativeAddress(query.Deployer)) {
 		response.Code, response.Log = 1, "invalid IDE contract page query"
 		return response, nil
 	}
@@ -54,14 +57,18 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		if !strings.HasPrefix(contract.Address, query.Prefix) {
 			break
 		}
-		if query.Name != "" && contract.Name != query.Name {
+		if (query.Name != "" && contract.Name != query.Name) || (query.Deployer != "" && contract.Deployer != query.Deployer) {
 			continue
 		}
 		if len(page.Contracts) == query.Limit {
 			page.NextAfter = page.Contracts[len(page.Contracts)-1].Address
 			break
 		}
-		page.Contracts = append(page.Contracts, IDEContractSummary{Address: contract.Address, Name: contract.Name})
+		summary := IDEContractSummary{Address: contract.Address, Name: contract.Name}
+		if query.Deployer != "" {
+			summary.Deployer = contract.Deployer
+		}
+		page.Contracts = append(page.Contracts, summary)
 	}
 	var err error
 	response.Value, err = json.Marshal(page)
