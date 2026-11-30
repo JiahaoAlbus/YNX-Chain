@@ -36,10 +36,12 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 		{"accepted", "checktx_accepted", 0, 1},
 		{"rejected", "checktx_rejected", 17, 1},
 		{"lost-response", "unknown", 0, 1},
+		{"broadcast-http-unavailable", "unknown", 0, 1},
 		{"different-hash", "unknown", 0, 1},
 		{"missing-code", "unknown", 0, 1},
 		{"null-code", "unknown", 0, 1},
 		{"different-genesis", "", 0, 0},
+		{"identity-http-unavailable", "", 0, 0},
 		{"directory-unavailable", "", 0, 0},
 		{"outcome-conflict", "unknown", 0, 1},
 	} {
@@ -117,7 +119,12 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 						}
 					}
 					if tc.name == "lost-response" {
-						http.Error(w, "CheckTx response unavailable", http.StatusBadGateway)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadGateway)
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"jsonrpc": "2.0", "id": request.ID,
+							"error": map[string]any{"code": -32603, "message": "fixture upstream CheckTx failed"},
+						})
 						return
 					}
 					hash := cmttypes.Tx(payload).Hash()
@@ -146,6 +153,11 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 					http.Error(w, "encode response", http.StatusInternalServerError)
 					return
 				}
+				if (tc.name == "broadcast-http-unavailable" && request.Method == "broadcast_tx_sync") ||
+					(tc.name == "identity-http-unavailable" && request.Method == "abci_query") {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": json.RawMessage(raw)})
 			}))
 			defer server.Close()
@@ -153,11 +165,14 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 			var output bytes.Buffer
 			err = runSubmitPQWhole(args, &output, io.Discard)
 			if (err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != tc.wantBroadcasts || queries.Load() != wantQueries {
-				t.Fatalf("unexpected submission failure or request count: %v", err)
+				t.Fatalf("submission returned %v with %d identity reads and %d broadcasts: %s", err, queries.Load(), broadcasts.Load(), output.Bytes())
 			}
 			if tc.status == "" {
 				if _, err := os.Stat(savedPath); !errors.Is(err, os.ErrNotExist) || output.Len() != 0 {
-					t.Fatal("genesis refusal produced a write attempt")
+					t.Fatal("preflight refusal produced a write attempt")
+				}
+				if tc.name == "identity-http-unavailable" && !strings.Contains(err.Error(), "503 Service Unavailable") {
+					t.Fatalf("identity refusal lost the HTTP cause: %v", err)
 				}
 				return
 			}
@@ -200,6 +215,13 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 			}
 			if (tc.name == "missing-code" || tc.name == "null-code") && saved.Error != "CheckTx response did not include a code" {
 				t.Fatalf("UNKNOWN lost the missing CheckTx status cause: %+v", saved)
+			}
+			if tc.name == "broadcast-http-unavailable" && !strings.Contains(saved.Error, "503 Service Unavailable") {
+				t.Fatalf("UNKNOWN lost the failed HTTP response cause: %+v", saved)
+			}
+			if tc.name == "lost-response" &&
+				(!strings.Contains(saved.Error, "502 Bad Gateway") || !strings.Contains(saved.Error, "fixture upstream CheckTx failed")) {
+				t.Fatalf("UNKNOWN lost the HTTP status or RPC error: %+v", saved)
 			}
 			var recovered, repeated bytes.Buffer
 			if err := runReadPQWholeAttempt([]string{"-wire", wirePath, "-attempt-dir", dir}, &recovered, io.Discard); err != nil {

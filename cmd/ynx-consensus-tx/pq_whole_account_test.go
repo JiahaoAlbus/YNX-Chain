@@ -40,6 +40,7 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 		{"advanced-height", strings.Repeat("37", 32), owner, "invalid pinned identity", height + 1},
 		{"missing-nonce", strings.Repeat("37", 32), owner, "committed snapshot", height},
 		{"legacy-split-snapshot", strings.Repeat("37", 32), owner, "ABCI code 1", height},
+		{"http-unavailable", strings.Repeat("37", 32), owner, "503 Service Unavailable", height},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := consensus.PQWalletIdentityView{
@@ -99,6 +100,10 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 					t.Error(err)
 					http.Error(w, "encode failure", http.StatusInternalServerError)
 					return
+				}
+				if tc.name == "http-unavailable" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": json.RawMessage(result)})
 			}))

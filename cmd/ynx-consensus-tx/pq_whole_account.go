@@ -16,6 +16,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	jsonrpcclient "github.com/cometbft/cometbft/rpc/jsonrpc/client"
+	jsonrpctypes "github.com/cometbft/cometbft/rpc/jsonrpc/types"
 )
 
 type pqWholeAccountObservation struct {
@@ -93,7 +94,32 @@ func newWholeHTTPClient(endpoint string) (*http.Client, error) {
 		return nil, fmt.Errorf("open Comet RPC client: %w", err)
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Transport = wholeRPCTransport{client.Transport}
 	return client, nil
+}
+
+type wholeRPCTransport struct{ http.RoundTripper }
+
+func (transport wholeRPCTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := transport.RoundTripper.RoundTrip(request)
+	if err != nil || response.StatusCode == http.StatusOK {
+		return response, err
+	}
+	defer response.Body.Close()
+	statusErr := fmt.Errorf("Comet RPC HTTP failure (Status: %s)", response.Status)
+	// Keep a bounded RPC error as diagnostic context for the HTTP failure.
+	const limit = 16 << 10
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return nil, errors.Join(statusErr, err)
+	}
+	var fault struct {
+		Error *jsonrpctypes.RPCError `json:"error"`
+	}
+	if json.Unmarshal(body, &fault) == nil && fault.Error != nil {
+		return nil, errors.Join(statusErr, fault.Error)
+	}
+	return nil, statusErr
 }
 
 func readWholeRPCIdentity(ctx context.Context, client *rpchttp.HTTP, nativeGenesis string) (consensus.PQWalletIdentityView, error) {
