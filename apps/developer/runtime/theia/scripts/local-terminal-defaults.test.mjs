@@ -224,6 +224,31 @@ test('delayed preference readiness does not block startup and later installs the
  await contribution.initialize();assert.deepEqual(f.preferences.get(key),['-l']);assert.equal(contribution.adapter,undefined);
  release();for(let i=0;i<20&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);assert.ok(contribution.adapter);
 });
+for(const phase of ['schema','preferences'])test(`repeated ${phase} readiness timeouts retain one late recovery hook`,async t=>{
+ const f=await fixture(t);let release,reads=0,subscriptions=0;const ready=new Promise(resolve=>release=resolve),originalThen=ready.then.bind(ready);
+ ready.then=(...args)=>{subscriptions++;return originalThen(...args);};
+ const schema=phase==='schema'?new Proxy(f.schema,{get(target,key){const value=key==='ready'?(reads++,ready):Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}}):f.schema;
+ const preferences=phase==='preferences'?{get ready(){reads++;return ready;},get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)}:undefined;
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:1,preferences});t.after(()=>{contribution.onStop();release();});
+ for(let index=0;index<20;index++)await contribution.initialize();
+ assert.equal(reads,16);assert.equal(subscriptions,17);assert.equal(contribution.registration,undefined);
+ release();for(let index=0;index<100&&!contribution.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.ok(contribution.registration);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
+test('a transient synchronous schema readiness error can still recover on its later original promise',async t=>{
+ const f=await fixture(t);let release,reads=0;const ready=new Promise(resolve=>release=resolve);
+ const schema=new Proxy(f.schema,{get(target,key){if(key==='ready'){if(++reads===1)throw Error('temporarily unavailable');return ready;}const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:5});t.after(()=>{contribution.onStop();release();});
+ await contribution.initialize();assert.equal(reads,2);assert.equal(contribution.registration,undefined);release();
+ for(let index=0;index<100&&!contribution.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(contribution.registration);
+});
+test('a replacement terminal owner can recover when an earlier owner filled the readiness limit',async t=>{
+ const f=await fixture(t);let release,reads=0;const ready=new Promise(resolve=>release=resolve);
+ const schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?(reads++,ready):Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+ const context={getContext:async()=>({mode:'local'})},first=new LocalTerminalDefaults(context,schema,{contextTimeoutMs:1}),second=new LocalTerminalDefaults(context,schema,{contextTimeoutMs:1});t.after(()=>{first.onStop();second.onStop();release();});
+ for(let index=0;index<16;index++)await first.initialize();first.onStop();await second.initialize();assert.equal(reads,16);assert.equal(second.registration,undefined);
+ release();for(let index=0;index<100&&!second.registration;index++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(second.registration);
+});
 test('delayed terminal schema readiness does not block startup and restores defaults when ready',async t=>{
  const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
  const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},schema,{contextTimeoutMs:10});t.after(()=>contribution.onStop());

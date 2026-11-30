@@ -3,6 +3,8 @@ const SHELL_ARGS_PREFERENCE = 'terminal.integrated.shellArgs.osx';
 const SHELL_PREFERENCE = 'terminal.integrated.shell.osx';
 const QUIET_BASH_ARGS = Object.freeze(['--noprofile', '--norc']);
 const { readProjectContext } = require('./bounded-project-context');
+const readinessSources = new WeakMap();
+function observeReadiness(source) { const value = source.ready; if (value && (typeof value === 'object' || typeof value === 'function')) readinessSources.set(source, value); return value; }
 
 function ownRegistration(schema, args, nativeRegistration) {
   const overrides = schema.defaultOverrides.get(SHELL_ARGS_PREFERENCE);
@@ -74,6 +76,7 @@ class LocalTerminalDefaults {
   constructor(contextApi, preferenceSchemaService, options = {}) {
     this.contextApi = contextApi; this.schema = preferenceSchemaService;
     this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000;
+    this.readinessHooks = new WeakSet();
     this.preferences=options.preferences;this.terminalPrototype=options.terminalPrototype;this.shouldAdapt=options.shouldAdapt || (()=>true);
   }
   initialize() {
@@ -83,6 +86,18 @@ class LocalTerminalDefaults {
     this.initialization = current; return current;
   }
   onStart() { return this.initialize(); }
+  retryWhenReady(source, observed, error) {
+    if (this.stopped) return;
+    if (observed === undefined && error?.code === 'PROJECT_CONTEXT_PENDING_LIMIT') observed = readinessSources.get(source);
+    else if (observed === undefined) { try { observed = observeReadiness(source); } catch { return; } }
+    if (observed === undefined) return;
+    const pending = Promise.resolve(observed); if (this.readinessHooks.has(pending)) return;
+    this.readinessHooks.add(pending);
+    void pending.then(() => {
+      this.readinessHooks.delete(pending); if (this.stopped) return;
+      return Promise.resolve(this.initialization).catch(() => {}).then(() => { if (!this.stopped) return this.initialize(); });
+    }, () => { this.readinessHooks.delete(pending); }).catch(() => {});
+  }
   async initializeOnce() {
     let context; const pendingContexts = [];
     const query = () => readProjectContext({ getContext: () => {
@@ -106,24 +121,22 @@ class LocalTerminalDefaults {
     }
     if (this.stopped || context?.mode !== 'local') return;
     const binding = { mode: context.mode, platform: context.platform, workspace: context.workspace, projectId: context.projectId };
-    try { await readProjectContext({getContext:()=>this.schema.ready},this.contextTimeoutMs,this.schema); }
-    catch {
+    let schemaReady;
+    try { await readProjectContext({getContext:()=>schemaReady=observeReadiness(this.schema)},this.contextTimeoutMs,this.schema); }
+    catch (error) {
       // A delayed schema must not hold workbench startup. Once the same
       // readiness promise settles, retry the original local initialization.
-      if(!this.stopped)void Promise.resolve(this.schema.ready).then(()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{
-        if(!this.stopped)return this.initialize();
-      })).catch(()=>{});
+      this.retryWhenReady(this.schema,schemaReady,error);
       return false;
     }
     if (this.preferences) {
-      try { await readProjectContext({getContext:()=>this.preferences.ready},this.contextTimeoutMs,this.preferences); }
-      catch {
+      let preferencesReady;
+      try { await readProjectContext({getContext:()=>preferencesReady=observeReadiness(this.preferences)},this.contextTimeoutMs,this.preferences); }
+      catch (error) {
         // Preference providers can wait on an unavailable workspace. Do not
         // hold frontend startup, but recheck the same read-only readiness
         // when it eventually settles; never install after this owner stops.
-        if(!this.stopped)void Promise.resolve(this.preferences.ready).then(()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{
-          if(!this.stopped)return this.initialize();
-        })).catch(()=>{});
+        this.retryWhenReady(this.preferences,preferencesReady,error);
         return false;
       }
     }

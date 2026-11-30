@@ -7,7 +7,7 @@ function readProjectContext(api, timeoutMs = 1000, owner = api) {
   if (!api || (typeof api !== 'object' && typeof api !== 'function') || !owner || (typeof owner !== 'object' && typeof owner !== 'function')) return Promise.reject(Error('Project context is unavailable.'));
   let abandoned = abandonedQueries.get(owner);
   if (!abandoned) { abandoned = new Set(); abandonedQueries.set(owner, abandoned); }
-  if (abandoned.size >= MAX_ABANDONED) return Promise.reject(Error('Project context is unavailable while earlier queries remain pending. Reload the window before retrying.'));
+  if (abandoned.size >= MAX_ABANDONED) return Promise.reject(Object.assign(Error('Project context is unavailable while earlier queries remain pending. Reload the window before retrying.'), { code: 'PROJECT_CONTEXT_PENDING_LIMIT' }));
   return new Promise((resolve, reject) => {
     const token = {}; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; abandoned.add(token); reject(Error('Project context timed out.')); }, timeoutMs);
