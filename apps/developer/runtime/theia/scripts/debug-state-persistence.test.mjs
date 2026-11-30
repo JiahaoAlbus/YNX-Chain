@@ -14,7 +14,7 @@ const { LocalWorkbenchStorageStore } = require('../ynx-workbench/lib/local-workb
 const { LocalWorkbenchStorage } = require('../ynx-workbench/lib/local-workbench-storage');
 const { DebugWatchManager } = require('@theia/debug/lib/browser/debug-watch-manager');
 const module = { exports: {} };
-vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url), 'utf8'), { module, require });
+vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url), 'utf8'), { module, require, setTimeout, clearTimeout });
 const { NativeWindowClose } = module.exports;
 const target = messages => ({ webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => messages.push(value) } } } });
 const requestId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

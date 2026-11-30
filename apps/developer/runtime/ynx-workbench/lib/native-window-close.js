@@ -1,7 +1,7 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs }); this.debugStops = new WeakMap(); this.retryCount = 0; }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs }); this.debugStops = new WeakMap(); this.retryCount = 0; }
   onStart(application) {
     if(this.stopped || this.close) return;
     if(this.starting) return this.starting;
@@ -45,21 +45,37 @@ class NativeWindowClose {
     this.close = async requestId => {
       if(this.stopped) return false;
       if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) return;
-      if (!this.pendingClose) this.pendingClose = (async () => {
-        const previousAllowVetoes = this.windows.allowVetoes;
+      if (!this.pendingClose) {
+        const entry = { expired: false, previousAllowVetoes: this.windows.allowVetoes };
+        let expire;
+        const deadline = new Promise(resolve => { expire = resolve; });
+        entry.expire = () => {
+          if (entry.expired) return;
+          entry.expired = true; clearTimeout(entry.timer);
+          if (typeof entry.previousAllowVetoes === 'boolean') this.windows.allowVetoes = entry.previousAllowVetoes;
+          expire(false);
+        };
+        entry.pause = () => { clearTimeout(entry.timer); entry.timer = undefined; };
+        entry.arm = () => { entry.pause(); entry.timer = setTimeout(entry.expire, this.closeTimeoutMs); };
+        entry.operation = (async () => {
         let committed = false;
         try {
-          const current=()=>{if(this.stopped)throw Error('The original window has stopped.');};
+          const current=()=>{if(this.stopped || entry.expired)throw Error('The original window close is no longer active.');};
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
           if (this.initialized) { await this.layout?.storeLayout(application); current(); } await this.storage?.flush?.(); current();
-          const safe = await this.windows.isSafeToShutDown(StopReason.Close);
+          // The shutdown service may be waiting for a person's save/discard
+          // decision. Timing out cannot cancel that interactive decision.
+          entry.pause();
+          let safe;
+          try { safe = await this.windows.isSafeToShutDown(StopReason.Close); }
+          finally { if (!entry.expired && !this.stopped) entry.arm(); }
           current();
           if (!safe) return false;
           await this.persistDebugState?.(); current();
           if (this.initialized) { await this.layout?.storeLayout(application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
           await this.storage?.flush?.(); current();
-          await this.stopDebugSessions(); current();
+          await this.stopDebugSessions(current); current();
           committed = true;
           return true;
         } catch { return false; }
@@ -67,12 +83,15 @@ class NativeWindowClose {
           // DefaultWindowService consumes its veto permission on approval.
           // Persistence is part of this same close transaction: if it fails,
           // continued editing must receive the ordinary dirty-file veto again.
-          if (!committed && typeof previousAllowVetoes === 'boolean') this.windows.allowVetoes = previousAllowVetoes;
+          if (!committed && typeof entry.previousAllowVetoes === 'boolean') this.windows.allowVetoes = entry.previousAllowVetoes;
         }
-      })();
+        })();
+        entry.arm();
+        entry.reply = Promise.race([entry.operation, deadline]); this.pendingClose = entry;
+        void entry.operation.then(() => { clearTimeout(entry.timer); if (this.pendingClose === entry) this.pendingClose = undefined; }, () => { clearTimeout(entry.timer); if (this.pendingClose === entry) this.pendingClose = undefined; });
+      }
       const pending = this.pendingClose;
-      const accepted = await pending;
-      if (this.pendingClose === pending) this.pendingClose = undefined;
+      const accepted = await pending.reply;
       if(this.stopped) return false;
       if (bridge) bridge.postMessage({ action: 'close-result', requestId, accepted: accepted === true });
       return accepted === true;
@@ -80,7 +99,7 @@ class NativeWindowClose {
     if (bridge) this.target.__ynxLocalWorkbenchClose = this.close;
     else this.target.__ynxWindowsWorkbenchClose = this.close;
   }
-  async stopDebugSessions() {
+  async stopDebugSessions(current = () => {}) {
     const manager = this.getDebugManager?.();
     if (!manager) return;
     const deadline = async operation => {
@@ -90,6 +109,7 @@ class NativeWindowClose {
       })]); } finally { clearTimeout(timer); }
     };
     for (const session of [...manager.sessions]) {
+      current();
       if(this.stopped) throw Error('The original window has stopped.');
       if (!manager.sessions.includes(session)) continue;
       let disposed;
@@ -106,13 +126,14 @@ class NativeWindowClose {
             this.debugStops.set(session, original);
           }
           await deadline(original.disconnect);
+          current();
           if(this.stopped) throw Error('The original window has stopped.');
           if (manager.sessions.includes(session)) {
             original.terminate ||= Promise.resolve().then(() => manager.debug.terminateDebugSession(session.id));
-            await deadline(original.terminate);
+            await deadline(original.terminate); current();
           }
         }
-        if (manager.sessions.includes(session)) await deadline(removed);
+        if (manager.sessions.includes(session)) { await deadline(removed); current(); }
       } catch (error) {
         if (!alreadyStopping && manager.sessions.includes(session)) session.isStopping = false;
         throw error;
@@ -127,6 +148,6 @@ class NativeWindowClose {
       if (this.layout) this.layout.shouldStoreLayout = this.canStoreLayout;
     }
   }
-  onStop() { this.stopped = true; if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
+  onStop() { this.stopped = true; this.pendingClose?.expire(); if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
 }
 module.exports = { NativeWindowClose };

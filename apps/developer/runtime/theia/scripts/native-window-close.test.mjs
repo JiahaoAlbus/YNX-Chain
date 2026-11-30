@@ -13,6 +13,32 @@ test('a stopped window does not continue an old close after draft flushing',asyn
  const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,undefined,undefined,undefined,5000,undefined,flushDrafts);close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();
  assert.equal(await pending,false);assert.equal(shutdowns,0);assert.deepEqual(replies,[]);
 });
+test('a timed-out draft flush keeps the original close and never repeats it',async t=>{
+ let release,flushes=0,shutdowns=0;const gate=new Promise(ok=>release=ok),target={chrome:{webview:{}}},windows={isSafeToShutDown:async()=>{shutdowns++;return true;}};
+ const close=new NativeWindowClose(windows,target,undefined,undefined,undefined,undefined,5000,{getContext:async()=>({mode:'local',platform:'win32'})},()=>{flushes++;return gate;},1000,1000,20);t.after(()=>{release();close.onStop();});await close.onStart({});
+ const first=target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),result=await Promise.race([first,new Promise(ok=>setTimeout(()=>ok('still pending'),80))]);
+ if(result==='still pending')release();assert.notEqual(result,'still pending');assert.equal(result,false);assert.equal(await target.__ynxWindowsWorkbenchClose('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),false);assert.equal(flushes,1);assert.equal(shutdowns,0);
+ release();await new Promise(ok=>setTimeout(ok,10));assert.equal(shutdowns,0);assert.equal(await target.__ynxWindowsWorkbenchClose('cccccccc-cccc-cccc-cccc-cccccccccccc'),true);assert.equal(shutdowns,1);
+});
+test('an interactive shutdown decision is not treated as cancelled by a background timeout',async t=>{
+ let release,persisted=0,stops=0;const gate=new Promise(ok=>release=ok),target={chrome:{webview:{}}},windows={allowVetoes:true,async isSafeToShutDown(){windows.allowVetoes=false;await gate;return false;}};
+ const manager={sessions:[{isStopping:false,configuration:{request:'launch'},sendRequest(){stops++;}}],onDidDestroyDebugSession(){return{dispose(){}};},debug:{terminateDebugSession(){stops++;}}};
+ const close=new NativeWindowClose(windows,target,undefined,undefined,async()=>{persisted++;},()=>manager,5000,{getContext:async()=>({mode:'local',platform:'win32'})},undefined,1000,1000,20);t.after(()=>{release();close.onStop();});await close.onStart({});
+ const first=target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),result=await Promise.race([first,new Promise(ok=>setTimeout(()=>ok('still pending'),60))]);
+ assert.equal(result,'still pending');release();assert.equal(await first,false);assert.equal(persisted,0);assert.equal(stops,0);assert.equal(windows.allowVetoes,true);
+});
+test('a timed-out original debug disconnect is not followed by teardown or resent',async t=>{
+ let release,disconnects=0,terminations=0,listener;const gate=new Promise(ok=>release=ok),target={chrome:{webview:{}}},session={id:'owned',isStopping:false,configuration:{request:'launch'},sendRequest(){disconnects++;return gate;}};
+ const manager={sessions:[session],onDidDestroyDebugSession(fn){listener=fn;return{dispose(){}};},debug:{async terminateDebugSession(){terminations++;manager.sessions=[];listener?.(session);}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,()=>manager,5000,{getContext:async()=>({mode:'local',platform:'win32'})},undefined,1000,1000,20);t.after(()=>{release();close.onStop();});await close.onStart({});
+ assert.equal(await target.__ynxWindowsWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(disconnects,1);assert.equal(terminations,0);release();await new Promise(ok=>setTimeout(ok,10));assert.equal(terminations,0);assert.equal(session.isStopping,false);
+ assert.equal(await target.__ynxWindowsWorkbenchClose('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),true);assert.equal(disconnects,1);assert.equal(terminations,1);
+});
+test('macOS close timeout replies false once and never sends a late acceptance',async t=>{
+ let release;const gate=new Promise(ok=>release=ok),messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,undefined,5000,undefined,()=>gate,1000,1000,20);t.after(()=>{release();close.onStop();});close.onStart({});
+ assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);assert.equal(messages.length,1);assert.equal(messages[0].accepted,false);release();await new Promise(ok=>setTimeout(ok,10));assert.equal(messages.length,1);
+});
 test('a stopped window restores dirty veto and does not persist after a late shutdown approval',async()=>{
  let release,persisted=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},windows={allowVetoes:true,isSafeToShutDown:()=>new Promise(resolve=>{release=()=>{windows.allowVetoes=false;resolve(true);};})};
  const close=new NativeWindowClose(windows,target,undefined,undefined,async()=>{persisted++;});close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();
