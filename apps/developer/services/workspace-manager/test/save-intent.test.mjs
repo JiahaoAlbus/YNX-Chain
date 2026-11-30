@@ -16,6 +16,10 @@ test('pending original survives reopen and cannot be replaced before its exact r
     assert.equal(store.prepareSaveIntent('owner-a', 'project-a', intent).state, 'pending');
     assert.throws(() => store.prepareSaveIntent('owner-a', 'project-a', { ...intent, workspace: { ...workspace, name: 'changed' } }), { code: 'idempotency_conflict' });
     assert.throws(() => store.prepareSaveIntent('owner-a', 'project-a', { ...intent, idempotencyKey: 'different-save-002' }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: 'different-save-002', payload: workspace }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.saveFile('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: 'different-save-002', path: 'src/a.ts', contents: 'new' }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.restore('owner-a', 'project-a', { expectedRevision: 0, sourceRevision: 1, idempotencyKey: 'different-save-002', approvalId: '00000000-0000-4000-8000-000000000000' }), { code: 'workspace_save_pending' });
+    assert.throws(() => store.claimWriter('owner-a', 'project-a', { expectedRevision: 0, writerToken: 'a'.repeat(64), sessionId: '00000000-0000-4000-8000-000000000000' }), { code: 'workspace_save_pending' });
     assert.equal(store.pendingSaveIntent('owner-b', 'project-a'), null);
     assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { code: 'workspace_save_unknown' });
     store.close(); store = createWorkspaceStore({ filename });
@@ -27,11 +31,11 @@ test('pending original survives reopen and cannot be replaced before its exact r
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a receipt for different original contents cannot retire the pending record', () => {
+test('same-key different content cannot replace or retire the pending record', () => {
   const store = createWorkspaceStore({ filename: ':memory:' });
   try {
     store.prepareSaveIntent('owner-a', 'project-a', intent);
-    store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: { ...workspace, name: 'different' } });
+    assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: { ...workspace, name: 'different' } }), { code: 'workspace_save_pending' });
     assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { code: 'workspace_save_unknown' });
     assert.deepEqual(store.pendingSaveIntent('owner-a', 'project-a').workspace, workspace);
   } finally { store.close(); }

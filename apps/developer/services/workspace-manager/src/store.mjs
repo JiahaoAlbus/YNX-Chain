@@ -22,6 +22,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   function claimWriterInTransaction(owner, project, { writerToken, sessionId, expectedRevision }) {
     if (!db.isTransaction) throw fault("Writer admission requires the shared native journal transaction.", "writer_transaction_required", 503);
     validateId(owner, "owner"); validateId(project, "project"); validateRevision(expectedRevision);
+    assertPendingSave(owner, project);
     if (!/^[a-f0-9]{64}$/.test(writerToken || "") || !/^[a-f0-9-]{36}$/.test(sessionId || "")) throw fault("Invalid writer admission.", "writer_identity_invalid", 400);
     const currentWriter = db.prepare("SELECT 1 FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
     if (currentWriter) throw fault("This project already has a protected writer.", "core_writer_active", 409);
@@ -130,6 +131,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
         db.exec("COMMIT");
         return replay;
       }
+      assertPendingSave(ownerId, projectId, idempotencyKey, requestHash);
       const current = read.get(ownerId, projectId),
         revision = Number(current?.revision || 0);
       if (revision !== expectedRevision)
@@ -170,6 +172,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
       assertWritable(ownerId, projectId, writerToken);
       const replay = replayedMutation(ownerId, projectId, idempotencyKey, requestHash);
       if (replay) { db.exec("COMMIT"); return replay; }
+      assertPendingSave(ownerId, projectId);
       const current = read.get(ownerId, projectId);
       if (!current) throw fault("Workspace was not found.", "workspace_not_found", 404);
       const revision = Number(current.revision);
@@ -219,6 +222,7 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
         db.exec("COMMIT");
         return { ...replay, restoredFrom: sourceRevision };
       }
+      assertPendingSave(ownerId, projectId);
       const current = read.get(ownerId, projectId),
         revision = Number(current?.revision || 0),
         source = readRevision.get(ownerId, projectId, sourceRevision);
@@ -323,6 +327,13 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     validateId(ownerId, "owner"); validateId(projectId, "project");
     const row = db.prepare("SELECT idempotency_key,expected_revision,request_hash,payload FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND state='pending'").get(ownerId, projectId);
     return row ? { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace: JSON.parse(row.payload), attempted: true } : null;
+  }
+
+  function assertPendingSave(ownerId, projectId, originalKey, originalHash) {
+    const pending = pendingSaveIntent(ownerId, projectId);
+    if (!pending) return;
+    if (originalKey === pending.idempotencyKey && originalHash === pending.requestHash) return;
+    throw fault("An original workspace save is still unresolved.", "workspace_save_pending", 409);
   }
 
   function prepareSaveIntent(ownerId, projectId, { expectedRevision, idempotencyKey, workspace }) {
