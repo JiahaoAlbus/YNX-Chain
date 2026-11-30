@@ -2016,10 +2016,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		if data == "" {
 			return nil, rpcInvalidParams("eth_call requires data or input")
 		}
-		digits := data
-		if len(data) >= 2 && strings.EqualFold(data[:2], "0x") {
-			digits = data[2:]
-		}
+		digits := stripIDECalldataPrefix(data)
 		if !validIDECalldataDigits(digits) {
 			return nil, rpcInvalidParams("eth_call calldata must be hex bytes including a 4-byte selector")
 		}
@@ -2164,10 +2161,18 @@ func parseIDECallAddress(input string) ([20]byte, bool) {
 	return address, err == nil
 }
 
-// sameIDEHexCalldata compares explicit, complete hexadecimal call data.
+func stripIDECalldataPrefix(data string) string {
+	if len(data) >= 2 && strings.EqualFold(data[:2], "0x") {
+		return data[2:]
+	}
+	return data
+}
+
+// sameIDEHexCalldata compares byte-aligned hexadecimal calldata regardless of
+// digit case or the optional prefix accepted by the local RPC.
 func sameIDEHexCalldata(a, b string) bool {
-	return len(a) >= 2 && len(a) == len(b) && strings.EqualFold(a[:2], "0x") &&
-		strings.EqualFold(a, b) && validIDECalldataDigits(a[2:])
+	a, b = stripIDECalldataPrefix(a), stripIDECalldataPrefix(b)
+	return len(a) == len(b) && strings.EqualFold(a, b) && validIDECalldataDigits(a)
 }
 
 func validIDECalldataDigits(digits string) bool {
