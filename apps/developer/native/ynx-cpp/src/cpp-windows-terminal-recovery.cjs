@@ -5,7 +5,7 @@ const { StringDecoder } = require('node:string_decoder');
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
-  let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
+  let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
   async function inspect(frame) {
@@ -99,7 +99,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   }
   const pty = {
     onDidWrite: output.event, onDidClose: closedEvent.event,
-    open(dimensions) { if (dimensions) this.setDimensions(dimensions); void poll(); },
+    open(dimensions) { if (closed) return; if (dimensions) this.setDimensions(dimensions); if (!opened) { opened = true; void poll(); } },
     handleInput(value) {
       if (typeof value !== 'string' || !value.length) return;
       if (inputOverflow) return;

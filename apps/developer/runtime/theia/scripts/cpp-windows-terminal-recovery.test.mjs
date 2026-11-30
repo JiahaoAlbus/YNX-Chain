@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
+test('reopening the same recovered terminal keeps one output cursor and permits input',async()=>{
+ const request=randomUUID(),calls=[],bytes=Buffer.from('READY');let release;const gate=new Promise(resolve=>release=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){await gate;return{op:'snapshot',request,first:0,next:bytes.length,output:frame.cursor?[]:[{offset:0,data:bytes.toString('base64')}],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try{await waitFor(()=>calls.some(frame=>frame.op==='inspect'));view.pty.open({columns:100,rows:30});release();await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(calls.filter(frame=>frame.op==='inspect').length,1);assert.equal(viewUi.text().split('READY').length-1,1);assert.doesNotMatch(viewUi.text(),/recovery is unavailable/i);
+  view.pty.handleInput('hello');await waitFor(()=>calls.some(frame=>frame.op==='input'));assert.equal(calls.find(frame=>frame.op==='input').data,'hello');
+ }finally{release();view.pty.close();}
+});
 test('Windows recovered terminal stops later input after overflow',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
  try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,30));assert.equal(calls.filter(frame=>frame.op==='input').length,0);assert.match(viewUi.text(),/input was not sent/i);}
