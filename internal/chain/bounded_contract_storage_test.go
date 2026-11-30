@@ -41,6 +41,21 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 		reverted.Storage != nil || !maps.Equal(input, original) {
 		t.Fatalf("reverted call exposed state: %+v (%v)", reverted, err)
 	}
+	// Two writes to slot ten first read the historical key, then the newly written canonical key.
+	legacy := map[string]string{"10": "0x07", "0xa": "0x08"}
+	const doubleStore = "0x6005600a556006600a5500"
+	transition, err := ExecuteBoundedContract(doubleStore, "0x00000000", caller, legacy)
+	if err != nil || len(transition.StorageWrites) != 2 ||
+		transition.StorageWrites[0] != (StorageWrite{Opcode: "SSTORE", Slot: word("a"), PreviousValue: word("7"), NewValue: word("5")}) ||
+		transition.StorageWrites[1] != (StorageWrite{Opcode: "SSTORE", Slot: word("a"), PreviousValue: word("5"), NewValue: word("6")}) ||
+		transition.Storage[word("a")] != word("6") || len(transition.Storage) != 3 {
+		t.Fatalf("writes did not retain historical storage precedence: %+v (%v)", transition, err)
+	}
+	if !maps.Equal(legacy, map[string]string{"10": "0x07", "0xa": "0x08"}) ||
+		transition.Storage["10"] != legacy["10"] || transition.Storage["0xa"] != legacy["0xa"] {
+		t.Fatal("writing the canonical slot changed a historical entry")
+	}
+
 	empty, err := ExecuteBoundedContract("0x00", "0x00000000", caller, nil)
 	if err != nil || empty.Storage == nil || len(empty.Storage) != 0 {
 		t.Fatalf("empty storage must remain writable: %+v (%v)", empty, err)

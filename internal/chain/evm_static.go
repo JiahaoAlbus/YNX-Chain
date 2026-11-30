@@ -240,7 +240,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			key := storageKey(slot)
-			previous := storageValue(vm.storage, slot)
+			previous := storageValueAtKey(vm.storage, slot, key)
 			encoded := hexWord(value)
 			if vm.storage == nil {
 				vm.storage = map[string]string{}
@@ -487,7 +487,11 @@ func storageValue(storage map[string]string, slot *big.Int) *big.Int {
 	if storage == nil {
 		return big.NewInt(0)
 	}
-	raw, ok := storage[storageKey(slot)]
+	return storageValueAtKey(storage, slot, storageKey(slot))
+}
+
+func storageValueAtKey(storage map[string]string, slot *big.Int, key string) *big.Int {
+	raw, ok := storage[key]
 	if !ok {
 		raw, ok = storage[slot.Text(10)]
 	}
