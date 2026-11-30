@@ -82,27 +82,16 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "one bounded IDE call JSON object is required"})
 		return
 	}
-	const invalidCallInput = "canonical contract address and bounded calldata are required"
-	rawAddress := strings.TrimSpace(input.Address)
-	input.Address = strings.ToLower(rawAddress)
-	if strings.HasPrefix(input.Address, accountaddress.HRP+"1") {
-		canonical, err := accountaddress.Decode(rawAddress)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": invalidCallInput})
-			return
-		}
-		input.Address = canonical
-	}
+	address, validAddress := normalizeIDEContractAddress(input.Address)
 	input.Calldata = strings.ToLower(strings.TrimSpace(input.Calldata))
 	// Validate the digits without constructing a second calldata string.
-	if !consensus.IsNativeAddress(input.Address) ||
-		!isCanonicalEVMHex(strings.TrimPrefix(input.Calldata, "0x"), 4, 4096) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": invalidCallInput})
+	if !validAddress || !isCanonicalEVMHex(strings.TrimPrefix(input.Calldata, "0x"), 4, 4096) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
 		return
 	}
 	var path, caller string
 	if input.Caller == nil {
-		path = "/ide/call/" + input.Address + "/" + input.Calldata
+		path = "/ide/call/" + address + "/" + input.Calldata
 	} else {
 		caller = strings.ToLower(strings.TrimSpace(*input.Caller))
 		if !consensus.IsNativeAddress(caller) {
@@ -110,7 +99,7 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A caller is simulation context for the same read-only interpreter.
-		path = "/ide/call-as/" + input.Address + "/" + caller + "/" + input.Calldata
+		path = "/ide/call-as/" + address + "/" + caller + "/" + input.Calldata
 	}
 	var result map[string]any
 	if err := g.queryABCIJSON(r.Context(), path, &result); err != nil {
@@ -127,13 +116,25 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, _ := result["encodedResult"].(string)
 	steps, _ := result["opcodeStepCount"].(float64)
-	if result["address"] != input.Address || result["runtimeMode"] != chain.BoundedContractRuntimeMode ||
+	if result["address"] != address || result["runtimeMode"] != chain.BoundedContractRuntimeMode ||
 		(caller != "" && result["caller"] != caller) ||
 		!isCanonicalEVMData(encoded, 0, 64<<10) || steps < 1 || steps != math.Trunc(steps) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE call result mismatch"})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// normalizeIDEContractAddress accepts copied hexadecimal and YNX addresses
+// at the HTTP boundary while leaving the upstream path in canonical form.
+func normalizeIDEContractAddress(input string) (string, bool) {
+	input = strings.TrimSpace(input)
+	address := strings.ToLower(input)
+	if strings.HasPrefix(address, accountaddress.HRP+"1") {
+		canonical, err := accountaddress.Decode(input)
+		return canonical, err == nil
+	}
+	return address, consensus.IsNativeAddress(address)
 }
 
 func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
@@ -151,10 +152,7 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 	if summaryView || params.Has("limit") || params.Has("after") || params.Has("name") ||
 		params.Has("namePrefix") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
 		rawAfter := params.Get("after")
-		query := consensus.IDEContractPageQuery{
-			Limit: 50,
-			After: strings.ToLower(strings.TrimSpace(rawAfter)),
-		}
+		query := consensus.IDEContractPageQuery{Limit: 50}
 		if params.Has("includeDeployer") {
 			switch params.Get("includeDeployer") {
 			case "true":
@@ -201,9 +199,13 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 			}
 			query.Limit = limit
 		}
-		if rawAfter != "" && !consensus.IsNativeAddress(query.After) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "after must be a canonical contract address"})
-			return
+		if rawAfter != "" {
+			after, valid := normalizeIDEContractAddress(rawAfter)
+			if !valid {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "after must be a canonical contract address"})
+				return
+			}
+			query.After = after
 		}
 		g.handleIDEContractPage(w, r, query, summaryView)
 		return
@@ -278,8 +280,8 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 }
 
 func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
-	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
-	if !consensus.IsNativeAddress(address) {
+	address, valid := normalizeIDEContractAddress(r.PathValue("address"))
+	if !valid {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address is required"})
 		return
 	}

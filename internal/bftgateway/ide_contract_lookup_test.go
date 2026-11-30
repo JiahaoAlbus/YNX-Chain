@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
@@ -93,6 +94,78 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			t.Logf("HTTP status=%d response=%s", response.Code, strings.TrimSpace(response.Body.String()))
 		})
 	}
+	nativeAddress, err := accountaddress.Encode(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("native-detail", func(t *testing.T) {
+		summary := consensus.IDEContractDetailSummary{
+			Address: address, Name: "PublicCounter", Deployer: "0x" + strings.Repeat("b", 40),
+			RuntimeMode: chain.BoundedContractRuntimeMode, BlockHeight: 1, LastUpdatedHeight: 2,
+		}
+		summaryJSON, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badChecksum := nativeAddress[:len(nativeAddress)-1] + "q"
+		if badChecksum == nativeAddress {
+			badChecksum = nativeAddress[:len(nativeAddress)-1] + "p"
+		}
+		for _, tc := range []struct {
+			name, input, query, data, reply, wantBody string
+			status                                    int
+		}{
+			{name: "default", input: nativeAddress, reply: payload(address), status: http.StatusOK},
+			{name: "full", input: strings.ToUpper(nativeAddress), query: "?view=full", reply: payload(address), status: http.StatusOK},
+			{name: "summary", input: strings.ToUpper(nativeAddress), query: "?view=summary", data: "0x" + hex.EncodeToString([]byte(consensus.IDEContractSummaryView)),
+				reply: fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(summaryJSON)), wantBody: string(summaryJSON), status: http.StatusOK},
+			{name: "missing", input: nativeAddress, status: http.StatusNotFound, wantBody: `{"error":"IDE contract not found"}`},
+			{name: "mixed-case", input: "Y" + nativeAddress[1:], status: http.StatusBadRequest, wantBody: `{"error":"canonical contract address is required"}`},
+			{name: "bad-checksum", input: badChecksum, status: http.StatusBadRequest, wantBody: `{"error":"canonical contract address is required"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) || r.URL.Query().Get("data") != tc.data {
+						t.Errorf("unexpected upstream request: %s", r.URL)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if tc.reply == "" {
+						application.ServeHTTP(w, r)
+						return
+					}
+					fmt.Fprint(w, tc.reply)
+				}))
+				defer upstream.Close()
+				gateway, err := New(Config{CometRPCURL: upstream.URL})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := httptest.NewRecorder()
+				gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts/"+tc.input+tc.query, nil))
+				wantCalls := int32(1)
+				if tc.status == http.StatusBadRequest {
+					wantCalls = 0
+				}
+				if response.Code != tc.status || calls.Load() != wantCalls {
+					t.Fatalf("status = %d, calls = %d, want %d and %d: %s", response.Code, calls.Load(), tc.status, wantCalls, response.Body)
+				}
+				wantBody := tc.wantBody
+				if wantBody == "" {
+					fullJSON, err := json.Marshal(consensus.BFTContract{Address: address, Name: "PublicCounter"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantBody = string(fullJSON)
+				}
+				if strings.TrimSpace(response.Body.String()) != wantBody {
+					t.Fatalf("unexpected detail response %s, want %s", response.Body, wantBody)
+				}
+			})
+		}
+	})
 	t.Run("catalog", func(t *testing.T) {
 		first := consensus.BFTContract{Address: address, Name: "First"}
 		second := consensus.BFTContract{Address: "0x" + strings.Repeat("b", 40), Name: "Second"}
@@ -156,10 +229,17 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := httptest.NewRecorder()
-		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=1&after=0X"+strings.ToUpper(address[2:]), nil))
-		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"contracts":[]}` || response.Header().Get("Link") != "" {
-			t.Fatalf("address cursor returned %d %s", response.Code, response.Body)
+		for _, tc := range []struct{ name, after string }{
+			{"hex", strings.ToUpper(address)},
+			{"native", strings.ToUpper(nativeAddress)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				response := httptest.NewRecorder()
+				gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=1&after="+tc.after, nil))
+				if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"contracts":[]}` || response.Header().Get("Link") != "" {
+					t.Fatalf("address cursor returned %d %s", response.Code, response.Body)
+				}
+			})
 		}
 	})
 	t.Run("catalog-include-deployer", func(t *testing.T) {
@@ -274,6 +354,7 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			name, query, message string
 		}{
 			{"bad-encoding", "limit=%", "invalid IDE contract list query"},
+			{"mixed-case-native-cursor", "after=Y" + nativeAddress[1:], "after must be a canonical contract address"},
 			{"unknown-view", "view=summry", "view must be full or summary"},
 			{"empty-view", "view=", "view must be full or summary"},
 			{"unknown-view-with-limit", "view=summry&limit=1", "view must be full or summary"},
