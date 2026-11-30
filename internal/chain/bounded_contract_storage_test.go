@@ -380,6 +380,17 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			}
 		})
 	}
+	t.Run("consecutive-sha3-words", func(t *testing.T) {
+		full := legacyKeccak256(bytes.Repeat([]byte{0xab}, 32))
+		padded := legacyKeccak256([]byte{0xab, 0xab, 0, 0})
+		// Keep both digests on the stack, then store them as separate words.
+		const code = "60205f206004601e206020525f5260405ff3"
+		got, steps, err := CallBoundedContract("0x"+memory+code, "0x00000000", nil)
+		want := "0x" + hex.EncodeToString(full) + hex.EncodeToString(padded)
+		if err != nil || got != want || steps != 16 {
+			t.Fatalf("consecutive SHA3 result %q in %d steps (%v), want %q in 16 steps", got, steps, err, want)
+		}
+	})
 	t.Run("memory-before-first-write", func(t *testing.T) {
 		zeros := strings.Repeat("00", 32)
 		zeroDigest := hex.EncodeToString(legacyKeccak256(make([]byte, 32)))
