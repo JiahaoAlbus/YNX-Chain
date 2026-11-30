@@ -292,7 +292,7 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 		return nil, errors.New("historical account state is not available from the current CometBFT gateway")
 	}
 	account, found, err := g.evmAccountAtHeight(ctx, address, height)
-	var advanced *evmAccountSnapshotAdvanced
+	var advanced *evmSnapshotAdvanced
 	if tagName == "latest" && ctx.Err() == nil && errors.As(err, &advanced) {
 		// Select a new committed height once. The first account response was
 		// outside the requested snapshot, so its values cannot be reused.

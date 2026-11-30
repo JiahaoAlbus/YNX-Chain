@@ -99,41 +99,76 @@ func (g *Gateway) evmEstimateOriginalNativeTransfer(ctx context.Context, params 
 	if nonce != nil && (!nonce.IsUint64() || nonce.Uint64() == math.MaxUint64) {
 		return nil, -32602, true, errors.New("nonce is exhausted")
 	}
-	status, err := g.evmAccountStatus(ctx)
-	if err != nil {
-		return nil, -32603, true, err
-	}
 	tag := json.RawMessage(`"latest"`)
 	if len(params) == 2 {
 		tag = params[1]
+	}
+	var tagName string
+	if err := json.Unmarshal(tag, &tagName); err != nil {
+		return nil, -32602, true, errors.New("gas quote requires current committed block")
+	}
+	if budget := g.client.httpClient.Timeout; tagName == "latest" && budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	status, err := g.evmAccountStatus(ctx)
+	if err != nil {
+		return nil, -32603, true, err
 	}
 	height, err := parseCommittedBlockTag(tag, status.EarliestBlockHeight, status.Height)
 	if err != nil || height != status.Height {
 		return nil, -32602, true, errors.New("gas quote requires current committed block")
 	}
-	if _, found, e := g.evmContractAtHeight(ctx, to, height); e != nil {
-		return nil, -32603, true, e
-	} else if found {
-		return nil, -32000, true, errors.New("native transfer to contract is unsupported")
+	requiredWei := new(big.Int).Add(value, new(big.Int).Mul(gas, price))
+	code, readErr := g.checkOriginalNativeTransferQuote(ctx, from, to, height, nonce, requiredWei)
+	var advanced *evmSnapshotAdvanced
+	if tagName == "latest" && ctx.Err() == nil && errors.As(readErr, &advanced) {
+		// Restart the entire quote so both addresses and the validator set
+		// are read at the replacement height. Discard the prior reads.
+		replacement, statusErr := g.evmAccountStatus(ctx)
+		if statusErr != nil {
+			return nil, -32603, true, errors.Join(readErr, statusErr)
+		}
+		if replacement.Height < advanced.observed {
+			return nil, -32603, true, errors.Join(readErr, fmt.Errorf("replacement status height %d is below observed quote height %d", replacement.Height, advanced.observed))
+		}
+		code, err = g.checkOriginalNativeTransferQuote(ctx, from, to, replacement.Height, nonce, requiredWei)
+		if err != nil {
+			return nil, code, true, errors.Join(readErr, err)
+		}
+		readErr = nil
 	}
-	if hasFrom {
-		account, found, e := g.evmAccountAtHeight(ctx, from, height)
-		if e != nil {
-			return nil, -32603, true, e
-		}
-		if !found {
-			return nil, -32000, true, errors.New("native transfer sender account not found")
-		}
-		if account.Address != from || account.Balance < 0 {
-			return nil, -32603, true, errors.New("account snapshot does not match committed quote")
-		}
-		if account.Nonce == math.MaxUint64 || nonce != nil && nonce.Uint64() != account.Nonce {
-			return nil, -32000, true, errors.New("nonce differs from current account or is exhausted")
-		}
-		budget := new(big.Int).Add(value, new(big.Int).Mul(gas, price))
-		if ethnative.Wei(account.Balance).Cmp(budget) < 0 {
-			return nil, -32000, true, errors.New("insufficient funds for value and gas budget")
-		}
+	if readErr != nil {
+		return nil, code, true, readErr
 	}
 	return hexEVMQuantity(ethnative.TransferGas), 0, true, nil
+}
+
+func (g *Gateway) checkOriginalNativeTransferQuote(ctx context.Context, from, to string, height uint64, nonce, requiredWei *big.Int) (int, error) {
+	if _, found, err := g.evmContractAtHeight(ctx, to, height); err != nil {
+		return -32603, err
+	} else if found {
+		return -32000, errors.New("native transfer to contract is unsupported")
+	}
+	if from == "" {
+		return 0, nil
+	}
+	account, found, err := g.evmAccountAtHeight(ctx, from, height)
+	if err != nil {
+		return -32603, err
+	}
+	if !found {
+		return -32000, errors.New("native transfer sender account not found")
+	}
+	if account.Address != from || account.Balance < 0 {
+		return -32603, errors.New("account snapshot does not match committed quote")
+	}
+	if account.Nonce == math.MaxUint64 || nonce != nil && nonce.Uint64() != account.Nonce {
+		return -32000, errors.New("nonce differs from current account or is exhausted")
+	}
+	if ethnative.Wei(account.Balance).Cmp(requiredWei) < 0 {
+		return -32000, errors.New("insufficient funds for value and gas budget")
+	}
+	return 0, nil
 }

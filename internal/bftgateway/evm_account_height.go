@@ -16,10 +16,13 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
-type evmAccountSnapshotAdvanced struct{ requested, observed uint64 }
+type evmSnapshotAdvanced struct {
+	observed uint64
+	message  string
+}
 
-func (e *evmAccountSnapshotAdvanced) Error() string {
-	return fmt.Sprintf("account snapshot height %d differs from requested committed block %d", e.observed, e.requested)
+func (e *evmSnapshotAdvanced) Error() string {
+	return e.message
 }
 
 func (g *Gateway) evmAccountStatus(ctx context.Context) (Status, error) {
@@ -57,7 +60,10 @@ func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height
 		return account, false, errors.New("account snapshot height differs from requested committed block")
 	}
 	if h > height {
-		return account, false, &evmAccountSnapshotAdvanced{requested: height, observed: h}
+		return account, false, &evmSnapshotAdvanced{
+			observed: h,
+			message:  fmt.Sprintf("account snapshot height %d differs from requested committed block %d", h, height),
+		}
 	}
 	if response.Code != 0 {
 		if response.Code == 1 && response.Log == "YNX account not found" && response.Value == "" {
@@ -97,8 +103,12 @@ func (g *Gateway) evmContractAtHeight(ctx context.Context, address string, heigh
 	}
 	response := upstream.Result.Response
 	h, err := strconv.ParseUint(response.Height, 10, 64)
-	if err != nil || strconv.FormatUint(h, 10) != response.Height || h != height {
-		return contract, false, errors.New("contract snapshot height differs from requested committed block")
+	const heightMismatch = "contract snapshot height differs from requested committed block"
+	if err != nil || strconv.FormatUint(h, 10) != response.Height || h < height {
+		return contract, false, errors.New(heightMismatch)
+	}
+	if h > height {
+		return contract, false, &evmSnapshotAdvanced{observed: h, message: heightMismatch}
 	}
 	if response.Code != 0 {
 		if response.Log == "IDE contract not found" && response.Value == "" {
