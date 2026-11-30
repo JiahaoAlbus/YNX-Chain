@@ -73,10 +73,10 @@ test('native descriptor output preserves NodeNext package imports and self-refer
  const project=path.join(f.base,'project'),src=path.join(project,'src');await fsp.mkdir(src,{recursive:true});
  const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(src,'main.ts');
  await fsp.writeFile(path.join(project,'package.json'),JSON.stringify({name:'ynx-local-descriptor-test',type:'module',imports:{'#helper':'./dist/helper.js'},exports:'./dist/helper.js'}));
- await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
- await fsp.writeFile(source,'import { value } from "#helper"; import { value as self } from "ynx-local-descriptor-test"; console.log(value + self);\n');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+ await fsp.writeFile(source,'import { value } from "#helper"; import { value as self } from "ynx-local-descriptor-test"; import metadata from "../package.json" with { type: "json" }; console.log(value + self, metadata.imports["#helper"]);\n');
  await fsp.writeFile(path.join(src,'helper.ts'),'export const value: number = 21;\n');
- const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');await assert.rejects(fsp.access(path.join(project,'dist')),{code:'ENOENT'});
+ const program=compile(ts,project,source,output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 ./dist/helper.js');await assert.rejects(fsp.access(path.join(project,'dist')),{code:'ENOENT'});
 }));
 test('compiler refuses a new path after its held output is replaced during helper write',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),old=output+'-original',source=path.join(project,'main.ts'),wrapper=path.join(f.base,'swap-helper');

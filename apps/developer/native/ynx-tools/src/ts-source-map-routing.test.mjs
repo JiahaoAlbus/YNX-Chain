@@ -43,6 +43,31 @@ test('NodeNext package imports honor configured source and output directories',a
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'63');await assert.rejects(fs.access(path.join(root,'dist')),{code:'ENOENT'});
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('NodeNext package imports work while the original package JSON remains importable as data',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-manifest-data-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  const metadata={name:'ynx-package-data-test',version:'1.2.3',type:'module',imports:{'#helper':'./dist/helper.js','#metadata':'./package.json'},custom:{keep:true}};
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify(metadata));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+  await fs.writeFile(file,'import { value } from "#helper"; import metadata from "../package.json" with { type: "json" }; import viaAlias from "#metadata" with { type: "json" }; const dynamic = await import("../package.json", { with: { type: "json" } }); console.log(value, metadata.version, metadata.imports["#helper"], metadata === viaAlias && metadata === dynamic.default);\nthrow new Error("mapped");\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,['--enable-source-maps',result],{encoding:'utf8'});
+  assert.equal(run.status,1,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 ./dist/helper.js true');assert.ok(run.stderr.includes(`${file}:2:`),run.stderr);assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8')),metadata);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('CommonJS package metadata imports keep original data alongside relocated imports',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-commonjs-package-data-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({version:'2.3.4',type:'commonjs',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; import metadata = require("../package.json"); const again = require("../package.json"); console.log(value, metadata.version, metadata.imports["#helper"], metadata === again);\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 44;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'44 2.3.4 ./dist/helper.js true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('IDE debug maps use the original local source despite configured deployment paths',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-map-')));
  try {
