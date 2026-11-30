@@ -300,6 +300,73 @@ func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
 
 }
 
+func TestIDEDevnetReadUsesCaller(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-caller-context.json", "PreviewCaller")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const caller = "0x000102030405060708090a0b0c0d0e0f10111213"
+	selector := methods["currentCaller()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for currentCaller()")
+	}
+	for _, tc := range []struct{ name, function, callerInput, want string }{
+		{"name", "currentCaller", caller, caller},
+		{"signature", " currentCaller ( ) ", " " + strings.ToUpper(caller) + " ", caller},
+		{"selector", "0x" + selector, "0x" + strings.Repeat("0", 40), "0x" + strings.Repeat("0", 40)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got chain.ContractCallResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+				"address": artifact.Address, "function": tc.function, "caller": tc.callerInput,
+			}, http.StatusOK, &got)
+			if got.ReturnValue != tc.want || got.EncodedResult != "0x"+strings.Repeat("0", 24)+tc.want[2:] ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("unexpected caller preview: %+v", got)
+			}
+		})
+	}
+	t.Run("omitted-caller", func(t *testing.T) {
+		var body map[string]string
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "currentCaller",
+		}, http.StatusBadRequest, &body)
+		if body["error"] != "static caller context unavailable" {
+			t.Fatalf("unexpected missing-caller response %v", body)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		caller any
+	}{
+		{"blank-caller", " "}, {"short-caller", "0x1234"}, {"non-hex-caller", "0xg" + caller[3:]},
+		{"numeric-caller", 123}, {"null-caller", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]string
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]any{
+				"address": artifact.Address, "function": "currentCaller", "caller": tc.caller,
+			}, http.StatusBadRequest, &body)
+			if len(body) != 1 || body["error"] != "IDE call caller must be a 20-byte hex address" {
+				t.Fatalf("unexpected invalid-caller response %v", body)
+			}
+		})
+	}
+	t.Run("public-network", func(t *testing.T) {
+		cfg := chain.DefaultNetworkConfig("devnet")
+		cfg.IsPublicNet = true
+		public := httptest.NewServer(NewServer(chain.NewDevnet(cfg)))
+		defer public.Close()
+		var body map[string]string
+		doJSON(t, http.MethodPost, public.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "currentCaller", "caller": caller,
+		}, http.StatusBadRequest, &body)
+		if body["error"] != "IDE call caller is supported only on the local devnet" {
+			t.Fatalf("unexpected public-network response %v", body)
+		}
+	})
+}
+
 func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-preview-panics.json", "")
 	server := httptest.NewServer(NewServer(d))

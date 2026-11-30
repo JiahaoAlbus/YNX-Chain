@@ -1566,8 +1566,9 @@ var ideSignatureSpacing = regexp.MustCompile(`[ \t\r\n]*([(),\[\]])[ \t\r\n]*`)
 
 func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Address  string `json:"address"`
-		Function string `json:"function"`
+		Address  string          `json:"address"`
+		Function string          `json:"function"`
+		Caller   json.RawMessage `json:"caller"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -1576,7 +1577,28 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(function, "(") && strings.ContainsAny(function, " \t\r\n") {
 		function = ideSignatureSpacing.ReplaceAllString(function, "$1")
 	}
-	result, err := s.devnet.CallContract(strings.ToLower(strings.TrimSpace(req.Address)), function)
+	address := strings.ToLower(strings.TrimSpace(req.Address))
+	var result chain.ContractCallResult
+	var err error
+	if req.Caller == nil {
+		result, err = s.devnet.CallContract(address, function)
+	} else {
+		if s.networkConfig.IsPublicNet {
+			writeError(w, http.StatusBadRequest, "IDE call caller is supported only on the local devnet")
+			return
+		}
+		var input string
+		if err := json.Unmarshal(req.Caller, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
+			return
+		}
+		caller, ok := parseIDECallAddress(input)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
+			return
+		}
+		result, err = s.devnet.CallContractAs(address, function, caller)
+	}
 	if err != nil {
 		var revert *chain.IDEStaticRevertError
 		if errors.As(err, &revert) {
@@ -2008,16 +2030,8 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 				return nil, rpcInvalidParams("eth_call from is supported only on the local devnet")
 			}
 			from, _ := rawFrom.(string)
-			from = strings.TrimSpace(from)
-			digits, prefixed := strings.CutPrefix(from, "0x")
-			if !prefixed {
-				digits, prefixed = strings.CutPrefix(from, "0X")
-			}
-			var caller [20]byte
-			if !prefixed || len(digits) != hex.EncodedLen(len(caller)) {
-				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
-			}
-			if _, err := hex.Decode(caller[:], []byte(digits)); err != nil {
+			caller, ok := parseIDECallAddress(from)
+			if !ok {
 				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
 			}
 			result, err = s.devnet.CallContractAs(to, data, caller)
@@ -2123,6 +2137,20 @@ func evmTx(tx chain.Transaction) map[string]any {
 		result["blockNumber"] = hexQuantity(tx.BlockNum)
 	}
 	return result
+}
+
+func parseIDECallAddress(input string) ([20]byte, bool) {
+	input = strings.TrimSpace(input)
+	digits, prefixed := strings.CutPrefix(input, "0x")
+	if !prefixed {
+		digits, prefixed = strings.CutPrefix(input, "0X")
+	}
+	var address [20]byte
+	if !prefixed || len(digits) != hex.EncodedLen(len(address)) {
+		return address, false
+	}
+	_, err := hex.Decode(address[:], []byte(digits))
+	return address, err == nil
 }
 
 // sameIDEHexCalldata compares explicit, complete hexadecimal call data.
