@@ -71,6 +71,35 @@ static int ts_output_fd(const char *relative, int write_mode) {
   return result;
 }
 
+// A compiler log is tied to an already-open output directory, never a path
+// supplied by a project. A failed write remains present and unconfirmed.
+static int ts_log_fd(int write_mode) {
+  const size_t limit = 8 * 1024 * 1024;
+  struct stat root, before, after;
+  if (fstat(3, &root) || !S_ISDIR(root.st_mode) || root.st_uid != getuid() || (root.st_mode & 0777) != 0700) return 77;
+  int flags = write_mode ? O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+  int file = openat(3, ".ynx-compiler.log", flags, 0600);
+  if (file < 0) return 1;
+  int result = 0;
+  if (fstat(file, &before) || !S_ISREG(before.st_mode) || before.st_uid != getuid() || (before.st_mode & 077) || before.st_nlink != 1 || before.st_size < 0 || (size_t)before.st_size > limit) result = 1;
+  size_t total = 0; char buffer[65536]; ssize_t count;
+  while (!result && (count = read(write_mode ? STDIN_FILENO : file, buffer, sizeof(buffer))) != 0) {
+    if (count < 0) { if (errno == EINTR) continue; result = 1; break; }
+    if ((size_t)count > limit - total) { errno = EFBIG; result = 1; break; }
+    total += (size_t)count;
+    for (ssize_t offset = 0; offset < count;) {
+      ssize_t written = write(write_mode ? file : STDOUT_FILENO, buffer + offset, (size_t)(count - offset));
+      if (written < 0) { if (errno == EINTR) continue; result = 1; break; }
+      if (!written) { errno = EIO; result = 1; break; }
+      offset += written;
+    }
+  }
+  if (!result && write_mode && (fsync(file) || fsync(3))) result = 1;
+  if (!result && !write_mode && (fstat(file, &after) || after.st_dev != before.st_dev || after.st_ino != before.st_ino || after.st_uid != before.st_uid || after.st_gid != before.st_gid || after.st_size != before.st_size || after.st_nlink != before.st_nlink || after.st_mode != before.st_mode || after.st_mtimespec.tv_sec != before.st_mtimespec.tv_sec || after.st_mtimespec.tv_nsec != before.st_mtimespec.tv_nsec || after.st_ctimespec.tv_sec != before.st_ctimespec.tv_sec || after.st_ctimespec.tv_nsec != before.st_ctimespec.tv_nsec)) result = 1;
+  if (close(file)) result = 1;
+  return result;
+}
+
 // Filesystem operation is separate from process cleanup. It has no fallback:
 // callers must budget a full copy before handling unsupported clone filesystems.
 static int clone_entries(int source, int target, unsigned depth, unsigned *count) {
@@ -146,6 +175,8 @@ static int deepest_first(const void *left, const void *right) {
   return ((const struct child_record *)right)->depth - ((const struct child_record *)left)->depth;
 }
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "--ts-log-write-fd")) return ts_log_fd(1);
+  if (argc == 2 && !strcmp(argv[1], "--ts-log-read-fd")) return ts_log_fd(0);
   if (argc == 3 && !strcmp(argv[1], "--ts-output-check-fd")) return ts_output_fd(argv[2], 0);
   if (argc == 3 && !strcmp(argv[1], "--ts-output-write-fd")) return ts_output_fd(argv[2], 1);
   if (argc == 2 && !strcmp(argv[1], "--lock-draft-fd")) {

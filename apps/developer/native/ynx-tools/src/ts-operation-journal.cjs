@@ -4,6 +4,7 @@ const path = require('node:path');
 const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const validExit = (code, signal) => (Number.isInteger(code) && code >= 0 && code <= 255 && signal === null) || (code === null && typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal));
+const validLog = value => value && typeof value === 'object' && !Array.isArray(value) && (value.status === 'unavailable' && Object.keys(value).sort().join(',') === 'status' || ['complete', 'truncated'].includes(value.status) && Object.keys(value).sort().join(',') === 'bytes,sha256,status' && Number.isSafeInteger(value.bytes) && value.bytes >= 0 && value.bytes <= 8 * 1024 * 1024 && (value.status !== 'truncated' || value.bytes === 8 * 1024 * 1024) && /^[a-f0-9]{64}$/.test(value.sha256 || ''));
 const fault = message => Error(`${message} Original TypeScript task data was retained.`);
 const versionNumber = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,31})$/.test(value);
 const validSourceVersion = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === 'ctimeNs,mtimeNs,size' && versionNumber(value.size) && !value.size.startsWith('-') && versionNumber(value.mtimeNs) && versionNumber(value.ctimeNs);
@@ -84,7 +85,7 @@ function createTsOperationJournal(env = process.env) {
     try { end = privateFile(path.join(active, 'end.json')); }
     catch (error) { if (error.code === 'ENOENT') return { state: 'unknown', intent, ...output }; if (error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
     try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
-    if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, ...output };
+    if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal) || end.log !== undefined && !validLog(end.log)) return { state: 'unknown', intent, ...output };
     return { state: 'exited', intent, end, ...output };
   }
   function read() {
@@ -168,16 +169,16 @@ function createTsOperationJournal(env = process.env) {
     writeExclusive(path.join(active, 'owner.json'), { request, pid: process.pid, capabilityHash: createHash('sha256').update(capability).digest('hex') }); syncDirectory(active);
     return { capability, intent: result.intent };
   }
-  function recordObservedExit(request, capability, code, signal) {
+  function recordObservedExit(request, capability, code, signal, log) {
     const directory = scope(false, true);
     const result = directory ? readAt(path.join(directory, 'active')) : { state: 'no_record' };
     if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript exit does not match the original operation.');
-    if (!validExit(code, signal)) throw fault('Invalid TypeScript process exit.');
+    if (!validExit(code, signal) || log !== undefined && !validLog(log)) throw fault('Invalid TypeScript process exit.');
     if (scope(false, true) !== directory) throw fault('TypeScript project binding changed.');
     const active = path.join(directory, 'active');
     const owner = privateFile(path.join(active, 'owner.json'));
     if (owner.request !== request || owner.pid !== process.pid || !/^[a-f0-9]{64}$/.test(capability || '') || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || !timingSafeEqual(Buffer.from(createHash('sha256').update(capability).digest('hex'),'hex'),Buffer.from(owner.capabilityHash,'hex'))) throw fault('TypeScript exit owner is not the original process.');
-    writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal }); syncDirectory(active);
+    writeExclusive(path.join(active, 'end.json'), { version: 1, projectId, workspace: root, request, outcome: 'exited', ownerPid: owner.pid, ownerHash: owner.capabilityHash, code, signal, ...(log === undefined ? {} : { log }) }); syncDirectory(active);
   }
   function archiveExited(request) {
     if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');

@@ -90,6 +90,7 @@ function activate(context) {
   registerRun('ynx.ts.debugActive', () => tsCurrentFile.start(false));
   register('ynx.ts.cancel', () => tsCurrentFile.cancel());
   const tsRecovery = require('./ts-operation-recovery.cjs').createTsOperationRecovery(vscode, process.env, { translate: t });
+  context.subscriptions.push(tsRecovery);
   context.subscriptions.push(vscode.commands.registerCommand('ynx.ts.inspectOriginal', async request => {
     try { return await tsRecovery.inspect(request); } catch (error) { try { Promise.resolve(vscode.window.showErrorMessage(t(error.message))).catch(() => {}); } catch {} }
   }));

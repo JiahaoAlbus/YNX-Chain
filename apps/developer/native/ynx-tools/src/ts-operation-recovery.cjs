@@ -1,5 +1,6 @@
 'use strict';
 const { createTsOperationJournal } = require('./ts-operation-journal.cjs');
+const { readOriginalCompilerLog } = require('./ts-operation-log.cjs');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 // This command only reads the exact original record. It never retries,
@@ -7,18 +8,23 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 function createTsOperationRecovery(api, env = process.env, options = {}) {
   const journalFactory = options.journalFactory || createTsOperationJournal;
   const platform = options.platform || process.platform;
+  const readLog = options.readCompilerLog || readOriginalCompilerLog;
   const t = options.translate || ((text, ...args) => text.replace(/\{(\d+)\}/g, (match, index) => args[index] === undefined ? match : String(args[index])));
+  let disposed = false, outputChannel, generation = 0; const inspections = new Set();
   async function inspect(request) {
+    const currentGeneration = ++generation;
     const root = env.YNX_LOCAL_WORKSPACE, project = env.YNX_LOCAL_PROJECT_ID, profile = env.YNX_LOCAL_PROFILE, folder = api.workspace.workspaceFolders?.[0];
     let projectChanged = false, promptCancellation, signalProjectChange;
     const projectChange = new Promise(resolve => { signalProjectChange = resolve; });
-    const projectListener = api.workspace.onDidChangeWorkspaceFolders?.(() => {
+    const invalidate = () => {
       projectChanged = true; try { promptCancellation?.cancel(); } catch {} signalProjectChange();
-    });
+    };
+    inspections.add(invalidate);
+    const projectListener = api.workspace.onDidChangeWorkspaceFolders?.(invalidate);
     try {
       const current = () => {
         if (platform === 'win32') throw Error(t('TypeScript task recovery requires the Windows protected host and is not available yet.'));
-        if (projectChanged || env.YNX_WORKSPACE_MODE !== 'local' || typeof root !== 'string' || typeof profile !== 'string' || !UUID.test(project || '') || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.THEIA_CONFIG_DIR !== profile || env.YNX_LOCAL_PROJECT_ID !== project || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== folder || folder?.uri?.scheme !== 'file' || folder.uri.fsPath !== root) throw Error(t('Open the original trusted local project to inspect its TypeScript task.'));
+        if (disposed || projectChanged || env.YNX_WORKSPACE_MODE !== 'local' || typeof root !== 'string' || typeof profile !== 'string' || !UUID.test(project || '') || env.YNX_LOCAL_WORKSPACE !== root || env.YNX_LOCAL_PROFILE !== profile || env.THEIA_CONFIG_DIR !== profile || env.YNX_LOCAL_PROJECT_ID !== project || env.YNX_CORE_WORKSPACE || env.YNX_CORE_SESSION_ID || !api.workspace.isTrusted || api.workspace.workspaceFolders?.length !== 1 || api.workspace.workspaceFolders[0] !== folder || folder?.uri?.scheme !== 'file' || folder.uri.fsPath !== root) throw Error(t('Open the original trusted local project to inspect its TypeScript task.'));
       };
       current();
       if (request === undefined) {
@@ -48,10 +54,33 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
       else if (result.state === 'unknown') message = t('A retained TypeScript record cannot be attributed to this operation ID. The requested outcome remains unknown and existing data was retained.');
       else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
       else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
+      const logStatus = result.state === 'exited' && result.intent?.request === request ? result.end?.log?.status : undefined;
+      if (logStatus === 'complete' || logStatus === 'truncated') {
+        let log = { status: 'unavailable' }, displayed = false;
+        if (result.outputState === 'same' && typeof api.window.createOutputChannel === 'function') {
+          const pending = Promise.resolve().then(() => readLog(result.intent, env, result.end.log)).catch(() => ({ status: 'unavailable' }));
+          log = await Promise.race([pending, projectChange.then(() => { current(); })]); current();
+          // A slower earlier inspection must not replace a newer operation's
+          // already-visible output in the shared output channel.
+          if (currentGeneration !== generation) return result;
+          if (log?.status === 'available' && typeof log.text === 'string') {
+            try {
+              outputChannel ||= api.window.createOutputChannel(t('TypeScript task output'));
+              outputChannel.clear(); outputChannel.append(t('Operation ID: {0}\n', request));
+              if (logStatus === 'truncated') outputChannel.append(t('Compiler output was truncated.\n'));
+              outputChannel.append(log.text); outputChannel.show(true); displayed = true;
+            } catch {}
+          }
+        }
+        if (!displayed) message += t(' Compiler output is unavailable; existing data was retained.');
+        else if (logStatus === 'truncated') message += t(' Compiler output was truncated.');
+      } else if (logStatus === 'unavailable') message += t(' Compiler output could not be confirmed.');
+      if (currentGeneration !== generation) return result;
       try { Promise.resolve(api.window.showInformationMessage(t('Operation ID: {0}. {1}', request, message))).catch(() => {}); } catch {}
       return result;
-    } finally { try { promptCancellation?.dispose(); } catch {} try { projectListener?.dispose(); } catch {} }
+    } finally { inspections.delete(invalidate); try { promptCancellation?.dispose(); } catch {} try { projectListener?.dispose(); } catch {} }
   }
-  return { inspect };
+  function dispose() { if (disposed) return; disposed = true; for (const invalidate of inspections) invalidate(); try { outputChannel?.dispose(); } catch {} }
+  return { inspect, dispose };
 }
 module.exports = { createTsOperationRecovery };

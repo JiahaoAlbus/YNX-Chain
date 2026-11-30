@@ -83,6 +83,26 @@ test('recovery reports a proven exit separately from an inaccessible output',asy
  const result=await createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>record})}).inspect(request);
  assert.equal(result,record);assert.match(message,/exited \(7\)/);assert.match(message,/unknown \(EACCES\)/);assert.match(message,/No output was removed/);
 });
+test('completed or truncated original compiler output is shown without changing the original record',async()=>{
+ for(const logStatus of ['complete','truncated']){
+  const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}},record={state:'exited',intent:{request},end:{code:0,signal:null,log:{status:logStatus,bytes:logStatus==='truncated'?8*1024*1024:16,sha256:'a'.repeat(64)}},outputState:'same'};let content='',shown=0,disposed=0,reads=0;
+  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(){},createOutputChannel(){return{clear(){content='';},append(text){content+=text;},show(preserveFocus){assert.equal(preserveFocus,true);shown++;},dispose(){disposed++;}};}}};
+  const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>record}),readCompilerLog:async intent=>{reads++;assert.equal(intent,record.intent);return{status:'available',text:'compiler output\n'};}});
+  assert.equal(await recovery.inspect(request),record);assert.equal(reads,1);assert.equal(shown,1);assert.match(content,/compiler output/);assert.equal(/truncated/.test(content),logStatus==='truncated');recovery.dispose();assert.equal(disposed,1);
+ }
+});
+test('a changed output or project switch never displays an unrelated compiler log',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}},record={state:'exited',intent:{request},end:{code:0,signal:null,log:{status:'complete',bytes:0,sha256:'a'.repeat(64)}},outputState:'changed'};let reads=0,shown=0,changed,release,entered;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(fn){changed=fn;return{dispose(){}};}},window:{showInformationMessage(){},createOutputChannel(){return{clear(){},append(){},show(){shown++;},dispose(){}};}}};
+ const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>record}),readCompilerLog:async()=>{reads++;entered();await gate;return{status:'available',text:'old output'};}});
+ await recovery.inspect(request);assert.equal(reads,0);assert.equal(shown,0);record.outputState='same';const pending=recovery.inspect(request);await waiting;api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];changed({});await assert.rejects(pending,/original trusted local project/i);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(shown,0);recovery.dispose();
+});
+test('a late older log cannot replace a newer inspected operation in the output channel',async()=>{
+ const root='/project',projectId=randomUUID(),first=randomUUID(),second=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let content='',shown=0,entered,release;
+ const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(){},createOutputChannel(){return{clear(){content='';},append(value){content+=value;},show(){shown++;},dispose(){}};}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:request=>({state:'exited',intent:{request},end:{code:0,signal:null,log:{status:'complete',bytes:0,sha256:'a'.repeat(64)}},outputState:'same'})}),readCompilerLog:async intent=>{if(intent.request===first){entered();await gate;}return{status:'available',text:intent.request};}});
+ const old=recovery.inspect(first);await waiting;await recovery.inspect(second);assert.match(content,new RegExp(second));release();await old;assert.match(content,new RegExp(second));assert.equal(shown,1);recovery.dispose();
+});
 test('a damaged unattributable record is not presented as the requested operation',{skip},async()=>{
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-unattributed-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
  try {

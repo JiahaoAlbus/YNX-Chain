@@ -87,7 +87,7 @@ test('the original owner records its child exit while the workspace is temporari
 }));
 test('the separate original owner persists its real child exit while the workspace is moved',{skip:posixOnly,timeout:15000},()=>fixture(async f=>{
  const id=randomUUID(),extension=path.join(f.base,'extension');await fs.mkdir(extension);f.journal.prepare(id,f.output,f.source);
- for(const name of ['ts-operation-owner.cjs','ts-operation-journal.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(extension,name));
+ for(const name of ['ts-operation-owner.cjs','ts-operation-journal.cjs','ts-operation-log.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(extension,name));
  // TEST_ONLY compiler waits for a controlled gate, so the actual owner and
  // child remain live while only the isolated project directory is moved.
  await fs.writeFile(path.join(extension,'ts-compile.cjs'),"const fs=require('node:fs');fs.writeFileSync(process.env.YNX_TEST_READY,'ready');const timer=setInterval(()=>{if(fs.existsSync(process.env.YNX_TEST_RELEASE)){clearInterval(timer);process.exitCode=9;}},10);setTimeout(()=>process.exit(88),5000).unref();");
@@ -111,7 +111,7 @@ test('the separate original owner persists its real child exit while the workspa
 }));
 test('the original owner survives SIGHUP between durable claim and compiler spawn',{skip:posixOnly,timeout:10000},()=>fixture(async f=>{
  const id=randomUUID(),extension=path.join(f.base,'extension'),ready=path.join(f.base,'claimed');await fs.mkdir(extension);f.journal.prepare(id,f.output,f.source);
- await fs.copyFile(new URL('./ts-operation-owner.cjs',import.meta.url),path.join(extension,'ts-operation-owner.cjs'));await fs.copyFile(new URL('./ts-operation-journal.cjs',import.meta.url),path.join(extension,'journal-real.cjs'));
+ await fs.copyFile(new URL('./ts-operation-owner.cjs',import.meta.url),path.join(extension,'ts-operation-owner.cjs'));await fs.copyFile(new URL('./ts-operation-log.cjs',import.meta.url),path.join(extension,'ts-operation-log.cjs'));await fs.copyFile(new URL('./ts-operation-journal.cjs',import.meta.url),path.join(extension,'journal-real.cjs'));
  // TEST_ONLY delays the return of the real durable claim so the signal lands
  // after owner.json exists and before the owner's next JavaScript statement.
  await fs.writeFile(path.join(extension,'ts-operation-journal.cjs'),"const fs=require('node:fs'),real=require('./journal-real.cjs');exports.createTsOperationJournal=(...args)=>{const j=real.createTsOperationJournal(...args),claim=j.claim;j.claim=(...input)=>{const result=claim(...input);fs.writeFileSync(process.env.YNX_TEST_CLAIMED,'ready');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,400);return result;};return j;};");
@@ -121,6 +121,18 @@ test('the original owner survives SIGHUP between durable claim and compiler spaw
   const ownerRecord=JSON.parse(await fs.readFile(path.join(f.profile,'ynx-ts-operations-v1','active','owner.json'),'utf8'));assert.equal(ownerRecord.pid,owner.pid);assert.equal(owner.kill('SIGHUP'),true);
   const [code,signal]=await exited;assert.equal(signal,null);assert.equal(code,0);const proof=f.journal.readRequest(id);assert.equal(proof.state,'exited');assert.equal(proof.end.code,0);assert.equal(proof.outputState,'same');await fs.access(f.output);
  }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}
+}));
+test('the original owner retains compiler output after its client pipes close',{skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.',timeout:15000},()=>fixture(async f=>{
+ const id=randomUUID(),src=path.join(f.base,'extension','src'),backend=path.join(f.base,'app','lib/backend'),ready=path.join(f.base,'ready'),release=path.join(f.base,'release');await fs.mkdir(src,{recursive:true});await fs.mkdir(backend,{recursive:true});f.journal.prepare(id,f.output,f.source);
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ await fs.writeFile(path.join(src,'ts-compile.cjs'),"const f=require('node:fs');f.writeFileSync(process.env.YNX_TEST_READY,'ready');const t=setInterval(()=>{if(f.existsSync(process.env.YNX_TEST_RELEASE)){clearInterval(t);console.log('original stdout');console.error('original stderr');}},10);setTimeout(()=>process.exit(88),5000).unref();");
+ const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const owner=spawn(process.execPath,[path.join(src,'ts-operation-owner.cjs'),id],{env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app'),YNX_TEST_READY:ready,YNX_TEST_RELEASE:release},stdio:['ignore','pipe','pipe']}),exited=once(owner,'exit');
+ try{
+  let started=false;for(let i=0;i<500;i++){try{await fs.access(ready);started=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}assert.equal(started,true);
+  owner.stdout.destroy();owner.stderr.destroy();await fs.writeFile(release,'go');const [code,signal]=await exited;assert.equal(signal,null);assert.equal(code,0);
+  const proof=f.journal.readRequest(id);assert.equal(proof.state,'exited');assert.equal(proof.end.log.status,'complete');const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(proof.intent,{...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},proof.end.log);assert.equal(log.status,'available');assert.match(log.text,/original stdout/);assert.match(log.text,/original stderr/);
+ }finally{await fs.writeFile(release,'go').catch(()=>{});if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}
 }));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
@@ -155,7 +167,7 @@ test('two independent archive requests preserve one original completion',{skip:p
 test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
- for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));
  await fs.symlink(typescript,path.join(runtime,'typescript'),'dir');
  const app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(backend,{recursive:true});
@@ -170,22 +182,26 @@ test('real compiler owner records its child exit after its creating host is kill
   for(let i=0;i<300;i++){try{await fs.access(ownerFile);claimed=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}
   assert.equal(claimed,true);assert.equal(f.journal.read().state,'unknown');const hostExit=once(host,'exit');host.kill('SIGKILL');await hostExit;
   let state;for(let i=0;i<300;i++){state=f.journal.read();if(state.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,20));}
-  assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);
+  assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);assert.equal(state.end.log.status,'complete');
+  const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(state.intent,{...f.env,THEIA_APP_PROJECT_PATH:app},state.end.log);assert.equal(log.status,'available');assert.match(log.text,/TypeScript 5\.9\.3/);
+  let text='',shown=0;const folder={uri:{scheme:'file',fsPath:f.workspace}},recoveryApi={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(){},createOutputChannel(){return{clear(){text='';},append(value){text+=value;},show(){shown++;},dispose(){}};}}};
+  const recovery=require('./ts-operation-recovery.cjs').createTsOperationRecovery(recoveryApi,{...f.env,THEIA_APP_PROJECT_PATH:app});const inspected=await recovery.inspect(id);assert.equal(inspected.end.log.status,'complete');assert.equal(shown,1);assert.match(text,/TypeScript 5\.9\.3/);recovery.dispose();
   const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
  } finally {if(host.exitCode===null&&host.signalCode===null){const exited=once(host,'exit');host.kill('SIGKILL');await exited;}}
 }));
 for(const kind of ['output','source','source-in-place'])test(`original owner records failed compiler exit when ${kind} changes after claim`, { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
- for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  await fs.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(runtime,'typescript'),'dir');
  const app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(backend,{recursive:true});const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url);
  const helper=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(helper.status,0,helper.stderr);
  const owner=path.join(src,'ts-operation-owner.cjs'),target=kind==='output'?f.output:f.source,original=target+'-original';
- const script="const fs=require('node:fs'),cp=require('node:child_process'),spawn=cp.spawn;cp.spawn=(...args)=>{if(process.argv[5]!=='source-in-place')fs.renameSync(process.argv[3],process.argv[4]);if(process.argv[5]==='output'){fs.mkdirSync(process.argv[3]);fs.writeFileSync(require('node:path').join(process.argv[3],'user-data'),'keep')}else fs.writeFileSync(process.argv[3],'replacement');return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
+ const script="const fs=require('node:fs'),cp=require('node:child_process'),spawn=cp.spawn;let raced=false;cp.spawn=(...args)=>{if(!raced&&args[1]?.[0]?.endsWith('/ts-compile.cjs')){raced=true;if(process.argv[5]!=='source-in-place')fs.renameSync(process.argv[3],process.argv[4]);if(process.argv[5]==='output'){fs.mkdirSync(process.argv[3]);fs.writeFileSync(require('node:path').join(process.argv[3],'user-data'),'keep')}else fs.writeFileSync(process.argv[3],'replacement');}return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
  const result=spawnSync(process.execPath,['-e',script,owner,id,target,original,kind],{encoding:'utf8',env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:app},timeout:10000});assert.equal(result.status,0,result.stderr);assert.match(result.stderr,kind==='output'?/output directory changed/i:/source changed/i);
  const state=f.journal.readRequest(id);assert.equal(state.state,'exited');assert.equal(state.end.code,1);assert.equal(state.outputState,kind==='output'?'changed':'same');
- if(kind==='output'){assert.deepEqual(await fs.readdir(original),[]);assert.equal(await fs.readFile(path.join(target,'user-data'),'utf8'),'keep');}else{assert.deepEqual(await fs.readdir(f.output),[]);assert.equal(await fs.readFile(target,'utf8'),'replacement');if(kind==='source')assert.equal(await fs.readFile(original,'utf8'),'console.log(42);');}
+ assert.equal(state.end.log.status,'complete');
+ if(kind==='output'){assert.deepEqual(await fs.readdir(original),['.ynx-compiler.log']);assert.match(await fs.readFile(path.join(original,'.ynx-compiler.log'),'utf8'),/output directory changed/i);assert.equal(await fs.readFile(path.join(target,'user-data'),'utf8'),'keep');}else{assert.deepEqual(await fs.readdir(f.output),['.ynx-compiler.log']);assert.match(await fs.readFile(path.join(f.output,'.ynx-compiler.log'),'utf8'),/source changed/i);assert.equal(await fs.readFile(target,'utf8'),'replacement');if(kind==='source')assert.equal(await fs.readFile(original,'utf8'),'console.log(42);');}
 }));
 test('a killed original owner leaves UNKNOWN and cannot be claimed or completed again',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
@@ -201,6 +217,11 @@ test('partial, altered and unsafe records remain blocked without changing origin
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);const active=path.join(f.profile,'ynx-ts-operations-v1','active');
  await fs.writeFile(path.join(active,'end.json'),'{bad',{mode:0o600});assert.equal(f.journal.read().state,'unknown');
  assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/unresolved/);assert.equal(await fs.readFile(path.join(active,'end.json'),'utf8'),'{bad');await fs.access(f.output);
+}));
+test('a malformed compiler log status cannot be presented as a confirmed exit',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null,{status:'unavailable'});
+ const end=path.join(f.profile,'ynx-ts-operations-v1','active','end.json'),record=JSON.parse(await fs.readFile(end,'utf8'));record.log.status='unexpected';await fs.writeFile(end,JSON.stringify(record));
+ assert.equal(f.journal.readRequest(id).state,'unknown');await fs.access(f.output);
 }));
 test('a damaged unidentifiable active record cannot prove another request absent',{skip:posixOnly},()=>fixture(async f=>{
  const directory=path.join(f.profile,'ynx-ts-operations-v1','active');await fs.mkdir(directory,{recursive:true,mode:0o700});

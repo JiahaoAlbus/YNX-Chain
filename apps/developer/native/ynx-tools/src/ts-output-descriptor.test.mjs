@@ -38,6 +38,39 @@ test('descriptor writer holds original output through a real root replacement',{
   assert.equal(await fsp.readFile(path.join(old,'nested/result.js'),'utf8'),'original bytes');assert.deepEqual(await fsp.readdir(f.output),[]);assert.deepEqual(await fsp.readdir(f.outside),[]);
  }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}fs.closeSync(fd);}
 }));
+test('compiler log uses the held original directory, private mode and exact readback',{skip,timeout:10000},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),old=f.output+'-original';
+ const child=spawn(f.helper,['--ts-log-write-fd'],{stdio:['pipe','ignore','pipe',fd]});let error='';child.stderr.on('data',chunk=>error+=chunk);
+ try{
+  let opened=false;for(let i=0;i<200;i++){try{await fsp.access(path.join(f.output,'.ynx-compiler.log'));opened=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,5));}assert.equal(opened,true);
+  await fsp.rename(f.output,old);await fsp.mkdir(f.output,{mode:0o700});const exited=once(child,'exit');child.stdin.end('original compiler output\n');const [code]=await exited;assert.equal(code,0,error);
+  const file=path.join(old,'.ynx-compiler.log');assert.equal((await fsp.stat(file)).mode&0o777,0o600);assert.equal(await fsp.readFile(file,'utf8'),'original compiler output\n');assert.deepEqual(await fsp.readdir(f.output),[]);
+  const read=spawnSync(f.helper,['--ts-log-read-fd'],{encoding:'utf8',stdio:['ignore','pipe','pipe',fd]});assert.equal(read.status,0,read.stderr);assert.equal(read.stdout,'original compiler output\n');
+ }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}fs.closeSync(fd);}
+}));
+test('compiler log refuses a symlink or existing file without touching either',{skip},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),target=path.join(f.outside,'existing');await fsp.writeFile(target,'retain');await fsp.symlink(target,path.join(f.output,'.ynx-compiler.log'));
+ try{for(const mode of ['--ts-log-write-fd','--ts-log-read-fd']){const result=spawnSync(f.helper,[mode],{input:'unexpected',encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});assert.notEqual(result.status,0);assert.equal(await fsp.readFile(target,'utf8'),'retain');}}
+ finally{fs.closeSync(fd);}
+}));
+test('owned compiler logs are bounded, readable and refuse a replacement output',{skip,timeout:15000},()=>fixture(async f=>{
+ const {createOwnedCompilerLog,readOriginalCompilerLog,LIMIT}=require('./ts-operation-log.cjs'),app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fsp.mkdir(backend,{recursive:true});await fsp.copyFile(f.helper,path.join(backend,'ynx-process-tree'));
+ const identity=await fsp.lstat(f.output),intent={output:f.output,outputDevice:identity.dev,outputInode:identity.ino},env={THEIA_APP_PROJECT_PATH:app},log=createOwnedCompilerLog(intent,env);
+ log.write(Buffer.alloc(LIMIT+1,65));const receipt=await log.finish();assert.equal(receipt.status,'truncated');assert.deepEqual(await log.finish(),receipt);
+ const read=await readOriginalCompilerLog(intent,env,receipt);assert.equal(read.status,'available');assert.equal(Buffer.byteLength(read.text),LIMIT);assert.ok(read.text.startsWith('AAAA'));
+ await fsp.writeFile(path.join(f.output,'.ynx-compiler.log'),Buffer.alloc(LIMIT,66));assert.deepEqual(await readOriginalCompilerLog(intent,env,receipt),{status:'unavailable'});
+ const original=f.output+'-original';await fsp.rename(f.output,original);await fsp.mkdir(f.output,{mode:0o700});await fsp.writeFile(path.join(f.output,'.ynx-compiler.log'),'replacement',{mode:0o600});
+ assert.deepEqual(await readOriginalCompilerLog(intent,env,receipt),{status:'unavailable'});assert.equal(await fsp.readFile(path.join(f.output,'.ynx-compiler.log'),'utf8'),'replacement');assert.equal((await fsp.stat(path.join(original,'.ynx-compiler.log'))).size,LIMIT);
+}));
+test('a pre-existing compiler log is retained and logging is reported unavailable',{skip,timeout:10000},()=>fixture(async f=>{
+ const {createOwnedCompilerLog}=require('./ts-operation-log.cjs'),app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fsp.mkdir(backend,{recursive:true});await fsp.copyFile(f.helper,path.join(backend,'ynx-process-tree'));
+ const file=path.join(f.output,'.ynx-compiler.log');await fsp.writeFile(file,'original data',{mode:0o600});const stat=await fsp.lstat(f.output),log=createOwnedCompilerLog({output:f.output,outputDevice:stat.dev,outputInode:stat.ino},{THEIA_APP_PROJECT_PATH:app});
+ log.write('new output');assert.deepEqual(await log.finish(),{status:'unavailable'});assert.equal(await fsp.readFile(file,'utf8'),'original data');
+}));
+test('an unconfirmed compiler output stream never produces a complete log receipt',{skip,timeout:10000},()=>fixture(async f=>{
+ const {createOwnedCompilerLog}=require('./ts-operation-log.cjs'),app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fsp.mkdir(backend,{recursive:true});await fsp.copyFile(f.helper,path.join(backend,'ynx-process-tree'));
+ const stat=await fsp.lstat(f.output),log=createOwnedCompilerLog({output:f.output,outputDevice:stat.dev,outputInode:stat.ino},{THEIA_APP_PROJECT_PATH:app});log.write('partial output');log.fail();assert.deepEqual(await log.finish(),{status:'unavailable'});assert.equal(await fsp.readFile(path.join(f.output,'.ynx-compiler.log'),'utf8'),'partial output');
+}));
 test('descriptor writer rejects symlink, traversal and output collisions without touching targets',{skip},()=>fixture(async f=>{
  const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
  const run=(mode,name,input='')=>spawnSync(f.helper,[mode,name],{input,encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});
