@@ -132,7 +132,12 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid IDE contract list query"})
 		return
 	}
-	summaryView := params.Get("view") == consensus.IDEContractSummaryView
+	view := params.Get("view")
+	summaryView := view == consensus.IDEContractSummaryView
+	if params.Has("view") && view != "full" && !summaryView {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "view must be full or summary"})
+		return
+	}
 	if summaryView || params.Has("limit") || params.Has("after") || params.Has("name") ||
 		params.Has("namePrefix") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
 		rawAfter := params.Get("after")

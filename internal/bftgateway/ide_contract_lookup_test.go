@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
@@ -215,7 +216,12 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 		}
 	})
 	t.Run("catalog-summary-view", func(t *testing.T) {
-		material := `[{"address":"` + address + `","name":"Counter","deployedBytecode":"0x00"}]`
+		records := []consensus.BFTContract{{Address: address, Name: "Counter", DeployedBytecode: "0x00"}}
+		encoded, err := json.Marshal(records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		material := string(encoded)
 		summary := `{"contracts":[{"address":"` + address + `","name":"Counter"}]}`
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != `"/ide/contracts"` {
@@ -241,26 +247,45 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := httptest.NewRecorder()
-		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?view=summary", nil))
-		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != summary || response.Header().Get("Link") != "" {
-			t.Fatalf("default summary catalog returned %d %s %q", response.Code, response.Body, response.Header().Get("Link"))
+		for _, tc := range []struct{ query, body string }{
+			{"", material},
+			{"?view=full", material},
+			{"?view=summary", summary},
+		} {
+			response := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts"+tc.query, nil))
+			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != tc.body || response.Header().Get("Link") != "" {
+				t.Fatalf("catalog %q returned %d %s %q", tc.query, response.Code, response.Body, response.Header().Get("Link"))
+			}
 		}
 	})
 	t.Run("catalog-bad-query", func(t *testing.T) {
+		var upstreamCalls atomic.Int32
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("invalid catalog query reached %s", r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
+			upstreamCalls.Add(1)
+			http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
 		}))
 		defer upstream.Close()
 		gateway, err := New(Config{CometRPCURL: upstream.URL})
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := httptest.NewRecorder()
-		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=%", nil))
-		if response.Code != http.StatusBadRequest || strings.TrimSpace(response.Body.String()) != `{"error":"invalid IDE contract list query"}` {
-			t.Fatalf("invalid catalog query returned %d %s", response.Code, response.Body)
+		for _, tc := range []struct {
+			name, query, message string
+		}{
+			{"bad-encoding", "limit=%", "invalid IDE contract list query"},
+			{"unknown-view", "view=summry", "view must be full or summary"},
+			{"empty-view", "view=", "view must be full or summary"},
+			{"unknown-view-with-limit", "view=summry&limit=1", "view must be full or summary"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				response := httptest.NewRecorder()
+				gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?"+tc.query, nil))
+				want := fmt.Sprintf(`{"error":%q}`, tc.message)
+				if response.Code != http.StatusBadRequest || strings.TrimSpace(response.Body.String()) != want || upstreamCalls.Load() != 0 {
+					t.Fatalf("invalid catalog query returned %d %s with %d upstream calls, want 400 %s with 0 calls", response.Code, response.Body, upstreamCalls.Load(), want)
+				}
+			})
 		}
 	})
 }
