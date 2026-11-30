@@ -5,7 +5,7 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
@@ -152,6 +152,14 @@ class DraftRecoveryContribution {
       const current = this.tracked.get(uri);
       if (current?.document.dirty) {
         current.hadDirty = true;
+        if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
+        return;
+      }
+      const separate=(this.editors.all || []).filter(widget=>!widget.isDisposed && widget.getResourceUri()?.toString()===uri && widget.editor?.document && widget.editor.document!==current?.document);
+      if (current && separate.length) {
+        // A different open model may still contain unsaved work even when
+        // the tracked model was saved. Keep the shared original backup.
+        for (const widget of separate) if(widget.editor.document.dirty)this.captureSeparate(widget,uri,current,false);
         if (this.cleanRemovals.get(uri) === removal) this.cleanRemovals.delete(uri);
         return;
       }
@@ -334,7 +342,14 @@ class DraftRecoveryContribution {
     // or successful restoration.
     if (this.restoration) await this.whenRestored();
     for (;;) {
-      const generation = this.changeGeneration, observed = [];
+      const generation = this.changeGeneration, observed = [], separate = [];
+      for (const widget of this.editors.all || []) {
+        if (widget.isDisposed) continue;
+        const uri=widget.getResourceUri()?.toString(),record=this.tracked.get(uri),document=widget.editor?.document;
+        if (!record || !document || document===record.document) continue;
+        separate.push({widget,document,dirty:document.dirty,version:document.version});
+        if (document.dirty) this.captureSeparate(widget,uri,record,false);
+      }
       for (const [uri, entries] of this.detachedCheckpoints) {
         const captured = [...entries];
         if (!captured.length || !captured.every(entry => entry.state === 'retry')) continue;
@@ -374,8 +389,14 @@ class DraftRecoveryContribution {
       if (this.errors.size) throw this.errors.values().next().value;
       // A model can change before its notification reaches this contribution.
       // Do not close on a stale clean/dirty decision or obsolete version.
+      const currentSeparate=(this.editors.all || []).filter(widget=>{
+        if(widget.isDisposed)return false;
+        const uri=widget.getResourceUri()?.toString(),record=this.tracked.get(uri),document=widget.editor?.document;
+        return !!record && !!document && document!==record.document;
+      });
       const unchanged = observed.length === this.tracked.size && observed.every(({ uri, record, dirty, version }) =>
-        this.tracked.get(uri) === record && record.document.dirty === dirty && record.document.version === version);
+        this.tracked.get(uri) === record && record.document.dirty === dirty && record.document.version === version) &&
+        currentSeparate.length===separate.length && separate.every(({widget,document,dirty,version})=>currentSeparate.includes(widget) && widget.editor.document===document && document.dirty===dirty && document.version===version);
       const retryRemoval = [...this.cleanRemovals].some(([uri, removal]) => removal.state === 'retry' && !this.tracked.get(uri)?.document.dirty);
       if (generation === this.changeGeneration && pending === this.serial && unchanged && !retryRemoval) return;
     }
@@ -384,14 +405,36 @@ class DraftRecoveryContribution {
     if (!this.restoration) throw Error('Original draft recovery has not started.');
     if (await this.restoration !== 'ready') throw Error('Original draft recovery is unavailable.');
   }
+  captureSeparate(widget,uri,record,queue) {
+    const document=widget.editor.document;let text,version;
+    try { version=document.version;text=document.getText(); }
+    catch(error) { this.enqueue(uri,()=>{throw error;},()=>true);return; }
+    const previous=this.separateCaptures.get(widget);
+    const savedUri=previous?.entry.copy?.uri || uri;
+    const stillSaved=previous?.entry.state==='done' && this.snapshots.get(savedUri)?.entry.text===text;
+    if(previous && previous.document===document && previous.version===version && previous.text===text &&
+       (stillSaved || this.detachedCheckpoints.get(uri)?.has(previous.entry))) return;
+    const shadow={readBaseline:record.readBaseline,baseline:record.readBaseline(text,true),retryBaseline:false};
+    const entry={record:shadow,text,state:queue?'new':'retry'},entries=this.detachedCheckpoints.get(uri)||new Set();
+    entries.add(entry);this.detachedCheckpoints.set(uri,entries);this.separateCaptures.set(widget,{document,version,text,entry});
+    if(queue)this.checkpointDetached(uri,entry);
+  }
   watchClose(widget, uri, record) {
     record.watchedWidgets ||= new WeakSet();
     if (record.watchedWidgets.has(widget)) return;
     record.watchedWidgets.add(widget);
     const capture = () => {
       if (this.tracked.get(uri) !== record) return;
-      const other = this.editors.all.find(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);
-      if (other) { record.widget = other; this.watchClose(other, uri, record); return; }
+      const document = widget.editor.document;
+      if (document !== record.document) {
+        // Separate models for the same URI can hold different unsaved text.
+        // Capture this view independently before its own model is released.
+        if (document.dirty) this.captureSeparate(widget,uri,record,true);
+        return;
+      }
+      const others = this.editors.all.filter(item => item !== widget && !item.isDisposed && item.getResourceUri()?.toString() === uri);
+      const shared = others.find(item => item.editor.document === record.document);
+      if (shared) { record.widget = shared; this.watchClose(shared, uri, record); return; }
       // Capture while the model still exists: disposal can cancel a pending
       // debounce before its latest dirty contents have reached the journal.
       // A clean model still follows the explicit save/discard removal path.
@@ -408,6 +451,9 @@ class DraftRecoveryContribution {
       // The framework reverts after an explicit Don't Save. Reload/disconnect
       // of a dirty model retains its checkpoint instead of discarding it.
       if (record.hadDirty && !record.document.dirty) this.removeClean(uri);
+      // If the remaining view has another model, it needs its own listeners
+      // and baseline; never keep reading the model that just closed.
+      if (others.length) this.track(others[0]);
     };
     // EditorWidget's onDispose fires after its editor/model disposables have
     // run. The collection is LIFO, so register ahead of model retirement.

@@ -32,6 +32,53 @@ test('two real editor views capture the final shared draft exactly once',async()
  document.text='final';document.version++;second.dispose();await contribution.serial;
  assert.equal(disposed,true);assert.equal(contribution.errors.size,0);assert.deepEqual(writes,['final']);
 });
+for(const closing of ['first','second'])test(`different dirty documents for one URI survive closing the ${closing} real editor`,async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-distinct-models-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const uri='untitled:separate-views',resource={toString:()=>uri},events=new Emitter(),views=[];
+ const make=text=>{const document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('first unsaved'),second=make('second unsaved');
+ const store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),editors={all:views,async open(target){const document={dirty:false,version:1,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};return{editor:{document},getResourceUri:()=>target};}};
+ const recovery=new DraftRecoveryContribution(editors,createDraftApi(store),{warn(){},info(){}},{});recovery.track(first);recovery.track(second);
+ (closing==='first'?first:second).dispose();await recovery.serial;await recovery.flush();
+ const records=await store.list();assert.deepEqual(records.entries.map(entry=>entry.text).sort(),['first unsaved','second unsaved']);
+ (closing==='first'?second:first).dispose();await recovery.serial;
+});
+test('close barrier preserves different dirty documents while both real editors remain open',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-open-models-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
+ const resource={toString:()=> 'untitled:separate-open-views'},events=new Emitter(),views=[];
+ const make=text=>{const document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('first open draft'),second=make('second open draft'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()});
+ const editors={all:views,async open(target){const document={dirty:false,version:1,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};return{editor:{document},getResourceUri:()=>target};}};
+ const recovery=new DraftRecoveryContribution(editors,createDraftApi(store),{warn(){},info(){}},{});recovery.track(first);recovery.track(second);await recovery.flush();
+ const records=await store.list();assert.deepEqual(records.entries.map(entry=>entry.text).sort(),['first open draft','second open draft']);
+ first.dispose();second.dispose();await recovery.serial;
+});
+test('saving one of two matching documents does not remove the other unsaved draft',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-shared-text-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:matching-open-views'},events=new Emitter(),editorEvents=new Emitter(),views=[];
+ const make=()=>{const document={dirty:true,version:1,text:'matching unsaved',getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make(),second=make(),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),recovery=new DraftRecoveryContribution({all:views},createDraftApi(store),{warn(){}},{});
+ recovery.track(first);recovery.track(second);await recovery.flush();first.editor.document.dirty=false;first.editor.document.version++;events.fire();await recovery.serial;
+ assert.ok((await store.list()).entries.some(entry=>entry.text==='matching unsaved'));assert.equal(second.editor.document.dirty,true);first.dispose();second.dispose();await recovery.serial;
+});
+test('a separate editor edit during the close barrier is also backed up',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-barrier-edit-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:barrier-views',resource={toString:()=>uri},events=new Emitter(),views=[];
+ const make=text=>{const document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('primary'),second=make('secondary before'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store);let started,release,paused=false;
+ const waiting=new Promise(resolve=>started=resolve),gate=new Promise(resolve=>release=resolve),service={...api,async upsertSnapshot(entry,expected){if(entry.uri!==uri&&!paused){paused=true;started();await gate;}return api.upsertSnapshot(entry,expected);}};
+ const editors={all:views,async open(target){const document={dirty:false,version:1,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};return{editor:{document},getResourceUri:()=>target};}};
+ const recovery=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});recovery.track(first);recovery.track(second);
+ const pending=recovery.flush();try{await waiting;second.editor.document.text='secondary after';second.editor.document.version++;release();await pending;
+  const entries=(await store.list()).entries;assert.ok(entries.some(entry=>entry.text==='primary'));assert.ok(entries.some(entry=>entry.text==='secondary after'));
+ }finally{release();first.dispose();second.dispose();await recovery.serial;}
+});
 test('real editor close persists a draft that a fresh store restores without changing the file',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-reopen-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk contents');
