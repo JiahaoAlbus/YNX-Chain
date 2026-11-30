@@ -1534,12 +1534,13 @@ func (s *Server) handleIDEDeploy(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result := preflightContract(req.Name, req.Source, false)
+	name := strings.TrimSpace(req.Name)
+	result := preflightContract(name, req.Source, false)
 	if !result.OK {
 		writeJSON(w, http.StatusBadRequest, result)
 		return
 	}
-	artifact, tx, err := s.devnet.DeployContractWithArgs(req.Deployer, req.Name, req.Source, req.ConstructorArgs)
+	artifact, tx, err := s.devnet.DeployContractWithArgs(req.Deployer, name, req.Source, req.ConstructorArgs)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

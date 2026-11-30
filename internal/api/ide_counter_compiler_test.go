@@ -587,6 +587,59 @@ func TestIDEDevnetEthCallNativeTarget(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetDeployUsesCompiledName(t *testing.T) {
+	d, registered, _ := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
+	payload, err := os.ReadFile(registered.CompilerArtifact.ArtifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture ideReadFixture
+	if err := json.Unmarshal(payload, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const deployer = "ynx_test_compiled_deployment"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("padded-name", func(t *testing.T) {
+		request := map[string]string{"deployer": deployer, "name": "  PreviewBlockTime \t", "source": fixture.Source}
+		var compiled compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"name": request["name"], "source": fixture.Source}, http.StatusOK, &compiled)
+		if compiled.Name != "PreviewBlockTime" || compiled.CompilerArtifact == nil {
+			t.Fatalf("compile did not find the pinned artifact: %+v", compiled)
+		}
+		var response struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", request, http.StatusCreated, &response)
+		deployed := response.Contract
+		if deployed.Name != compiled.Name || deployed.CompilerArtifact == nil ||
+			deployed.ArtifactHash != compiled.ArtifactHash || deployed.SourceHash != compiled.SourceHash ||
+			deployed.DeployedBytecodeHash != compiled.DeployedBytecodeHash {
+			t.Fatalf("deployment differs from compiler result: name=%q artifact=%q", deployed.Name, deployed.ArtifactKind)
+		}
+		assertRPCResultValue(t, server.URL, "eth_getCode", []any{deployed.Address, "latest"}, fixture.DeployedBytecode)
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": deployed.Address, "function": "observedTime",
+		}, http.StatusOK, &preview)
+		if preview.EncodedResult != fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()) ||
+			preview.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected preview: %+v", preview)
+		}
+	})
+	t.Run("missing-name", func(t *testing.T) {
+		var response map[string]string
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"deployer": deployer, "name": " \t ", "source": fixture.Source,
+		}, http.StatusBadRequest, &response)
+		if response["error"] != "deployer, name, and source are required" {
+			t.Fatalf("unexpected missing-name response: %v", response)
+		}
+	})
+}
+
 func TestIDEDevnetReadCompiledCode(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
 	path := artifact.CompilerArtifact.ArtifactPath
