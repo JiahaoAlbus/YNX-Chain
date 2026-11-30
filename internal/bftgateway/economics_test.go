@@ -15,6 +15,28 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
+func TestGatewayFeeListRejectsPageThatIgnoredCursor(t *testing.T) {
+	const cursor = "fee_000000000000000000000001"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := "0x" + hex.EncodeToString([]byte(`{"limit":1,"before":"`+cursor+`","cursor":true}`))
+		if r.URL.Query().Get("data") != want {
+			t.Errorf("missing cursor in ABCI request")
+		}
+		value := base64.StdEncoding.EncodeToString([]byte(`{"asOf":null,"events":[],"total":0,"matched":0}`))
+		fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, value)
+	}))
+	defer upstream.Close()
+	gateway, err := New(Config{CometRPCURL: upstream.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	gateway.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/economics/fees?limit=1&before="+cursor, nil))
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502: %s", recorder.Code, recorder.Body)
+	}
+}
+
 func TestGatewayFeeListConsumesBoundedPage(t *testing.T) {
 	const payer = "0x0000000000000000000000000000000000000001"
 	at := time.Unix(100, 0).UTC()
@@ -34,7 +56,7 @@ func TestGatewayFeeListConsumesBoundedPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				want := "0x" + hex.EncodeToString([]byte(`{"payer":"`+payer+`","limit":1}`))
+				want := "0x" + hex.EncodeToString([]byte(`{"payer":"`+payer+`","limit":1,"cursor":true}`))
 				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != `"/economics/fees"` || r.URL.Query().Get("data") != want {
 					t.Errorf("unexpected ABCI page request: %s", r.URL)
 				}

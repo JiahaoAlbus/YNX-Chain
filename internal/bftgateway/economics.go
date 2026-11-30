@@ -5,14 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
-
-var feeEventIDPattern = regexp.MustCompile(`^fee_[0-9a-f]{24}$`)
 
 func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
@@ -30,19 +27,37 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	query := consensus.FeeHistoryQuery{Payer: payer, Limit: limit}
+	before := strings.TrimSpace(params.Get("before"))
+	if before != "" && !consensus.IsFeeEventID(before) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "canonical fee event cursor is required", "failure": true})
+		return
+	}
+	query := consensus.FeeHistoryQuery{Payer: payer, Limit: limit, Before: before, Cursor: true}
 	data, _ := json.Marshal(query)
 	var raw json.RawMessage
 	if err := g.queryABCIJSONWithData(r.Context(), "/economics/fees", data, &raw); err != nil {
+		var queryErr *abciQueryError
+		if before != "" && errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == consensus.ErrFeeHistoryCursor.Error() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": queryErr.log, "failure": true})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
 	page, err := decodeFeeHistory(raw, query)
+	if errors.Is(err, consensus.ErrFeeHistoryCursor) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "failure": true})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid ABCI fee history response", "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": page.AsOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": page.Total, "matched": page.Matched, "returned": len(page.Events), "complete": page.Matched <= limit}, "failure": false, "events": page.Events})
+	result := map[string]any{"schemaVersion": 1, "source": "ynx-consensus-abci", "asOf": page.AsOf, "version": consensus.FeePolicyVersion, "coverage": map[string]any{"total": page.Total, "matched": page.Matched, "returned": len(page.Events), "complete": page.Matched <= limit}, "failure": false, "events": page.Events}
+	if page.NextBefore != "" {
+		result["nextBefore"] = page.NextBefore
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func decodeFeeHistory(raw json.RawMessage, query consensus.FeeHistoryQuery) (consensus.FeeHistoryPage, error) {
@@ -55,19 +70,24 @@ func decodeFeeHistory(raw json.RawMessage, query consensus.FeeHistoryQuery) (con
 		if err := decoder.Decode(&records); err != nil {
 			return page, err
 		}
-		return consensus.FeeHistory(records, query), nil
+		return consensus.FeeHistory(records, query)
 	}
 	if err := decoder.Decode(&page); err != nil {
 		return page, err
 	}
-	if page.Events == nil || page.Matched < 0 || page.Total < page.Matched ||
+	if page.Before != query.Before || page.Events == nil || page.Matched < 0 || page.Total < page.Matched ||
 		len(page.Events) != min(page.Matched, query.Limit) ||
-		(query.Payer == "" && page.Total != page.Matched) || (page.AsOf == nil) != (page.Total == 0) {
+		(query.Before != "" && page.Total <= page.Matched) ||
+		(query.Before == "" && query.Payer == "" && page.Total != page.Matched) || (page.AsOf == nil) != (page.Total == 0) {
 		return page, errors.New("inconsistent fee history counts")
 	}
+	if page.NextBefore != "" && (page.Matched <= query.Limit || page.NextBefore == query.Before ||
+		!consensus.IsFeeEventID(page.NextBefore) || page.NextBefore != page.Events[0].ID) {
+		return page, errors.New("inconsistent fee history continuation")
+	}
 	for _, event := range page.Events {
-		if query.Payer != "" && event.Payer != query.Payer {
-			return page, errors.New("fee history payer mismatch")
+		if (query.Payer != "" && event.Payer != query.Payer) || (query.Before != "" && event.ID == query.Before) {
+			return page, errors.New("fee history payer or cursor mismatch")
 		}
 	}
 	return page, nil
@@ -75,7 +95,7 @@ func decodeFeeHistory(raw json.RawMessage, query consensus.FeeHistoryQuery) (con
 
 func (g *Gateway) handleEconomicsFee(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !feeEventIDPattern.MatchString(id) {
+	if !consensus.IsFeeEventID(id) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "canonical fee event ID is required", "failure": true})
 		return
 	}

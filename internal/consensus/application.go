@@ -505,13 +505,18 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	case req.Path == "/economics/fees":
 		if len(req.Data) != 0 {
 			var query FeeHistoryQuery
-			if len(req.Data) > 128 || json.Unmarshal(req.Data, &query) != nil ||
-				query.Limit < 1 || query.Limit > MaxFeeHistoryPageSize || (query.Payer != "" && !IsNativeAddress(query.Payer)) {
+			if len(req.Data) > 160 || json.Unmarshal(req.Data, &query) != nil ||
+				query.Limit < 1 || query.Limit > MaxFeeHistoryPageSize || (query.Payer != "" && !IsNativeAddress(query.Payer)) ||
+				(query.Before != "" && !IsFeeEventID(query.Before)) {
 				response.Code, response.Log = 1, "invalid fee history page query"
 				return response, nil
 			}
-			var err error
-			response.Value, err = json.Marshal(FeeHistory(a.committed.FeeEvents, query))
+			page, err := FeeHistory(a.committed.FeeEvents, query)
+			if err != nil {
+				response.Code, response.Log = 1, err.Error()
+				return response, nil
+			}
+			response.Value, err = json.Marshal(page)
 			return response, err
 		}
 		response.Value, _ = json.Marshal(a.committed.FeeEvents)

@@ -57,3 +57,33 @@ func TestFeeHistoryPageReturnsBoundedCommittedProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestFeeHistoryPageContinuesBeforeMatchingEvent(t *testing.T) {
+	const payer = "0x0000000000000000000000000000000000000001"
+	const other = "0x0000000000000000000000000000000000000002"
+	records := make([]BFTFeeEvent, 6)
+	for i, owner := range []string{payer, payer, other, payer, payer, other} {
+		records[i] = BFTFeeEvent{ID: fmt.Sprintf("fee_%024x", i), Payer: owner}
+	}
+	legacy, err := FeeHistory(records[:5], FeeHistoryQuery{Payer: payer, Limit: 2})
+	if err != nil || legacy.NextBefore != "" {
+		t.Fatalf("legacy response exposed a continuation: %+v, %v", legacy, err)
+	}
+	query := FeeHistoryQuery{Payer: payer, Limit: 2, Cursor: true}
+	first, err := FeeHistory(records[:5], query)
+	if err != nil || first.NextBefore != records[3].ID || first.Matched != 4 {
+		t.Fatalf("first page: %+v, %v", first, err)
+	}
+	query.Before = first.NextBefore
+	second, err := FeeHistory(records, query)
+	if err != nil || second.NextBefore != "" || second.Before != query.Before || second.Total != 6 ||
+		second.Matched != 2 || len(second.Events) != 2 || second.Events[0] != records[0] || second.Events[1] != records[1] {
+		t.Fatalf("continued page after a new event: %+v, %v", second, err)
+	}
+	for _, before := range []string{records[2].ID, "fee_ffffffffffffffffffffffff"} {
+		query.Before = before
+		if _, err := FeeHistory(records, query); err != ErrFeeHistoryCursor {
+			t.Fatalf("cursor %s: %v", before, err)
+		}
+	}
+}
