@@ -208,6 +208,12 @@ class DraftRecoveryContribution {
     let prewriteFailed = true;
     const queued = this.enqueue(uri, async () => {
       try {
+        for(const entry of entries) {
+          const monitor=entry.monitor;
+          if(monitor && this.errors.has(monitor.uri) && !isRetryableError(this.errors.get(monitor.uri)) && !this.prewriteErrors.has(monitor.uri)) {
+            prewriteFailed=false;throw this.errors.get(monitor.uri);
+          }
+        }
         const listing = await this.service.list();
         if (listing?.status !== 'ready' || !Array.isArray(listing.entries)) throw Error(listing?.warning || 'Draft recovery is not ready for conflict copies.');
         const reserved = new Set(listing.entries.map(item => item.uri));
@@ -258,6 +264,8 @@ class DraftRecoveryContribution {
     entry.state = 'pending'; let prewriteFailed = false;
     const queued = this.enqueue(uri, async () => {
       try {
+        if(entry.monitor && this.errors.has(entry.monitor.uri) && !isRetryableError(this.errors.get(entry.monitor.uri)) && !this.prewriteErrors.has(entry.monitor.uri))
+          throw this.errors.get(entry.monitor.uri);
         // A reopened editor owns the current content. Keep the old capture
         // until that editor is safely checkpointed or explicitly saved.
         const { record, text } = entry;
@@ -443,7 +451,11 @@ class DraftRecoveryContribution {
     if(!all && monitor.widgets.size)return;
     for(const other of monitor.widgets)this.separateMonitors.delete(other);monitor.widgets.clear();
     monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();
-    if(this.separateDocuments.get(monitor.document)===monitor)this.separateDocuments.delete(monitor.document);return monitor;
+    if(this.separateDocuments.get(monitor.document)===monitor)this.separateDocuments.delete(monitor.document);
+    // Once the view is handed off or captured, a confirmed prewrite failure
+    // on its old copy can be retired. The enqueue guard keeps UNKNOWN intact.
+    if(monitor.pending || isRetryableError(this.errors.get(monitor.uri)))this.enqueue(monitor.uri,async()=>{});
+    return monitor;
   }
   copyIsOpen(uri) {
     return this.tracked.has(uri) || (this.editors.all || []).some(widget=>!widget.isDisposed && widget.getResourceUri()?.toString()===uri);
@@ -461,23 +473,27 @@ class DraftRecoveryContribution {
   }
   checkpointSeparate(monitor) {
     let text,version;try{text=monitor.document.getText();version=monitor.document.version;}
-    catch(error){this.enqueue(monitor.uri,()=>{throw error;},()=>true);return;}
-    this.enqueue(monitor.uri,async()=>{
+    catch(error){this.trackSeparatePending(monitor,this.enqueue(monitor.uri,()=>{throw error;},()=>true));return;}
+    this.trackSeparatePending(monitor,this.enqueue(monitor.uri,async()=>{
       if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===monitor.document) || !monitor.document.dirty || monitor.document.version!==version)return;
       const saved={uri:monitor.uri,text,baseHash:null},expected=this.snapshots.get(monitor.uri)||null;
       this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected);
       monitor.confirmed={version,text};
-    });
+    }));
   }
   retireSeparate(monitor) {
-    this.enqueue(monitor.uri,async()=>{
+    this.trackSeparatePending(monitor,this.enqueue(monitor.uri,async()=>{
       const document=monitor.document,expected=this.snapshots.get(monitor.uri),confirmed=monitor.confirmed;
       if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===document) || document.dirty || !expected || !confirmed || this.copyIsOpen(monitor.uri) ||
          expected.entry.text!==confirmed.text || document.getText()!==confirmed.text)return;
       const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
       this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
       if(monitor.confirmed===confirmed)monitor.confirmed=undefined;
-    });
+    }));
+  }
+  trackSeparatePending(monitor,operation) {
+    monitor.pending=(monitor.pending||0)+1;
+    void operation.then(()=>{monitor.pending--;});
   }
   captureSeparate(widget,uri,record,queue) {
     const document=widget.editor.document;let text,version;
@@ -491,7 +507,7 @@ class DraftRecoveryContribution {
     if(previous && previous.document===document && previous.version===version && previous.text===text &&
        (stillSaved || this.detachedCheckpoints.get(uri)?.has(previous.entry))) return;
     const shadow={readBaseline:record.readBaseline,baseline:record.readBaseline(text,true),retryBaseline:false};
-    const entry={record:shadow,text,state:queue?'new':'retry'},entries=this.detachedCheckpoints.get(uri)||new Set();
+    const entry={record:shadow,monitor,text,state:queue?'new':'retry'},entries=this.detachedCheckpoints.get(uri)||new Set();
     entries.add(entry);this.detachedCheckpoints.set(uri,entries);this.separateCaptures.set(widget,{document,version,text,entry});
     if(queue)this.checkpointDetached(uri,entry);
   }

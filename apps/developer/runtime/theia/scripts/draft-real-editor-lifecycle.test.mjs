@@ -234,6 +234,21 @@ test('a busy separate checkpoint followed by a lost receipt is not retried again
   assert.equal(attempts,2);assert.ok((await store.list()).entries.some(entry=>entry.text==='separate'));assert.equal(second.document.dirty,true);
  }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
 });
+for(const outcome of ['busy-before-close','busy-after-close','unknown-after-close'])test(`closing a separate editor preserves ${outcome} correctly`,async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-close-separate-outcome-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:close-separate-outcome',resource={toString:()=>uri},events=new Emitter(),views=[];
+ const make=text=>{const document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('primary'),second=make('separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store),busy=Object.assign(Error('store busy'),{code:'RECOVERY_BUSY'}),lost=Error('original reply lost');let attempts=0,entered,release;
+ const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const service={...api,async upsertSnapshot(entry,expected){if(entry.uri!==uri && entry.text==='separate' && ++attempts===1){entered();if(outcome!=='busy-before-close')await gate;if(outcome==='unknown-after-close'){await api.upsertSnapshot(entry,expected);throw lost;}throw busy;}return api.upsertSnapshot(entry,expected);}};
+ const editors={all:views,async open(target){const document={dirty:false,version:1,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};return{editor:{document},getResourceUri:()=>target};}};
+ const recovery=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});recovery.track(first);recovery.track(second);
+ try{await started;if(outcome==='busy-before-close')await recovery.serial;second.dispose();release();await recovery.serial;
+  if(outcome==='unknown-after-close'){await assert.rejects(recovery.flush(),error=>error===lost);await assert.rejects(recovery.flush(),error=>error===lost);assert.equal(attempts,1);}
+  else {await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['primary','separate']);}
+ }finally{release();first.dispose();if(!second.isDisposed)second.dispose();await recovery.serial;}
+});
 test('real editor close persists a draft that a fresh store restores without changing the file',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-reopen-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'disk contents');
