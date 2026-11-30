@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -136,6 +137,16 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 			}
 			if !strings.Contains(result.TruthfulNote, wantNote) {
 				t.Fatalf("preflight note = %q, want it to describe %q", result.TruthfulNote, wantNote)
+			}
+			if tc.name == "shanghai" {
+				var copiedNameResult compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": " \tSampleEVMWriteCounter\r\n", "source": string(source),
+				}, http.StatusOK, &copiedNameResult)
+				if !reflect.DeepEqual(copiedNameResult, result) {
+					t.Fatalf("copied contract name returned %q / %q, canonical name returned %q / %q",
+						copiedNameResult.Name, copiedNameResult.ArtifactKind, result.Name, result.ArtifactKind)
+				}
 			}
 		})
 	}

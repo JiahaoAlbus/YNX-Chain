@@ -1516,7 +1516,7 @@ func (s *Server) handleIDECompile(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result := preflightContract(req.Name, req.Source)
+	result := preflightContract(strings.TrimSpace(req.Name), req.Source)
 	status := http.StatusOK
 	if !result.OK {
 		status = http.StatusBadRequest
