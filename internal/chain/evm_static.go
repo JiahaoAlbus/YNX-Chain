@@ -401,7 +401,14 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.pushArithmetic(new(big.Int).Not(value))
+			switch {
+			case value.Sign() == 0:
+				vm.stack = append(vm.stack, uint256Max)
+			case value.Cmp(uint256Max) == 0:
+				vm.pushIDEUint64(0)
+			default:
+				vm.pushArithmetic(new(big.Int).Not(value))
+			}
 		case op == 0x1a && vm.allowIDEOpcodes: // BYTE
 			index, value, err := vm.pop2()
 			if err != nil {

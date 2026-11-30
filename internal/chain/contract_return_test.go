@@ -2500,6 +2500,32 @@ func TestIDECompiledStringReturn(t *testing.T) {
 	}
 }
 
+func TestIDECompiledWordComplement(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-word-complement.json", 1)
+	selector := methods["invert(uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for invert(uint256)")
+	}
+	for _, tc := range []struct{ name, input, want string }{
+		{"zero", strings.Repeat("0", 64), strings.Repeat("f", 64)},
+		{"all-bits", strings.Repeat("f", 64), strings.Repeat("0", 64)},
+		{"one-byte", strings.Repeat("0", 62) + "a5", strings.Repeat("f", 62) + "5a"},
+		{"upper-bit", "8" + strings.Repeat("0", 63), "7" + strings.Repeat("f", 63)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			word, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			got, err := devnet.CallContract(address, "0x"+selector+tc.input)
+			if err != nil || got.EncodedResult != "0x"+tc.want || got.ReturnValue != word.String() ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIDEStaticBitwiseNot(t *testing.T) {
 	const selector = "0x12345678"
 	const returnWord = "60005260206000f3"
