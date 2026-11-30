@@ -272,20 +272,21 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			}
 		case op == 0x5b: // JUMPDEST
 		case op == 0x5f: // PUSH0
-			vm.push(big.NewInt(0))
+			vm.stack = append(vm.stack, new(big.Int))
 		case op >= 0x60 && op <= 0x7f:
 			size := int(op - 0x5f)
 			if vm.pc+size > len(vm.code) {
 				return evmStaticResult{}, errors.New("truncated PUSH data in deployed bytecode")
 			}
-			vm.push(new(big.Int).SetBytes(vm.code[vm.pc : vm.pc+size]))
+			// PUSH owns its immediate value, which is at most 32 bytes.
+			vm.stack = append(vm.stack, new(big.Int).SetBytes(vm.code[vm.pc:vm.pc+size]))
 			vm.pc += size
 		case op >= 0x80 && op <= 0x8f:
 			depth := int(op - 0x7f)
 			if len(vm.stack) < depth {
 				return evmStaticResult{}, errors.New("stack underflow on DUP")
 			}
-			vm.push(new(big.Int).Set(vm.stack[len(vm.stack)-depth]))
+			vm.push(vm.stack[len(vm.stack)-depth])
 		case op >= 0x90 && op <= 0x9f:
 			depth := int(op - 0x8f)
 			if len(vm.stack) < depth+1 {
@@ -329,11 +330,11 @@ func (vm *evmSubsetVM) push(value *big.Int) {
 }
 
 func (vm *evmSubsetVM) pushBool(value bool) {
+	word := new(big.Int)
 	if value {
-		vm.push(big.NewInt(1))
-		return
+		word.SetInt64(1)
 	}
-	vm.push(big.NewInt(0))
+	vm.stack = append(vm.stack, word)
 }
 
 func (vm *evmSubsetVM) pop() (*big.Int, error) {

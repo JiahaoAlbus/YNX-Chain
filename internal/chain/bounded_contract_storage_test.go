@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -112,6 +113,28 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 	input.SetInt64(9)
 	if vm.stack[0].Int64() != 5 {
 		t.Fatal("operand stack aliases the supplied word")
+	}
+
+	code, err := hex.DecodeString("5f60017f" + max + "81906005600514600560061400")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := evmSubsetVM{code: code, readOnly: true}
+	if result, err := stack.run(); err != nil || result.StepCount != 12 {
+		t.Fatalf("stack fixture failed: %+v (%v)", result, err)
+	}
+	want := []string{word("0"), word("1"), word("1"), max, word("1"), word("0")}
+	if len(stack.stack) != len(want) {
+		t.Fatalf("got %d stack entries, want %d", len(stack.stack), len(want))
+	}
+	for i, value := range stack.stack {
+		if got := hexWord(value); got != "0x"+want[i] {
+			t.Fatalf("stack entry %d got %s, want %s", i, got, want[i])
+		}
+	}
+	stack.stack[2].SetInt64(9)
+	if stack.stack[1].Int64() != 1 {
+		t.Fatal("DUP aliases the original stack word")
 	}
 }
 
