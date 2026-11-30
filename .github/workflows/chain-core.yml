@@ -13,6 +13,7 @@ on:
       - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/verify/verify_normal_comet_startup_bundle.py"
+      - "scripts/verify/test_verify_normal_comet_startup_bundle.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -70,6 +71,7 @@ on:
       - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/verify/verify_normal_comet_startup_bundle.py"
+      - "scripts/verify/test_verify_normal_comet_startup_bundle.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -220,6 +222,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
+          python3 -B -m unittest scripts.verify.test_verify_normal_comet_startup_bundle -v
           candidate="$RUNNER_TEMP/ynx-normal-comet-startup"
           mkdir -m 700 "$candidate"
           git show -s --format='commit %H%ntree %T' HEAD > "$candidate/source.txt"
@@ -247,16 +250,8 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, 'scripts/verify')
           from chain_query_detach_check import validate
-          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
-              'TestBootstrapCometProcessCommitsAndColdRestarts': (
-                  'native', 'account-pq-whole',
-                  'account-pq-whole/wallet-authorization-after-registration',
-                  'account-pq-whole/wallet-authorization-after-whole',
-                  'account-pq-whole/wallet-authorization-unavailable',
-                  'account-pq-whole/wallet-authorization-cold-restart',
-              ),
-              'TestBootstrapCometProcessReadBoundAbsentWholeOwner': (),
-          })
+          from verify_normal_comet_startup_bundle import verify_comet_process_events
+          verify_comet_process_events(Path(sys.argv[1]).read_bytes())
           validate(Path(sys.argv[2]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {
               'TestEVMAccountReadRejectsSnapshotHeightMismatch': (),
               'TestEVMOriginalBalanceUnitCompatibility': (),

@@ -11,14 +11,31 @@ import subprocess
 import tarfile
 import tempfile
 
+if __package__:
+    from .chain_query_detach_check import validate
+else:
+    from chain_query_detach_check import validate
+
 
 BINARIES = ("ynx-comet", "ynx-consensus-tx", "ynx-bft-gatewayd")
 IDENTITY_FILES = ("source.txt", "target.json", "SHA256SUMS")
+COMET_EVENTS = "ynx-comet-process-recovery.jsonl"
+COMET_PROCESS_TESTS = {
+    "TestBootstrapCometProcessCommitsAndColdRestarts": (
+        "native",
+        "account-pq-whole",
+        "account-pq-whole/wallet-authorization-after-registration",
+        "account-pq-whole/wallet-authorization-after-whole",
+        "account-pq-whole/wallet-authorization-unavailable",
+        "account-pq-whole/wallet-authorization-cold-restart",
+    ),
+    "TestBootstrapCometProcessReadBoundAbsentWholeOwner": (),
+}
 LIMITS = {
     **dict.fromkeys(BINARIES, 128 << 20),
     **dict.fromkeys(IDENTITY_FILES, 4096),
     "buildinfo.txt": 1 << 20,
-    "ynx-comet-process-recovery.jsonl": 8 << 20,
+    COMET_EVENTS: 8 << 20,
     "ynx-consensus-tx-events.jsonl": 8 << 20,
 }
 
@@ -32,8 +49,15 @@ def sha256_stream(stream, destination=None):
     return digest.hexdigest()
 
 
+def verify_comet_process_events(raw):
+    try:
+        validate(raw, "github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet", COMET_PROCESS_TESTS)
+    except ValueError as error:
+        raise ValueError(f"Comet process evidence: {error}") from error
+
+
 def inspect_bundle(path, directory):
-    digests, identity = {}, {}
+    digests, contents = {}, {}
     with path.open("rb") as source:
         archive_digest = sha256_stream(source)
         source.seek(0)
@@ -47,9 +71,9 @@ def inspect_bundle(path, directory):
                 if name in BINARIES and not member.mode & 0o111:
                     raise ValueError(f"missing executable mode for {name}")
                 with archive.extractfile(member) as payload:
-                    if name in IDENTITY_FILES:
-                        identity[name] = payload.read()
-                        digests[name] = hashlib.sha256(identity[name]).hexdigest()
+                    if name in IDENTITY_FILES or name == COMET_EVENTS:
+                        contents[name] = payload.read()
+                        digests[name] = hashlib.sha256(contents[name]).hexdigest()
                     elif name in BINARIES:
                         with (directory / name).open("xb") as candidate:
                             digests[name] = sha256_stream(payload, candidate)
@@ -59,7 +83,7 @@ def inspect_bundle(path, directory):
         raise ValueError("incomplete archive")
 
     manifest = {}
-    for line in identity["SHA256SUMS"].decode("ascii").splitlines():
+    for line in contents["SHA256SUMS"].decode("ascii").splitlines():
         entry = re.fullmatch(r"([0-9a-f]{64})  ([a-zA-Z0-9._-]+)", line)
         if not entry or entry[2] in manifest:
             raise ValueError("invalid checksum manifest")
@@ -68,14 +92,15 @@ def inspect_bundle(path, directory):
     if manifest != digests:
         raise ValueError("archive member checksums differ from the manifest")
 
-    source = re.fullmatch(rb"commit ([0-9a-f]{40})\ntree ([0-9a-f]{40})\n", identity["source.txt"])
+    source = re.fullmatch(rb"commit ([0-9a-f]{40})\ntree ([0-9a-f]{40})\n", contents["source.txt"])
     if not source:
         raise ValueError("invalid source commit or tree record")
-    target = json.loads(identity["target.json"])
+    target = json.loads(contents["target.json"])
     if (not isinstance(target, dict) or target.keys() != {"GOOS", "GOARCH", "CGO_ENABLED"}
             or not all(isinstance(value, str) and value for value in target.values())
             or target["CGO_ENABLED"] not in {"0", "1"}):
         raise ValueError("invalid Go build target")
+    verify_comet_process_events(contents[COMET_EVENTS])
     return {
         "schema": "ynx-normal-comet-startup-bundle/v2",
         "scope": "single-validator-loopback-integration",
