@@ -52,7 +52,7 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 	start := sort.Search(len(contracts), func(i int) bool {
 		return contracts[i].Address > query.After && contracts[i].Address >= query.Prefix
 	})
-	page := IDEContractPage{Contracts: make([]IDEContractSummary, 0, min(query.Limit, len(contracts)-start))}
+	page := IDEContractPage{Contracts: []IDEContractSummary{}}
 	for i := start; i < len(contracts); i++ {
 		contract := &contracts[i]
 		if !strings.HasPrefix(contract.Address, query.Prefix) {
@@ -60,6 +60,9 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		}
 		if (query.Name != "" && contract.Name != query.Name) || (query.Deployer != "" && contract.Deployer != query.Deployer) {
 			continue
+		}
+		if cap(page.Contracts) == 0 {
+			page.Contracts = make([]IDEContractSummary, 0, min(query.Limit, len(contracts)-i))
 		}
 		if len(page.Contracts) == query.Limit {
 			page.NextAfter = page.Contracts[len(page.Contracts)-1].Address
