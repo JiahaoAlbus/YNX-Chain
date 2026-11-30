@@ -23,30 +23,31 @@ function createCppTerminalDevice(processManager, TerminalProcess, env = process.
 }
 // The receipt belongs to this backend's exact TerminalProcess object. A lost
 // RPC or backend restart is unknown; neither authorizes a second kill.
-function createCppTerminalTerminator(processManager, TerminalProcess, env = process.env) {
+function createCppTerminalControl(processManager, TerminalProcess, env = process.env) {
   const inspect = createCppTerminalInspection(processManager, TerminalProcess, env), operations = new Map();
-  return (id, request, workspace) => {
+  function entryFor(id, request, workspace, create) {
     if (process.platform !== 'darwin' || env.YNX_WORKSPACE_MODE !== 'local' || !UUID.test(request || '') || !Number.isSafeInteger(id) || id < 0 || workspace !== env.YNX_LOCAL_WORKSPACE)
-      return Promise.reject(Error('C/C++ terminal scope is invalid'));
+      throw Error('C/C++ terminal scope is invalid');
     const previous = operations.get(request);
     if (previous) {
-      if (previous.id !== id || previous.workspace !== workspace) return Promise.reject(Error('C/C++ terminal close identity changed'));
+      if (previous.id !== id || previous.workspace !== workspace) throw Error('C/C++ terminal close identity changed');
       try {
         const current = processManager.get(id);
         if (previous.original && current && (current !== previous.original.terminal || current.terminal !== previous.original.native || current.pid !== previous.original.pid))
-          return Promise.reject(Error('C/C++ terminal close identity changed'));
-      } catch { return Promise.reject(Error('C/C++ terminal close identity changed')); }
-      return previous.result;
+          throw Error('changed');
+      } catch { throw Error('C/C++ terminal close identity changed'); }
+      return previous;
     }
-    if (operations.size >= 1024) return Promise.reject(Error('C/C++ terminal close inventory is full'));
+    if (!create) throw Error('C/C++ terminal exit observer is unavailable');
+    if (operations.size >= 1024) throw Error('C/C++ terminal close inventory is full');
     const entry = { id, workspace };
-    entry.result = Promise.resolve().then(async () => {
+    entry.ready = Promise.resolve().then(async () => {
       const original = await inspect(id, request, workspace), terminal = original.terminal;
       entry.original = original;
       if (processManager.get(id) !== terminal || !original.owned() || terminal.pid !== original.pid || terminal.terminal !== original.native || original.native?.ptsName !== original.device)
         throw Error('C/C++ terminal identity changed before close');
       if (typeof terminal.onExit !== 'function' || typeof terminal.kill !== 'function') throw Error('C/C++ terminal exit evidence is unavailable');
-      return new Promise((resolve, reject) => {
+      entry.exit = new Promise((resolve, reject) => {
         let subscription, exited = false;
         const current = () => {
           try { return processManager.get(id) === terminal && original.owned() && terminal.pid === original.pid && terminal.terminal === original.native && original.native?.ptsName === original.device; }
@@ -54,18 +55,38 @@ function createCppTerminalTerminator(processManager, TerminalProcess, env = proc
         };
         try {
           subscription = terminal.onExit(() => {
-            exited = true; subscription?.dispose();
+            exited = true; entry.exited = true; subscription?.dispose();
             if (!current()) reject(Error('C/C++ terminal identity changed before exit')); else resolve({ exited: true, request });
           });
           if (exited) { subscription?.dispose(); return; }
           if (!current())
-            throw Error('C/C++ terminal identity changed before close');
-          terminal.kill();
-        } catch (error) { subscription?.dispose(); reject(error); }
+            throw Error('C/C++ terminal identity changed before observation');
+        } catch (error) { entry.observationFailed = error; subscription?.dispose(); reject(error); }
       });
+      void entry.exit.catch(() => {});
+      if (entry.observationFailed) throw entry.observationFailed;
+      return { armed: true, request };
     });
-    // Preserve the operation, including a rejected or unresolved outcome.
-    operations.set(request, entry); return entry.result;
+    operations.set(request, entry); return entry;
+  }
+  const arm = async (id, request, workspace) => entryFor(id, request, workspace, true).ready;
+  const observe = async (id, request, workspace) => { const entry = entryFor(id, request, workspace, false); await entry.ready; return entry.exit; };
+  const terminate = (id, request, workspace) => {
+    let entry;
+    try { entry = entryFor(id, request, workspace, true); } catch (error) { return Promise.reject(error); }
+    if (!entry.termination) entry.termination = Promise.resolve().then(async () => {
+      await entry.ready;
+      if (!entry.exited) {
+        const original = entry.original, terminal = original.terminal;
+        if (processManager.get(id) !== terminal || !original.owned() || terminal.pid !== original.pid || terminal.terminal !== original.native || original.native?.ptsName !== original.device)
+          throw Error('C/C++ terminal identity changed before close');
+        terminal.kill();
+      }
+      return entry.exit;
+    });
+    return entry.termination;
   };
+  return { arm, observe, terminate };
 }
-module.exports = { createCppTerminalDevice, createCppTerminalTerminator, UUID };
+function createCppTerminalTerminator(processManager, TerminalProcess, env = process.env) { return createCppTerminalControl(processManager, TerminalProcess, env).terminate; }
+module.exports = { createCppTerminalDevice, createCppTerminalControl, createCppTerminalTerminator, UUID };

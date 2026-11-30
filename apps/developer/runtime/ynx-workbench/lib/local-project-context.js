@@ -9,11 +9,13 @@ function localProjectContext(env, platform) {
     pythonDefault:env.YNX_IDE_PYTHON_ENTRY};
 }
 function createLocalProjectApi(processManager, TerminalProcess, env = process.env, platform = process.platform) {
-  const { createCppTerminalDevice, createCppTerminalTerminator } = require('./cpp-terminal-device');
+  const { createCppTerminalDevice, createCppTerminalControl } = require('./cpp-terminal-device'), control = createCppTerminalControl(processManager, TerminalProcess, env);
   return Object.freeze({
     getContext: () => localProjectContext(env, platform),
     getCppTerminalDevice: createCppTerminalDevice(processManager, TerminalProcess, env),
-    terminateCppTerminal: createCppTerminalTerminator(processManager, TerminalProcess, env),
+    armCppTerminalExit: control.arm,
+    observeCppTerminalExit: control.observe,
+    terminateCppTerminal: control.terminate,
   });
 }
 module.exports={localProjectContext,createLocalProjectApi};

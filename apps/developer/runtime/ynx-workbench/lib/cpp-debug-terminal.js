@@ -66,7 +66,7 @@ class CppDebugTerminalContribution {
         creationTimer = setTimeout(() => { record.creationUnknown = Error('C/C++ terminal creation timed out; its outcome is unconfirmed.'); reject(record.creationUnknown); }, this.creationTimeoutMs);
       })]); } finally { clearTimeout(creationTimer); }
       this.retainOutput(record.terminal);
-      record.closeListener = record.terminal.onTerminalDidClose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
+      record.closeListener = record.terminal.onTerminalDidClose(() => { record.externalClose = true; void this.release(id).catch(error => this.reportCleanup(record, error)); });
       record.disposeListener = record.terminal.onDidDispose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       await ensureProject();
       beginOwnedTerminalStart(record.terminal);
@@ -81,6 +81,9 @@ class CppDebugTerminalContribution {
         deviceTimer = setTimeout(() => reject(Error('C/C++ terminal device lookup timed out.')), this.contextTimeoutMs);
       })]); } finally { clearTimeout(deviceTimer); }
       if (!current() || !/^\/dev\/ttys[0-9]+$/.test(info?.device || '')) throw Error('C/C++ terminal request ended');
+      await ensureProject(); ensureTerminal();
+      const armed = await this.boundedCleanup(Promise.resolve().then(() => this.context.armCppTerminalExit(record.terminalIdentity.id, id, workspace)), 'C/C++ terminal exit observation timed out; its outcome is unconfirmed.');
+      if (!armed || armed.armed !== true || armed.request !== id) throw Error('C/C++ terminal exit observation is unconfirmed.');
       await ensureProject(); ensureTerminal();
       let openTimer;
       try { await Promise.race([Promise.resolve().then(() => this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } })), new Promise((_, reject) => {
@@ -170,11 +173,14 @@ class CppDebugTerminalContribution {
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0) {
           if (!record.terminalClosePromise) {
             const terminalId = record.terminal.terminalId;
-            if (hasOwnedTerminalClose(record.terminal, terminalId)) {
-              // A prior framework close may only acknowledge dispatch. It is
-              // not proof that this original process exited.
-              record.terminalClosePromise = this.boundedCleanup(closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, terminalId).then(() => {
-                throw Error('C/C++ terminal exit is unconfirmed after an earlier close.');
+            const previousClose = hasOwnedTerminalClose(record.terminal, terminalId);
+            if (record.externalClose || previousClose) {
+              // The earlier close acknowledges dispatch only. Await the
+              // backend observer bound before the terminal was opened.
+              const acknowledgement = previousClose ? closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, terminalId) : Promise.resolve();
+              record.terminalClosePromise = this.boundedCleanup(acknowledgement.then(async () => {
+                const receipt = await this.context.observeCppTerminalExit(terminalId, record.requestId, record.workspace);
+                if (!receipt || receipt.exited !== true || receipt.request !== record.requestId) throw Error('C/C++ terminal exit receipt is unconfirmed.');
               }), 'C/C++ terminal close timed out; its outcome is unconfirmed.');
             } else {
               const server = { close: async value => {
