@@ -495,9 +495,9 @@ class DraftRecoveryContribution {
       // The framework reverts after an explicit Don't Save. Reload/disconnect
       // of a dirty model retains its checkpoint instead of discarding it.
       if (record.hadDirty && !record.document.dirty) this.removeClean(uri);
-      // If the remaining view has another model, it needs its own listeners
-      // and baseline; never keep reading the model that just closed.
-      if (others.length) this.track(others[0]);
+      // Rebind every remaining view to the replacement record. Otherwise a
+      // third view would retain only its old, now inert close callback.
+      for (const other of others) this.track(other);
     };
     // EditorWidget's onDispose fires after its editor/model disposables have
     // run. The collection is LIFO, so register ahead of model retirement.

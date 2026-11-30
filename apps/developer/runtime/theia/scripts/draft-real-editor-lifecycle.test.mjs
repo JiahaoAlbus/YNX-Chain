@@ -45,6 +45,17 @@ for(const closing of ['first','second'])test(`different dirty documents for one 
  const records=await store.list();assert.deepEqual(records.entries.map(entry=>entry.text).sort(),['first unsaved','second unsaved']);
  (closing==='first'?second:first).dispose();await recovery.serial;
 });
+test('three distinct editor models retain every draft when the primary and another view close',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-three-models-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:three-views'},events=new Emitter(),views=[];
+ const make=text=>{const document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:events.event,onDirtyChanged:events.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('first draft'),second=make('second draft'),third=make('third draft'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()});
+ const editors={all:views,async open(target){const document={dirty:false,version:1,text:'',getText(){return this.text;},applySnapshot({value}){this.text=value;this.dirty=true;this.version++;}};return{editor:{document},getResourceUri:()=>target};}};
+ const recovery=new DraftRecoveryContribution(editors,createDraftApi(store),{warn(){},info(){}},{});recovery.track(first);recovery.track(second);recovery.track(third);
+ first.dispose();third.dispose();await recovery.serial;await recovery.flush();assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['first draft','second draft','third draft']);
+ second.dispose();await recovery.serial;
+});
 test('close barrier preserves different dirty documents while both real editors remain open',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-open-models-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);
