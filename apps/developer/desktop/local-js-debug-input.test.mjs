@@ -11,9 +11,19 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
+test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),path=join(root,'debug.sock');let received='';
+ const server=createServer(socket=>{socket.setEncoding('utf8');socket.on('error',()=>{});let buffer='',started=false;socket.on('data',chunk=>{if(started)return;buffer+=chunk;const at=buffer.indexOf('\n');if(at<0)return;const message=JSON.parse(buffer.slice(0,at));if(message.op!=='start')return;started=true;socket.write(JSON.stringify({kind:'ready',inputMode:'internalConsole'})+'\n');notifyJsDebugOutputFailure(socket);});});
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(path,resolve);});
+ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('YNX_CORE_')));
+ Object.assign(env,{YNX_WORKSPACE_MODE:'local',YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_JS_DEBUG_LAUNCH:'11111111-1111-4111-8111-111111111111',YNX_JS_DEBUG_SOCKET:path});
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url))],{env,stdio:['ignore','ignore','pipe']});child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>received+=chunk);const done=once(child,'close');
+ try{const [code]=await done;assert.equal(code,1);assert.match(received,/output could not be verified/i);}
+ finally{if(child.exitCode===null&&child.signalCode===null){child.kill();await done.catch(()=>{});}await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
 test('native JavaScript cleanup cannot certify a missing original process',{skip:process.platform!=='darwin'},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-js-snapshot-helper-')),helper=join(root,'ynx-process-tree');
  try{const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk','-Wall','-Wextra','-Werror',fileURLToPath(new URL('../runtime/ynx-workbench/native/process-tree.c',import.meta.url)),'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr||built.error?.message);
