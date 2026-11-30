@@ -96,14 +96,19 @@ class LocalJsDebugTerminalContribution {
             startTimer = setTimeout(() => { startUnknown = true; reject(Error('Original JavaScript terminal start timed out; its outcome is unconfirmed.')); }, owner.startTimeoutMs);
           })]); } finally { clearTimeout(startTimer); }
           owner.terminalBindings.set(terminal, { id: terminal.terminalId, server: terminal.shellTerminalServer });
+          const ensureTerminal = () => {
+            const binding = owner.terminalBindings.get(terminal);
+            if (!binding || terminal.terminalId !== binding.id || terminal.shellTerminalServer !== binding.server)
+              throw Error('Original JavaScript terminal identity changed.');
+          };
           record.terminals.add(terminal);
-          await ensureProject();
+          await ensureProject(); ensureTerminal();
           let openTimer;
           try { await Promise.race([Promise.resolve().then(() => this.terminalServer.open(terminal)), new Promise((_, reject) => {
             openTimer = setTimeout(() => { record.inputFailed = true; reject(Error('Original JavaScript terminal open timed out; its outcome is unconfirmed.')); }, owner.openTimeoutMs);
           })]); } finally { clearTimeout(openTimer); }
-          await ensureProject();
-          const input = beginInputTracking(terminal, async () => { await ensureProject(); return true; });
+          await ensureProject(); ensureTerminal();
+          const input = beginInputTracking(terminal, async () => { await ensureProject(); ensureTerminal(); return true; });
           if (typeof terminal.sendText === 'function' && !input) throw Error('Original JavaScript terminal input tracking is unavailable.');
           let confirmed = false;
           try {
@@ -122,7 +127,7 @@ class LocalJsDebugTerminalContribution {
           try { result = { processId: await Promise.race([terminal.processId, new Promise((_, reject) => {
             pidTimer = setTimeout(() => reject(Error('Original JavaScript terminal PID timed out; its outcome is unconfirmed.')), owner.pidTimeoutMs);
           })]) }; } finally { clearTimeout(pidTimer); }
-          await ensureProject();
+          await ensureProject(); ensureTerminal();
           if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
           if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
         } catch (error) {

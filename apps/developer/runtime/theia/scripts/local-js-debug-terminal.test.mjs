@@ -281,6 +281,14 @@ test('project switch during Theia process lookup prevents the original terminal 
  const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;workspace='/other';release({});
  await assert.rejects(pending,/project.*changed/i);assert.equal(writes,0);assert.equal(closes,1);contribution.onStop();
 });
+test('terminal replacement during process lookup never receives the original debug command',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),{TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');let release,entered,writes=0,closes=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};Widget.prototype.executeCommand=TerminalWidgetImpl.prototype.executeCommand;installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),shellCommandBuilder:{buildCommand:()=> 'original'},resetCommandOutputMarker(){},start:async()=>{},waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
+ Object.defineProperty(terminal,'processInfo',{get(){entered();return gate;}});value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ try{const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;terminal.terminalId=789;release({});await assert.rejects(pending,error=>error instanceof AggregateError&&/identity.*changed/i.test(error.cause.message));assert.equal(writes,0);assert.equal(closes,0);}
+ finally{manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();}
+});
 test('a bound local debug session never falls back to native execution after its project changes',async()=>{
  const {manager,contribution}=fixture(),value=session();let workspace='/project',fallbacks=0;contribution.context.getContext=async()=>({mode:'local',workspace,projectId});
  value.runInTerminal=async()=>{fallbacks++;};value.terminalServer={async newTerminal(){return{async start(){},async executeCommand(){},processId:Promise.resolve(123)};},async open(){}};
