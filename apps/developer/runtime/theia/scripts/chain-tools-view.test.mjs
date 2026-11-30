@@ -57,6 +57,12 @@ test('actual extension grouped tree exposes local Chain tools and honest connect
   assert.ok(f.calls.some(x => x[0] === 'compile')); assert.ok(f.calls.some(x => x[0] === 'diagnostics'));
   assert.deepEqual(f.errors, []);
 });
+test('actual extension run registration propagates its missing-editor failure',async()=>{
+ const f=await fixture();
+ await assert.rejects(f.commands.get('ynx.js.runActive')(),/open a saved javascript file/i);
+ assert.equal(f.errors.length,1);assert.match(f.errors[0],/open a saved javascript file/i);
+ assert.equal(f.calls.some(call=>call[0]==='edit'),false);
+});
 test('Counter creation uses no-overwrite WorkspaceEdit, opens dirty editor and normal save writes physical Solidity', async () => {
   const f = await fixture(); await f.commands.get('ynx.createSolidityTemplate')();
   assert.deepEqual(f.errors, []); const target = join(f.root, 'Counter.sol');
