@@ -100,7 +100,8 @@ func ExecuteBoundedContract(deployedBytecode, calldata, caller string, storage m
 		StepCount:     transition.StepCount,
 		StorageWrites: append([]StorageWrite(nil), transition.StorageWrites...),
 		Logs:          logs,
-		Storage:       copyRuntimeStorage(transition.Storage),
+		// The stateful VM already detached this map from the caller's storage.
+		Storage: transition.Storage,
 	}, nil
 }
 
