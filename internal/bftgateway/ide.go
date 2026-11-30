@@ -125,8 +125,15 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
-	if params.Has("limit") || params.Has("after") {
+	if params.Has("limit") || params.Has("after") || params.Has("name") {
 		query := consensus.IDEContractPageQuery{Limit: 50, After: params.Get("after")}
+		if params.Has("name") {
+			query.Name = strings.TrimSpace(params.Get("name"))
+			if query.Name == "" || len(query.Name) > consensus.MaxIDEContractNameBytes {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name must contain between 1 and 64 bytes"})
+				return
+			}
+		}
 		if params.Has("limit") {
 			limit, err := strconv.Atoi(params.Get("limit"))
 			if err != nil || limit < 1 || limit > consensus.MaxIDEContractPageSize {
@@ -169,7 +176,8 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 	}
 	previous := query.After
 	for _, contract := range page.Contracts {
-		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous {
+		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous ||
+			(query.Name != "" && contract.Name != query.Name) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE contract page is invalid"})
 			return
 		}

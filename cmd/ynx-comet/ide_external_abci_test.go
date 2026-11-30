@@ -256,6 +256,16 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if string(bytes.TrimSpace(secondPageBody)) != wantSecond || firstAddress == lastAddress {
 		t.Fatalf("wrong final catalog page: %s", secondPageBody)
 	}
+	const missingNamePath = catalog + "?limit=1&name=MissingCounter"
+	if body := request(http.MethodGet, missingNamePath, "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
+		t.Fatalf("name filter returned unrelated contracts: %s", body)
+	}
+	firstNamedPath := firstPagePath + "&name=" + name
+	secondNamedPath := secondPagePath + "&name=" + name
+	if !bytes.Equal(firstPageBody, request(http.MethodGet, firstNamedPath, "", http.StatusOK)) ||
+		!bytes.Equal(secondPageBody, request(http.MethodGet, secondNamedPath, "", http.StatusOK)) {
+		t.Fatal("name filter changed matching catalog pages")
+	}
 	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?after=unknown", "", http.StatusBadRequest)
 	catalogBody = request(http.MethodGet, catalog, "", http.StatusOK)
@@ -279,6 +289,8 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||
+		!bytes.Equal(firstPageBody, request(http.MethodGet, firstNamedPath, "", http.StatusOK)) ||
+		!bytes.Equal(secondPageBody, request(http.MethodGet, secondNamedPath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||

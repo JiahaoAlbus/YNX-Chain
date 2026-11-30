@@ -1,0 +1,36 @@
+package consensus
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestIDEContractNamePageSkipsUnrelatedRows(t *testing.T) {
+	address := func(last string) string { return "0x" + strings.Repeat("0", 39) + last }
+	contracts := []BFTContract{
+		{Address: address("1"), Name: "Other"},
+		{Address: address("2"), Name: "Counter"},
+		{Address: address("3"), Name: "Other"},
+		{Address: address("4"), Name: "Counter"},
+		{Address: address("5"), Name: "Other"},
+	}
+	query := IDEContractPageQuery{Limit: 1, Name: "Counter"}
+	for _, want := range []struct{ address, next string }{
+		{address("2"), address("2")},
+		{address("4"), ""},
+	} {
+		data, err := json.Marshal(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := queryIDEContractPage(20, contracts, data)
+		var page IDEContractPage
+		if err != nil || response.Code != 0 || response.Height != 20 || json.Unmarshal(response.Value, &page) != nil ||
+			len(page.Contracts) != 1 || page.Contracts[0].Address != want.address || page.Contracts[0].Name != query.Name ||
+			page.NextAfter != want.next {
+			t.Fatalf("page after %q: %v (%v)", query.After, response, err)
+		}
+		query.After = page.NextAfter
+	}
+}
