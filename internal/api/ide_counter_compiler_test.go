@@ -640,6 +640,113 @@ func TestIDEDevnetDeployUsesCompiledName(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetDeployWithSourcePadding(t *testing.T) {
+	d, original, _ := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
+	raw, err := os.ReadFile(original.CompilerArtifact.ArtifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture ideReadFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	pasted := " \r\n" + strings.TrimSpace(fixture.Source) + "\n\t "
+	var compiled compileResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+		"name": original.Name, "source": pasted,
+	}, http.StatusOK, &compiled)
+	if compiled.CompilerArtifact == nil || compiled.DeployedBytecodeHash != original.DeployedBytecodeHash ||
+		compiled.SourceHash == original.SourceHash {
+		t.Fatalf("padded source compiled as %q with source hash %q, want original bytecode with the submitted source hash", compiled.ArtifactKind, compiled.SourceHash)
+	}
+
+	const deployer = "ynx_test_pasted_source"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	var deployed struct{ Contract chain.ContractArtifact }
+	doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+		"name": original.Name, "source": pasted, "deployer": deployer,
+	}, http.StatusCreated, &deployed)
+	if deployed.Contract.CompilerArtifact == nil || deployed.Contract.ArtifactHash != compiled.ArtifactHash ||
+		deployed.Contract.SourceHash != compiled.SourceHash {
+		t.Fatalf("padded deployment does not match preflight: %+v", deployed.Contract)
+	}
+	assertRPCResultValue(t, server.URL, "eth_getCode", []any{deployed.Contract.Address, "latest"}, fixture.DeployedBytecode)
+	var preview chain.ContractCallResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+		"address": deployed.Contract.Address, "function": "observedTime",
+	}, http.StatusOK, &preview)
+	if preview.EncodedResult != fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()) {
+		t.Fatalf("padded source preview: %+v", preview)
+	}
+
+	edited := strings.Replace(pasted, "return block.timestamp;", "return block.timestamp + 1;", 1)
+	if edited == pasted {
+		t.Fatal("fixture does not contain the expected return expression")
+	}
+	var unmatched compileResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+		"name": original.Name, "source": edited,
+	}, http.StatusOK, &unmatched)
+	if unmatched.CompilerArtifact != nil || unmatched.ArtifactKind != "source-analyzer-artifact" {
+		t.Fatalf("edited source matched the original compiler artifact: %+v", unmatched)
+	}
+
+	// A second matching artifact makes the padding-only fallback ambiguous.
+	otherPath := filepath.Join(filepath.Dir(original.CompilerArtifact.ArtifactPath), "z-second.json")
+	var other map[string]any
+	if err := json.Unmarshal(raw, &other); err != nil {
+		t.Fatal(err)
+	}
+	const otherBuildID = "PreviewBlockTimeSecond"
+	other["buildInfoId"] = otherBuildID
+	writeJSONFile := func(path string, value any) {
+		t.Helper()
+		payload, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSONFile(otherPath, other)
+	buildInfoPath := filepath.Join("artifacts", "build-info", otherBuildID+".json")
+	writeBuildInfo := func(source string) {
+		t.Helper()
+		writeJSONFile(buildInfoPath, map[string]any{
+			"solcVersion": "0.8.24",
+			"input": map[string]any{"sources": map[string]map[string]string{
+				original.CompilerArtifact.SourceName: {"content": source},
+			}},
+		})
+	}
+	t.Run("ambiguous-padding", func(t *testing.T) {
+		writeBuildInfo(fixture.Source)
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": original.Name, "source": pasted,
+		}, http.StatusOK, &result)
+		if result.CompilerArtifact != nil || result.ArtifactKind != "source-analyzer-artifact" {
+			t.Fatalf("ambiguous padding selected a compiler artifact: %+v", result)
+		}
+	})
+	t.Run("exact-match-takes-priority", func(t *testing.T) {
+		writeBuildInfo(pasted)
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": original.Name, "source": pasted,
+		}, http.StatusOK, &result)
+		if result.CompilerArtifact == nil || result.CompilerArtifact.ArtifactPath != filepath.ToSlash(otherPath) {
+			t.Fatalf("exact source match did not take priority: %+v", result.CompilerArtifact)
+		}
+	})
+}
+
 func TestIDEDevnetReadCompiledCode(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
 	path := artifact.CompilerArtifact.ArtifactPath

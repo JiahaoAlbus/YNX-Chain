@@ -153,6 +153,11 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 	}
 	artifactsRoot := filepath.Join(root, "artifacts", "contracts")
 	var matched *ContractCompilerArtifact
+	var paddedPath string
+	var paddedArtifact hardhatArtifactFile
+	var ambiguousPadding bool
+	const solidityBoundaryWhitespace = " \t\r\n"
+	trimmedSource := strings.Trim(source, solidityBoundaryWhitespace)
 	_ = filepath.WalkDir(artifactsRoot, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "artifacts.d.ts" {
 			return nil
@@ -169,49 +174,69 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 			return nil
 		}
 		compiledSource, ok := hardhatBuildInfoSource(root, artifact.BuildInfoID, artifact.SourceName)
-		if !ok || (compiledSource != source && strings.TrimSpace(compiledSource) != source) {
+		if !ok {
+			return nil
+		}
+		originalMatch := compiledSource == source || strings.TrimSpace(compiledSource) == source
+		if !originalMatch {
+			// Keep the original Counter eligibility and prefer existing source
+			// matches. Boundary whitespace alone can recover one local artifact.
+			if artifact.SourceName != migratedCounterSource && strings.Trim(compiledSource, solidityBoundaryWhitespace) == trimmedSource {
+				if paddedPath == "" {
+					paddedPath, paddedArtifact = path, artifact
+				} else {
+					ambiguousPadding = true
+				}
+			}
 			return nil
 		}
 		if artifact.SourceName == migratedCounterSource && !matchesCounterCompilerOutput(root, artifact) {
 			return nil
 		}
-		relPath, _ := filepath.Rel(root, path)
-		relPath = filepath.ToSlash(relPath)
-		selectorMetadata, _ := hardhatSelectorMetadata(root, relPath)
-		var abiEvents []ContractEventABI
-		var abiFunctions []ContractFunctionABI
-		var entries []hardhatABIEntry
-		if json.Unmarshal(artifact.ABI, &entries) == nil {
-			abiEvents = projectHardhatABIEvents(entries, selectorMetadata, true)
-			abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata, true)
-		}
-		selectors := make([]string, 0, len(abiFunctions))
-		matches := 0
-		for _, function := range abiFunctions {
-			selectors = append(selectors, function.Selector)
-			if function.BytecodeSelectorMatched {
-				matches++
-			}
-		}
-		matched = &ContractCompilerArtifact{
-			SourceName:                      artifact.SourceName,
-			ContractName:                    artifact.ContractName,
-			BuildInfoID:                     artifact.BuildInfoID,
-			ArtifactPath:                    relPath,
-			BytecodeHash:                    hashParts("solc-bytecode", artifact.Bytecode),
-			DeployedBytecodeHash:            hashParts("solc-deployed-bytecode", artifact.DeployedBytecode),
-			ABIHash:                         hashParts("solc-abi", string(artifact.ABI)),
-			RuntimeSelectorMode:             selectorMetadata.RuntimeSelectorMode,
-			RuntimeSelectors:                selectors,
-			DeployedBytecodeSelectorMatches: matches,
-			ABIFunctions:                    abiFunctions,
-			ABIEvents:                       abiEvents,
-			CompilerExecuted:                true,
-			Status:                          "matched_hardhat_artifact",
-		}
+		matched = pinnedHardhatCompilerArtifact(root, path, artifact)
 		return fs.SkipAll
 	})
+	if matched == nil && paddedPath != "" && !ambiguousPadding {
+		matched = pinnedHardhatCompilerArtifact(root, paddedPath, paddedArtifact)
+	}
 	return matched, matched != nil
+}
+
+func pinnedHardhatCompilerArtifact(root, path string, artifact hardhatArtifactFile) *ContractCompilerArtifact {
+	relPath, _ := filepath.Rel(root, path)
+	relPath = filepath.ToSlash(relPath)
+	selectorMetadata, _ := hardhatSelectorMetadata(root, relPath)
+	var abiEvents []ContractEventABI
+	var abiFunctions []ContractFunctionABI
+	var entries []hardhatABIEntry
+	if json.Unmarshal(artifact.ABI, &entries) == nil {
+		abiEvents = projectHardhatABIEvents(entries, selectorMetadata, true)
+		abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata, true)
+	}
+	selectors := make([]string, 0, len(abiFunctions))
+	matches := 0
+	for _, function := range abiFunctions {
+		selectors = append(selectors, function.Selector)
+		if function.BytecodeSelectorMatched {
+			matches++
+		}
+	}
+	return &ContractCompilerArtifact{
+		SourceName:                      artifact.SourceName,
+		ContractName:                    artifact.ContractName,
+		BuildInfoID:                     artifact.BuildInfoID,
+		ArtifactPath:                    relPath,
+		BytecodeHash:                    hashParts("solc-bytecode", artifact.Bytecode),
+		DeployedBytecodeHash:            hashParts("solc-deployed-bytecode", artifact.DeployedBytecode),
+		ABIHash:                         hashParts("solc-abi", string(artifact.ABI)),
+		RuntimeSelectorMode:             selectorMetadata.RuntimeSelectorMode,
+		RuntimeSelectors:                selectors,
+		DeployedBytecodeSelectorMatches: matches,
+		ABIFunctions:                    abiFunctions,
+		ABIEvents:                       abiEvents,
+		CompilerExecuted:                true,
+		Status:                          "matched_hardhat_artifact",
+	}
 }
 
 func hardhatABIEvents(raw json.RawMessage, selectorMetadata selectorArtifactMetadata) []ContractEventABI {
