@@ -15,6 +15,8 @@ type evmStaticResult struct {
 	StepCount     int
 }
 
+var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
+
 type evmStateTransitionResult struct {
 	EncodedResult string
 	StepCount     int
@@ -520,7 +522,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			return evmStaticResult{EncodedResult: vm.encodeMemoryRange(offset, intFromBig(size)), StepCount: vm.steps}, nil
 		case op == 0xfd:
-			return evmStaticResult{}, errors.New("local EVM subset execution reverted")
+			return evmStaticResult{}, errEVMExecutionReverted
 		default:
 			return evmStaticResult{}, fmt.Errorf("unsupported opcode 0x%02x in local EVM subset", op)
 		}

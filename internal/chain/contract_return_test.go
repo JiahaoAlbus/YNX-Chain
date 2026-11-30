@@ -320,6 +320,39 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledRevertReporting(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-revert.json", 2)
+	selector := methods["fails()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for fails()")
+	}
+	for _, function := range []string{"fails", "fails()", "0x" + selector} {
+		t.Run(function, func(t *testing.T) {
+			got, err := devnet.CallContract(address, function)
+			if err == nil || !strings.Contains(err.Error(), "execution reverted") || got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Fatalf("compiled revert returned %+v (%v), want execution reverted", got, err)
+			}
+		})
+	}
+	t.Run("successful-getter", func(t *testing.T) {
+		got, err := devnet.CallContract(address, "value")
+		if err != nil || got.ReturnValue != "42" || got.EncodedResult != fmt.Sprintf("0x%064x", 42) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("compiled success returned %+v (%v), want ABI-encoded 42", got, err)
+		}
+	})
+	t.Run("unsupported-opcode-preview", func(t *testing.T) {
+		const artifactPath = "ide-revert.json"
+		if err := os.WriteFile(artifactPath, []byte(`{"deployedBytecode":"0x58"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := devnet.CallContract(address, "value")
+		if err != nil || got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
+			t.Fatalf("unsupported instruction returned %+v (%v), want original preview", got, err)
+		}
+	})
+}
+
 func TestIDECompiledCodeSize(t *testing.T) {
 	const artifactPath = "ide-codesize.json"
 	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 2)
