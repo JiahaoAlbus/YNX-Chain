@@ -209,6 +209,46 @@ test('an unknown separate-model backup is never replayed after its receipt is lo
   assert.equal(attempts,1);await assert.rejects(recovery.flush(),error=>error===lost);assert.ok((await store.list()).entries.some(entry=>entry.text==='original separate'));assert.equal(second.document.text,'new separate');
  }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
 });
+test('retrying unavailable recovery checkpoints an unchanged separate editor',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-restore-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:separate-restoration'},editorEvents=new Emitter(),created=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('primary'),second=make('separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store);let available=false;
+ const service={...api,async list(){return available?api.list():{status:'unavailable',entries:[],warning:'offline'};}};
+ const recovery=new DraftRecoveryContribution({all:views,onCreated:created.event},service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();
+ try{assert.equal(await recovery.restoration,'unavailable');await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;assert.deepEqual((await store.list()).entries,[]);
+  available=true;assert.equal(await recovery.retryRestoration(),'ready');await new Promise(resolve=>setImmediate(resolve));
+  for(;;){const pending=recovery.serial;await pending;if(pending===recovery.serial)break;}
+  assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['primary','separate']);
+ }finally{first.dispose();second.dispose();await recovery.serial;}
+});
+for(const superseded of [false,true])test(`separate backup retry notification ${superseded?'cannot replay a later unknown write':'retries the original busy backup'}`,async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-notice-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:separate-notice',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return widget;};
+ const first=make('primary'),second=make('separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store),busy=Object.assign(Error('store busy'),{code:'RECOVERY_BUSY'}),lost=Error('later backup reply lost');let attempts=0,choose,offered;
+ const service={...api,async upsertSnapshot(entry,expected){if(entry.uri!==uri){if(++attempts===1)throw busy;const receipt=await api.upsertSnapshot(entry,expected);if(superseded)throw lost;return receipt;}return api.upsertSnapshot(entry,expected);}};
+ const recovery=new DraftRecoveryContribution({all:views},service,{warn(_message,action){if(action){offered=action;return new Promise(resolve=>choose=resolve);}}},{});recovery.track(first);recovery.track(second);
+ try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;assert.equal(offered,'Retry draft backup');
+  if(superseded){recovery.checkpointSeparate(recovery.separateMonitors.get(second));await recovery.serial;assert.equal(attempts,2);}
+  choose(offered);await new Promise(resolve=>setImmediate(resolve));for(;;){const pending=recovery.serial;await pending;if(pending===recovery.serial)break;}
+  assert.equal(attempts,2);if(superseded)await assert.rejects(recovery.flush(),error=>error===lost);else assert.ok((await store.list()).entries.some(entry=>entry.text==='separate'));
+ }finally{first.dispose();second.dispose();await recovery.serial;}
+});
+test('a confirmed busy separate cleanup offers a retry for that cleanup',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-cleanup-notice-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:separate-cleanup-notice',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),dirtyChanged=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:dirtyChanged.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,dirtyChanged};};
+ const first=make('primary'),second=make('separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store),busy=Object.assign(Error('store busy'),{code:'RECOVERY_BUSY'});let attempts=0,offered,choose;
+ const service={...api,async removeSnapshot(target,expected){if(target!==uri&&++attempts===1)throw busy;return api.removeSnapshot(target,expected);}};
+ const recovery=new DraftRecoveryContribution({all:views},service,{warn(_message,action){if(action){offered=action;return new Promise(resolve=>choose=resolve);}}},{});recovery.track(first.widget);recovery.track(second.widget);
+ try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;second.document.dirty=false;second.document.version++;second.dirtyChanged.fire();await recovery.serial;assert.equal(offered,'Retry draft cleanup');
+  choose(offered);await new Promise(resolve=>setImmediate(resolve));await recovery.serial;assert.equal(attempts,2);assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['primary']);
+ }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
+});
 for(const operation of ['checkpoint','removal'])test(`a confirmed busy separate draft ${operation} can retry through the close barrier`,async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-busy-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:separate-busy',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];

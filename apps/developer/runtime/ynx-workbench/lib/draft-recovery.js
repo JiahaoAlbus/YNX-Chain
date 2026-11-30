@@ -5,7 +5,7 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.separateDocuments = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.separateDocuments = new WeakMap(); this.separateCopies = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
@@ -71,7 +71,19 @@ class DraftRecoveryContribution {
     });
     this.restoration=attempt;this.retryingRestoration=attempt;
     void attempt.then(status=>{
-      if(status==='ready')for(const [uri,record] of this.tracked)if(record.document.dirty)this.checkpoint(uri,record);
+      if(status==='ready') {
+        for(const [uri,record] of this.tracked)if(record.document.dirty)this.checkpoint(uri,record);
+        // Wait for work already queued against the original restoration to
+        // settle before reconsidering each still-open independent model.
+        const prior=this.serial;
+        void prior.then(()=>{
+          for(const monitor of this.separateCopies.values()) {
+            if(!monitor.live || !monitor.document.dirty || this.errors.has(monitor.uri) && !isRetryableError(this.errors.get(monitor.uri)) && !this.prewriteErrors.has(monitor.uri))continue;
+            if(monitor.confirmed?.version===monitor.document.version && this.snapshots.get(monitor.uri)?.entry.text===monitor.confirmed.text)continue;
+            clearTimeout(monitor.timer);this.checkpointSeparate(monitor);
+          }
+        });
+      }
     }).catch(error=>this.warning('restore',error));
     void attempt.finally(()=>{if(this.retryingRestoration===attempt)this.retryingRestoration=undefined;}).catch(()=>{});
     return attempt;
@@ -81,10 +93,11 @@ class DraftRecoveryContribution {
     this.warned.add(uri);
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
     const record = this.tracked.get(uri), conflict = isConflictError(error) && record?.document.dirty;
+    const monitor=this.separateCopies.get(uri),separateRetry=isRetryableError(error) && monitor?.live && (monitor.document.dirty || !!monitor.confirmed);
     const detached = [...(this.detachedCheckpoints.get(uri) || [])];
     const detachedRetry = !record && detached.length && detached.every(entry => entry.state === 'retry' && entry.text === detached[0].text);
     const retry = isRetryableError(error) && (record?.document.dirty || detachedRetry);
-    const action = conflict ? 'Open recovery copy' : retry ? 'Retry draft backup' : undefined;
+    const action = conflict ? 'Open recovery copy' : separateRetry && !monitor.document.dirty ? 'Retry draft cleanup' : retry || separateRetry ? 'Retry draft backup' : undefined;
     try {
       const guidance = detachedRetry ? 'The closed draft remains in memory until its backup is confirmed.' : 'Save your changes before closing this window.';
       Promise.resolve(this.messages.warn(`${detail} ${guidance}`, ...(action ? [action] : [])))
@@ -95,6 +108,13 @@ class DraftRecoveryContribution {
           // different editor must never inherit its permission to retry.
           const currentError = this.errors.get(uri);
           if (!isRetryableError(currentError)) return;
+          if (monitor) {
+            if (this.separateCopies.get(uri)!==monitor || !monitor.live || currentError!==error) return;
+            if(action==='Retry draft backup' && !monitor.document.dirty || action==='Retry draft cleanup' && (monitor.document.dirty || !monitor.confirmed))return;
+            this.warned.delete(uri);clearTimeout(monitor.timer);
+            if(action==='Retry draft backup')this.checkpointSeparate(monitor);else this.retireSeparate(monitor);
+            return;
+          }
           if (record && this.tracked.get(uri) === record) {
             if (currentError !== error || !record.document.dirty) return;
             this.warned.delete(uri); this.checkpoint(uri, record);
@@ -436,7 +456,7 @@ class DraftRecoveryContribution {
     if(existing?.live && existing.sourceUri===uri) { existing.widgets.add(widget);this.separateMonitors.set(widget,existing);return; }
     const name=new URI(uri).path.base.replace(/[^a-zA-Z0-9._-]/g,'_').slice(-100)||'file';
     const copyUri=URI.fromComponents({scheme:'untitled',path:`Recovered-${generateUuid()}-${name}`}).toString();
-    const monitor={uri:copyUri,sourceUri:uri,document,widgets:new Set([widget]),live:true};this.separateMonitors.set(widget,monitor);this.separateDocuments.set(document,monitor);
+    const monitor={uri:copyUri,sourceUri:uri,document,widgets:new Set([widget]),live:true};this.separateMonitors.set(widget,monitor);this.separateDocuments.set(document,monitor);this.separateCopies.set(copyUri,monitor);
     const schedule=()=>{
       this.changeGeneration++;clearTimeout(monitor.timer);
       if(document.dirty)monitor.timer=setTimeout(()=>this.checkpointSeparate(monitor),200);
@@ -452,6 +472,7 @@ class DraftRecoveryContribution {
     for(const other of monitor.widgets)this.separateMonitors.delete(other);monitor.widgets.clear();
     monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();
     if(this.separateDocuments.get(monitor.document)===monitor)this.separateDocuments.delete(monitor.document);
+    if(this.separateCopies.get(monitor.uri)===monitor)this.separateCopies.delete(monitor.uri);
     // Once the view is handed off or captured, a confirmed prewrite failure
     // on its old copy can be retired. The enqueue guard keeps UNKNOWN intact.
     if(monitor.pending || isRetryableError(this.errors.get(monitor.uri)))this.enqueue(monitor.uri,async()=>{});
