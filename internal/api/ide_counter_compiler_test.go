@@ -39,6 +39,31 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 			assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": tc.to, "data": selector}, "latest"}, want)
 		})
 	}
+	t.Run("call-value", func(t *testing.T) {
+		zero := map[string]any{"to": artifact.Address, "data": selector, "value": "0x0"}
+		assertRPCResultValue(t, server.URL, "eth_call", []any{zero, "latest"}, want)
+		for _, tc := range []struct {
+			name  string
+			value any
+		}{
+			{"nonzero", "0x1"},
+			{"wide-nonzero", "0x1" + strings.Repeat("0", 16)},
+			{"malformed", "0x00"},
+			{"number", 0},
+			{"null", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				call := map[string]any{"to": artifact.Address, "data": selector, "value": tc.value}
+				var response map[string]any
+				doRPC(t, server.URL, "eth_call", []any{call, "latest"}, &response)
+				rpcError, ok := response["error"].(map[string]any)
+				if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
+					rpcError["message"] != "eth_call value must be omitted or 0x0" {
+					t.Fatalf("unexpected response: %v, want invalid call value", response)
+				}
+			})
+		}
+	})
 	t.Run("state-selection", func(t *testing.T) {
 		call := map[string]string{"to": artifact.Address, "data": selector}
 		assertRPCResultValue(t, server.URL, "eth_call", []any{call}, want)

@@ -1994,6 +1994,13 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		if data == "" {
 			return nil, rpcInvalidParams("eth_call requires data or input")
 		}
+		// The local static interpreter always uses a zero call value.
+		if rawValue, present := call["value"]; present {
+			value, _ := rawValue.(string)
+			if value != "0x0" {
+				return nil, rpcInvalidParams("eth_call value must be omitted or 0x0")
+			}
+		}
 		result, err := s.devnet.CallContract(to, data)
 		if err != nil {
 			return nil, err
