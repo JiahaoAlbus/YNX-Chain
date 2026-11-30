@@ -192,6 +192,11 @@ test('an unacknowledged backend termination is not dispatched again',async()=>{
  await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
  h.destroyed.fire(session);await h.contribution.release(id,true);assert.equal(h.contribution.records.has(id),false);
 });
+test('a changed debug session identity is never used for backend termination',async()=>{
+ const h=setup();let release,entered;const terminations=[],gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);h.contribution.sessions.debug={async terminateDebugSession(value){terminations.push(value);}};
+ await h.contribution.prepare(id,'/project');const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){entered();await gate;callback();}};h.created.fire(session);
+ const pending=h.contribution.release(id);await started;session.id='replacement';release();await assert.rejects(pending,/session identity.*changed/i);assert.deepEqual(terminations,[]);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);
+});
 test('a stalled C++ debug stop settles without late backend dispatch or retry',async()=>{
  const h=setup();h.contribution.cleanupTimeoutMs=10;let release,lateCallback,stops=0,terminations=0;h.contribution.sessions.debug={async terminateDebugSession(){terminations++;}};
  await h.contribution.prepare(id,'/project');const session={id:'stalled-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},stop(_restart,callback){stops++;lateCallback=callback;return new Promise(resolve=>release=resolve);}};h.created.fire(session);

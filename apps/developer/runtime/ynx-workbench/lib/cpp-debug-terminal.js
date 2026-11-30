@@ -104,17 +104,23 @@ class CppDebugTerminalContribution {
     if (record.stopPromise) return record.stopPromise;
     const session = record.session;
     if (typeof session.id !== 'string' || !session.id) throw Error('C/C++ debug session identity is missing');
+    const sessionId = session.id;
+    const terminateOriginal = () => {
+      if (record.session !== session || session.id !== sessionId) throw Error('C/C++ debug session identity changed.');
+      return this.sessions.debug.terminateDebugSession(sessionId);
+    };
     let expired = false;
     const operation = Promise.resolve().then(async () => {
       let termination;
+      if (record.session !== session || session.id !== sessionId) throw Error('C/C++ debug session identity changed.');
       // Match the retained Theia manager's stop callback, awaiting its exact
       // backend cleanup rather than accidentally terminating a current session.
       await session.stop(false, () => {
         if (expired) return;
-        termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
+        termination = Promise.resolve().then(terminateOriginal);
         termination.catch(() => {});
       });
-      if (!termination && !record.destroyed && !expired) termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
+      if (!termination && !record.destroyed && !expired) termination = Promise.resolve().then(terminateOriginal);
       await termination;
     });
     record.stopPromise = this.boundedCleanup(operation, 'C/C++ debug stop timed out; its outcome is unconfirmed.', () => { expired = true; });
