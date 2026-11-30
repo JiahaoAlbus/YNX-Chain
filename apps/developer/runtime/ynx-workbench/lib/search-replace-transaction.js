@@ -48,6 +48,15 @@ function expectedMatch(row) {
   const preview = typeof row.lineText === 'string' ? { text: row.lineText, character: row.character } : row.lineText;
   return preview.text.slice(preview.character - 1, preview.character - 1 + row.length);
 }
+function matchesCurrentSearch(document, range, query, options, defaultWordSeparators) {
+  const model = document?.textEditorModel;
+  if (typeof query !== 'string' || typeof model?.findNextMatch !== 'function' || !range ||
+      ![range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn].every(Number.isSafeInteger)) return false;
+  const separators = options.matchWholeWord ? document.editorPreferences?.['editor.wordSeparators'] ?? defaultWordSeparators : null;
+  if (options.matchWholeWord && typeof separators !== 'string') return false;
+  const match = model.findNextMatch(query, { lineNumber: range.startLineNumber, column: range.startColumn }, !!options.useRegExp, !!options.matchCase, separators, false);
+  return !!match?.range && ['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'].every(key => match.range[key] === range[key]);
+}
 async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
@@ -58,7 +67,7 @@ async function replaceBatch(widget, node, dependencies) {
   const replacement = widget._replaceTerm, query = widget.searchTerm;
   const references = [], retained = []; let dispatched = false, failed = false, failure;
   try {
-    const options = JSON.stringify(widget.searchOptions ?? null);
+    const options = JSON.stringify(widget.searchOptions ?? null), searchOptions = JSON.parse(options);
     const assertSearchCurrent = () => { if (widget.searchTerm !== query || widget._replaceTerm !== replacement || JSON.stringify(widget.searchOptions ?? null) !== options) throw Error('Search or replacement changed. Review the results again.'); };
     const targets = rows.map(row => ({ resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: dependencies.range(row, widget.findEndCharacterPosition(row)) }));
     if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
@@ -72,11 +81,17 @@ async function replaceBatch(widget, node, dependencies) {
       }
       const model = models.get(target.resource);
       const actual = model.getValueInRange(target.range);
+      // Equal match text is not enough for lookarounds, zero-width matches or
+      // word boundaries: the surrounding search context may have changed.
+      const contextual = searchOptions?.useRegExp === true || searchOptions?.matchWholeWord === true;
+      const currentMatch = contextual && dependencies.findCurrentMatch?.(documents.get(target.resource), target.range, query, searchOptions);
+      if (contextual && !currentMatch) throw Error('A search match changed. Refresh the search before replacing.');
       // Ripgrep previews trim trailing whitespace. For a literal query, an
       // exact full query at the original range can prove the missing suffix.
       const exactLiteral = widget.searchOptions?.useRegExp === false && widget.searchOptions?.matchWholeWord !== true &&
         target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length;
-      if (actual !== target.expected && !exactLiteral) throw Error('A search match changed. Refresh the search before replacing.');
+      const exactContextual = currentMatch && target.expected.length < target.length && actual.length === target.length && actual.startsWith(target.expected);
+      if (actual !== target.expected && !exactLiteral && !exactContextual) throw Error('A search match changed. Refresh the search before replacing.');
     }
     for (const [resource, model] of models) if (model.getVersionId() !== versions.get(resource)) throw Error('A search document changed. Refresh the search before replacing.');
     // Opening models may await disk or an extension. A newer search or edit to
@@ -120,6 +135,7 @@ function install() {
   const { MonacoWorkspace } = require('@theia/monaco/lib/browser/monaco-workspace');
   const { MessageService } = require('@theia/core/lib/common/message-service');
   const TheiaURI = require('@theia/core/lib/common/uri').default;
+  const defaultWordSeparators = require('@theia/editor/lib/common/editor-generated-preference-schema').editorGeneratedPreferenceProperties['editor.wordSeparators'].default;
   const { DraftRecoveryContribution } = require('./draft-recovery');
   const { SearchInWorkspaceResultTreeWidget: Widget, SearchInWorkspaceFileNode, SearchInWorkspaceResultLineNode } = require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget');
   const { ResourceTextEdit } = require('@theia/monaco-editor-core/esm/vs/editor/browser/services/bulkEditService');
@@ -137,10 +153,11 @@ function install() {
       uri: value => URI.parse(value),
       range: (row, end) => new Range(row.line, row.character, end.line + 1, end.character + 1),
       edit: (target, text, version) => new ResourceTextEdit(URI.parse(target.resource), { range: target.range, text }, version),
+      findCurrentMatch: (document, range, query, options) => matchesCurrentSearch(document, range, query, options, defaultWordSeparators),
       open: resource => this.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
       backup: () => this.ynxSearchDraftRecovery.flush(),
     });
   };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, matchesCurrentSearch, replaceBatch, assertNoPendingSearchReplacements, install };

@@ -58,6 +58,20 @@ test('changed search options invalidate confirmation while documents open',async
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget.searchOptions.matchCase=true;f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/changed/i);
 });
+for(const scenario of ['lookbehind','zero-width'])test(`a stale ${scenario} match cannot authorize a replacement`,async()=>{
+ const f=fixture();f.widget.searchTerm=scenario==='lookbehind'?'(?<=a)b':'(?=old)';f.widget.searchOptions={useRegExp:true};
+ for(const row of f.rows){row.lineText=scenario==='lookbehind'?'b':'';row.character=1;row.length=scenario==='lookbehind'?1:0;f.models.get(row.fileUri).getValueInRange=()=>row.lineText;}
+ f.deps.findCurrentMatch=()=>false;
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.match(f.errors[0],/match changed/i);
+});
+test('a revalidated regular-expression match can use a trimmed whitespace preview',async()=>{
+ const f=fixture();f.widget.searchTerm='\\s+';f.widget.searchOptions={useRegExp:true,matchCase:false};
+ for(const row of f.rows){row.lineText='abc';row.character=4;row.length=3;f.models.get(row.fileUri).getValueInRange=()=> '   ';}
+ let checked=0;f.deps.findCurrentMatch=()=>{checked++;return true;};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(checked,2);assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.deepEqual(f.errors,[]);
+});
 test('native close guard rejects while a replacement is still opening models',async()=>{
  const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture();
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;

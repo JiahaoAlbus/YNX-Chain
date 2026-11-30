@@ -33,6 +33,26 @@ function fixture(t, texts = ['twice\r\n中文🧩', 'twice\nsecond line', 'twice
  function close(uri){const model=models.get(uri.toString());save();modelService.destroyModel(uri);models.delete(uri.toString());}
  return {modelService,workspace,dependencies,models,undoRedo,warnings,resources,edits,values,save,close,disk};
 }
+test('real Monaco revalidates regex context and zero-width matches at their original ranges',t=>{
+ const {matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb','old','new','cat ','catapult','   ']);
+ const document=index=>({textEditorModel:h.models.get(h.resources[index].toString())});
+ const range=(start,end)=>({startLineNumber:1,startColumn:start,endLineNumber:1,endColumn:end});
+ assert.equal(matchesCurrentSearch(document(0),range(2,3),'(?<=a)b',{useRegExp:true},''),true);
+ assert.equal(matchesCurrentSearch(document(1),range(2,3),'(?<=a)b',{useRegExp:true},''),false);
+ assert.equal(matchesCurrentSearch(document(2),range(1,1),'(?=old)',{useRegExp:true},''),true);
+ assert.equal(matchesCurrentSearch(document(3),range(1,1),'(?=old)',{useRegExp:true},''),false);
+ assert.equal(matchesCurrentSearch(document(4),range(1,4),'cat',{matchWholeWord:true},' '),true);
+ assert.equal(matchesCurrentSearch(document(5),range(1,4),'cat',{matchWholeWord:true},' '),false);
+ assert.equal(matchesCurrentSearch(document(6),range(1,4),'\\s+',{useRegExp:true},''),true);
+});
+test('multi-file replacement refuses stale regex context in real Monaco models',async t=>{
+ const {replaceBatch,matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb']);let applies=0;const errors=[];
+ const rows=h.resources.map(uri=>({fileUri:uri.toString(),line:1,character:2,length:1,lineText:'ab'}));
+ const workspace={textModelService:{async createModelReference(uri){return {object:{textEditorModel:h.models.get(uri.toString()),dirty:false},dispose(){}};}},async applyBulkEdit(){applies++;return {isApplied:true};},async saveAll(){assert.fail('stale search must not save');}};
+ const widget={resultTree:new Map(rows.map(row=>[row.fileUri,row])),searchTerm:'(?<=a)b',searchOptions:{useRegExp:true},_replaceTerm:'X',confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:2}),ynxSearchWorkspace:workspace,ynxSearchMessages:{error:message=>errors.push(message)}};
+ const dependencies={isFile:()=>false,isLine:row=>!!row.fileUri,uri:value=>URI.parse(value),range:()=>new Range(1,2,1,3),edit:()=>({}),findCurrentMatch:(document,range,query,options)=>matchesCurrentSearch(document,range,query,options,'')};
+ await replaceBatch(widget,undefined,dependencies);assert.equal(applies,0);assert.match(errors[0],/match changed/i);assert.deepEqual(h.values(),['ab','cb']);
+});
 test('real retained Monaco models and workspace undo stacks restore every text edit, EOL and UTF-16 span from any caller',async t=>{
  const h=fixture(t),before=h.values();const changes=h.edits();changes[0].textEdit.eol=0;
  assert.deepEqual(await applyTextTransaction(h.workspace,changes,h.dependencies),{totalEdits:4,totalFiles:4});
