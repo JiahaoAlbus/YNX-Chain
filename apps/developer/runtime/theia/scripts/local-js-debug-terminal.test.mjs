@@ -6,6 +6,18 @@ const {LocalJsDebugTerminalContribution}=r('../../ynx-workbench/lib/local-js-deb
 const config=()=>({type:'pwa-node',request:'launch',console:'integratedTerminal',runtimeExecutable:'/trusted/runtime/local-js-debug-launcher.sh',__ynxJsLaunch:'6b059717-80f9-4d94-83e7-af6cd017a063',env:{YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063',YNX_WORKSPACE_MODE:'local',YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_CREDENTIAL:'f'.repeat(64)}});
 function session(configuration=config(),folder='file:///project'){const value=new DebugSession();value.data={id:'session',options:{configuration,workspaceFolderUri:folder}};return value;}
 function fixture(mode='local'){const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode,workspace:'/project'})},manager);contribution.initialize();return{manager,contribution};}
+test('stalled project context cannot hold or later start an owned JavaScript terminal',async()=>{
+ for(const stallAt of [1,3,4]){
+  const {manager,contribution}=fixture(),value=session();contribution.contextTimeoutMs=20;let reads=0,release,created=0,started=0,commands=0,disposed=0,closed=0;
+  contribution.context.getContext=()=>++reads===stallAt?new Promise(resolve=>release=resolve):Promise.resolve({mode:'local',workspace:'/project'});
+  value.terminalServer={async newTerminal(){created++;return{terminalId:456,shellTerminalServer:{async close(){closed++;}},dispose(){disposed++;},async start(){started++;},async executeCommand(){commands++;}};},async open(){}};
+  manager.onDidCreateDebugSessionEmitter.fire(value);const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});
+  const outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),100))]);
+  if(outcome==='stalled'){release({mode:'local',workspace:'/project'});await pending.catch(()=>{});contribution.onStop();assert.fail('project query did not expire');}
+  assert.match(outcome?.message||'',/timed out/i);release({mode:'local',workspace:'/project'});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(created,stallAt>1?1:0);assert.equal(disposed,stallAt===3?1:0);assert.equal(started,stallAt===4?1:0);assert.equal(closed,stallAt===4?1:0);assert.equal(commands,0);contribution.onStop();
+ }
+});
 test('actual Theia startup initializes the real debug session manager exactly once',async()=>{
  const manager=new DebugSessionManager(),contribution=new LocalJsDebugTerminalContribution({getContext:async()=>({mode:'local',workspace:'/project'})},manager),value=session(),original=value.runInTerminal;
  const {readFile}=await import('node:fs/promises'),source=await readFile(r.resolve('@theia/core/lib/browser/frontend-application'),'utf8');

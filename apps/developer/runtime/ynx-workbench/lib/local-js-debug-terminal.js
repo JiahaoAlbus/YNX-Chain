@@ -1,5 +1,6 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
+const { readProjectContext } = require('./bounded-project-context');
 const { beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
@@ -23,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -43,7 +44,7 @@ class LocalJsDebugTerminalContribution {
     const owner = this, record = { descriptor, wrapper: undefined, ended: false, terminals: new Set() };
     record.endPromise = new Promise(resolve => { record.signalEnd = resolve; });
     const wrapper = async function(request) {
-      const context = await owner.context.getContext();
+      const context = await readProjectContext(owner.context, owner.contextTimeoutMs);
       if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
       if (context?.mode !== 'local' || typeof context.workspace !== 'string' ||
           session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString() ||
@@ -53,7 +54,7 @@ class LocalJsDebugTerminalContribution {
       }
       record.bound = true;
       const ensureProject = async () => {
-        const current = await owner.context.getContext();
+        const current = await readProjectContext(owner.context, owner.contextTimeoutMs);
         if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
         if (current?.mode !== 'local' || current.workspace !== context.workspace ||
             session.options?.workspaceFolderUri !== new URI(context.workspace).withScheme('file').toString())
