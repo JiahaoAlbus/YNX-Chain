@@ -401,7 +401,7 @@ function waitForSignal(start,signal) {
 }
 function executeGoTask(api,task,operation) {
   return new Promise((resolve,reject)=>{
-   let done=false,execution,dispatched=false,terminationRequested=false,terminationPending=false,observedEnd=false,observedCode,startListener;
+   let done=false,execution,originalTerminate,dispatched=false,terminationRequested=false,terminationPending=false,observedEnd=false,observedCode,startListener;
    const scopeKey=scope=>scope?.uri ? JSON.stringify([scope.uri.scheme,scope.uri.fsPath]) : scope;
    const original={runId:task.definition.runId,stage:task.definition.stage,type:task.definition.type,target:task.definition.target,source:task.source,scope:scopeKey(task.scope)};
    // Retain a bounded set until a handle or backend-issued marker binds it.
@@ -437,7 +437,7 @@ function executeGoTask(api,task,operation) {
      if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.(observedCode);}return;}
      done=true;cleanup();reject(error);
     };
-    try {const outcome=execution.terminate();if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else failed(Error('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));}
+    try {if(!matches({execution}) || execution.terminate!==originalTerminate)throw Error('The original Go task identity changed. Check its task terminal before retrying.');const outcome=originalTerminate.call(execution);if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else failed(Error('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));}
     catch(error){failed(error);}
    }
    const markEnd=code=>{if(observedEnd)return;observedEnd=true;observedCode=code;if(!terminationPending)finish(undefined,code);};
@@ -456,7 +456,7 @@ function executeGoTask(api,task,operation) {
    // this exact handle even if that reply fails; it is not proof of no process.
    startListener=api.tasks.onDidStartTask?.(event=>{
     if(done && !operation.cleanupPending || !matches(event) || typeof event.execution.terminate!=='function')return;
-    execution ||= event.execution;operation.execution=ownedExecution;
+    execution ||= event.execution;originalTerminate ||= execution.terminate;operation.execution=ownedExecution;
     if(earlyEnds.has(execution)){markEnd(earlyEnds.get(execution));return;}
     if(operation.cancelled || operation.cleanupPending)terminateOwned();
    });
@@ -464,7 +464,7 @@ function executeGoTask(api,task,operation) {
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
     if(!matches({execution:value})){finish(Error('Go task launch reply does not match the original task identity. Check its task terminal before retrying.'),undefined,true);return;}
-    execution ||= value;operation.execution=ownedExecution;if(execution===value && claimEarly(value))return;if(operation.cancelled)terminateOwned();
+    execution ||= value;originalTerminate ||= execution.terminate;operation.execution=ownedExecution;if(execution===value && claimEarly(value))return;if(operation.cancelled)terminateOwned();
    }).catch(error=>finish(error,undefined,true));
   });
  }

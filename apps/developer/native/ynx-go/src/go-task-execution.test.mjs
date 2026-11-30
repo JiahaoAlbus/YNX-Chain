@@ -117,8 +117,8 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
   commands:{executeCommand:async(id,expected)=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return hooks.restoration?hooks.restoration(expected):1;}},
   tasks:{taskExecutions:[],registerTaskProvider:(_type,value)=>{provider=value;return{dispose(){}};},onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
    executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){return Promise.resolve();}};
+   if(hooks.execute){const reply=hooks.execute(task,execution,listeners);if(hooks.signalStart)for(const fn of startListeners)fn({execution});return reply;}
    if(hooks.signalStart)for(const fn of startListeners)fn({execution});
-   if(hooks.execute)return hooks.execute(task,execution,listeners);
    if(task.definition.stage==='build' && hooks.buildExit===0){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);}
    setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:task.definition.stage==='build'?hooks.buildExit:task.definition.stage==='test'?(hooks.testExit??0):0});});return execution;
   }} };
@@ -1182,6 +1182,16 @@ test('Go task rejection: falsy cleanup failure cannot replace the first launch c
  const task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false},ends=new Set();let start,original;
  const api={tasks:{onDidStartTask:fn=>{start=fn;return{dispose(){}};},onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>{original={task,terminate(){throw null;}};start({execution:original});throw false;}}};
  const result=await executeGoTask(api,task,operation).then(()=>({resolved:true}),error=>({rejected:true,error}));assert.equal(result.rejected,true);assert.equal(result.error,false);assert.equal(operation.failure,false);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.equal(operation.cleanupFailure,null);assert.equal(operation.cleanupPending,true);for(const fn of ends)fn({execution:original,exitCode:143});assert.equal(operation.cleanupPending,false);
+});
+test('a current Go cancellation cannot terminate a task whose original request identity changed',async()=>{
+ for(const changed of ['request','terminate']){
+  const task={definition:{runId:'original',stage:'build',type:'ynx-go',target:'.'},source:'YNX Go',scope:2},operation={cancelled:false},ends=new Set();let execution,terminations=0;
+  const api={tasks:{onDidEndTaskProcess:fn=>{ends.add(fn);return{dispose:()=>ends.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async()=>execution={task,terminate(){terminations++;return Promise.resolve();}}}};
+  const pending=executeGoTask(api,task,operation);await new Promise(resolve=>setImmediate(resolve));assert.ok(operation.execution);const terminate=execution.terminate;
+  if(changed==='request')task.definition.runId='replacement';else execution.terminate=()=>{terminations++;return Promise.resolve();};operation.execution.terminate();assert.equal(terminations,0);
+  await assert.rejects(pending,/identity/i);assert.equal(operation.cleanupPending,true);
+  task.definition.runId='original';execution.terminate=terminate;for(const fn of ends)fn({execution,exitCode:143});assert.equal(operation.cleanupPending,false);
+ }
 });
 for(const dirty of [true,false])test(`Go source set: newly opened source with dirty mirror ${dirty} blocks dispatch then retries`,async()=>{
  const f=await requestFixture();try{
