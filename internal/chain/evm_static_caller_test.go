@@ -23,7 +23,12 @@ func TestStaticEVMCallerRequiresOriginalContext(t *testing.T) {
 	if err != nil || zero != "0x"+strings.Repeat("0", 64) {
 		t.Fatalf("explicit zero caller: %q %v", zero, err)
 	}
-	for _, bad := range []string{"", "0xABC", "0x" + strings.Repeat("G", 40), "0x" + strings.Repeat("A", 40)} {
+	leadingZero := "0x0080" + strings.Repeat("ff", 18)
+	observed, _, err = CallBoundedContractAs(code, "0x00000000", leadingZero, nil)
+	if err != nil || observed != "0x"+strings.Repeat("0", 24)+leadingZero[2:] {
+		t.Fatalf("leading zero and high-bit caller bytes: %q %v", observed, err)
+	}
+	for _, bad := range []string{"", "0xABC", "0x" + strings.Repeat("g", 40), "0x" + strings.Repeat("A", 40), " " + caller, caller + " "} {
 		if _, _, err := CallBoundedContractAs(code, "0x00000000", bad, nil); err == nil {
 			t.Fatalf("invalid caller accepted: %q", bad)
 		}

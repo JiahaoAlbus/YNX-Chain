@@ -3,6 +3,7 @@ package chain
 import (
 	"encoding/hex"
 	"errors"
+	"math/big"
 	"strings"
 )
 
@@ -23,10 +24,11 @@ func CallBoundedContractAs(deployedBytecode, calldata, caller string, storage ma
 	if len(caller) != 42 || !strings.HasPrefix(caller, "0x") || caller != strings.ToLower(caller) {
 		return "", 0, errors.New("canonical caller address required")
 	}
-	if _, err := hex.DecodeString(caller[2:]); err != nil {
+	var address [20]byte
+	if _, err := hex.Decode(address[:], []byte(caller[2:])); err != nil {
 		return "", 0, errors.New("canonical caller address required")
 	}
-	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, storage, evmAddressInt(caller))
+	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, storage, new(big.Int).SetBytes(address[:]))
 	if err != nil {
 		return "", 0, err
 	}
