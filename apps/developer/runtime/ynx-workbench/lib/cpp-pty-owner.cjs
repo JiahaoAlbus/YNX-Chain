@@ -87,7 +87,13 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
   }
   function rememberIdentity() {
     if (identityRecorded || identityError || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
-    try { onStarted?.(child.pid); identityRecorded = true; } catch (error) { identityError = error; }
+    try { confirmRecord(onStarted, child.pid, 'Original task identity'); identityRecorded = true; } catch (error) { identityError = error; }
+  }
+  function confirmRecord(callback, value, label) {
+    if (typeof callback !== 'function') throw Error(label + ' recorder is unavailable.');
+    const result = callback(value);
+    if (result && typeof result.then === 'function') { void Promise.resolve(result).catch(() => {}); throw Error(label + ' was not synchronously recorded.'); }
+    if (result === false) throw Error(label + ' was not recorded.');
   }
   function failControl(error) {
     if(controlFailure)return;
@@ -111,7 +117,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
       const signal = event.signal ? signalName(event.signal) : null;
       const validExit = Number.isSafeInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= (platform === 'win32' ? 0xffffffff : 255);
       exited = { code: event.signal ? null : validExit ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
-      try { if (identityError) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); onExit?.(exited); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
+      try { if (identityError) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); confirmRecord(onExit, exited, 'Original task completion'); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
       if (controller && !controller.destroyed) controller.write(JSON.stringify({ op: 'exit', ...exited }) + '\n');
     });
     return { pid: child.pid };

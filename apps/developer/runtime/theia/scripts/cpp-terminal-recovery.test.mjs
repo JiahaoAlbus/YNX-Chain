@@ -234,7 +234,7 @@ test('real original PTY receives recovered multi-chunk input once in order',{ski
  const base=await mkdtemp('/private/tmp/ynxpty-receipt-raw-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));let output='',retirements=0;
  const text='a'.repeat(24*1024)+'😀'+'b'.repeat(24*1024),expected=createHash('sha256').update(text).digest('hex'),length=Buffer.byteLength(text);
  const program=`const c=require('node:crypto'),h=c.createHash('sha256');let n=0;process.stdin.setRawMode(true);process.stdout.write('RAW_READY\\n');process.stdin.on('data',b=>{n+=b.length;h.update(b);if(n>=${length}){process.stdout.write('HASH:'+h.digest('hex')+'\\n');process.exit(n===${length}?0:2)}});`;
- const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',program],cwd:base,env:process.env,request,token,socket,onAcknowledge(){retirements++;}});await owner.start();
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',program],cwd:base,env:process.env,request,token,socket,onStarted(pid){assert.ok(pid>1);},onExit(exit){assert.equal(exit.code,0);},onAcknowledge(){retirements++;}});await owner.start();
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>output+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  try {await waitFor(()=>output.includes('RAW_READY'));view.pty.handleInput(text);await waitFor(()=>view.ended);assert.match(output,new RegExp('HASH:'+expected));assert.equal(await view.acknowledge(),true);assert.equal(retirements,1);}
  finally {view.pty.close();await owner.shutdown();}
@@ -242,7 +242,7 @@ test('real original PTY receives recovered multi-chunk input once in order',{ski
 test('recovered view reports an unknown original control and stops sending more input', {timeout:5000}, async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-control-view-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');t.after(()=>rm(base,{recursive:true,force:true}));
  let onExit,calls=0,text='',result;const child={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){calls++;throw Error('original write failed');},resize(){calls++;},kill(){}};
- const owner=createPtyOwner({pty:{spawn:()=>child},command:'fixture',args:[],cwd:base,env:{},request,token,socket,onExit:value=>result=value});await owner.start();
+ const owner=createPtyOwner({pty:{spawn:()=>child},command:'fixture',args:[],cwd:base,env:{},request,token,socket,onStarted(pid){assert.equal(pid,12345);},onExit:value=>result=value});await owner.start();
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  try{await waitFor(()=>owner.attached);view.pty.handleInput('first');await waitFor(()=>text.includes('control outcome is unknown'));view.pty.handleInput('second');view.pty.setDimensions({columns:80,rows:24});

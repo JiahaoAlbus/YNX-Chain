@@ -48,7 +48,7 @@ test('a disconnected legacy controller leaves its original input outcome unknown
 });
 test('an unobserved input receipt cannot retire a completed original task',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-pending-retire-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,retired=0;
- const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onAcknowledge(){retired++;}});await owner.start();
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(pid){assert.equal(pid,12345);},onExit(exit){assert.equal(exit.code,0);},onAcknowledge(){retired++;}});await owner.start();
  try {const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',sequence:1,data:'first'});await waitFor(()=>session.frames.some(frame=>frame.op==='input-accepted'));onExit({exitCode:0});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));assert.equal(retired,0);session.socket.destroy();}
  finally{if(!owner.exited)onExit({exitCode:0});await owner.shutdown();}
 });
@@ -96,17 +96,26 @@ test('an uncertain cancellation keeps the owner and is not repeated after reconn
   const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));second.send({op:'cancel'});await new Promise(resolve=>setTimeout(resolve,30));assert.equal(kills,1);assert.equal(owner.exited,undefined);second.socket.destroy();
  }finally{onExit({exitCode:0});await owner.shutdown();}
 });
+test('a task cannot be confirmed without original identity and completion recorders',{timeout:5000},async t=>{
+ for(const missing of ['identity','completion','asynchronous identity','asynchronous completion','rejected identity','rejected completion'])await t.test(missing,async t=>{
+  const dir=await mkdtemp('/private/tmp/ynxpty-no-evidence-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,retirements=0;
+  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+  const recorder=label=>missing===label?undefined:missing==='asynchronous '+label?()=>Promise.resolve():missing==='rejected '+label?()=>false:()=>{};
+  const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted:recorder('identity'),onExit:recorder('completion'),onAcknowledge(){retirements++;}});await owner.start();onExit({exitCode:0});
+  try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));const exit=session.frames.find(frame=>frame.op==='exit');assert.match(exit.recoveryError,/identity|completion/i);assert.equal(retirements,0);session.socket.destroy();}finally{await owner.shutdown();}
+ });
+});
 test('missing or asynchronous durable retirement cannot acknowledge the original task',{timeout:5000},async t=>{
  for(const callback of [undefined,()=>new Promise(()=>{}),()=>false])await t.test(callback?'unconfirmed callback':'missing callback',async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-no-retirement-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit;
- const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onAcknowledge:callback});await owner.start();onExit({exitCode:0});
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(pid){assert.equal(pid,12345);},onExit(exit){assert.equal(exit.code,0);},onAcknowledge:callback});await owner.start();onExit({exitCode:0});
  try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'||frame.op==='acknowledged'));assert.ok(session.frames.some(frame=>frame.op==='error'&&frame.retirementUnknown===true));assert.equal(session.frames.some(frame=>frame.op==='acknowledged'),false);session.socket.destroy();}finally{await owner.shutdown();}
  });
 });
 test('an uncertain terminal retirement is never repeated after reconnect',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-ack-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,attempts=0;
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
- const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onAcknowledge(){attempts++;throw Error('retirement result unknown');}});await owner.start();onExit({exitCode:0});
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(pid){assert.equal(pid,12345);},onExit(exit){assert.equal(exit.code,0);},onAcknowledge(){attempts++;throw Error('retirement result unknown');}});await owner.start();onExit({exitCode:0});
  try{const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='exit'));first.send({op:'ack'});await waitFor(()=>first.frames.some(frame=>frame.op==='error'));first.socket.destroy();await waitFor(()=>!owner.attached);
   const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='exit'));second.send({op:'ack'});await new Promise(resolve=>setTimeout(resolve,40));assert.equal(attempts,1);assert.ok(second.frames.some(frame=>frame.op==='error'&&frame.retirementUnknown===true));second.socket.destroy();
  }finally{await owner.shutdown();}
@@ -130,7 +139,7 @@ test('Windows ConPTY staging verifies the retained x64 native and worker closure
 test('original PTY accepts input after authenticated detach and reattach without relaunch',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const code=`process.stdout.write('READY\\n');process.stdin.on('data',b=>{let s=b.toString();if(s.includes('one'))process.stdout.write('FIRST\\n');if(s.includes('two')){process.stdout.write('SECOND\\n');process.exit(4)}});`;
- const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onExit:value=>{result=value;}});await owner.start();
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onStarted(pid){assert.ok(pid>1);},onExit:value=>{result=value;}});await owner.start();
  try {
   const bad=client(socket,'0'.repeat(64),request);await new Promise(resolve=>bad.socket.once('close',resolve));assert.equal(owner.attached,false);
   const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='attached'));await waitFor(()=>first.text().includes('READY'));
@@ -170,7 +179,7 @@ test('a real PTY continues output and records its natural exit after an input co
  const dir=await mkdtemp('/private/tmp/ynxpty-control-live-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const wrapped={spawn(...args){const child=pty.spawn(...args);child.write=()=>{throw Error('injected original input failure');};return child;}};
  const code="process.stdout.write('READY\\n');setTimeout(()=>process.stdout.write('STILL_RUNNING\\n'),150);setTimeout(()=>process.exit(7),350)";
- const owner=createPtyOwner({pty:wrapped,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onExit:value=>result=value});await owner.start();
+ const owner=createPtyOwner({pty:wrapped,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,onStarted(pid){assert.ok(pid>1);},onExit:value=>result=value});await owner.start();
  try{const session=client(socket,token,request);await waitFor(()=>session.text().includes('READY'));session.send({op:'input',data:'x'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'));
   await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));assert.match(session.text(),/STILL_RUNNING/);assert.deepEqual(result,{code:7,signal:null});session.socket.destroy();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
@@ -202,7 +211,7 @@ test('an asynchronous write failure while detached is reported to the next origi
 test('a bounded replay reports a gap and authenticated cancellation waits for the original PTY exit',{skip:process.platform==='win32',timeout:30000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let result;
  const code=`process.stdout.write('X'.repeat(6000));setTimeout(()=>{},30000);`;
- const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,maxBytes:1024,onExit:value=>{result=value;}});await owner.start();
+ const owner=createPtyOwner({pty,command:process.execPath,args:['-e',code],cwd:dir,env:process.env,request,token,socket,maxBytes:1024,onStarted(pid){assert.ok(pid>1);},onExit:value=>{result=value;}});await owner.start();
  try {
   await waitFor(()=>owner.offset>=6000);const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));
   await waitFor(()=>session.frames.some(frame=>frame.op==='gap'));assert.ok(session.frames.find(frame=>frame.op==='gap').droppedBytes>0);
