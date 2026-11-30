@@ -1,11 +1,74 @@
 package chain
 
 import (
+	"encoding/hex"
+	"fmt"
 	"math/big"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestContractABIStringReturn(t *testing.T) {
+	abiWord := func(value int) string { return fmt.Sprintf("%064x", value) }
+	encode := func(value string) string {
+		data := hex.EncodeToString([]byte(value))
+		return "0x" + abiWord(32) + abiWord(len(value)) + data + strings.Repeat("00", (32-len(value)%32)%32)
+	}
+	for _, plaintext := range []string{"hello", "你好", "", strings.Repeat("a", 33)} {
+		word := encode(plaintext)
+		if got := decodeContractReturn(word, []string{"string"}); got != plaintext {
+			t.Errorf("decode %q = %q, want %q", word, got, plaintext)
+		}
+	}
+	valid := encode("abc")
+	for _, tc := range []struct {
+		name, data string
+		outputs    []string
+	}{
+		{"offset", "0x" + abiWord(64) + valid[66:], []string{"string"}},
+		{"length", valid[:66] + abiWord(33) + valid[130:], []string{"string"}},
+		{"padding", valid[:len(valid)-2] + "01", []string{"string"}},
+		{"utf8", encode(string([]byte{0xff})), []string{"string"}},
+		{"extra-word", valid + abiWord(0), []string{"string"}},
+		{"multiple-outputs", valid, []string{"string", "uint256"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeContractReturn(tc.data, tc.outputs); got != tc.data {
+				t.Errorf("decode %q = %q, want raw ABI bytes", tc.data, got)
+			}
+		})
+	}
+
+	t.Run("local-static-call", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const artifactPath = "string-fixture.json"
+		// The fixture only returns three ABI words for the text "hello".
+		bytecode := "0x602060005260056020527f68656c6c6f" + strings.Repeat("00", 27) + "60405260606000f3"
+		if err := os.WriteFile(artifactPath, []byte(fmt.Sprintf(`{"deployedBytecode":%q}`, bytecode)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+		const address = "0x0000000000000000000000000000000000000001"
+		devnet.contracts[address] = ContractArtifact{
+			Address: address, ArtifactKind: contractPinnedArtifactKind,
+			CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
+			Functions: []ContractFunctionABI{{
+				Name: "greeting", Signature: "greeting()", Selector: "0x12345678",
+				StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: []string{"string"},
+			}},
+		}
+		got, err := devnet.CallContract(address, "greeting")
+		if err != nil || got.ReturnValue != "hello" || got.EncodedResult != encode("hello") ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected local string return: %+v (%v)", got, err)
+		}
+	})
+}
 
 func TestContractUnsignedABIReturnWidths(t *testing.T) {
 	const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"

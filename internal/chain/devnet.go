@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ethnative"
@@ -5127,6 +5129,12 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	if err != nil || len(payload) < 32 {
 		return ""
 	}
+	if len(outputs) == 1 && outputs[0] == "string" {
+		if value, ok := decodeABIString(payload); ok {
+			return value
+		}
+		return encoded
+	}
 	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && len(payload) == 32 && width != 0 {
 		for _, padding := range payload[width:] {
 			if padding != 0 {
@@ -5160,6 +5168,26 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		}
 	}
 	return word.Text(10)
+}
+
+func decodeABIString(payload []byte) (string, bool) {
+	const wordSize = 32
+	if len(payload) < 2*wordSize || payload[wordSize-1] != wordSize ||
+		bytes.Count(payload[:wordSize-1], []byte{0}) != wordSize-1 {
+		return "", false
+	}
+	length := new(big.Int).SetBytes(payload[wordSize : 2*wordSize])
+	tail := payload[2*wordSize:]
+	if !length.IsUint64() || length.Uint64() > uint64(len(tail)) {
+		return "", false
+	}
+	size := int(length.Uint64())
+	padding := tail[size:]
+	if len(padding) != (wordSize-size%wordSize)%wordSize ||
+		bytes.Count(padding, []byte{0}) != len(padding) || !utf8.Valid(tail[:size]) {
+		return "", false
+	}
+	return string(tail[:size]), true
 }
 
 func fixedBytesABIWidth(output string) int {
