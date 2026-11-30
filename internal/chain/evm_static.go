@@ -279,6 +279,18 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.pushArithmetic(new(big.Int).Not(value))
+		case op == 0x1a && vm.allowIDEOpcodes: // BYTE
+			index, value, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			result := new(big.Int)
+			if index.IsUint64() && index.Uint64() < 32 {
+				var word [32]byte
+				value.FillBytes(word[:])
+				result.SetUint64(uint64(word[index.Uint64()]))
+			}
+			vm.stack = append(vm.stack, result)
 		case op == 0x1b: // SHL
 			shift, value, err := vm.pop2()
 			if err != nil {
