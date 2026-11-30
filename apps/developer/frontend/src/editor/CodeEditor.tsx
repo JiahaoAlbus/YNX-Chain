@@ -299,6 +299,7 @@ export default function CodeEditor({
       <DiffEditor
         original={diffBase}
         modified={activeContent}
+        modifiedModelPath={`file:///${activePath}`}
         language={language}
         theme={editorTheme}
         options={{ automaticLayout: true, readOnly }}
@@ -307,6 +308,7 @@ export default function CodeEditor({
           registerDesktopEditor(original, () => original.getOption(monaco.editor.EditorOption.readOnly));
           registerDesktopEditor(modified, () => modified.getOption(monaco.editor.EditorOption.readOnly));
           editorRef.current = modified;
+          setEditorMount((previous) => previous + 1);
           modified.onDidChangeModelContent(() => {
             const value = modified.getModel()?.getValue();
             if (value !== undefined && value !== contentRef.current) changeCallbackRef.current(value);

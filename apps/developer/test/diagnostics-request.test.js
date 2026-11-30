@@ -43,3 +43,10 @@ test('the editor uses the request gate with the original model and version', asy
   assert.match(source, /setEditorMount\(\(previous\) => previous \+ 1\)/);
   assert.match(source, /\[activePath, files, language, projectId, runtimeId, editorMount\]/);
 });
+
+test('the diff editor binds its modified model to the diagnostic file identity', async () => {
+  const source = await readFile(new URL('../frontend/src/editor/CodeEditor.tsx', import.meta.url), 'utf8');
+  const diffEditor = source.slice(source.indexOf('<DiffEditor'), source.indexOf('</DiffEditor>') === -1 ? source.indexOf('/>', source.indexOf('<DiffEditor')) : source.indexOf('</DiffEditor>'));
+  assert.match(diffEditor, /modifiedModelPath=\{`file:\/\/\/\$\{activePath\}`\}/);
+  assert.match(diffEditor, /setEditorMount\(\(previous\) => previous \+ 1\)/);
+});
