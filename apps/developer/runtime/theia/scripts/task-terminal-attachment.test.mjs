@@ -242,6 +242,23 @@ test('the real Theia creation path never repeats a process after metadata lookup
  const results=await Promise.allSettled([f.widget.start(),f.widget.start()]);
  assert.ok(results.every(row=>row.status==='rejected'&&row.reason===failure));assert.equal(creates,1);
 });
+for(const phase of ['create','metadata'])test(`a backend loss before the original ${phase} reply blocks later terminal operations`,async()=>{
+ const f=fixture({kind:'user'}),calls=[];let disconnect,release;
+ Object.assign(f.widget,{createTerminal:actualCreate,options:{cwd:{toString:()=> 'file:///project'},shellPath:'/bin/sh',shellArgs:[]},term:{cols:80,rows:24},preferences:{},resizeTerminalProcess(){calls.push('resize');},connectTerminalProcess(){calls.push('connect');}});
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{disconnect=fn;return{dispose(){disconnect=undefined;}};};
+ f.widget.shellTerminalServer.create=()=>{calls.push('create');return phase==='create'?new Promise(resolve=>release=resolve):Promise.resolve(17);};
+ f.widget.shellTerminalServer.getProcessInfo=()=>{calls.push('metadata');return new Promise(resolve=>release=resolve);};
+ const first=f.widget.start();await new Promise(resolve=>setImmediate(resolve));disconnect();release(phase==='create'?17:{executable:'/bin/sh'});
+ await assert.rejects(first,/terminal.*connection.*changed/i);await assert.rejects(f.widget.start(),/terminal.*connection.*changed/i);
+ assert.deepEqual(calls,phase==='create'?['create']:['create','metadata']);
+});
+test('a late missing-attachment reply after backend loss cannot create a fallback shell',async()=>{
+ const f=fixture({kind:'user'}),calls=[];let disconnect,release;f.widget.attachTerminal=actualAttach;f.widget.logger={warn(){}};
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{disconnect=fn;return{dispose(){disconnect=undefined;}};};
+ f.widget.shellTerminalServer.attach=()=>{calls.push('attach');return new Promise(resolve=>release=resolve);};f.widget.shellTerminalServer.create=async()=>{calls.push('create');return 18;};f.widget.connectTerminalProcess=()=>calls.push('connect');
+ const first=f.widget.start(17);await new Promise(resolve=>setImmediate(resolve));disconnect();release(-1);
+ await assert.rejects(first,/terminal.*connection.*changed/i);await assert.rejects(f.widget.start(17),/terminal.*connection.*changed/i);assert.deepEqual(calls,['attach']);
+});
 for(const missing of ['create','metadata'])test(`a lost ${missing} reply cannot hang or replay real terminal creation`,async()=>{
  const f=fixture({kind:'user',timeout:10}),calls=[];let release,connected=0;
  Object.assign(f.widget,{createTerminal:actualCreate,options:{cwd:{toString:()=> 'file:///project'},shellPath:'/bin/sh',shellArgs:[]},term:{cols:80,rows:24},preferences:{}});

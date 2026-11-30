@@ -151,6 +151,12 @@ function installOn(prototype, timeoutMs = 10000) {
     const started = Date.now();
     let failed = false, creationDispatched = false, attachmentStarted = false, startConnectionLost = false;
     const startConnectionSubscription = typeof server.onDidCloseConnection === 'function' ? server.onDidCloseConnection(() => { startConnectionLost = true; }) : undefined;
+    const checkStartConnection = () => {
+      if (!startConnectionLost) return;
+      const error = Error('Original terminal connection changed during startup; its outcome is unconfirmed.');
+      if (!uncertainStarts.has(widget)) uncertainStarts.set(widget, error);
+      throw error;
+    };
     const ownAttach = Object.getOwnPropertyDescriptor(widget, 'attachTerminal'), originalAttach = widget.attachTerminal;
     const guardedAttach = typeof originalAttach === 'function' ? async function (id) {
       const actual = await originalAttach.call(this, id);
@@ -191,6 +197,7 @@ function installOn(prototype, timeoutMs = 10000) {
     // its output channel opens unregisters the retained backend ring buffer.
     const wrapped = new Proxy(server, { get(target, key) {
       if (key === 'create' || key === 'getProcessInfo') return (...values) => {
+        checkStartConnection();
         if (key === 'create') creationDispatched = true;
         const result = target[key](...values);
         if (!creationDispatched) return result;
@@ -200,17 +207,19 @@ function installOn(prototype, timeoutMs = 10000) {
             const error = Error(`Original terminal ${key === 'create' ? 'creation' : 'process information'} timed out; its outcome is unconfirmed.`);
             uncertainStarts.set(widget, error); reject(error);
           }, timeoutMs);
-        })]).finally(() => clearTimeout(timer));
+        })]).then(value => { checkStartConnection(); return value; }).finally(() => clearTimeout(timer));
       };
       if (key === 'attach') return async (...values) => {
         let attachTimer;
         try {
-          return await Promise.race([Promise.resolve().then(() => target.attach(...values)), new Promise((_, reject) => {
+          checkStartConnection();
+          const value = await Promise.race([Promise.resolve().then(() => { checkStartConnection(); return target.attach(...values); }), new Promise((_, reject) => {
             attachTimer = setTimeout(() => {
               const error = Error('Original terminal attach timed out; its outcome is unconfirmed.');
               uncertainStarts.set(widget, error); reject(error);
             }, timeoutMs);
           })]);
+          checkStartConnection(); return value;
         } finally { clearTimeout(attachTimer); }
       };
       if (key !== 'onAttachAttempted') return Reflect.get(target, key, target);
