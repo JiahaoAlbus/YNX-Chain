@@ -81,6 +81,17 @@ func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
 	if got := storageValue(storage, slot); got.Sign() != 0 {
 		t.Fatalf("invalid value at the canonical key should take precedence over legacy keys, got %s", got)
 	}
+	wide := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ raw, want string }{
+		{"", "0"}, {"0x", "0"}, {"0x0a", "a"}, {"ABCD", "abcd"},
+		{"0x" + wide, wide}, {"0x" + wide + "ff", wide},
+		{"0x" + wide + "gz", "0"}, {"0x" + wide + "1", "0"},
+	} {
+		storage[canonical] = tc.raw
+		if got := storageValue(storage, slot).Text(16); got != tc.want {
+			t.Fatalf("stored word %q returned %s, want %s", tc.raw, got, tc.want)
+		}
+	}
 }
 
 func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
