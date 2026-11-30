@@ -34,28 +34,12 @@ type PQContractTransaction struct {
 }
 
 func EncodePQContractTransaction(wire []byte, source string, material *chain.ConsensusContractMaterial) ([]byte, error) {
-	if len(wire) == 0 || len(wire) > chain.MaxPQActionMemberBytes {
-		return nil, errors.New("PQ contract member size is invalid")
-	}
-	m, err := ynxbatch.DecodeMember(wire)
+	_, action, err := decodePQContractMember(wire)
 	if err != nil {
 		return nil, err
 	}
-	a, err := ynxauth.DecodeAction(m.Message)
-	if err != nil {
+	if err := validatePQContractMaterial(action.Kind, source, material); err != nil {
 		return nil, err
-	}
-	switch a.Kind {
-	case ynxauth.ActionContractDeploy:
-		if material == nil || len(source) == 0 || len(source) > 64<<10 || source != strings.TrimSpace(source) || len(material.ArtifactFile) == 0 || len(material.ArtifactFile) > 128<<10 || len(material.BuildInfoFile) == 0 || len(material.BuildInfoFile) > 16<<20 {
-			return nil, errors.New("PQ deployment requires bounded actual source/artifact/build-info")
-		}
-	case ynxauth.ActionContractExecute:
-		if source != "" || material != nil {
-			return nil, errors.New("PQ call cannot replace compiler material")
-		}
-	default:
-		return nil, errors.New("ABCI PQ action kind is not enabled")
 	}
 	raw, err := json.Marshal(PQContractTransaction{Version: 1, Type: PQActionType, WireHex: hex.EncodeToString(wire), Source: source, Material: material})
 	if err != nil || len(raw) > MaxPQContractTransactionBytes {
@@ -64,29 +48,64 @@ func EncodePQContractTransaction(wire []byte, source string, material *chain.Con
 	return raw, nil
 }
 
+func decodePQContractMember(wire []byte) (ynxbatch.Member, ynxauth.Action, error) {
+	if len(wire) == 0 || len(wire) > chain.MaxPQActionMemberBytes {
+		return ynxbatch.Member{}, ynxauth.Action{}, errors.New("PQ contract member size is invalid")
+	}
+	member, err := ynxbatch.DecodeMember(wire)
+	if err != nil {
+		return ynxbatch.Member{}, ynxauth.Action{}, err
+	}
+	action, err := ynxauth.DecodeAction(member.Message)
+	return member, action, err
+}
+
+func validatePQContractMaterial(kind, source string, material *chain.ConsensusContractMaterial) error {
+	switch kind {
+	case ynxauth.ActionContractDeploy:
+		if material == nil || len(source) == 0 || len(source) > 64<<10 || source != strings.TrimSpace(source) || len(material.ArtifactFile) == 0 || len(material.ArtifactFile) > 128<<10 || len(material.BuildInfoFile) == 0 || len(material.BuildInfoFile) > 16<<20 {
+			return errors.New("PQ deployment requires bounded actual source/artifact/build-info")
+		}
+	case ynxauth.ActionContractExecute:
+		if source != "" || material != nil {
+			return errors.New("PQ call cannot replace compiler material")
+		}
+	default:
+		return errors.New("ABCI PQ action kind is not enabled")
+	}
+	return nil
+}
+
 func DecodePQContractTransaction(raw []byte) (PQContractTransaction, []byte, ynxauth.Action, error) {
+	envelope, wire, _, action, err := decodePQContractTransport(raw)
+	return envelope, wire, action, err
+}
+
+func decodePQContractTransport(raw []byte) (PQContractTransaction, []byte, ynxbatch.Member, ynxauth.Action, error) {
 	var e PQContractTransaction
-	var a ynxauth.Action
 	if len(raw) == 0 || len(raw) > MaxPQContractTransactionBytes {
-		return e, nil, a, errors.New("PQ contract transport size is invalid")
+		return e, nil, ynxbatch.Member{}, ynxauth.Action{}, errors.New("PQ contract transport size is invalid")
 	}
 	if err := json.Unmarshal(raw, &e); err != nil {
-		return e, nil, a, err
+		return e, nil, ynxbatch.Member{}, ynxauth.Action{}, err
 	}
 	wire, err := hex.DecodeString(e.WireHex)
-	if err != nil || e.Version != 1 || e.Type != PQActionType || hex.EncodeToString(wire) != e.WireHex {
-		return e, nil, a, errors.New("noncanonical PQ contract envelope")
+	// DecodeString checks the complete hex alphabet and length. Its only
+	// accepted alternative spelling is uppercase A–F.
+	if err != nil || e.Version != 1 || e.Type != PQActionType || strings.IndexAny(e.WireHex, "ABCDEF") >= 0 {
+		return e, nil, ynxbatch.Member{}, ynxauth.Action{}, errors.New("noncanonical PQ contract envelope")
 	}
-	canonical, err := EncodePQContractTransaction(wire, e.Source, e.Material)
+	member, action, err := decodePQContractMember(wire)
+	if err != nil || validatePQContractMaterial(action.Kind, e.Source, e.Material) != nil {
+		return e, nil, ynxbatch.Member{}, ynxauth.Action{}, errors.New("noncanonical PQ contract transport")
+	}
+	// Version, type, wire spelling, action and material now satisfy the
+	// encoder's checks. The original bounded bytes must equal its JSON form.
+	canonical, err := json.Marshal(e)
 	if err != nil || !bytes.Equal(raw, canonical) {
-		return e, nil, a, errors.New("noncanonical PQ contract transport")
+		return e, nil, ynxbatch.Member{}, ynxauth.Action{}, errors.New("noncanonical PQ contract transport")
 	}
-	m, err := ynxbatch.DecodeMember(wire)
-	if err != nil {
-		return e, nil, a, err
-	}
-	a, err = ynxauth.DecodeAction(m.Message)
-	return e, wire, a, err
+	return e, wire, member, action, nil
 }
 
 type pqContractHistoryRecord struct {
@@ -127,18 +146,14 @@ func (a *Application) applyPQContractAction(state executionState, raw []byte, he
 	fail := func(err error) (executionState, transactionExecution, error) {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	e, wire, action, err := DecodePQContractTransaction(raw)
+	e, wire, member, action, err := decodePQContractTransport(raw)
 	if err != nil {
 		return fail(err)
 	}
 	if height <= 0 || state.accountPolicy == nil || action.NativeChainID != uint64(a.migration.Network.ChainID) || !bytes.Equal(action.ChainID, state.accountPolicy.NetworkID) {
 		return fail(errors.New("PQ contract requires actual policy, network and block context"))
 	}
-	m, err := ynxbatch.DecodeMember(wire)
-	if err != nil {
-		return fail(err)
-	}
-	if err = a.pqCertificateCache.VerifyDecodedMember(state.accountPolicy, action.Owner, ynxauth.TransactionPurpose, m.Message, m, uint64(height)); err != nil {
+	if err = a.pqCertificateCache.VerifyDecodedMember(state.accountPolicy, action.Owner, ynxauth.TransactionPurpose, member.Message, member, uint64(height)); err != nil {
 		return fail(err)
 	}
 	nativeHash, abciHash := SignedTransactionHash(wire), SignedTransactionHash(raw)
