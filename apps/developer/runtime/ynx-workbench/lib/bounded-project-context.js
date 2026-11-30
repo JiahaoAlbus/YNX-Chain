@@ -27,8 +27,9 @@ function readProjectContext(api, timeoutMs = 1000, owner = api) {
 function retryWhenProjectContextAvailable(owner, error, retry) {
   const signal = error?.code === 'PROJECT_CONTEXT_PENDING_LIMIT' && error.whenAvailable;
   if (!signal || typeof signal.then !== 'function') return;
-  let hooks = availabilityHooks.get(owner); if (!hooks) { hooks = new WeakSet(); availabilityHooks.set(owner, hooks); }
-  if (hooks.has(signal)) return; hooks.add(signal);
-  void signal.then(() => { hooks.delete(signal); return retry(); }, () => { hooks.delete(signal); }).catch(() => {});
+  let hooks = availabilityHooks.get(owner); if (!hooks) { hooks = new WeakMap(); availabilityHooks.set(owner, hooks); }
+  const previous = hooks.get(signal); if (previous) { previous.retry = retry; return; }
+  const hook = { retry }; hooks.set(signal, hook);
+  void signal.then(() => { hooks.delete(signal); return hook.retry(); }, () => { hooks.delete(signal); }).catch(() => {});
 }
 module.exports = { readProjectContext, retryWhenProjectContextAvailable };

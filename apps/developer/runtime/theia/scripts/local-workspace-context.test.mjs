@@ -8,6 +8,7 @@ const {localProjectContext}=require('../../ynx-workbench/lib/local-project-conte
 const URI = require('@theia/core/lib/common/uri').default;
 const { Emitter } = require('@theia/core/lib/common/event');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+const { readProjectContext } = require('../../ynx-workbench/lib/bounded-project-context');
 // Execute unchanged owned CJS with the retained installation's normal module
 // search paths: the producer normally copies it into that installation.
 const ownedPath = fileURLToPath(new URL('../../ynx-workbench/lib/local-workspace-context.js', import.meta.url));
@@ -382,12 +383,37 @@ test('two stalled project reads offer a verified retry without binding their lat
  let calls=0;const late=[];const f=fixture(t,{contextTimeoutMs:10,getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',workspace:boundPath});}});let alerts=0;
  f.messages.error=(_message,action)=>{alerts++;return Promise.resolve(action);};await f.contribution.onStart();await settle();await settle();assert.equal(alerts,1);assert.equal(calls,4);assert.equal(f.contribution.boundRoot.toString(),bound.toString());for(const resolve of late)resolve({mode:'local',workspace:'/private/tmp/wrong'});await settle();assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.listeners,1);
 });
+test('project startup rechecks current context when another component releases query capacity',async t=>{
+ let calls=0,choose;const pending=[];const f=fixture(t,{contextTimeoutMs:2,getContext(){if(++calls<=16)return new Promise(resolve=>pending.push(resolve));return Promise.resolve({mode:'local',workspace:boundPath});}});f.messages.error=()=>new Promise(resolve=>choose=resolve);
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(f.contribution.context,1),/timed out/);
+ await f.contribution.onStart();assert.equal(calls,16);assert.equal(f.contribution.boundRoot,undefined);
+ pending.shift()({mode:'local',workspace:'/private/tmp/stale'});
+ for(let index=0;index<100&&!f.contribution.boundRoot;index++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.equal(calls,18);assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.posted.length,0);
+ choose('Retry');await settle();assert.equal(calls,18);
+ for(const resolve of pending)resolve({mode:'local',workspace:'/private/tmp/stale'});
+});
+test('a stopped project window does not restart when shared context capacity returns',async t=>{
+ let calls=0;const pending=[];const f=fixture(t,{contextTimeoutMs:2,getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}});
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(f.contribution.context,1),/timed out/);
+ await f.contribution.onStart();f.contribution.onStop();for(const resolve of pending)resolve({mode:'local',workspace:boundPath});await settle();
+ assert.equal(calls,16);assert.equal(f.contribution.boundRoot,undefined);assert.equal(f.posted.length,0);
+});
+test('latest project root verification resumes when shared query capacity returns',async t=>{
+ const f=fixture(t,{contextTimeoutMs:2});await f.contribution.onStart();await settle();let calls=0,healthy=false;const pending=[];
+ Object.defineProperty(f.workspace,'roots',{get(){calls++;return healthy?Promise.resolve([{resource:bound}]):new Promise(resolve=>pending.push(resolve));}});
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext({getContext:()=>f.workspace.roots},1,f.workspace),/timed out/);
+ f.change([bound]);await settle();f.change([bound]);await settle();assert.equal(calls,16);
+ healthy=true;pending.shift()([{resource:wrong}]);for(let index=0;index<100&&calls<17;index++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.equal(calls,17);assert.equal(f.contribution.boundRoot.toString(),bound.toString());assert.equal(f.opened.length,0);assert.equal(f.posted.length,0);
+ for(const resolve of pending)resolve([{resource:wrong}]);
+});
 test('repeated stalled root lookups share one bound and recover after an original settles',async t=>{
  const f=fixture(t,{contextTimeoutMs:2});await f.contribution.onStart();await settle();let reads=0,failures=0,healthy=false;const pending=[];f.messages.error=()=>{failures++;};
  Object.defineProperty(f.workspace,'roots',{get(){reads++;return healthy?Promise.resolve([{resource:bound}]):new Promise(resolve=>pending.push(resolve));}});
  for(let index=0;index<8;index++){f.change([bound]);const deadline=Date.now()+2000;while(failures<=index && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(failures,index+1);}
  assert.equal(reads,16);f.change([bound]);await settle();assert.equal(reads,16);
- pending.shift()([{resource:wrong}]);await settle();healthy=true;f.change([bound]);await settle();assert.equal(reads,17);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+ healthy=true;pending.shift()([{resource:wrong}]);for(let index=0;index<100&&reads<17;index++)await new Promise(resolve=>setTimeout(resolve,2));assert.equal(reads,17);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
  for(const resolve of pending)resolve([{resource:wrong}]);await settle();assert.equal(f.opened.length,0);
 });
 test('a stalled workspace root read retries and cannot hide a changed project',async t=>{

@@ -1,5 +1,5 @@
 const URI = require('@theia/core/lib/common/uri').default;
-const { readProjectContext } = require('./bounded-project-context');
+const { readProjectContext, retryWhenProjectContextAvailable } = require('./bounded-project-context');
 // A URL fragment is navigation, not a newly opened native project.
 class LocalWorkspaceContext {
   constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.pickerTimeoutMs = options.pickerTimeoutMs ?? 10000; this.workspaceReadyTimeoutMs = options.workspaceReadyTimeoutMs ?? 15000; this.readyWaiters = new Set(); }
@@ -92,7 +92,8 @@ class LocalWorkspaceContext {
       if(this.stopped) return;
       // A transient read failure must not permanently disable project binding.
       try { context = await readProjectContext(this.context, this.contextTimeoutMs); }
-      catch {
+      catch (error) {
+        retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.starting).catch(()=>{}).then(()=>{if(!this.stopped)return this.onStart();}));
         this.reportVerificationFailure();
         return;
       }
@@ -124,9 +125,10 @@ class LocalWorkspaceContext {
         if (!Array.isArray(roots)) throw Error('Workspace root response is invalid.');
         rootUris = roots.map(root => { if (!root?.resource || typeof root.resource.toString !== 'function') throw Error('Workspace root response is invalid.'); const uri = root.resource.toString(); if (typeof uri !== 'string' || !uri) throw Error('Workspace root response is invalid.'); return uri; });
       }
-      catch {
+      catch (error) {
         if (this.stopped || sequence !== checkSequence) return;
         if (allowRetry) return check(false);
+        retryWhenProjectContextAvailable(this,error,()=>{if(!this.stopped && sequence===checkSequence)return check();});
         const retry = this.translate('retryProjectVerification', 'Retry');
         try {
           Promise.resolve(this.messages.error?.(this.translate('workspaceContextUnavailable', 'Could not verify the open project. Check the project before continuing.'), retry))
