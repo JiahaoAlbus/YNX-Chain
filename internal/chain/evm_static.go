@@ -378,11 +378,19 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			if a.IsUint64() && b.IsUint64() {
+				vm.pushIDEUint64(a.Uint64() | b.Uint64())
+				continue
+			}
 			vm.stack = append(vm.stack, new(big.Int).Or(a, b))
 		case op == 0x18 && vm.allowIDEOpcodes: // XOR
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
+			}
+			if a.IsUint64() && b.IsUint64() {
+				vm.pushIDEUint64(a.Uint64() ^ b.Uint64())
+				continue
 			}
 			vm.stack = append(vm.stack, new(big.Int).Xor(a, b))
 		case op == 0x19 && vm.allowIDEOpcodes: // NOT
