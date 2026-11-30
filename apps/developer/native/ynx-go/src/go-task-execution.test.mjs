@@ -222,6 +222,13 @@ test('a Go embed discovery failure keeps the original error without starting a b
   f.hooks.embedInputs=()=>{throw failure;};await assert.rejects(f.workflow.build(),error=>error===failure);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+test('a missing Go embed pattern retains its original cause and removes terminal control characters',async()=>{
+ const f=await requestFixture(),diagnostic=Error('pattern assets/missing.txt: no matching files found\x1b[31m'),failure=Object.assign(Error('original listing failure',{cause:diagnostic}),{code:'YNX_GO_EMBED_UNAVAILABLE'});
+ try{
+  f.hooks.embedInputs=()=>{throw failure;};await assert.rejects(f.workflow.build(),error=>error.cause===failure && /assets\/missing\.txt/.test(error.message) && !error.message.includes('\x1b'));
+  assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('cancelled Go embed reads remain bounded until their original replies settle',{timeout:2000},async()=>{
  const f=await requestFixture(),replies=[];try{
   f.hooks.embedInputs=()=>new Promise(resolve=>replies.push(resolve));
@@ -284,7 +291,7 @@ test('Go embed input listing uses the admitted toolchain for build and test reso
   assert.deepEqual(await listGoEmbedInputs(go,root,env,root,true),[join(root,'main.txt'),join(root,'test.txt')]);
   await rm(join(root,'test.txt'));assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[join(root,'main.txt')]);
   await assert.rejects(listGoEmbedInputs(go,root,env,root,true),/embedded resources.*unavailable/i);
-  await rm(join(root,'main.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),/embedded resources.*unavailable/i);
+  await rm(join(root,'main.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),error=>/embedded resources.*unavailable/i.test(error.message) && /main\.txt/.test(error.cause?.message));
  }finally{await rm(root,{recursive:true,force:true});}
 });
 test('Go embed input listing follows local package dependencies and retains their missing-resource error',{skip:!process.env.YNX_TEST_REAL_GO_ROOT},async()=>{

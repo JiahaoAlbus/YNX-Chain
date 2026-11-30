@@ -16,7 +16,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(pending.size>=2)throw Error(t('Earlier Go embedded resource discovery is still pending. Wait before retrying.'));
   const original=Promise.resolve().then(()=>{signal.throwIfAborted();return listGoEmbedInputs(command,cwd,env,root,includeTests,signal);});pending.add(original);
   void original.then(()=>pending.delete(original),()=>pending.delete(original));
-  return waitForSignal(()=>original,signal);
+  try{return await waitForSignal(()=>original,signal);}
+  catch(error){
+   if(error?.code==='YNX_GO_EMBED_UNAVAILABLE' && typeof error.cause?.message==='string') {
+    // Go's diagnostic identifies the missing pattern. Keep the original
+    // cause, but do not allow control characters into a task terminal.
+    const detail=error.cause.message.replace(/[\u0000-\u001f\u007f-\u009f]/g,' ').slice(0,512);
+    throw Error(`${t('Go embedded resources are unavailable. Save the original resource files before running.')} ${detail}`,{cause:error});
+   }
+   throw error;
+  }
  }
  async function resolveForeignScopes(signal) {
   const executions=api.tasks?.taskExecutions,root=environment.YNX_LOCAL_WORKSPACE;

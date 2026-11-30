@@ -32,8 +32,11 @@ async function listGoEmbedInputs(command, cwd, env, root, includeTests, signal) 
       if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) throw Error('Invalid Go embedded resource listing.');
       if (patterns.length) { patternDirectories.add(pkg.Dir); patternRecords.push({ directory: pkg.Dir, patterns }); }
     }
-    if (pkg.Error && /pattern .*: (?:no matching files found|cannot embed)/i.test(String(pkg.Error.Err || '')))
-      throw Error('Go embedded resources are unavailable. Save the original resource files before running.');
+    if (pkg.Error && /pattern .*: (?:no matching files found|cannot embed)/i.test(String(pkg.Error.Err || ''))) {
+      const error = Error('Go embedded resources are unavailable. Save the original resource files before running.', { cause: Error(String(pkg.Error.Err)) });
+      error.code = 'YNX_GO_EMBED_UNAVAILABLE';
+      throw error;
+    }
     const names = [pkg.EmbedFiles, ...(includeTests ? [pkg.TestEmbedFiles, pkg.XTestEmbedFiles] : [])];
     for (const group of names) {
       if (group === undefined) continue;
