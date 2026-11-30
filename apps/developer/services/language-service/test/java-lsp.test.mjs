@@ -21,6 +21,7 @@ for (const scenario of ["empty", "provisional"]) test(`Java diagnostics accept $
       },
     });
     assert.deepEqual(result.result.map(item => item.code), scenario === "empty" ? [] : ["100"]);
+    assert.equal(result.workspaceRootUri, "file:///fixture");
     assert.ok(child.exitCode !== null || child.signalCode !== null);
   } finally { clearTimeout(timer); }
 });

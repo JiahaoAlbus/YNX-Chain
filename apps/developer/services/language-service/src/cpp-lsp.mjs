@@ -33,7 +33,7 @@ async function runStdioLanguageRequestNow({files,activePath,operation,position,n
       else if(operation==="documentSymbols")result=await rpc.request("textDocument/documentSymbol",{textDocument},requestTimeout);
       else result=await rpc.request("textDocument/formatting",{textDocument,options:{tabSize:2,insertSpaces:true}},requestTimeout);
       if(options.signal?.aborted)throw options.signal.reason;
-      return{protocolVersion:"ynx-code/v1",language:config.language,operation,result,server:{name:config.serverName,capabilities:initialized.capabilities||{}},sandbox:{kind:sandbox.kind,network:false}};
+      return{protocolVersion:"ynx-code/v1",language:config.language,operation,result,workspaceRootUri:rootUri,server:{name:config.serverName,capabilities:initialized.capabilities||{}},sandbox:{kind:sandbox.kind,network:false}};
     }finally{await rpc.close();mayRelease=true}
   }finally{if(mayRelease){await processHandle?.cleanup?.();if(root)await rm(root,{recursive:true,force:true})}}
 }
