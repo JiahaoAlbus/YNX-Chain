@@ -363,7 +363,12 @@ func validateIDECommittedState(state CommittedState) error {
 		contracts[contract.Address], previous = contract, contract.Address
 	}
 	previous = ""
-	receipts := make(map[string]BFTEVMReceipt, len(state.EVMReceipts))
+	// Value-only history still needs receipt and ordering validation. Only
+	// global logs and IDE idempotency records look up receipts by hash.
+	var receipts map[string]BFTEVMReceipt
+	if len(state.EVMLogs) != 0 || len(state.IDEIdempotency) != 0 {
+		receipts = make(map[string]BFTEVMReceipt, len(state.EVMReceipts))
+	}
 	expectedLogs := make(map[string]int)
 	for _, receipt := range state.EVMReceipts {
 		if previous != "" && receipt.TxHash <= previous {
@@ -375,7 +380,10 @@ func validateIDECommittedState(state CommittedState) error {
 		for _, log := range receipt.Logs {
 			expectedLogs[log.AuditHash]++
 		}
-		receipts[receipt.TxHash], previous = receipt, receipt.TxHash
+		if receipts != nil {
+			receipts[receipt.TxHash] = receipt
+		}
+		previous = receipt.TxHash
 	}
 	for _, log := range state.EVMLogs {
 		if !IsNativeAddress(log.Address) || !validResourceTxHash(log.TxHash) || log.BlockHeight <= 0 || !ideDataPattern.MatchString(log.Data) || log.AuditHash != bftEVMLogAuditHash(log) {

@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -84,6 +85,33 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	queryJSON(t, restarted, "/ide/contracts/"+address, &restored)
 	if string(mustJSON(t, restored)) != string(mustJSON(t, contractAfterQuery(t, app, address))) {
 		t.Fatal("IDE contract state changed after restart")
+	}
+	var restoredReceipt BFTEVMReceipt
+	queryJSON(t, restarted, "/evm/receipts/"+callHash, &restoredReceipt)
+	var restoredLogs []BFTEVMLog
+	queryJSON(t, restarted, "/evm/logs", &restoredLogs)
+	if !bytes.Equal(mustJSON(t, restoredReceipt), mustJSON(t, callReceipt)) ||
+		!bytes.Equal(mustJSON(t, restoredLogs), mustJSON(t, logs)) {
+		t.Fatal("IDE receipt or global log changed after restart")
+	}
+
+	// Each consumer must be sufficient on its own to index receipt hashes.
+	logsOnly := restarted.committed
+	logsOnly.IDEIdempotency = nil
+	if err := validateIDECommittedState(logsOnly); err != nil {
+		t.Fatalf("logs without idempotency records: %v", err)
+	}
+	idempotencyOnly := restarted.committed
+	idempotencyOnly.EVMLogs = nil
+	// A deployment has an idempotency record, but emits no log.
+	idempotencyOnly.EVMReceipts = []BFTEVMReceipt{deploymentReceipt}
+	index, ok := ideIdempotencyIndex(idempotencyOnly.IDEIdempotency, IDEIdempotencyID(signer, deploy.IdempotencyKey))
+	if !ok {
+		t.Fatal("deployment idempotency record missing")
+	}
+	idempotencyOnly.IDEIdempotency = idempotencyOnly.IDEIdempotency[index : index+1]
+	if err := validateIDECommittedState(idempotencyOnly); err != nil {
+		t.Fatalf("idempotency record without logs: %v", err)
 	}
 	var tamperedState CommittedState
 	stateRaw, err := os.ReadFile(statePath)
