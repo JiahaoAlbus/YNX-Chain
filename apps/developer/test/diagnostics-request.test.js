@@ -38,4 +38,8 @@ test('the editor uses the request gate with the original model and version', asy
   assert.match(source, /monaco\.editor\.getModel\(uri\) === model/);
   assert.match(source, /model\.getVersionId\(\) === version/);
   assert.match(source, /cancelRequest\?\.\(\)/);
+  // Monaco may finish loading after the initial debounce has already fired.
+  // Mounting must schedule the effect again for that newly available model.
+  assert.match(source, /setEditorMount\(\(previous\) => previous \+ 1\)/);
+  assert.match(source, /\[activePath, files, language, projectId, runtimeId, editorMount\]/);
 });

@@ -10,7 +10,7 @@ import JsonWorker from "../workers/json.worker?worker";
 import CssWorker from "../workers/css.worker?worker";
 import HtmlWorker from "../workers/html.worker?worker";
 import TsWorker from "../workers/typescript.worker?worker";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { languageRequest } from "../runtime/client";
 import type { InstalledExtension } from "../runtime/client";
 import { registerDesktopEditor } from "./native-edit";
@@ -91,6 +91,7 @@ export default function CodeEditor({
   onDiagnostics,
   revealLocation,
 }: Props) {
+  const [editorMount, setEditorMount] = useState(0);
   const selectedTheme = extensions
       .flatMap((extension) =>
         extension.manifest.contributes.themes.map((value) => ({
@@ -252,7 +253,7 @@ export default function CodeEditor({
       );
     }, 700);
     return () => { clearTimeout(timer); cancelRequest?.(); };
-  }, [activePath, files, language, projectId, runtimeId]);
+  }, [activePath, files, language, projectId, runtimeId, editorMount]);
   useEffect(() => {
     if (!revealLocation || revealLocation.path !== activePath) return;
     const timer = setTimeout(() => {
@@ -324,6 +325,7 @@ export default function CodeEditor({
         onMount={(editor) => {
           registerDesktopEditor(editor, () => editor.getOption(monaco.editor.EditorOption.readOnly));
           editorRef.current = editor;
+          setEditorMount((previous) => previous + 1);
           decorations.current = editor.createDecorationsCollection();
           editor.onMouseDown((event) => {
             if (
