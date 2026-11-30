@@ -20,6 +20,7 @@ func main() {
 	localFixture := flag.Bool("local-fixture", false, "create a local-only four-validator migration fixture")
 	fixtureBalance := flag.Int64("fixture-balance", 1000, "local-only fixture signer YNXT balance; used only with -local-fixture")
 	fixtureAccountPQ := flag.Bool("fixture-account-pq", false, "include a disposable source-registered PQ account; requires -local-fixture")
+	fixtureRotatePQ := flag.Bool("fixture-rotate-account-pq", false, "rotate the disposable PQ account in the source ledger; requires -fixture-account-pq")
 	fixtureRevokePQ := flag.Bool("fixture-revoke-account-pq", false, "revoke the disposable PQ account in the source ledger; requires -fixture-account-pq")
 	consensusMaxGas := flag.Int64("consensus-max-gas", 0, "optional positive CometBFT block max_gas for local evidence; zero keeps the default unlimited profile")
 	ephemeral := flag.Bool("ephemeral", false, "required acknowledgement that generated keys are local-only and disposable")
@@ -27,13 +28,14 @@ func main() {
 	baseRPC := flag.Int("base-rpc-port", 27757, "first local RPC port")
 	baseABCI := flag.Int("base-abci-port", 27858, "first local ABCI port")
 	flag.Parse()
-	if err := run(*output, *migrationPath, *localFixture, *ephemeral, *fixtureAccountPQ, *fixtureRevokePQ, *fixtureBalance, *consensusMaxGas, *baseP2P, *baseRPC, *baseABCI); err != nil {
+	policy := fixturePQPolicy{register: *fixtureAccountPQ, rotate: *fixtureRotatePQ, revoke: *fixtureRevokePQ}
+	if err := run(*output, *migrationPath, *localFixture, *ephemeral, policy, *fixtureBalance, *consensusMaxGas, *baseP2P, *baseRPC, *baseABCI); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(output, migrationPath string, localFixture, ephemeral, fixtureAccountPQ, fixtureRevokePQ bool, fixtureBalance, consensusMaxGas int64, baseP2P, baseRPC, baseABCI int) error {
+func run(output, migrationPath string, localFixture, ephemeral bool, policy fixturePQPolicy, fixtureBalance, consensusMaxGas int64, baseP2P, baseRPC, baseABCI int) error {
 	if !ephemeral {
 		return errors.New("-ephemeral acknowledgement is required; generated keys must never be used for remote testnet or custody")
 	}
@@ -43,10 +45,13 @@ func run(output, migrationPath string, localFixture, ephemeral, fixtureAccountPQ
 	if localFixture == (strings.TrimSpace(migrationPath) != "") {
 		return errors.New("choose exactly one of -local-fixture or -migration-state")
 	}
-	if fixtureAccountPQ && !localFixture {
+	if policy.register && !localFixture {
 		return errors.New("-fixture-account-pq requires -local-fixture")
 	}
-	if fixtureRevokePQ && !fixtureAccountPQ {
+	if policy.rotate && !policy.register {
+		return errors.New("-fixture-rotate-account-pq requires -fixture-account-pq")
+	}
+	if policy.revoke && !policy.register {
 		return errors.New("-fixture-revoke-account-pq requires -fixture-account-pq")
 	}
 	if consensusMaxGas < 0 {
@@ -59,7 +64,7 @@ func run(output, migrationPath string, localFixture, ephemeral, fixtureAccountPQ
 		if fixtureBalance <= 0 {
 			return errors.New("-fixture-balance must be positive")
 		}
-		migration, fixtureSigner, err = localMigrationFixture(fixtureBalance, fixtureAccountPQ, fixtureRevokePQ)
+		migration, fixtureSigner, err = localMigrationFixture(fixtureBalance, policy)
 		if fixtureSigner != nil {
 			defer fixtureSigner.Zero()
 		}
@@ -110,7 +115,7 @@ func run(output, migrationPath string, localFixture, ephemeral, fixtureAccountPQ
 	return nil
 }
 
-func localMigrationFixture(fixtureBalance int64, accountPQ, revokePQ bool) (chain.ConsensusMigrationState, *secp256k1.PrivateKey, error) {
+func localMigrationFixture(fixtureBalance int64, policy fixturePQPolicy) (chain.ConsensusMigrationState, *secp256k1.PrivateKey, error) {
 	if fixtureBalance <= 0 {
 		return chain.ConsensusMigrationState{}, nil, errors.New("local fixture balance must be positive")
 	}
@@ -133,8 +138,8 @@ func localMigrationFixture(fixtureBalance int64, accountPQ, revokePQ bool) (chai
 		return chain.ConsensusMigrationState{}, fixtureSigner, err
 	}
 	funded := devnet.ProduceBlock()
-	if accountPQ {
-		if err := registerLocalFixtureAccountPQ(devnet, fixtureSigner, fixtureAddress, funded.Height+1, revokePQ); err != nil {
+	if policy.register {
+		if err := registerLocalFixtureAccountPQ(devnet, fixtureSigner, fixtureAddress, funded.Height+1, policy); err != nil {
 			return chain.ConsensusMigrationState{}, fixtureSigner, err
 		}
 	}
