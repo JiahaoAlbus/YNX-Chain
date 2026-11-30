@@ -616,12 +616,12 @@ jobs:
           go version -m "$comet" | grep -F 'vcs.modified=false'
           go version -m "$gateway" | grep -F "vcs.revision=$GITHUB_SHA"
           go version -m "$gateway" | grep -F 'vcs.modified=false'
-          drain_events="$RUNNER_TEMP/ynx-pq-contract-gateway-drain.jsonl"
-          if ! YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestGatewayProcessDrainsActiveObservation$' ./cmd/ynx-bft-gatewayd > "$drain_events"; then
-            cat "$drain_events"
+          gateway_processes="$RUNNER_TEMP/ynx-pq-contract-gateway-processes.jsonl"
+          if ! YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestGateway(BuildInfoIgnoresServiceConfig|ProcessDrainsActiveObservation)$' ./cmd/ynx-bft-gatewayd > "$gateway_processes"; then
+            cat "$gateway_processes"
             exit 1
           fi
-          cat "$drain_events"
+          cat "$gateway_processes"
           process_tests='^TestBootstrapCometProcessMigrated(ContractColdRead|PQQuorumContinuation)$'
           if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" \
             YNX_WALLET_PQ_CONTRACT_EXPECTED_GATEWAY_COMMIT="$GITHUB_SHA" \
@@ -631,7 +631,7 @@ jobs:
             exit 1
           fi
           cat "$processes"
-          python3 -B - "$events" "$deployments" "$processes" "$observations" "$observer_startup" "$drain_events" <<'PY'
+          python3 -B - "$events" "$deployments" "$processes" "$observations" "$observer_startup" "$gateway_processes" <<'PY'
           import sys
           from pathlib import Path
           from scripts.verify.chain_query_detach_check import validate
@@ -668,6 +668,7 @@ jobs:
               ),
           })
           validate(Path(sys.argv[6]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-bft-gatewayd', {
+              'TestGatewayBuildInfoIgnoresServiceConfig': ('cutover-environment', 'migration-environment'),
               'TestGatewayProcessDrainsActiveObservation': ('supervisor-sigterm', 'interactive-sigint'),
           })
           PY

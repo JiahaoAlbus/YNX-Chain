@@ -27,13 +27,11 @@ var (
 )
 
 func main() {
-	cutoverAuthorizedDefault, err := envBool("YNX_BFT_GATEWAY_PUBLIC_CUTOVER_AUTHORIZED", false)
-	if err != nil {
-		log.Fatal(err)
-	}
+	cutoverAuthorizedDefault, cutoverConfigErr := envBool("YNX_BFT_GATEWAY_PUBLIC_CUTOVER_AUTHORIZED", false)
+	migrationHeightDefault, migrationConfigErr := envUint64OrDefault("YNX_BFT_GATEWAY_MIGRATION_HEIGHT", 0)
 	httpAddr := flag.String("http", envOrDefault("YNX_BFT_GATEWAY_HTTP_ADDR", "127.0.0.1:27620"), "BFT compatibility gateway HTTP listen address")
 	cometRPCURL := flag.String("comet-rpc", envOrDefault("YNX_BFT_GATEWAY_COMET_RPC_URL", "http://127.0.0.1:27757"), "private CometBFT RPC URL")
-	migrationHeight := flag.Uint64("migration-height", envUint64OrDefault("YNX_BFT_GATEWAY_MIGRATION_HEIGHT", 0), "approved authoritative migration height")
+	migrationHeight := flag.Uint64("migration-height", migrationHeightDefault, "approved authoritative migration height")
 	migrationBlockHash := flag.String("migration-block-hash", envOrDefault("YNX_BFT_GATEWAY_MIGRATION_BLOCK_HASH", ""), "approved authoritative migration block hash")
 	publicCutoverAuthorized := flag.Bool("public-cutover-authorized", cutoverAuthorizedDefault, "explicitly authorize public-cutover readiness after all other gates pass")
 	showBuildInfo := flag.Bool("build-info", false, "print embedded build identity and exit without constructing or starting the gateway")
@@ -46,15 +44,22 @@ func main() {
 		}
 		return
 	}
+	if cutoverConfigErr != nil {
+		log.Fatal(cutoverConfigErr)
+	}
+	if migrationConfigErr != nil {
+		log.Fatal(migrationConfigErr)
+	}
 
 	config := bftgateway.Config{
 		CometRPCURL: *cometRPCURL, Build: currentBuildInfo(), PublicCutoverAuthorized: *publicCutoverAuthorized,
 		MigrationHeight: *migrationHeight, MigrationBlockHash: *migrationBlockHash,
 	}
-	config.PQContractObserverPins, err = pqObserverStartupPins(flag.CommandLine, observer)
+	pins, err := pqObserverStartupPins(flag.CommandLine, observer)
 	if err != nil {
 		log.Fatal(err)
 	}
+	config.PQContractObserverPins = pins
 	gateway, err := bftgateway.New(config)
 	if err != nil {
 		log.Fatal(err)
@@ -123,14 +128,14 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
-func envUint64OrDefault(key string, fallback uint64) uint64 {
+func envUint64OrDefault(key string, fallback uint64) (uint64, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
-		return fallback
+		return fallback, nil
 	}
 	parsed, err := strconv.ParseUint(value, 10, 64)
 	if err != nil {
-		log.Fatalf("%s must be an unsigned integer", key)
+		return 0, fmt.Errorf("%s must be an unsigned integer", key)
 	}
-	return parsed
+	return parsed, nil
 }
