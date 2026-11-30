@@ -76,7 +76,7 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 	})
 }
 
-func TestIDEDevnetEthCallReturnsRevertData(t *testing.T) {
+func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 	raw, err := os.ReadFile("../chain/testdata/ide-preview-panics.json")
 	if err != nil {
 		t.Fatal(err)
@@ -138,22 +138,51 @@ func TestIDEDevnetEthCallReturnsRevertData(t *testing.T) {
 	const word9 = "0000000000000000000000000000000000000000000000000000000000000009"
 	allocation := "0x" + compiled.MethodIdentifiers["allocationSize(uint256)"]
 	assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": allocation + word9}, "latest"}, "0x"+word9)
-	for _, tc := range []struct{ name, calldata, code string }{
-		{"allocation", allocation + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16), "41"},
-		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "51"},
+	t.Run("ide-success", func(t *testing.T) {
+		var got chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": allocation + word9,
+		}, http.StatusOK, &got)
+		if got.ReturnValue != "9" || got.EncodedResult != "0x"+word9 {
+			t.Fatalf("unexpected successful IDE read: %+v", got)
+		}
+	})
+	oversized := allocation + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16)
+	for _, tc := range []struct{ name, calldata, function, code string }{
+		{"allocation", oversized, oversized, "41"},
+		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "callBeforeAssignment", "51"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		want := "0x4e487b71" + strings.Repeat("0", 62) + tc.code
+		messagePrefix := "Panic(0x" + tc.code + ")"
+		t.Run("rpc-"+tc.name, func(t *testing.T) {
 			var response map[string]any
 			doRPC(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": tc.calldata}, "latest"}, &response)
 			rpcError, ok := response["error"].(map[string]any)
 			message, _ := rpcError["message"].(string)
-			want := "0x4e487b71" + strings.Repeat("0", 62) + tc.code
 			if !ok || response["result"] != nil || rpcError["code"] != float64(-32603) ||
-				!strings.Contains(message, "Panic(0x"+tc.code+")") || rpcError["data"] != want {
-				t.Fatalf("unexpected revert response: %v, want ABI payload %s", response, want)
+				!strings.Contains(message, messagePrefix) || rpcError["data"] != want {
+				t.Fatalf("unexpected RPC response: %v, want ABI payload %s", response, want)
+			}
+		})
+		t.Run("ide-"+tc.name, func(t *testing.T) {
+			var response map[string]string
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+				"address": artifact.Address, "function": tc.function,
+			}, http.StatusBadRequest, &response)
+			if !strings.Contains(response["error"], messagePrefix) || response["revertData"] != want {
+				t.Fatalf("unexpected IDE response: %v, want ABI payload %s", response, want)
 			}
 		})
 	}
+	t.Run("ide-unknown-function", func(t *testing.T) {
+		var response map[string]string
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "unknownFunction",
+		}, http.StatusBadRequest, &response)
+		if len(response) != 1 || response["error"] != "function not found in local contract artifact" {
+			t.Fatalf("unexpected unknown function response: %v", response)
+		}
+	})
 }
 
 func TestIDECounterCompileRequiresShanghai(t *testing.T) {

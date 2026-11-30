@@ -1578,6 +1578,11 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.devnet.CallContract(strings.ToLower(strings.TrimSpace(req.Address)), function)
 	if err != nil {
+		var revert *chain.IDEStaticRevertError
+		if errors.As(err, &revert) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "revertData": revert.Data})
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
