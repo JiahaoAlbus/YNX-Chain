@@ -146,6 +146,16 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.pushArithmetic(new(big.Int).Sub(a, b))
+		case op == 0x04 && vm.allowIDEOpcodes: // DIV
+			dividend, divisor, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			quotient := new(big.Int)
+			if divisor.Sign() != 0 {
+				quotient.Quo(dividend, divisor)
+			}
+			vm.stack = append(vm.stack, quotient)
 		case op == 0x0b && vm.allowIDEOpcodes: // SIGNEXTEND
 			index, value, err := vm.pop2()
 			if err != nil {

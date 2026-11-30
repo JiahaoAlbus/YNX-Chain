@@ -125,8 +125,73 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
-func TestIDECompiledProduct(t *testing.T) {
-	const artifactPath = "ide-product.json"
+func TestIDECompiledCheckedProduct(t *testing.T) {
+	devnet, address, selector := ideProductFixture(t, "ide-checked-product.json")
+	word := func(digits string) string { return strings.Repeat("0", 64-len(digits)) + digits }
+	maximum := strings.Repeat("f", 64)
+	top := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ name, left, right, want string }{
+		{"small", word("6"), word("7"), word("2a")},
+		{"zero-left", word("0"), maximum, word("0")},
+		{"zero-right", maximum, word("0"), word("0")},
+		{"maximum", maximum, word("1"), maximum},
+		{"overflow", top, word("2"), ""},
+		{"overflow-both-maximum", maximum, maximum, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, selector+tc.left+tc.right)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "execution reverted") {
+					t.Fatalf("compiled overflow returned %+v (%v), want revert", got, err)
+				}
+				return
+			}
+			decimal, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			if err != nil || got.ReturnValue != decimal.String() || got.EncodedResult != "0x"+tc.want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI word %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIDEStaticDivide(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	const returnWord = "60005260206000f3"
+	const divide = "0x6003600a04" + returnWord
+	for _, tc := range []struct{ name, code, lastDigit string }{
+		{"unsigned-quotient", divide, "3"},
+		{"zero-divisor", "0x5f600a04" + returnWord, "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStaticEVMSubset(tc.code, calldata, nil, true)
+			want := "0x" + strings.Repeat("0", 63) + tc.lastDigit
+			if err != nil || got.EncodedResult != want || got.StepCount != 8 {
+				t.Fatalf("DIV returned %+v (%v), want %s in eight steps", got, err, want)
+			}
+		})
+	}
+	if _, err := runStaticEVMSubset("0x5f04", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Errorf("IDE short stack returned %v", err)
+	}
+	const unsupported = "unsupported opcode 0x04 in local EVM subset"
+	if _, _, err := CallBoundedContract(divide, calldata, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	if _, _, err := CallBoundedContractAs(divide, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(divide, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful call returned %v", err)
+	}
+}
+
+func ideProductFixture(t *testing.T, artifactPath string) (*Devnet, string, string) {
+	t.Helper()
 	const signature = "product(uint256,uint256)"
 	fixture, err := os.ReadFile("testdata/" + artifactPath)
 	if err != nil {
@@ -158,6 +223,11 @@ func TestIDECompiledProduct(t *testing.T) {
 			Inputs: []ContractEventInput{{Type: "uint256"}, {Type: "uint256"}}, Outputs: []string{"uint256"},
 		}},
 	}
+	return devnet, address, "0x" + selector
+}
+
+func TestIDECompiledProduct(t *testing.T) {
+	devnet, address, selector := ideProductFixture(t, "ide-product.json")
 	word := func(digits string) string { return strings.Repeat("0", 64-len(digits)) + digits }
 	top := "8" + strings.Repeat("0", 63)
 	max := strings.Repeat("f", 64)
@@ -173,7 +243,7 @@ func TestIDECompiledProduct(t *testing.T) {
 			if !ok {
 				t.Fatal("invalid expected word")
 			}
-			got, err := devnet.CallContract(address, "0x"+selector+tc.left+tc.right)
+			got, err := devnet.CallContract(address, selector+tc.left+tc.right)
 			if err != nil || got.ReturnValue != decimal.String() || got.EncodedResult != "0x"+tc.want ||
 				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
 				t.Fatalf("compiled call returned %+v (%v), want ABI word %s", got, err, tc.want)
