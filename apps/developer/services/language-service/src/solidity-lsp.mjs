@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { detectSandbox, resolveExecutable, sandboxLaunch } from "../../workspace-agent/src/sandbox.mjs";
+import { isWorkspacePath as safePath } from "../../workspace-agent/src/workspace-path.mjs";
 import { runStdioLanguageRequest } from "./cpp-lsp.mjs";
 
 export async function runSolidityLanguageRequest(request, options) {
@@ -124,7 +125,6 @@ function validateWorkspace(files, activePath) {
     if (bytes > 2 * 1024 * 1024) throw fault("Solidity workspace exceeds 2 MiB.", "language_workspace_too_large", 413);
   }
 }
-function safePath(value) { return typeof value === "string" && value.length > 0 && value.length <= 240 && !value.startsWith("/") && !value.includes("\\") && !value.split("/").some(part => !part || part === "." || part === "..") && /^[A-Za-z0-9_./ +@-]+$/.test(value); }
 function offsetPosition(source, byteOffset) { const prefix = Buffer.from(source).subarray(0, Math.max(0, byteOffset || 0)).toString("utf8"), lines = prefix.split("\n"); return { line: lines.length - 1, character: lines.at(-1).length }; }
 function killGroup(child) { try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch {} }
 function fault(message, code, status) { return Object.assign(new Error(message), { code, status }); }
