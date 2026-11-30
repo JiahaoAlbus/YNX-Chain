@@ -173,22 +173,54 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
-  const packageDataAliases=new Map();
-  for (const source of program.getSourceFiles()) {
-    const original=path.resolve(source.fileName);
-    if (!inside(original,root) || path.basename(original)!=='package.json' || !ts.isJsonSourceFile(source)) continue;
+  const packageDataAliases=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
+  function registerPackageData(name) {
+    const original=path.resolve(name);
+    if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
     const metadata=JSON.parse(host.readFile(original)),directory=path.dirname(original);
-    if (!['imports','exports'].some(key=>Object.hasOwn(metadata,key) && JSON.stringify(metadata[key])!==JSON.stringify(remapPackageValue(metadata[key],directory)))) continue;
-    const name='.ynx-package-data-'+require('node:crypto').createHash('sha256').update(path.relative(root,original)).digest('hex').slice(0,24)+'.json';
-    packageDataAliases.set(original,path.join(directory,name));
+    if (importedJsonSources.has(original) && !['imports','exports'].some(key=>Object.hasOwn(metadata,key) && JSON.stringify(metadata[key])!==JSON.stringify(remapPackageValue(metadata[key],directory)))) return;
+    const aliasName='.ynx-package-data-'+require('node:crypto').createHash('sha256').update(path.relative(root,original)).digest('hex').slice(0,24)+'.json';
+    packageDataAliases.set(original,path.join(directory,aliasName));
+  }
+  function moduleReference(node) {
+    return ts.isStringLiteral(node) && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent) || ts.isExternalModuleReference(node.parent) ||
+      ts.isCallExpression(node.parent) && node.parent.arguments[0]===node && (node.parent.expression.kind===ts.SyntaxKind.ImportKeyword || isNodeRequire(node.parent.expression)));
+  }
+  function isNodeRequire(expression) {
+    if (!ts.isIdentifier(expression) || expression.text!=='require') return false;
+    const declarations=program.getTypeChecker().getSymbolAtLocation(expression)?.declarations || [];
+    // A parameter, local variable or implemented function can shadow Node's
+    // loader. Ambient declarations and declarations from .d.ts files do not.
+    return !declarations.some(declaration=>!declaration.getSourceFile().isDeclarationFile && !(ts.getCombinedModifierFlags(declaration)&ts.ModifierFlags.Ambient));
+  }
+  function resolveReference(node,source) {
+    const resolved=ts.resolveModuleName(node.text,source.fileName,projectResolutionOptions,compilerHost,undefined,undefined,ts.getModeForUsageLocation(source,node)).resolvedModule?.resolvedFileName;
+    if (resolved) return resolved;
+    // Node can require JSON even when the project does not enable TypeScript's
+    // resolveJsonModule. Restrict this fallback to an explicit local manifest.
+    if ((node.text.startsWith('./') || node.text.startsWith('../')) && path.basename(node.text)==='package.json') {
+      const candidate=path.resolve(path.dirname(source.fileName),node.text);
+      if (inside(candidate,root) && host.fileExists(candidate)) return candidate;
+    }
+  }
+  for (const source of program.getSourceFiles()) {
+    if (ts.isJsonSourceFile(source)) { registerPackageData(source.fileName);continue; }
+    if (!inside(path.resolve(source.fileName),root) || source.isDeclarationFile) continue;
+    // TypeScript does not necessarily include a JSON source for raw require().
+    // Resolve literal references while the original project is still bound.
+    const scan = node => {
+      if (moduleReference(node) && (node.text.endsWith('.json') || node.text.startsWith('#'))) {
+        const resolved=resolveReference(node,source);if(resolved)registerPackageData(resolved);
+      }
+      ts.forEachChild(node,scan);
+    };scan(source);
   }
   const preservePackageData = context => source => {
     const visit = node => {
-      if (ts.isStringLiteral(node) && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent) || ts.isExternalModuleReference(node.parent) ||
-          ts.isCallExpression(node.parent) && node.parent.arguments[0]===node && (node.parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isIdentifier(node.parent.expression) && node.parent.expression.text==='require'))) {
-        const resolved=ts.resolveModuleName(node.text,source.fileName,projectResolutionOptions,compilerHost,undefined,undefined,ts.getModeForUsageLocation(source,node)).resolvedModule?.resolvedFileName;
+      if (moduleReference(node)) {
+        const resolved=resolveReference(node,source);
         const alias=resolved && packageDataAliases.get(path.resolve(resolved));
-        if (alias) { let name=path.relative(path.dirname(source.fileName),alias).split(path.sep).join('/');if (!name.startsWith('.')) name='./'+name;return ts.setTextRange(ts.factory.createStringLiteral(name),node); }
+        if (alias) { let name=path.relative(path.dirname(source.fileName),alias).split(path.sep).join('/');if (!name.startsWith('./') && !name.startsWith('../')) name='./'+name;return ts.setTextRange(ts.factory.createStringLiteral(name),node); }
       }
       return ts.visitEachChild(node,visit,context);
     };
@@ -200,8 +232,8 @@ function compile(ts, root, file, output, writerOptions = {}) {
   if (emitted.emitSkipped || emitted.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error(format(emitted.diagnostics));
   for (const [original,alias] of packageDataAliases) {
     const source=path.join(output,path.relative(root,original)),target=path.join(output,path.relative(root,alias));
-    if (!outputs.has(source) || outputs.has(target)) throw Error('Imported package metadata cannot be preserved in the run directory.');
-    outputs.set(target,outputs.get(source));
+    if (outputs.has(target)) throw Error('Imported package metadata cannot be preserved in the run directory.');
+    outputs.set(target,outputs.has(source)?outputs.get(source):host.readFile(original));
   }
   verifySource();
   const suffix = /\.mts$/i.test(file) ? '.mjs' : /\.cts$/i.test(file) ? '.cjs' : '.js';

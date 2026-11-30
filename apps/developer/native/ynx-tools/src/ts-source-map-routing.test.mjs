@@ -68,6 +68,37 @@ test('CommonJS package metadata imports keep original data alongside relocated i
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'44 2.3.4 ./dist/helper.js true');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('CommonJS require alone reads original package data with relocated imports',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-require-package-data-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({version:'5.7',type:'commonjs',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist',resolveJsonModule:true},include:['src']}));
+  await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; const metadata = require("../package.json"); console.log(value, metadata.version, metadata.imports["#helper"]);\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value: number = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 5.7 ./dist/helper.js');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+for(const configured of [false,true])test(`CommonJS require alone retains package data ${configured?'with classic tsconfig':'without a tsconfig'}`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-require-simple-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({version:'6.2.1',type:'commonjs'}));
+  if(configured)await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));
+  await fs.writeFile(file,'declare function require(id: string): any; const metadata = require("./package.json"); console.log(metadata.version);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'6.2.1');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a project function named require is not rewritten as Node module loading',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-shadow-require-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({version:'1.0',type:'commonjs'}));
+  await fs.writeFile(file,'export {}; function use(require: (id: string) => string) { return require("./package.json"); } console.log(use(id => id));\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./package.json');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('IDE debug maps use the original local source despite configured deployment paths',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-map-')));
  try {
