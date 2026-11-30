@@ -151,6 +151,18 @@ test('a Python exit receipt cannot confirm a terminal whose numeric identity cha
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);f.lifecycle.finish(cap,0);
  const original=widget._terminalId;widget._terminalId=original+1;assert.equal(f.lifecycle.status(cap,0),false);widget._terminalId=original;widget.close();f.lifecycle.onStop();
 });
+test('terminal replacement during Python exit client lookup cannot receive the original result',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const original=widget._terminalId;let delivered=0;f.watcher.getTerminalClient=()=>{widget._terminalId=original+1;return{onTerminalExitChanged(){delivered++;}};};
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/identity|stale/i);assert.equal(delivered,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
+ finally{widget._terminalId=original;widget.dispose();f.lifecycle.onStop();}
+});
+test('a Python exit delivered before terminal replacement remains unconfirmed',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),client=f.watcher.getTerminalClient.bind(f.watcher);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const original=widget._terminalId;let delivered=0;f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){delivered++;client().onTerminalExitChanged(event);widget._terminalId=original+1;}});
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/identity|stale/i);assert.equal(delivered,1);assert.equal(f.lifecycle.entries.get(cap).phase,'finish-unknown');assert.equal(f.lifecycle.status(cap,0),false);}
+ finally{widget._terminalId=original;widget.dispose();f.lifecycle.onStop();}
+});
 test('unconfirmed Python exit zero cannot be abandoned or killed by lifecycle shutdown',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('zero exit outcome unknown');
  widget.closeOnDispose=true;await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
