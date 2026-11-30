@@ -41,7 +41,7 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
 const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
-let buffer = '', finished = false, admitted = false, stopping = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending;
+let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
   if (finished || stopping) return;
@@ -71,8 +71,10 @@ function processFrames() {
       if (message.kind === 'ready' && !stopping) { admitted = true;inputMode=message.inputMode;inputReceipts=inputMode==='internalConsole'&&message.inputReceipts===true;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
       else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping)process.stdin.resume(); }
       else if (message.kind === 'output') {
+        if (!['stdout','stderr'].includes(message.stream) || typeof message.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(message.data)) throw Error('Invalid JavaScript output frame');
+        const bytes=Buffer.from(message.data,'base64');if(bytes.toString('base64')!==message.data)throw Error('Invalid JavaScript output frame');
         const stream=message.stream === 'stderr' ? process.stderr : process.stdout;
-        if (!stream.write(Buffer.from(message.data,'base64'))) {
+        if (!stream.write(bytes)) {
           waitingDrain=true;socket.pause();
           const clear=()=>{stream.off('drain',drained);stream.off('close',closed);stream.off('error',closed);};
           const closed=()=>{clear();waitingDrain=false;socket.destroy();process.exitCode=1;};
@@ -85,15 +87,15 @@ function processFrames() {
         const signal=typeof message.signal==='string'&&Object.hasOwn(constants.signals,message.signal)?constants.signals[message.signal]:undefined;
         // The bridge itself was not killed by the target's signal. Preserve
         // its conventional shell status rather than inventing an ordinary 1.
-        process.exitCode=message.signal!=null?(Number.isInteger(signal)&&signal>0&&signal<128?128+signal:1):Number.isInteger(message.code)&&message.code>=0&&message.code<=255?message.code:1;
+        process.exitCode=protocolFailed?1:message.signal!=null?(Number.isInteger(signal)&&signal>0&&signal<128?128+signal:1):Number.isInteger(message.code)&&message.code>=0&&message.code<=255?message.code:1;
         socket.end();
       }
-      else if (message.kind === 'error') { process.stderr.write('Local JavaScript launch: '+message.message+'\n');stop(); }
-    } catch (error) { process.stderr.write('Invalid JavaScript supervisor response: '+error.message+'\n');stop(); }
+      else if (message.kind === 'error') { protocolFailed=true;process.stderr.write('Local JavaScript launch: '+message.message+'\n');stop(); }
+    } catch (error) { protocolFailed=true;process.stderr.write('Invalid JavaScript supervisor response: '+error.message+'\n');stop(); }
   }
 }
 socket.on('data', chunk => {
-  buffer += chunk;if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
+  buffer += chunk;if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { protocolFailed=true;process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
   processFrames();
 });
 socket.on('error', error => { if (!finished) { process.stderr.write('Local JavaScript supervisor: '+error.message+'\n');process.exitCode = 1; }dispose(); });
