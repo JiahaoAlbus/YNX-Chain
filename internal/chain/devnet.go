@@ -2887,6 +2887,16 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 	defer d.mu.RUnlock()
 	artifact, ok := d.contracts[address]
 	if !ok {
+		// Clients can supply a mixed-case hexadecimal address. Preserve exact
+		// lookup for any previously stored identifiers.
+		address = strings.TrimSpace(address)
+		if len(address) == 42 && strings.EqualFold(address[:2], "0x") {
+			if normalized := normalizeHex(address); normalized != "" {
+				artifact, ok = d.contracts[normalized]
+			}
+		}
+	}
+	if !ok {
 		return ContractCallResult{}, errors.New("contract not found")
 	}
 	function = strings.TrimSpace(function)

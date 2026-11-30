@@ -593,6 +593,12 @@ func TestIDECompiledSelfAddress(t *testing.T) {
 			}
 		}
 	}
+	copied := " " + strings.ToUpper(secondAddress) + " "
+	result, err := devnet.CallContract(copied, selector)
+	if err != nil || result.Address != secondAddress || result.ReturnValue != secondAddress ||
+		result.EncodedResult != "0x"+strings.Repeat("0", 24)+secondAddress[2:] {
+		t.Errorf("copied address returned %+v (%v), want %s", result, err, secondAddress)
+	}
 	artifact.Address = ""
 	devnet.contracts[secondAddress] = artifact
 	if _, err := devnet.CallContract(secondAddress, "self"); !errors.Is(err, errEVMStaticAddressUnavailable) {

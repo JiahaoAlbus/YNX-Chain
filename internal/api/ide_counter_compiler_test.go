@@ -13,6 +13,42 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 )
 
+func TestIDEDevnetEthCallAcceptsCopiedAddress(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	const deployer = "ynx_test_ide_copied_address"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	const source = "contract CopiedAddress { function ping() external pure returns (uint256) { return 7; } }"
+	artifact, _, err := d.DeployContract(deployer, "CopiedAddress", source)
+	if err != nil || len(artifact.Functions) != 1 {
+		t.Fatalf("deploy copied-address fixture: %v (%d functions)", err, len(artifact.Functions))
+	}
+	selector := artifact.Functions[0].Selector
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	want := "0x" + strings.Repeat("0", 63) + "7"
+	for _, tc := range []struct{ name, to string }{
+		{"canonical", artifact.Address},
+		{"copied", " 0x" + strings.ToUpper(artifact.Address[2:]) + " "},
+		{"uppercase-prefix", strings.ToUpper(artifact.Address)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": tc.to, "data": selector}, "latest"}, want)
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		var response map[string]any
+		doRPC(t, server.URL, "eth_call", []any{map[string]string{"to": "0x" + strings.Repeat("0", 40), "data": selector}, "latest"}, &response)
+		rpcError, ok := response["error"].(map[string]any)
+		if response["result"] != nil || !ok || rpcError["message"] != "contract not found" {
+			t.Fatalf("unexpected unknown-contract response: %v", response)
+		}
+	})
+}
+
 func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 	const sourcePath = "contracts/devtools/SampleEVMWriteCounter.sol"
 	const artifactPath = "artifacts/" + sourcePath + "/SampleEVMWriteCounter.json"
