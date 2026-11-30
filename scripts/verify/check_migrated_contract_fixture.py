@@ -9,6 +9,7 @@ import sys
 
 SOURCE = "contracts/devtools/SampleEVMWriteCounter.sol"
 ARTIFACT = f"artifacts/{SOURCE}/SampleEVMWriteCounter.json"
+SELECTOR_METADATA = "artifacts/ynx-selector-metadata.json"
 
 
 def read_json(path, limit):
@@ -50,6 +51,24 @@ def check_fixture(root):
     source = (root / SOURCE).read_bytes().decode("utf-8").strip()
     if not source or not isinstance(compiled, str) or compiled.strip() != source:
         raise ValueError(f"{build_path} does not match the checkout source {SOURCE}")
+
+    metadata = read_json(root / SELECTOR_METADATA, 16 << 20)["artifacts"].get(ARTIFACT)
+    if not isinstance(metadata, dict) or metadata.get("sourceName") != SOURCE or metadata.get("contractName") != artifact["contractName"]:
+        raise ValueError(f"{SELECTOR_METADATA} does not contain the migration fixture")
+    signatures = {
+        f"{entry['name']}({','.join(arg['type'] for arg in entry.get('inputs', []))})"
+        for entry in abi if entry.get("type") == "function"
+    }
+    selected = set()
+    deployed = artifact["deployedBytecode"][2:]
+    for function in metadata["functions"]:
+        signature, selector = function["signature"], function["selector"]
+        if (signature in selected or not isinstance(selector, str) or not re.fullmatch(r"0x[0-9a-f]{8}", selector)
+                or function.get("bytecodeSelectorMatched") is not True or selector[2:] not in deployed):
+            raise ValueError(f"{SELECTOR_METADATA} has stale or invalid function selectors for {ARTIFACT}")
+        selected.add(signature)
+    if not signatures or selected != signatures:
+        raise ValueError(f"{SELECTOR_METADATA} does not cover the migration fixture ABI functions")
     return build_path
 
 
@@ -57,5 +76,5 @@ if __name__ == "__main__":
     try:
         build_path = check_fixture(Path.cwd())
     except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
-        sys.exit(f"Migrated Comet fixture input error: {error}. Run npm run hardhat:build from the checkout root.")
-    print(f"Migrated Comet fixture inputs verified: {ARTIFACT} and {build_path}")
+        sys.exit(f"Migrated Comet fixture input error: {error}. Run npm run hardhat:build and npm run contracts:selectors from the checkout root.")
+    print(f"Migrated Comet fixture inputs verified: {ARTIFACT}, {build_path} and {SELECTOR_METADATA}")

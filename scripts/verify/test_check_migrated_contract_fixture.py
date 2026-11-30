@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from scripts.verify.check_migrated_contract_fixture import ARTIFACT, SOURCE, check_fixture
+from scripts.verify.check_migrated_contract_fixture import ARTIFACT, SELECTOR_METADATA, SOURCE, check_fixture
 
 
 class MigratedContractFixture(unittest.TestCase):
@@ -19,8 +19,13 @@ class MigratedContractFixture(unittest.TestCase):
             "buildInfoId": "fixture-08_24",
             "abi": [{"type": "function", "name": "count"}],
             "bytecode": "0x6000",
-            "deployedBytecode": "0x00",
+            "deployedBytecode": "0x6301234567",
         }
+        self.selectors = {"artifacts": {ARTIFACT: {
+            "contractName": self.artifact["contractName"],
+            "sourceName": SOURCE,
+            "functions": [{"signature": "count()", "selector": "0x01234567", "bytecodeSelectorMatched": True}],
+        }}}
         self.content = "contract SampleEVMWriteCounter {}\n"
         self.info = {
             "solcVersion": "0.8.24",
@@ -31,6 +36,7 @@ class MigratedContractFixture(unittest.TestCase):
         }
         self.write(SOURCE, self.content)
         self.write(ARTIFACT, json.dumps(self.artifact))
+        self.write(SELECTOR_METADATA, json.dumps(self.selectors))
 
     def write(self, name, value):
         path = self.root / name
@@ -45,6 +51,21 @@ class MigratedContractFixture(unittest.TestCase):
     def test_accepts_pinned_compiler_and_original_source(self):
         self.write(self.build_path, json.dumps(self.info))
         self.assertEqual(check_fixture(self.root), self.build_path)
+
+    def test_rejects_missing_or_stale_selector_data(self):
+        self.write(self.build_path, json.dumps(self.info))
+        (self.root / SELECTOR_METADATA).unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "ynx-selector-metadata"):
+            check_fixture(self.root)
+        functions = self.selectors["artifacts"][ARTIFACT]["functions"]
+        functions[0]["selector"] = "0xffffffff"
+        self.write(SELECTOR_METADATA, json.dumps(self.selectors))
+        with self.assertRaisesRegex(ValueError, "stale or invalid function selectors"):
+            check_fixture(self.root)
+        functions.clear()
+        self.write(SELECTOR_METADATA, json.dumps(self.selectors))
+        with self.assertRaisesRegex(ValueError, "does not cover the migration fixture ABI functions"):
+            check_fixture(self.root)
 
     def test_rejects_incomplete_executable_artifact(self):
         self.write(self.build_path, json.dumps(self.info))
