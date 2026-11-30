@@ -121,7 +121,6 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 	if !ok {
 		return nil, false
 	}
-	sourceHash := hashParts("source", source)
 	artifactsRoot := filepath.Join(root, "artifacts", "contracts")
 	var matched *ContractCompilerArtifact
 	_ = filepath.WalkDir(artifactsRoot, func(path string, entry os.DirEntry, err error) error {
@@ -140,7 +139,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 			return nil
 		}
 		compiledSource, ok := hardhatBuildInfoSource(root, artifact.BuildInfoID, artifact.SourceName)
-		if !ok || (hashParts("source", compiledSource) != sourceHash && hashParts("source", strings.TrimSpace(compiledSource)) != sourceHash) {
+		if !ok || (compiledSource != source && strings.TrimSpace(compiledSource) != source) {
 			return nil
 		}
 		if artifact.SourceName == migratedCounterSource && !matchesCounterCompilerOutput(root, artifact) {

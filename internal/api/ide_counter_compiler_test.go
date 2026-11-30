@@ -153,6 +153,21 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 					t.Fatalf("compile without a name returned %q / %q, explicit name returned %q / %q",
 						inferred.Name, inferred.ArtifactKind, result.Name, result.ArtifactKind)
 				}
+				// A direct local lookup also accepts the compiler's original, untrimmed source.
+				for _, text := range []string{string(source), strings.TrimSpace(string(source))} {
+					if inspected := chain.AnalyzeContractSource("SampleEVMWriteCounter", text); inspected.CompilerArtifact == nil ||
+						inspected.BytecodeHash != result.BytecodeHash || inspected.DeployedBytecodeHash != result.DeployedBytecodeHash {
+						t.Fatalf("source form lost the pinned bytecode: %q", inspected.ArtifactKind)
+					}
+				}
+				var edited compileResult
+				editedSource := strings.Replace(string(source), "\n", "\n\n", 1)
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": "SampleEVMWriteCounter", "source": editedSource,
+				}, http.StatusOK, &edited)
+				if edited.CompilerArtifact != nil || edited.ArtifactKind != "source-analyzer-artifact" || edited.SourceHash == result.SourceHash {
+					t.Fatalf("edited source did not fall back to the analyzer: %+v", edited)
+				}
 			}
 		})
 	}
