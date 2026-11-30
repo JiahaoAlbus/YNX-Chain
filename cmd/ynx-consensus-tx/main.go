@@ -43,36 +43,17 @@ func main() {
 			return
 		}
 	}
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Use wrap-pq-whole -wire <signed file> [-format raw|json] to wrap an already signed PQ batch.")
-		fmt.Fprintln(flag.CommandLine.Output(), "Use read-pq-whole-account -wire <signed file> -rpc <Comet URL> to read the sender's committed account.")
-		fmt.Fprintln(flag.CommandLine.Output(), "Use submit-pq-whole -wire <signed file> -rpc <Comet URL> -attempt-dir <existing directory> for one CheckTx submission.")
-		fmt.Fprintln(flag.CommandLine.Output(), "Use read-pq-whole-attempt -wire <signed file> -attempt-dir <same directory> for offline recovery.")
-		flag.PrintDefaults()
+	options, err := parseSigningArguments(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
-	keyPath := flag.String("key", "", "mode-0600 raw 32-byte secp256k1 private key file")
-	chainID := flag.Int64("chain-id", 6423, "numeric YNX chain ID")
-	to := flag.String("to", "", "recipient address in canonical 0x or checksummed ynx1 format")
-	amount := flag.Int64("amount", 0, "positive YNXT amount")
-	nonce := flag.Uint64("nonce", 0, "next native nonce or current Ethereum account nonce")
-	envelope := flag.String("envelope", "ynx", "transaction envelope: ynx, eip155, eip2930, or eip1559")
-	format := flag.String("format", "raw", "output format: raw or json")
-	gasPrice := flag.Uint64("gas-price", 0, "gas price for bounded EIP-155 or EIP-2930 transfers")
-	maxPriorityFeePerGas := flag.Uint64("max-priority-fee-per-gas", 0, "priority fee cap for bounded EIP-1559 transfers")
-	maxFeePerGas := flag.Uint64("max-fee-per-gas", 0, "maximum fee cap for bounded EIP-1559 transfers")
-	flag.Parse()
-	if err := runTransaction(transactionOptions{
-		KeyPath: keyPathValue(*keyPath), ChainID: *chainID, To: *to, Amount: *amount, Nonce: *nonce,
-		Envelope: *envelope, Format: *format, GasPrice: *gasPrice,
-		MaxPriorityFeePerGas: *maxPriorityFeePerGas, MaxFeePerGas: *maxFeePerGas,
-	}, os.Stdout); err != nil {
+	if err != nil {
+		os.Exit(2)
+	}
+	if err := runTransaction(options, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-}
-
-func keyPathValue(value string) string {
-	return strings.TrimSpace(value)
 }
 
 func run(keyPath string, chainID int64, to string, amount int64, nonce uint64, output io.Writer) error {
@@ -92,19 +73,6 @@ func runWithOptions(keyPath string, chainID int64, to string, amount int64, nonc
 		options.Format = "raw"
 	}
 	return runTransaction(options, output)
-}
-
-type transactionOptions struct {
-	KeyPath              string
-	ChainID              int64
-	To                   string
-	Amount               int64
-	Nonce                uint64
-	Envelope             string
-	Format               string
-	GasPrice             uint64
-	MaxPriorityFeePerGas uint64
-	MaxFeePerGas         uint64
 }
 
 type transactionOutput struct {
