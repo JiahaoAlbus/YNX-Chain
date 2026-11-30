@@ -51,6 +51,18 @@ test('an observed receipt permits the next original input but rejects a repeated
  try {const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',sequence:1,data:'first'});await waitFor(()=>session.frames.some(frame=>frame.op==='input-accepted'));session.send({op:'input-observed',sequence:1});await waitFor(()=>session.frames.some(frame=>frame.op==='input-confirmed'));session.send({op:'input',sequence:1,data:'duplicate'});await waitFor(()=>session.socket.destroyed);assert.deepEqual(writes,['first']);}
  finally{onExit({exitCode:0});await owner.shutdown();}
 });
+test('original terminal input is journaled before write and confirmed before its receipt',{timeout:5000},async t=>{
+ for(const fail of ['none','intent','confirmation'])await t.test(fail,async t=>{
+  const dir=await mkdtemp('/private/tmp/ynxpty-input-journal-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock'),events=[];let onExit;
+  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){events.push(['write',value]);},resize(){},kill(){}};
+  const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onInput(id){events.push(['intent',id]);if(fail==='intent')throw Error('original journal failure');},onInputObserved(id){events.push(['confirmed',id]);if(fail==='confirmation')throw Error('original confirmation failure');}});await owner.start();
+  try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',sequence:1,data:'hello'});
+   if(fail==='intent'){await waitFor(()=>session.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));assert.deepEqual(events.map(event=>event[0]),['intent']);}
+   else{await waitFor(()=>session.frames.some(frame=>frame.op==='input-accepted'));session.send({op:'input-observed',sequence:1});await waitFor(()=>session.frames.some(frame=>frame.op===(fail==='confirmation'?'error':'input-confirmed')));assert.deepEqual(events.map(event=>event[0]),['intent','write','confirmed']);assert.equal(events[0][1],events[2][1]);if(fail==='confirmation')assert.equal(session.frames.some(frame=>frame.op==='input-confirmed'),false);}
+   session.socket.destroy();
+  }finally{onExit({exitCode:0});await owner.shutdown();}
+ });
+});
 test('legacy input cannot bypass a pending receipt on the same controller',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-receipt-mixed-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit;const writes=[];
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){writes.push(value);},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket});await owner.start();

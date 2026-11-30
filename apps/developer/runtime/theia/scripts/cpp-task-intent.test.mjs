@@ -30,6 +30,24 @@ test('durable intent survives a cold process and blocks a new request until its 
  assert.throws(()=>journal.prepare(request),/already used/);journal.assertClear();
  journal.prepare(randomUUID());assert.throws(()=>journal.assertClear(),/unresolved/);
 });
+test('terminal input intent survives a cold process until the original receipt is recorded',async t=>{
+ const env=await fixture(t),request=randomUUID(),input=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,input,false);
+ const verify=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.terminalAcknowledged(process.argv[2]);process.exit(2)}catch(e){process.stdout.write(e.message)}`;
+ const pending=spawnSync(process.execPath,['-e',verify,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(pending.status,0);assert.match(pending.stdout,/input outcome is unknown/i);
+ journal.terminalInputRecord(request,input,true);journal.terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+});
+test('a killed original input owner cannot turn its pending input into retirement',async t=>{
+ const env=await fixture(t),request=randomUUID(),input=randomUUID(),source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));j.prepare(process.argv[2]);j.claimSupervisor(process.argv[2]);j.initializeTerminalInputJournal(process.argv[2]);j.terminalInputRecord(process.argv[2],process.argv[3],false);process.stdout.write('recorded\\n');setInterval(()=>{},1000);`;
+ const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,input],{stdio:['ignore','pipe','pipe']}),exited=new Promise(resolve=>owner.once('exit',resolve));
+ try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('input owner did not publish its intent')),5000);owner.stdout.once('data',data=>{clearTimeout(timer);String(data).includes('recorded')?resolve():reject(Error('unexpected input owner output'));});owner.once('error',error=>{clearTimeout(timer);reject(error);});});owner.kill('SIGKILL');await exited;
+  const reopened=createCppTaskIntent(env);assert.throws(()=>reopened.terminalAcknowledged(request),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
+ }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
+});
+for(const missing of ['marker','input directory'])test('missing '+missing+' never proves a terminal input journal empty',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
+ const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),path=missing==='marker'?join(root,'terminal-input-journals',request+'.json'):join(root,'terminal-input',request);
+ await rm(path,{recursive:true});assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/input journal is unavailable/i);assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/i);
+});
 test('a partial or damaged record remains blocked and is never inferred complete',async t=>{
  const env=await fixture(t),journal=createCppTaskIntent(env),request=randomUUID();journal.prepare(request);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','intent.json');await writeFile(path,'{');
@@ -170,7 +188,7 @@ test('a live finisher keeps its lock until it exits, then the durable end is rec
 });
 test('the local sandbox policy permits journal persistence with the host Node closure',{skip:process.platform!=='darwin'},async t=>{
  const {localProjectContext,localWorkbenchEnvironment,localWorkbenchSandboxPolicy}=await import('../../../desktop/local-workbench.mjs');
- const base=await mkdtemp(join(tmpdir(),'ynx-cpp-sandbox-')),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
+ const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-sandbox-'))),workspace=join(base,'project');await mkdir(workspace,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));
  const context=await localProjectContext({supportRoot:join(base,'support'),projectDirectory:workspace});
  const fixtureModule=join(workspace,'cpp-task-intent.cjs');await writeFile(fixtureModule,await readFile(modulePath));
  // The test host's Homebrew Node links sibling Homebrew libraries. The real

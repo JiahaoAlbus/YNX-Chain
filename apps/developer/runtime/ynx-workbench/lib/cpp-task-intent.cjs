@@ -194,11 +194,65 @@ function createCppTaskIntent(env) {
     if (owner.request !== request || owner.pid !== process.pid) throw retained('C/C++ terminal supervisor ownership changed.');
     const socket = terminalLocation(ipc, socketName), stat = fs.lstatSync(socket);
     if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw retained('Original C/C++ terminal socket is unsafe.');
-    archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token });
+    initializeTerminalInputJournal(request);
+    archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token, inputJournalVersion: 1 });
   }
   function terminalAcknowledged(request) {
     if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
+    assertTerminalInputSettled(request);
     archive('terminal-closed', request + '.json', { version: 1, projectId, workspace, request, outcome: 'acknowledged' });
+  }
+  function terminalInputOwner(request) {
+    if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal input identity.');
+    const dir = directory(); let task = join(dir, 'active');
+    try { if (!matches(readPrivate(join(task, 'intent.json')), request)) task = join(dir, 'retired', request); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; task = join(dir, 'retired', request); }
+    privateDirectory(task); const claim = join(task, 'supervisor'); privateDirectory(claim);
+    if (!matches(readPrivate(join(task, 'intent.json')), request)) throw retained('Terminal input does not match the original task.');
+    const owner = readPrivate(join(claim, 'owner.json'));
+    if (owner.request !== request || owner.pid !== process.pid) throw retained('Terminal input supervisor ownership changed.');
+    return dir;
+  }
+  function initializeTerminalInputJournal(request) {
+    const dir = terminalInputOwner(request), root = join(dir, 'terminal-input'), inputs = join(root, request);
+    for (const [path, parent] of [[root, dir], [inputs, root]]) {
+      try { fs.mkdirSync(path, { mode: 0o700 }); syncDirectory(parent); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      privateDirectory(path);
+    }
+    archive('terminal-input-journals', request + '.json', { version: 1, projectId, workspace, request, inputJournalVersion: 1 });
+  }
+  function terminalInputRecord(request, id, confirmed) {
+    if (!UUID.test(id || '')) throw retained('Invalid original C/C++ terminal input identity.');
+    const dir = terminalInputOwner(request), marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json'));
+    if (!matches(marker, request) || marker.inputJournalVersion !== 1) throw retained('Original terminal input journal is unavailable.');
+    privateDirectory(join(dir, 'terminal-input')); privateDirectory(join(dir, 'terminal-input', request));
+    const value = { version: 1, projectId, workspace, request, inputId: id };
+    if (confirmed) {
+      const original = readPrivate(join(dir, 'terminal-input', request, `${id}.json`));
+      if (!matches(original, request) || original.inputId !== id) throw retained('Original terminal input identity changed.');
+    }
+    const folder = confirmed ? 'terminal-input-confirmed' : 'terminal-input', root = join(dir, folder);
+    try { fs.mkdirSync(root, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    privateDirectory(root);
+    archive(`${folder}/${request}`, `${id}.json`, value);
+  }
+  function assertTerminalInputSettled(request) {
+    if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
+    const dir = directory(), root = join(dir, 'terminal-input'), inputs = join(root, request); let names, marker;
+    try { privateDirectory(join(dir, 'terminal-input-journals')); marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json')); privateDirectory(root); privateDirectory(inputs); names = fs.readdirSync(inputs); }
+    catch (error) { if (error.code === 'ENOENT') throw retained('Original terminal input journal is unavailable.'); throw error; }
+    if (!matches(marker, request) || marker.inputJournalVersion !== 1) throw retained('Original terminal input journal is unavailable.');
+    if (names.length > 65536) throw retained('Terminal input history exceeds the recovery limit.');
+    for (const name of names) {
+      const id = name.slice(0, -5);
+      if (!name.endsWith('.json') || !UUID.test(id)) throw retained('Original terminal input history is invalid.');
+      const original = readPrivate(join(inputs, name));
+      if (!matches(original, request) || original.inputId !== id) throw retained('Original terminal input identity changed.');
+      let confirmed;
+      try { const root = join(dir, 'terminal-input-confirmed'); privateDirectory(root); privateDirectory(join(root, request)); confirmed = readPrivate(join(root, request, name)); }
+      catch (error) { if (error.code === 'ENOENT') throw retained('Original terminal input outcome is unknown.'); throw error; }
+      if (!matches(confirmed, request) || confirmed.inputId !== id) throw retained('Original terminal input confirmation changed.');
+    }
   }
   function listTerminals() {
     const dir = directory(), terminals = join(dir, 'terminals'); let names;
@@ -257,6 +311,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, listTerminals, terminalLocation, finish, recordFailure, recordBackendFailure };
+  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, initializeTerminalInputJournal, terminalInputRecord, assertTerminalInputSettled, listTerminals, terminalLocation, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };

@@ -1,20 +1,20 @@
 'use strict';
 const net = require('node:net');
 const { constants } = require('node:os');
-const { timingSafeEqual } = require('node:crypto');
+const { timingSafeEqual, randomUUID } = require('node:crypto');
 
 // The owner holds the real PTY master independently of a workbench connection.
 // Disconnecting a client never sends input, kills the child, or creates a new
 // task. An authenticated reconnect receives retained output with an explicit
 // gap notice when the bounded in-memory buffer has wrapped.
-function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
+function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, onInput, onInputObserved, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
   let child, controller, inputPending, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
   const replay = Buffer.allocUnsafe(maxBytes);
   const clients = new Set();
   const server = net.createServer(connection => {
     if (clients.size >= 8) { connection.destroy(); return; }
-    clients.add(connection); let input = '', authenticated = false, inputSequence = 0, legacyInputPending = false;
+    clients.add(connection); let input = '', authenticated = false, inputSequence = 0, legacyInputPending = false; const legacyInputs = [];
     const send = value => { if (!connection.destroyed) connection.write(JSON.stringify(value) + '\n'); };
     const timer = setTimeout(() => { if (!authenticated) connection.destroy(); }, 5000); timer.unref();
     connection.setEncoding('utf8'); connection.on('error', () => {});
@@ -46,14 +46,15 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
             (frame?.op === 'resize' && !exited && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000)) {
           if (controlFailure) { send({op:'error',message:controlFailure,controlUnknown:true});continue; }
           if (frame.op === 'input' && (inputPending || frame.sequence !== undefined && (!Number.isSafeInteger(frame.sequence) || frame.sequence !== inputSequence + 1))) { connection.destroy(); return; }
-          try { if(frame.op==='input') { if (frame.sequence !== undefined) { inputSequence = frame.sequence; inputPending = { connection, sequence: frame.sequence }; } else legacyInputPending = true; child.write(frame.data); if (frame.sequence !== undefined) send({ op: 'input-accepted', sequence: frame.sequence }); } else child.resize(frame.cols,frame.rows); }
+          try { if(frame.op==='input') { const id = onInput ? randomUUID() : undefined; if (onInput) confirmRecord(onInput, id, 'Original terminal input'); if (frame.sequence !== undefined) { inputSequence = frame.sequence; inputPending = { connection, sequence: frame.sequence, id }; } else { legacyInputPending = true; if (id) legacyInputs.push(id); } child.write(frame.data); if (frame.sequence !== undefined) send({ op: 'input-accepted', sequence: frame.sequence }); } else child.resize(frame.cols,frame.rows); }
           catch(error) { failControl(error); }
         }
-        else if (frame?.op === 'input-observed' && inputPending?.connection === connection && frame.sequence === inputPending.sequence) { inputPending = undefined; send({ op: 'input-confirmed', sequence: frame.sequence }); }
+        else if (frame?.op === 'input-observed' && inputPending?.connection === connection && frame.sequence === inputPending.sequence) { try { if (inputPending.id) confirmRecord(onInputObserved, inputPending.id, 'Original terminal input confirmation'); inputPending = undefined; send({ op: 'input-confirmed', sequence: frame.sequence }); } catch (error) { failControl(error); } }
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
           if (controlFailure) { send({ op:'error',message:controlFailure,controlUnknown:true }); continue; }
+          if (legacyInputs.length) { send({ op:'error',message:'Original legacy input receipt is not confirmed.',controlUnknown:true }); continue; }
           if (inputPending) { send({ op:'error',message:'Original input receipt is not confirmed.',controlUnknown:true }); continue; }
           try {
             if (typeof onAcknowledge !== 'function') throw Error('Durable terminal retirement is unavailable.');
@@ -66,7 +67,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         }
         // An orderly detach follows all earlier frames on this connection.
         // A broken legacy connection has no equivalent receipt.
-        else if (frame?.op === 'detach') { legacyInputPending = false; connection.end(); }
+        else if (frame?.op === 'detach') { try { for (const id of legacyInputs) confirmRecord(onInputObserved, id, 'Original terminal input confirmation'); legacyInputs.length = 0; legacyInputPending = false; } catch (error) { failControl(error); } connection.end(); }
         else { connection.destroy(); return; }
       }
       if (Buffer.byteLength(input) > 256 * 1024) connection.destroy();

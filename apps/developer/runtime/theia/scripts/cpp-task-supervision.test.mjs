@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access, cp, lstat, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, cp, lstat, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -30,7 +30,7 @@ async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,r
  module._compile((await readFile(supervisor,'utf8'))+'\nmodule.exports.testReconnectable = superviseReconnectable;\n',supervisor);
  const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(slowOutput?{highWaterMark:1024}:undefined),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
  let outputBytes=0,outputText='';if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;outputText+=chunk.toString();});
- const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){acknowledgements++;},recordBackendFailure(id,error){failures.push({id,error});}};
+ const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},terminalInputRecord(){},assertTerminalInputSettled(){},finish:()=>true,terminalAcknowledged(){acknowledgements++;},recordBackendFailure(id,error){failures.push({id,error});}};
  try{await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:livenessOverride??{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});}catch(error){sockets[0]?.destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();throw error;}
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
  return {bridge,runtime,ownerOptions,failures,getAcknowledgements:()=>acknowledgements,getOutputBytes:()=>outputBytes,getOutputText:()=>outputText,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
@@ -317,6 +317,7 @@ test('local PTY owner relays normal input and retires only after output acknowle
   await new Promise((resolve,reject)=>{let text='';const timer=setTimeout(()=>reject(Error('supervised PTY not ready')),10000);run.child.stdout.on('data',chunk=>{text+=chunk;if(text.includes('READY')){clearTimeout(timer);resolve();}});});
   assert.equal(f.journal.listTerminals().length,1);run.child.stdin.write('go\n');const result=await run.done;assert.equal(result.code,3,result.err);assert.match(result.out,/DONE/);f.journal.assertClear();assert.deepEqual(f.journal.listTerminals(),[]);
   assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8')).exit,{code:3,signal:null});
+  const journalRoot=join(f.profile,'ynx-cpp-task-intent-v1'),inputs=await readdir(join(journalRoot,'terminal-input',request)),confirmed=await readdir(join(journalRoot,'terminal-input-confirmed',request));assert.ok(inputs.length>0);assert.deepEqual(confirmed.sort(),inputs.sort());
  }finally{if(run.child.exitCode===null&&run.child.signalCode===null){run.child.kill('SIGTERM');await run.done;}liveness.close();}
 });
 test('supervised native compiler and executable perform a fresh build and run',{skip:process.platform==='win32'},async t=>{
