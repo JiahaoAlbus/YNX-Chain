@@ -95,8 +95,13 @@ test('the separate original owner persists its real child exit while the workspa
  const exited=once(owner,'exit');
  try {
   let started=false;for(let i=0;i<500;i++){try{await fs.access(ready);started=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}
-  assert.equal(started,true);await fs.rename(f.workspace,moved);movedWorkspace=true;await fs.writeFile(release,'go');
+  assert.equal(started,true);await fs.rename(f.workspace,moved);movedWorkspace=true;
+  const script="const j=require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.inspectUnavailableRequest(process.argv[3])))";
+  const inspect=()=>{const child=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);return JSON.parse(child.stdout);};
+  const running=inspect();assert.equal(running.state,'unknown');assert.equal(running.outputState,'unknown');assert.equal(running.outputError,'WORKSPACE_UNAVAILABLE');
+  await fs.writeFile(release,'go');
   const [code,signal]=await exited;assert.equal(code,9);assert.equal(signal,null);await fs.access(path.join(moved,path.basename(f.output)));
+  const observed=inspect();assert.equal(observed.state,'exited');assert.equal(observed.end.code,9);assert.equal(observed.outputState,'unknown');assert.equal(observed.outputError,'WORKSPACE_UNAVAILABLE');
   assert.throws(()=>f.journal.readRequest(id),/ENOENT/);await fs.rename(moved,f.workspace);movedWorkspace=false;
   const result=f.journal.readRequest(id);assert.equal(result.state,'exited');assert.equal(result.end.code,9);assert.equal(result.outputState,'same');
  } finally {
