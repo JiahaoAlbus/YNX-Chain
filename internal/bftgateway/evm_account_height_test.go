@@ -73,14 +73,18 @@ func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
 	const owner = "0x1111111111111111111111111111111111111111"
 	for _, tc := range []struct {
 		name, method, tag, nextStatus, nextAccount, result string
+		failure                                            string
 		statusReads, accountReads                          int32
 	}{
-		{"latest-balance", "eth_getBalance", `,"latest"`, "11", "11", "0x6124fee993bc0000", 2, 2},
-		{"default-nonce", "eth_getTransactionCount", "", "11", "11", "0x3", 2, 2},
-		{"latest-bound-absence", "eth_getBalance", `,"latest"`, "11", "11", "0x0", 2, 2},
-		{"explicit-height", "eth_getBalance", `,"0xa"`, "11", "11", "", 1, 1},
-		{"replacement-status-behind", "eth_getBalance", `,"latest"`, "10", "11", "", 2, 1},
-		{"replacement-advances-again", "eth_getBalance", `,"latest"`, "11", "12", "", 2, 2},
+		{"latest-balance", "eth_getBalance", `,"latest"`, "11", "11", "0x6124fee993bc0000", "", 2, 2},
+		{"default-nonce", "eth_getTransactionCount", "", "11", "11", "0x3", "", 2, 2},
+		{"latest-bound-absence", "eth_getBalance", `,"latest"`, "11", "11", "0x0", "", 2, 2},
+		{"explicit-height", "eth_getBalance", `,"0xa"`, "11", "11", "",
+			"account snapshot height 11 differs from requested committed block 10", 1, 1},
+		{"replacement-status-behind", "eth_getBalance", `,"latest"`, "10", "11", "",
+			"account snapshot height 11 differs from requested committed block 10\nreplacement status height 10 is below observed account height 11", 2, 1},
+		{"replacement-advances-again", "eth_getBalance", `,"latest"`, "11", "12", "",
+			"account snapshot height 11 differs from requested committed block 10\naccount snapshot height 12 differs from requested committed block 11", 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var statuses, accounts, validators atomic.Int32
@@ -139,8 +143,23 @@ func TestEVMLatestAccountReadResamplesForwardSnapshot(t *testing.T) {
 			server := httptest.NewServer(gateway.Handler())
 			defer server.Close()
 			request := `{"jsonrpc":"2.0","id":1,"method":"` + tc.method + `","params":["` + owner + `"` + tc.tag + `]}`
-			if tc.result == "" {
-				assertRPCError(t, server.URL+"/evm", request, -32602)
+			if tc.failure != "" {
+				rec := httptest.NewRecorder()
+				gateway.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/evm", strings.NewReader(request)))
+				var reply struct {
+					JSONRPC string
+					ID      int
+					Result  json.RawMessage
+					Error   *struct {
+						Code    int
+						Message string
+					}
+				}
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reply) != nil ||
+					reply.JSONRPC != "2.0" || reply.ID != 1 || len(reply.Result) != 0 || reply.Error == nil ||
+					reply.Error.Code != -32602 || reply.Error.Message != tc.failure {
+					t.Fatalf("unexpected account observation failure: HTTP %d %s", rec.Code, rec.Body)
+				}
 			} else {
 				assertRPCResult(t, server.URL+"/evm", request, tc.result)
 			}

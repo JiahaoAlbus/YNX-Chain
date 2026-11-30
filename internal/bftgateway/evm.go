@@ -300,8 +300,8 @@ func (g *Gateway) evmCommittedAccountResult(ctx context.Context, method string, 
 		if statusErr != nil {
 			return nil, errors.Join(err, statusErr)
 		}
-		if next.Height < advanced.height {
-			return nil, err
+		if next.Height < advanced.observed {
+			return nil, errors.Join(err, fmt.Errorf("replacement status height %d is below observed account height %d", next.Height, advanced.observed))
 		}
 		freshAccount, freshFound, readErr := g.evmAccountAtHeight(ctx, address, next.Height)
 		if readErr != nil {

@@ -16,10 +16,10 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
-type evmAccountSnapshotAdvanced struct{ height uint64 }
+type evmAccountSnapshotAdvanced struct{ requested, observed uint64 }
 
-func (*evmAccountSnapshotAdvanced) Error() string {
-	return "account snapshot height differs from requested committed block"
+func (e *evmAccountSnapshotAdvanced) Error() string {
+	return fmt.Sprintf("account snapshot height %d differs from requested committed block %d", e.observed, e.requested)
 }
 
 // One response must establish account values or absence at the requested
@@ -48,7 +48,7 @@ func (g *Gateway) evmAccountAtHeight(ctx context.Context, address string, height
 		return account, false, errors.New("account snapshot height differs from requested committed block")
 	}
 	if h > height {
-		return account, false, &evmAccountSnapshotAdvanced{height: h}
+		return account, false, &evmAccountSnapshotAdvanced{requested: height, observed: h}
 	}
 	if response.Code != 0 {
 		if response.Code == 1 && response.Log == "YNX account not found" && response.Value == "" {
