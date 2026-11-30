@@ -46,6 +46,8 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 			err    string
 		}{
 			{name: "input-only", fields: map[string]any{"input": selector}},
+			{name: "input-with-null-data", fields: map[string]any{"data": nil, "input": selector}},
+			{name: "input-with-blank-data", fields: map[string]any{"data": " ", "input": selector}},
 			{name: "both-match", fields: map[string]any{"data": selector, "input": selector}},
 			{name: "same-hex-different-case", fields: map[string]any{"data": selector, "input": strings.ToUpper(selector)}},
 			{name: "non-hex-case-difference", fields: map[string]any{"data": "0x0000000g", "input": "0X0000000G"}, err: "eth_call data and input differ"},
@@ -65,6 +67,32 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 				rpcError, ok := response["error"].(map[string]any)
 				if response["result"] != nil || !ok || rpcError["code"] != float64(-32602) || rpcError["message"] != tc.err {
 					t.Fatalf("unexpected response: %v, want invalid params %q", response, tc.err)
+				}
+			})
+		}
+	})
+	t.Run("invalid-call-parameters", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			params []any
+			want   string
+		}{
+			{"missing-object", []any{}, "eth_call requires a call object"},
+			{"non-object", []any{"latest"}, "eth_call requires a call object"},
+			{"missing-to", []any{map[string]any{"data": selector}}, "eth_call to must be a non-empty string"},
+			{"non-string-to", []any{map[string]any{"to": 123, "data": selector}}, "eth_call to must be a non-empty string"},
+			{"blank-to", []any{map[string]any{"to": " ", "data": selector}}, "eth_call to must be a non-empty string"},
+			{"missing-calldata", []any{map[string]any{"to": artifact.Address}}, "eth_call requires data or input"},
+			{"null-calldata", []any{map[string]any{"to": artifact.Address, "data": nil}}, "eth_call requires data or input"},
+			{"blank-calldata", []any{map[string]any{"to": artifact.Address, "data": " "}}, "eth_call requires data or input"},
+			{"non-string-data", []any{map[string]any{"to": artifact.Address, "data": 123}}, "eth_call data must be a string"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var response map[string]any
+				doRPC(t, server.URL, "eth_call", tc.params, &response)
+				rpcError, ok := response["error"].(map[string]any)
+				if response["result"] != nil || !ok || rpcError["code"] != float64(-32602) || rpcError["message"] != tc.want {
+					t.Fatalf("unexpected response: %v, want invalid params %q", response, tc.want)
 				}
 			})
 		}

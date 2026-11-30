@@ -1951,35 +1951,45 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 	case "eth_estimateGas":
 		return "0x5208", nil
 	case "eth_call":
-		if len(params) > 0 {
-			call, ok := params[0].(map[string]any)
-			if ok {
-				to := strings.TrimSpace(fmt.Sprint(call["to"]))
-				data := strings.TrimSpace(fmt.Sprint(call["data"]))
-				if data == "<nil>" {
-					data = ""
-				}
-				if rawInput, present := call["input"]; present {
-					input, ok := rawInput.(string)
-					input = strings.TrimSpace(input)
-					if !ok || input == "" {
-						return nil, rpcInvalidParams("eth_call input must be a non-empty string")
-					}
-					if data != "" && data != input && !sameIDEHexCalldata(data, input) {
-						return nil, rpcInvalidParams("eth_call data and input differ")
-					}
-					data = input
-				}
-				if to != "" && data != "" {
-					result, err := s.devnet.CallContract(to, data)
-					if err != nil {
-						return nil, err
-					}
-					return result.EncodedResult, nil
-				}
-			}
+		if len(params) == 0 {
+			return nil, rpcInvalidParams("eth_call requires a call object")
 		}
-		return "0x", nil
+		call, ok := params[0].(map[string]any)
+		if !ok {
+			return nil, rpcInvalidParams("eth_call requires a call object")
+		}
+		to, _ := call["to"].(string)
+		to = strings.TrimSpace(to)
+		if to == "" {
+			return nil, rpcInvalidParams("eth_call to must be a non-empty string")
+		}
+		var data string
+		if rawData := call["data"]; rawData != nil {
+			data, ok = rawData.(string)
+			if !ok {
+				return nil, rpcInvalidParams("eth_call data must be a string")
+			}
+			data = strings.TrimSpace(data)
+		}
+		if rawInput, present := call["input"]; present {
+			input, _ := rawInput.(string)
+			input = strings.TrimSpace(input)
+			if input == "" {
+				return nil, rpcInvalidParams("eth_call input must be a non-empty string")
+			}
+			if data != "" && data != input && !sameIDEHexCalldata(data, input) {
+				return nil, rpcInvalidParams("eth_call data and input differ")
+			}
+			data = input
+		}
+		if data == "" {
+			return nil, rpcInvalidParams("eth_call requires data or input")
+		}
+		result, err := s.devnet.CallContract(to, data)
+		if err != nil {
+			return nil, err
+		}
+		return result.EncodedResult, nil
 	case "eth_getLogs":
 		filter, err := parseEVMLogFilter(params, latestHeight)
 		if err != nil {
