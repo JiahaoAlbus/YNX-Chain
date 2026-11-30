@@ -171,7 +171,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     entry.stopping=(async()=>{
       clearTimeout(entry.timer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
       if(entry.child && !entry.closed) {
-        try {await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force'],{timeout:5000});}catch(error){failure=error;}
+        try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
         }
       entry.data?.dispose();entry.exit?.dispose();

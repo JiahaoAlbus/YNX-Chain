@@ -188,6 +188,8 @@ int main(int argc, char **argv) {
   if (argc == 4 && !strcmp(argv[1], "--clone-plugins")) return clone_plugins(argv[2], argv[3]);
   int children_only = argc == 3 && strcmp(argv[2], "--children") == 0;
   int force = argc == 3 && strcmp(argv[2], "--force") == 0;
+  int force_snapshot = argc == 3 && strcmp(argv[2], "--force-snapshot") == 0;
+  if (force_snapshot) force = 1;
   int graceful = argc == 3 && strcmp(argv[2], "--graceful-root") == 0;
   if (graceful) force = 1;
   if (argc != 2 && !children_only && !force) return 64;
@@ -201,7 +203,7 @@ int main(int argc, char **argv) {
     // libproc does not reliably set ESRCH for an already-reaped process. The
     // separate signal-0 probe confirms absence; a live/inaccessible PID still
     // fails closed and never receives a termination signal.
-    if (kill(root, 0) < 0 && errno == ESRCH) return 0;
+    if (kill(root, 0) < 0 && errno == ESRCH) return force_snapshot ? 1 : 0;
     fputs("process identity unavailable\n", stderr); return 1;
   }
   if (children_only ? root != owner : root == owner || !descendant(root, owner)) { fputs("foreign process refused\n", stderr); return 77; }
@@ -225,6 +227,12 @@ int main(int argc, char **argv) {
   }
   free(pids);
   qsort(children, accepted, sizeof(struct child_record), deepest_first);
+  if (force_snapshot) {
+    struct proc_bsdinfo current;
+    if (!info(root, &current) || current.pbi_status == SZOMB || current.pbi_uid != getuid() ||
+        current.pbi_start_tvsec != original.pbi_start_tvsec || current.pbi_start_tvusec != original.pbi_start_tvusec ||
+        !descendant(root, owner)) { fputs("cleanup root was not present throughout snapshot\n", stderr); free(children); return 1; }
+  }
   if (graceful) {
     // Capture the descendants before asking the backend to stop: it can exit
     // and reparent detached workers while its awaited shutdown hooks run.
@@ -298,5 +306,6 @@ int main(int argc, char **argv) {
   // Root close is independently awaited by the caller. Initial ESRCH above
   // deliberately emits no receipt: it captured no descendant identities.
   if (graceful) puts("YNX_PROCESS_TREE_CLEANUP_VERIFIED");
+  if (force_snapshot) puts("YNX_PROCESS_TREE_SNAPSHOT_CAPTURED");
   return 0;
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createServer,createConnection} from 'node:net';
 import {once} from 'node:events';
 import {EventEmitter} from 'node:events';
@@ -10,10 +10,16 @@ import {registerHooks} from 'node:module';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {pathToFileURL,fileURLToPath} from 'node:url';
 import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
+test('native JavaScript cleanup cannot certify a missing original process',{skip:process.platform!=='darwin'},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-js-snapshot-helper-')),helper=join(root,'ynx-process-tree');
+ try{const built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk','-Wall','-Wextra','-Werror',fileURLToPath(new URL('../runtime/ynx-workbench/native/process-tree.c',import.meta.url)),'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr||built.error?.message);
+  const missing=spawnSync(helper,['2147483647','--force-snapshot'],{encoding:'utf8'});assert.notEqual(missing.status,0);assert.equal(missing.stdout,'');
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 test('JavaScript terminal input requires canonical base64 without silently changing bytes',()=>{
  for(const input of ['A','YR==','YW=J','@@==','YQ='])assert.throws(()=>decodeJsDebugInput(input),/invalid.*input/i);
  const original=Buffer.from([0,255,128,65]);assert.deepEqual(decodeJsDebugInput(original.toString('base64')),original);assert.deepEqual(decodeJsDebugInput(''),Buffer.alloc(0));
