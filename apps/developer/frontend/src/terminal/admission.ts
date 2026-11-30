@@ -25,6 +25,9 @@ export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: Te
     }
   }
   const files = mergeTerminalFiles(base.files, local.files, remote.files);
+  if (Object.keys(files).length > 256 || new TextEncoder().encode(JSON.stringify(files)).byteLength > 2 * 1024 * 1024) {
+    throw new Error("Combined workspace exceeds the project recovery limit. Local and terminal copies are retained.");
+  }
   if (local.name !== base.name && remote.name !== base.name && local.name !== remote.name) throw new Error("Local and terminal project names conflict. Both copies are retained.");
   const folders = [...new Set([...base.folders, ...local.folders, ...remote.folders])].filter(path => {
     const before = base.folders.includes(path), ours = local.folders.includes(path);

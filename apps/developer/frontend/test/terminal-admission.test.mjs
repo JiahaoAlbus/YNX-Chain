@@ -76,3 +76,13 @@ test('terminal merge preserves an own __proto__ filename without prototype subst
   assert.equal(merged['__proto__'], 'local content');
   assert.equal(Object.getPrototypeOf(merged), Object.prototype);
 });
+
+test('terminal merge refuses combined workspaces beyond the saved project limits', () => {
+  const base = { name: 'project', files: {}, folders: [], open: [], active: '' };
+  const localFiles = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`local-${i}.txt`, 'x']));
+  const remoteFiles = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`remote-${i}.txt`, 'x']));
+  assert.throws(() => mergeStoppedTerminalWorkspace(base, { ...base, files: localFiles }, { ...base, files: remoteFiles }), /limit/i);
+  const localLarge = { 'local.txt': 'a'.repeat(1_100_000) }, remoteLarge = { 'remote.txt': 'b'.repeat(1_100_000) };
+  assert.throws(() => mergeStoppedTerminalWorkspace(base, { ...base, files: localLarge }, { ...base, files: remoteLarge }), /limit/i);
+  assert.equal(localLarge['local.txt'].length, 1_100_000); assert.equal(remoteLarge['remote.txt'].length, 1_100_000);
+});
