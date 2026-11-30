@@ -1,8 +1,9 @@
 'use strict';
 const fs = require('node:fs');
 const { join, isAbsolute, resolve, relative, dirname, basename } = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const PROCESS_OWNER_NONCE = randomBytes(32).toString('hex');
 const MAX_TERMINAL_INPUT_RECORDS = 65536;
 const MAX_TERMINAL_INPUT_LOG_BYTES = 32 * 1024 * 1024;
 const retained = message => Error(message + ' The original C/C++ task record was retained.');
@@ -166,7 +167,7 @@ function createCppTaskIntent(env) {
     try { fs.mkdirSync(claim, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') throw retained('The original C/C++ task already has a supervisor.'); throw error; }
     syncDirectory(active);
     const fd = fs.openSync(join(claim, 'owner.json'), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-    try { fs.writeFileSync(fd, JSON.stringify({ request, pid: process.pid })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, JSON.stringify({ request, pid: process.pid, ownerNonce: PROCESS_OWNER_NONCE })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(claim);
   }
   function recordSupervisedTarget(request, pid) {
@@ -174,7 +175,7 @@ function createCppTaskIntent(env) {
     const active = join(directory(), 'active'), claim = join(active, 'supervisor'); privateDirectory(active); privateDirectory(claim);
     if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ supervised child does not match the original request.');
     const owner = readPrivate(join(claim, 'owner.json'));
-    if (owner.request !== request || owner.pid !== process.pid) throw retained('C/C++ supervisor ownership changed.');
+    if (owner.request !== request || owner.pid !== process.pid || owner.ownerNonce !== PROCESS_OWNER_NONCE) throw retained('C/C++ supervisor ownership changed.');
     const fd = fs.openSync(join(claim, 'target.json'), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
     // The PID is an observation made by its live parent, never an authority to
     // signal a historical process or infer completion after a restart.
@@ -193,7 +194,7 @@ function createCppTaskIntent(env) {
     privateDirectory(active); privateDirectory(claim);
     if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ terminal does not match the original request.');
     const owner = readPrivate(join(claim, 'owner.json'));
-    if (owner.request !== request || owner.pid !== process.pid) throw retained('C/C++ terminal supervisor ownership changed.');
+    if (owner.request !== request || owner.pid !== process.pid || owner.ownerNonce !== PROCESS_OWNER_NONCE) throw retained('C/C++ terminal supervisor ownership changed.');
     const socket = terminalLocation(ipc, socketName), stat = fs.lstatSync(socket);
     if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw retained('Original C/C++ terminal socket is unsafe.');
     initializeTerminalInputJournal(request);
@@ -212,7 +213,7 @@ function createCppTaskIntent(env) {
     privateDirectory(task); const claim = join(task, 'supervisor'); privateDirectory(claim);
     if (!matches(readPrivate(join(task, 'intent.json')), request)) throw retained('Terminal input does not match the original task.');
     const owner = readPrivate(join(claim, 'owner.json'));
-    if (owner.request !== request || owner.pid !== process.pid) throw retained('Terminal input supervisor ownership changed.');
+    if (owner.request !== request || owner.pid !== process.pid || owner.ownerNonce !== PROCESS_OWNER_NONCE) throw retained('Terminal input supervisor ownership changed.');
     return dir;
   }
   function initializeTerminalInputJournal(request) {
@@ -305,6 +306,7 @@ function createCppTaskIntent(env) {
       }
     }
     if (requirePublication && (!published || !/^[a-f0-9]{64}$/.test(token || '') || published.token !== token)) throw retained('Original terminal publication is unavailable.');
+    if (requirePublication) terminalInputOwner(request);
   }
   function listTerminals() {
     const dir = directory(), terminals = join(dir, 'terminals'); let names;

@@ -48,6 +48,25 @@ test('terminal input intent survives a cold process until the original receipt i
  const pending=spawnSync(process.execPath,['-e',verify,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(pending.status,0);assert.match(pending.stdout,/input outcome is unknown/i);
  journal.terminalInputRecord(request,input,true);await fixtureTerminalPublication(env,request);journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
+test('another process cannot retire a fully confirmed original terminal',async t=>{
+ const env=await fixture(t),request=randomUUID(),input=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,input,false);journal.terminalInputRecord(request,input,true);await fixtureTerminalPublication(env,request);
+ const source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.terminalAcknowledged(process.argv[2],'a'.repeat(64));process.exit(2)}catch(e){process.stdout.write(e.message)}`;
+ const other=spawnSync(process.execPath,['-e',source,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(other.status,0);assert.match(other.stdout,/supervisor ownership changed/i);
+ journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
+});
+test('a reused supervisor PID without its original process identity cannot retire a terminal',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);await fixtureTerminalPublication(env,request);
+ const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','supervisor','owner.json'),owner=JSON.parse(await readFile(path,'utf8'));assert.equal(owner.pid,process.pid);owner.ownerNonce='0'.repeat(64);await writeFile(path,JSON.stringify(owner));
+ assert.throws(()=>journal.terminalAcknowledged(request,'a'.repeat(64)),/supervisor ownership changed/i);await assert.rejects(readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-closed',request+'.json')),{code:'ENOENT'});
+});
+test('a cold process cannot retire a rewritten input log after the original owner dies',async t=>{
+ const env=await fixture(t),request=randomUUID(),first=randomUUID(),second=randomUUID(),source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));j.prepare(process.argv[2]);j.claimSupervisor(process.argv[2]);j.initializeTerminalInputJournal(process.argv[2]);j.terminalInputRecord(process.argv[2],process.argv[3],false);j.terminalInputRecord(process.argv[2],process.argv[4],false);process.stdout.write('ready\\n');setInterval(()=>{},1000);`;
+ const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,first,second],{stdio:['ignore','pipe','pipe']}),exited=new Promise(resolve=>owner.once('exit',resolve));
+ try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('original owner did not publish inputs')),5000);owner.stdout.once('data',()=>{clearTimeout(timer);resolve();});owner.once('error',error=>{clearTimeout(timer);reject(error);});});await fixtureTerminalPublication(env,request);
+  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,'events.log'),before=await readFile(path,'utf8'),rewritten=`I ${first}\nC ${first}\n`;assert.equal(Buffer.byteLength(before),Buffer.byteLength(rewritten));await writeFile(path,rewritten);owner.kill('SIGKILL');await exited;
+  assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64)),/supervisor ownership changed/i);assert.equal(await readFile(path,'utf8'),rewritten);await assert.rejects(readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-closed',request+'.json')),{code:'ENOENT'});
+ }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
+});
 test('a killed original input owner cannot turn its pending input into retirement',async t=>{
  const env=await fixture(t),request=randomUUID(),input=randomUUID(),source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));j.prepare(process.argv[2]);j.claimSupervisor(process.argv[2]);j.initializeTerminalInputJournal(process.argv[2]);j.terminalInputRecord(process.argv[2],process.argv[3],false);process.stdout.write('recorded\\n');setInterval(()=>{},1000);`;
  const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,input],{stdio:['ignore','pipe','pipe']}),exited=new Promise(resolve=>owner.once('exit',resolve));
