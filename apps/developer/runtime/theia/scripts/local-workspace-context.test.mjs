@@ -17,7 +17,7 @@ const boundPath = '/private/tmp/YNX 项目 #one';
 const bound = URI.fromComponents({ scheme: 'file', path: boundPath });
 const wrong = URI.fromComponents({ scheme: 'file', path: '/private/tmp/other-project' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, { native = true, windows = false, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs } = {}) {
+function fixture(t, { native = true, windows = false, autoAck = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs, pickerTimeoutMs } = {}) {
   const commands = new CommandRegistry({ getContributions: () => [] }), changed = new Emitter();
   const posted = [], warnings = [], opened = [], choices = [];
   let roots = [{ resource: bound }], listeners = 0;
@@ -30,12 +30,13 @@ function fixture(t, { native = true, windows = false, getContext = async () => (
     },
     async open(uri, options) { opened.push({ uri, options }); },
   };
-  const target = windows ? { chrome: { webview: { postMessage: value => posted.push(value) } } } : native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
+  const webListeners=new Set(),webview={addEventListener:(_name,fn)=>webListeners.add(fn),removeEventListener:(_name,fn)=>webListeners.delete(fn),postMessage:value=>{posted.push(value);if(autoAck)queueMicrotask(()=>{for(const fn of webListeners)fn({data:{action:'folder-picker',requestId:value.slice('ynx-open-folder:'.length),status:'accepted'}});});}};
+  const target = windows ? { crypto:globalThis.crypto, chrome: { webview } } : native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
   const messages = { async warn(...args) { warnings.push(args); return choices.shift(); } };
-  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs });
+  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs, pickerTimeoutMs });
   contribution.registerCommands(commands);
   t.after(() => { contribution.onStop(); changed.dispose(); });
-  return { contribution, commands, messages, posted, warnings, opened, choices, workspace, get listeners() { return listeners; },
+  return { contribution, commands, messages, posted, warnings, opened, choices, workspace, webListeners, get listeners() { return listeners; },
     change(values) { roots = values.map(resource => ({ resource })); changed.fire(roots); },
   };
 }
@@ -48,8 +49,27 @@ test('canonical bound URI with spaces, Unicode and hash never warns on normal wo
 test('bound Windows project exposes only the native folder picker request',async t=>{
  const f=fixture(t,{windows:true,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
  f.change([new URI('file:///C:/project')]);await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),true);
- await f.commands.executeCommand('ynx.workbench.openFolder','C:\\other');assert.deepEqual(f.posted,['ynx-open-folder']);
- f.choices.push('Open Folder…');f.change([wrong]);await settle();assert.deepEqual(f.posted,['ynx-open-folder','ynx-open-folder']);
+ await f.commands.executeCommand('ynx.workbench.openFolder','C:\\other');assert.equal(f.posted.length,1);assert.match(f.posted[0],/^ynx-open-folder:[a-f0-9-]{36}$/);
+ f.choices.push('Open Folder…');f.change([wrong]);await settle();assert.equal(f.posted.length,2);assert.match(f.posted[1],/^ynx-open-folder:[a-f0-9-]{36}$/);
+});
+test('Windows folder request waits for its own host acceptance',async t=>{
+ const f=fixture(t,{windows:true,autoAck:false,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();let settled=false;const pending=f.commands.executeCommand('ynx.workbench.openFolder').then(value=>(settled=true,value));await settle();assert.equal(settled,false);
+ const id=f.posted[0].slice('ynx-open-folder:'.length);for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:'wrong',status:'accepted'}});await settle();assert.equal(settled,false);
+ for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:id,status:'accepted'}});assert.deepEqual(await pending,{status:'accepted'});
+});
+test('Windows picker busy or missing acknowledgement is not reported as success',async t=>{
+ const f=fixture(t,{windows:true,autoAck:false,pickerTimeoutMs:20,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();
+ const busy=f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);
+ const duplicate=f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);
+ await settle();
+ assert.equal(f.posted.length,1);
+ const id=f.posted[0].slice('ynx-open-folder:'.length);
+ for(const fn of f.webListeners)fn({data:{action:'folder-picker',requestId:id,status:'unavailable'}});
+ assert.match((await busy).message,/unavailable/);assert.match((await duplicate).message,/unavailable/);
+ const unknown=await f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);
+ assert.match(unknown.message,/unconfirmed/);assert.equal(f.webListeners.size,0);
 });
 test('Windows browser without a bound local Windows project cannot request the picker',async t=>{
  for(const getContext of [async()=>({mode:'hosted'}),async()=>({mode:'core'}),async()=>({mode:'local',platform:'darwin',workspace:boundPath})]){

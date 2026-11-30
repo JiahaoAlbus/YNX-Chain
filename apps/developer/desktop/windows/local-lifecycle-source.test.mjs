@@ -50,7 +50,10 @@ test('Windows folder picker messages are enabled only for the bound local docume
  assert.match(window,/IsWebMessageEnabled = localSession != null && LocalDocument\(args\.Uri\)/);
  const handler=window.slice(window.indexOf('void LocalWebMessage('),window.indexOf('internal async Task<JsonElement> Evaluate'));
  assert.match(handler,/TryGetWebMessageAsString/);assert.match(handler,/ready && localPresented/);assert.match(handler,/LocalDocument\(args\.Source\), LocalDocument\(current\)/);
- assert.match(handler,/WindowsWorkbenchMessagePolicy\.MayOpenFolder/);assert.match(handler,/OpenLocalFolder\(this, new RoutedEventArgs\(\)\)/);
+ assert.match(handler,/WindowsWorkbenchMessagePolicy\.MayOpenFolder/);assert.match(handler,/OpenLocalFolder\(this, new LocalFolderRequestArgs\(requestId, args\.Source\)\)/);
+ assert.match(handler,/PostWebMessageAsJson/);assert.match(handler,/request\.SourceDocument, current/);
+ const open=window.slice(window.indexOf('async void OpenLocalFolder'),window.indexOf('async Task LocalCommand'));
+ assert.ok(open.indexOf('ReplyFolderRequest(e, "accepted")') < open.indexOf('picker.ShowDialog(this)'));assert.match(open,/ReplyFolderRequest\(e, "unavailable"\)/);
 });
 test('Windows project changes disable the original editor before session retirement',async()=>{
  const window=await read('MainWindow.xaml.cs');

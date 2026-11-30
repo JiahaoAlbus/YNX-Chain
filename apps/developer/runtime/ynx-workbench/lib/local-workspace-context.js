@@ -2,12 +2,32 @@ const URI = require('@theia/core/lib/common/uri').default;
 const { readProjectContext } = require('./bounded-project-context');
 // A URL fragment is navigation, not a newly opened native project.
 class LocalWorkspaceContext {
-  constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
+  constructor(workspace, context, commands, messages, target = window, translate = (key, text) => text, options = {}) { Object.assign(this, { workspace, context, commands, messages, target, translate }); this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.pickerTimeoutMs = options.pickerTimeoutMs ?? 10000; }
   canOpenFolder() { return !this.stopped && (!!this.target.webkit?.messageHandlers?.ynxLocalWorkbench || this.windowsNative && !!this.boundRoot && typeof this.target.chrome?.webview?.postMessage === 'function'); }
+  openWindowsFolder() {
+    if (this.pendingPicker) return this.pendingPicker;
+    const webview = this.target.chrome?.webview, id = this.target.crypto?.randomUUID?.();
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id || '') || typeof webview?.addEventListener !== 'function' || typeof webview?.removeEventListener !== 'function') throw Error('The original project picker is unavailable.');
+    let finish;
+    const pending = new Promise((resolve, reject) => {
+      let timer;
+      const listener = event => {
+        const value = event?.data;
+        if (!value || Object.keys(value).sort().join(',') !== 'action,requestId,status' || value.action !== 'folder-picker' || value.requestId !== id || !['accepted', 'unavailable'].includes(value.status)) return;
+        finish(value.status === 'accepted' ? undefined : Error('The original project picker is unavailable.'));
+      };
+      finish = error => { if (!finish) return; finish = undefined; clearTimeout(timer); webview.removeEventListener('message', listener); if (this.pendingPicker === pending) this.pendingPicker = undefined; if (this.cancelPicker === cancel) this.cancelPicker = undefined; error ? reject(error) : resolve({ status: 'accepted' }); };
+      const cancel = () => finish?.(Error('The original project picker request is unconfirmed.'));
+      this.cancelPicker = cancel; webview.addEventListener('message', listener); timer = setTimeout(cancel, this.pickerTimeoutMs);
+    });
+    this.pendingPicker = pending;
+    try { webview.postMessage('ynx-open-folder:' + id); } catch (error) { finish?.(error); }
+    return pending;
+  }
   registerCommands(registry) {
     registry.registerCommand({ id: 'ynx.workbench.openFolder', label: this.translate('openFolder', 'Open Folder…'), category: 'YNX' }, {
       isEnabled: () => this.canOpenFolder(),
-      execute: () => { if (!this.canOpenFolder()) throw Error('The original project window is unavailable.'); const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench; return bridge ? bridge.postMessage({ action: 'open-folder' }) : this.target.chrome.webview.postMessage('ynx-open-folder'); },
+      execute: () => { if (!this.canOpenFolder()) throw Error('The original project window is unavailable.'); const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench; return bridge ? bridge.postMessage({ action: 'open-folder' }) : this.openWindowsFolder(); },
     });
     registry.registerCommand({ id: 'ynx.workbench.returnToProject', label: this.translate('returnToProject', 'Return to Open Project'), category: 'YNX' }, {
       isEnabled: () => !this.stopped && !!this.boundRoot,
@@ -125,6 +145,6 @@ class LocalWorkspaceContext {
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});
   }
-  onStop() { this.stopped = true; this.contextErrorOwner = undefined; this.warningOwner = undefined; this.listener?.dispose(); }
+  onStop() { this.stopped = true; this.cancelPicker?.(); this.contextErrorOwner = undefined; this.warningOwner = undefined; this.listener?.dispose(); }
 }
 module.exports = { LocalWorkspaceContext };

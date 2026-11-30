@@ -248,7 +248,21 @@ public partial class MainWindow : Window
         var current = Browser.CoreWebView2?.Source;
         if (!WindowsWorkbenchMessagePolicy.MayOpenFolder(localSession != null && !localPreparing && !localRetirementStarted && localStartupFailure == null,
             ready && localPresented, closing || closed, LocalDocument(args.Source), LocalDocument(current), args.Source, current, message)) return;
-        OpenLocalFolder(this, new RoutedEventArgs());
+        if (WindowsWorkbenchMessagePolicy.TryFolderRequest(message, out var requestId)) OpenLocalFolder(this, new LocalFolderRequestArgs(requestId, args.Source));
+    }
+    sealed class LocalFolderRequestArgs(string requestId, string source) : RoutedEventArgs
+    {
+        internal string RequestId { get; } = requestId;
+        internal string SourceDocument { get; } = source;
+    }
+    bool ReplyFolderRequest(RoutedEventArgs args, string status)
+    {
+        if (args is not LocalFolderRequestArgs request) return true;
+        var current = Browser.CoreWebView2?.Source;
+        if (!WindowsWorkbenchMessagePolicy.MayOpenFolder(localSession != null && !localPreparing && !localRetirementStarted && localStartupFailure == null,
+            ready && localPresented, closing || closed, LocalDocument(request.SourceDocument), LocalDocument(current), request.SourceDocument, current, "ynx-open-folder:" + request.RequestId)) return false;
+        try { Browser.CoreWebView2!.PostWebMessageAsJson(JsonSerializer.Serialize(new { action = "folder-picker", requestId = request.RequestId, status })); return true; }
+        catch { return false; }
     }
     internal async Task<JsonElement> Evaluate(string expression, long? expectedGeneration = null)
     {
@@ -354,9 +368,10 @@ public partial class MainWindow : Window
     {
         if (localStartupFailure != null) { Status.Text = "Original project startup cleanup is unconfirmed; its resources are retained."; return; }
         if (localSession != null && !ready) { Status.Text = "Resolve or leave the current draft recovery first."; return; }
-        if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) return;
+        if (closing || Browser.CoreWebView2 == null || !await menuLock.WaitAsync(0)) { ReplyFolderRequest(e, "unavailable"); return; }
         try
         {
+            if (!ReplyFolderRequest(e, "accepted")) return;
             var picker = new OpenFolderDialog { Title = "Open local project folder" };
             if (picker.ShowDialog(this) != true) return;
             if (localSession != null) { await ConfirmLocalClose(); ready = false; Browser.IsEnabled = false; LocalLoadingShield.Visibility = Visibility.Visible; localRetirementStarted = true; await localSession.DisposeAsync(); localSession = null; localRetirementStarted = false; }

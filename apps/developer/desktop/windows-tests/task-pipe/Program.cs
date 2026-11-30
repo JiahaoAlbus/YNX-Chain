@@ -16,15 +16,16 @@ if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 {
-    const string local = "http://127.0.0.1:4321/workbench", foreign = "https://developer.ynxweb4.com/";
-    Check(WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, "ynx-open-folder"), "Bound local picker request was rejected.");
-    Check(!WindowsWorkbenchMessagePolicy.MayOpenFolder(false, true, false, true, true, local, local, "ynx-open-folder") &&
-          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, false, false, true, true, local, local, "ynx-open-folder") &&
-          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, true, true, true, local, local, "ynx-open-folder") &&
-          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, false, true, foreign, local, "ynx-open-folder") &&
-          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, false, local, foreign, "ynx-open-folder") &&
-          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local + "?old", local, "ynx-open-folder") &&
+    const string local = "http://127.0.0.1:4321/workbench", foreign = "https://developer.ynxweb4.com/", pickerRequest = "ynx-open-folder:12345678-1234-4123-8123-123456789abc";
+    Check(WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, pickerRequest), "Bound local picker request was rejected.");
+    Check(!WindowsWorkbenchMessagePolicy.MayOpenFolder(false, true, false, true, true, local, local, pickerRequest) &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, false, false, true, true, local, local, pickerRequest) &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, true, true, true, local, local, pickerRequest) &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, false, true, foreign, local, pickerRequest) &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, false, local, foreign, pickerRequest) &&
+          !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local + "?old", local, pickerRequest) &&
           !WindowsWorkbenchMessagePolicy.MayOpenFolder(true, true, false, true, true, local, local, "ynx-open-folder:C:\\other"), "Foreign, stale or path-bearing picker request was accepted.");
+    Check(!WindowsWorkbenchMessagePolicy.TryFolderRequest("ynx-open-folder", out _) && !WindowsWorkbenchMessagePolicy.TryFolderRequest(pickerRequest + ":C:\\other", out _) && !WindowsWorkbenchMessagePolicy.TryFolderRequest(pickerRequest.ToUpperInvariant(), out _) && !WindowsWorkbenchMessagePolicy.TryFolderRequest("ynx-open-folder:12345678-1234-1123-8123-123456789abc", out _), "Malformed picker identity was accepted.");
     Console.WriteLine("Only the current ready local workbench can request the native folder picker.");
 }
 {
