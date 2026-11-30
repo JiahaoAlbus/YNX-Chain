@@ -1568,7 +1568,7 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result, err := s.devnet.CallContract(req.Address, req.Function)
+	result, err := s.devnet.CallContract(strings.ToLower(strings.TrimSpace(req.Address)), req.Function)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1592,7 +1592,8 @@ func (s *Server) handleIDEExecute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"result": result, "transaction": tx})
 }
 func (s *Server) handleIDEVerifier(w http.ResponseWriter, r *http.Request) {
-	evidence, ok := s.devnet.ContractVerification(r.PathValue("address"))
+	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
+	evidence, ok := s.devnet.ContractVerification(address)
 	if !ok {
 		writeError(w, http.StatusNotFound, "contract not found")
 		return
@@ -1600,7 +1601,8 @@ func (s *Server) handleIDEVerifier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, evidence)
 }
 func (s *Server) handleContractLookup(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.devnet.Contract(r.PathValue("address"))
+	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
+	artifact, ok := s.devnet.Contract(address)
 	if !ok {
 		writeError(w, http.StatusNotFound, "contract not found")
 		return

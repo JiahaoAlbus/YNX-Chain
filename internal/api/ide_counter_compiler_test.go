@@ -244,7 +244,7 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 				t.Fatalf("unexpected deployment preflight response: %+v", result)
 			}
 		}
-		const source = "  pragma solidity ^0.8.24; contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } }\n"
+		const source = "  pragma solidity ^0.8.24; contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } function ping() public pure returns (uint256) { return 7; } }\n"
 		var rejected struct{ Error string }
 		doJSON(t, http.MethodPost, baseURL, map[string]string{"deployer": deployer, "name": "Example", "source": source}, http.StatusBadRequest, &rejected)
 		if rejected.Error != "insufficient balance for contract deployment fee" {
@@ -269,6 +269,32 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		if !reflect.DeepEqual(stored, contract) {
 			t.Fatalf("stored contract differs from deployment: %+v", stored)
 		}
+		t.Run("copied-address", func(t *testing.T) {
+			copied := strings.ToUpper(contract.Address)
+			pathAddress := "%20" + copied + "%20"
+			var copyLookup chain.ContractArtifact
+			doJSON(t, http.MethodGet, server.URL+"/contracts/"+pathAddress, nil, http.StatusOK, &copyLookup)
+			if !reflect.DeepEqual(stored, copyLookup) {
+				t.Fatalf("copied address returned a different contract: %+v", copyLookup)
+			}
+			var evidence chain.ContractVerificationEvidence
+			doJSON(t, http.MethodGet, server.URL+"/ide/verifier/"+pathAddress, nil, http.StatusOK, &evidence)
+			if evidence.Address != contract.Address || evidence.SourceHash != contract.SourceHash {
+				t.Fatalf("copied address changed the verifier record: %+v", evidence)
+			}
+			var call chain.ContractCallResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{"address": " " + copied + " ", "function": "ping"}, http.StatusOK, &call)
+			if call.Address != contract.Address || call.ReturnValue != "7" {
+				t.Fatalf("copied address returned a different call result: %+v", call)
+			}
+			for _, path := range []string{"/contracts/", "/ide/verifier/"} {
+				var missing map[string]string
+				doJSON(t, http.MethodGet, server.URL+path+"not-an-address", nil, http.StatusNotFound, &missing)
+				if missing["error"] != "contract not found" {
+					t.Fatalf("unexpected lookup error: %v", missing)
+				}
+			}
+		})
 	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
