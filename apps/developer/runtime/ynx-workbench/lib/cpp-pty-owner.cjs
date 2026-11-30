@@ -9,7 +9,8 @@ const { timingSafeEqual, randomUUID } = require('node:crypto');
 // gap notice when the bounded in-memory buffer has wrapped.
 function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, onListening, onStarted, onExit, onAcknowledge, onInput, onInputObserved, cols = 80, rows = 24, maxBytes = 1024 * 1024, platform = process.platform }) {
   if (!pty || typeof pty.spawn !== 'function' || typeof command !== 'string' || !Array.isArray(args) || !/^[a-f0-9-]{36}$/.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '') || typeof socket !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw Error('Invalid original C/C++ terminal owner.');
-  let child, controller, inputPending, exited, identityError, controlFailure, retirementFailure, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
+  let child, controller, inputPending, exited, identityError, completionFailure, controlFailure, retirementFailure, identityFailed = false, completionFailed = false, identityRecorded = false, acknowledged = false, closed = false, cancelAttempted = false, offset = 0, first = 0;
+  const failureMessage = (error, fallback) => { try { if (typeof error?.message === 'string' && error.message) return error.message; if (typeof error === 'string' && error) return error; } catch {} return fallback; };
   const replay = Buffer.allocUnsafe(maxBytes);
   const clients = new Set();
   const server = net.createServer(connection => {
@@ -51,7 +52,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         }
         else if (frame?.op === 'input-observed' && inputPending?.connection === connection && frame.sequence === inputPending.sequence) { try { if (inputPending.id) confirmRecord(onInputObserved, inputPending.id, 'Original terminal input confirmation'); inputPending = undefined; send({ op: 'input-confirmed', sequence: frame.sequence }); } catch (error) { failControl(error); } }
         else if (frame?.op === 'cancel' && !exited) cancel();
-        else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
+        else if (frame?.op === 'ack' && exited && !Object.hasOwn(exited, 'recoveryError') && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
           if (controlFailure) { send({ op:'error',message:controlFailure,controlUnknown:true }); continue; }
           if (legacyInputs.length) { send({ op:'error',message:'Original legacy input receipt is not confirmed.',controlUnknown:true }); continue; }
@@ -88,8 +89,8 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     }
   }
   function rememberIdentity() {
-    if (identityRecorded || identityError || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
-    try { confirmRecord(onStarted, child.pid, 'Original task identity'); identityRecorded = true; } catch (error) { identityError = error; }
+    if (identityRecorded || identityFailed || !child || !Number.isSafeInteger(child.pid) || child.pid <= 1) return;
+    try { confirmRecord(onStarted, child.pid, 'Original task identity'); identityRecorded = true; } catch (error) { identityFailed = true; identityError = error; }
   }
   function confirmRecord(callback, value, label) {
     if (typeof callback !== 'function') throw Error(label + ' recorder is unavailable.');
@@ -111,15 +112,15 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     // ConPTY exposes its original child PID only after the data pipe is ready.
     // Never invent a PID or treat its initial absence as a completed task.
     rememberIdentity();
-    let installing = true, deferredExit, setupFailure;
+    let installing = true, deferredExit, setupFailure, setupFailed = false;
     const finishExit = event => {
       if (exited) return;
       rememberIdentity();
       const signal = event.signal ? signalName(event.signal) : null;
       const validExit = Number.isSafeInteger(event.exitCode) && event.exitCode >= 0 && event.exitCode <= (platform === 'win32' ? 0xffffffff : 255);
       exited = { code: event.signal ? null : validExit ? event.exitCode : null, signal, ...(event.signal && !signal ? { unknownSignal: event.signal } : {}) };
-      try { if (identityError) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); confirmRecord(onExit, exited, 'Original task completion'); } catch (error) { exited = { ...exited, recoveryError: error.message }; }
-      if (setupFailure && !exited.recoveryError) exited = { ...exited, recoveryError: 'Original terminal output setup failed: ' + (setupFailure.message || String(setupFailure)) };
+      try { if (identityFailed) throw identityError; if (!identityRecorded) throw Error('Original task process identity was not observed.'); if (event.signal && !signal) throw Error('Original task signal is unknown.'); if (!event.signal && !validExit) throw Error('Original task exit status is unknown.'); confirmRecord(onExit, exited, 'Original task completion'); } catch (error) { completionFailed = true; completionFailure = error; exited = { ...exited, recoveryError: failureMessage(error, 'Original task completion could not be confirmed.') }; }
+      if (setupFailed && !Object.hasOwn(exited, 'recoveryError')) exited = { ...exited, recoveryError: 'Original terminal output setup failed: ' + failureMessage(setupFailure, 'setup failure') };
       if (controller && !controller.destroyed) controller.write(JSON.stringify({ op: 'exit', ...exited }) + '\n');
     };
     child.onExit(event => { if (installing) { deferredExit ||= event; return; } finishExit(event); });
@@ -127,7 +128,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
       if (platform === 'darwin' && typeof child.on === 'function') child.on('ynxWriteError',failControl);
       if (platform === 'win32' && typeof child.on === 'function') child.on('ready_datapipe', rememberIdentity);
       child.onData(data => { rememberIdentity(); push(data); });
-    } catch (error) { setupFailure = error; throw error; }
+    } catch (error) { setupFailed = true; setupFailure = error; throw error; }
     finally { installing = false; if (deferredExit) finishExit(deferredExit); }
     return { pid: child.pid };
   }
@@ -140,6 +141,6 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     try { platform === 'win32' ? child.kill() : child.kill('SIGTERM'); }
     catch (error) { failControl(error); }
   }
-  return { start, shutdown, cancel, get hasSpawned() { return child !== undefined && child !== null; }, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
+  return { start, shutdown, cancel, get hasSpawned() { return child !== undefined && child !== null; }, get pid() { return child?.pid; }, get exited() { return exited; }, get completionFailed() { return completionFailed; }, get completionFailure() { return completionFailure; }, get attached() { return !!controller; }, get offset() { return offset; } };
 }
 module.exports = { createPtyOwner };

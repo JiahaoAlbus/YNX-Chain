@@ -36,6 +36,30 @@ function client(path, token, request, cursor=0) {
  socket.once('connect',()=>socket.write(JSON.stringify({op:'attach',token,request,cursor})+'\n'));
  return {socket,frames,send:frame=>socket.write(JSON.stringify(frame)+'\n'),text:()=>Buffer.concat(frames.filter(frame=>frame.op==='output').map(frame=>Buffer.from(frame.data,'base64'))).toString('utf8')};
 }
+for(const cause of [Error(''),undefined,false])test(`a completion recorder throwing ${String(cause)} never authorizes terminal retirement`,{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-empty-completion-');t.after(()=>rm(dir,{recursive:true,force:true}));
+ const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,retired=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(){},onExit(){throw cause;},onAcknowledge(){retired++;}});await owner.start();
+ try{
+  const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));
+  assert.doesNotThrow(()=>onExit({exitCode:0}));assert.equal(owner.completionFailed,true);assert.equal(owner.completionFailure,cause);await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));
+  const frame=session.frames.find(value=>value.op==='exit');assert.equal(typeof frame.recoveryError,'string');assert.ok(frame.recoveryError.length>0);
+  session.send({op:'ack'});await waitFor(()=>session.socket.destroyed);assert.equal(retired,0);assert.equal(session.frames.some(value=>value.op==='acknowledged'),false);
+ }finally{await owner.shutdown();}
+});
+for(const cause of [undefined,false])test(`a falsy identity failure ${String(cause)} is retained and never retried`,{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-identity-failure-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit,started=0,completed=0;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),onStarted(){started++;throw cause;},onExit(){completed++;}});
+ await owner.start();try{assert.doesNotThrow(()=>onExit({exitCode:0}));assert.equal(started,1);assert.equal(completed,0);assert.equal(owner.completionFailed,true);assert.equal(owner.completionFailure,cause);assert.match(owner.exited.recoveryError,/completion.*confirm/i);}finally{await owner.shutdown();}
+});
+for(const cause of [undefined,false])test(`a falsy output setup failure ${String(cause)} remains unconfirmed after exit`,{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-setup-failure-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit;
+ const terminal={pid:12345,onData(){throw cause;},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),onStarted(){},onExit(){}});
+ const outcome=await owner.start().then(()=>({ok:true}),error=>({error}));try{assert.equal(Object.hasOwn(outcome,'error'),true);assert.equal(outcome.error,cause);onExit({exitCode:0});assert.match(owner.exited.recoveryError,/output setup failed/i);}finally{await owner.shutdown();}
+});
 test('an unobserved input receipt remains unknown for the next original controller',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-receipt-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit;const writes=[];
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){writes.push(value);},resize(){},kill(){}};
@@ -270,10 +294,10 @@ test('bound original terminal remains discoverable through exit until explicit a
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);
  const owner=createPtyOwner({pty,command:process.execPath,args:['-e',`process.stdout.write('REPLAY\\n');process.stdin.once('data',()=>process.exit(0));`],cwd:workspace,env:process.env,request,token,socket,
-  onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>journal.terminalAcknowledged(request)});
+  onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onInput:id=>journal.terminalInputRecord(request,id,false),onInputObserved:id=>journal.terminalInputRecord(request,id,true),onAcknowledge:()=>journal.terminalAcknowledged(request,token)});
  await owner.start();try{
   const original=journal.listTerminals();assert.equal(original.length,1);assert.equal(original[0].request,request);
-  const session=client(socket,token,request);await waitFor(()=>session.text().includes('REPLAY'));session.send({op:'input',data:'done\n'});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));
+  const session=client(socket,token,request);await waitFor(()=>session.text().includes('REPLAY'));session.send({op:'input',sequence:1,data:'done\n'});await waitFor(()=>session.frames.some(frame=>frame.op==='input-accepted'&&frame.sequence===1));session.send({op:'input-observed',sequence:1});await waitFor(()=>session.frames.some(frame=>frame.op==='input-confirmed'&&frame.sequence===1));await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));
   assert.equal(createCppTaskIntent(env).listTerminals().length,1);session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='acknowledged'));
   assert.deepEqual(createCppTaskIntent(env).listTerminals(),[]);assert.ok((await readFile(join(profile,'ynx-cpp-task-intent-v1','terminal-closed',request+'.json'))).length>0);journal.assertClear();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}

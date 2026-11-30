@@ -7,6 +7,9 @@ const { randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const { createCppTaskIntent } = require('./cpp-task-intent.cjs');
 const { createPtyOwner } = require('./cpp-pty-owner.cjs');
+const confirmedExit = value => !Object.hasOwn(value, 'recoveryError') && !Object.hasOwn(value, 'unknownSignal') &&
+  (Number.isSafeInteger(value.code) && value.code >= 0 && value.code <= 0xffffffff && value.signal === null ||
+   value.code === null && typeof value.signal === 'string' && /^SIG[A-Z0-9]+$/.test(value.signal));
 function terminalResizeFrame(output) {
   const {columns,rows}=output;
   if(Number.isInteger(columns)&&columns>0&&Number.isInteger(rows)&&rows>0)return {op:'resize',cols:Math.min(columns,1000),rows:Math.min(rows,1000)};
@@ -120,15 +123,15 @@ async function superviseReconnectable({ binding, request, command, args, targetE
         else if (frame.op === 'input-rejected' && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence && frame.reason === 'capacity') { clearTimeout(inputTimer); inputTimer = undefined; inputPending = undefined; inputQueue.length = 0; inputBytes = 0; inputOverflow = true; writeNotice('\r\n[Terminal input history is full; the rejected and queued input was not sent.]\r\n'); maybeAcknowledge(); finishInput(); }
         else if (frame.op === 'input-accepted' || frame.op === 'input-confirmed') { inputFailed(); detach(); return; }
         else if (frame.op === 'error' && outerAlive) { if(frame.controlUnknown===true)inputFailed();if(frame.retirementUnknown===true)retirementUncertain=true;writeNotice('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
-        else if (frame.op === 'exit' && outerAlive && !frame.recoveryError) {
+        else if (frame.op === 'exit' && outerAlive && confirmedExit(frame)) {
           if (replayGapPending || nextOutput < replayEnd) { detach(); return; }
           terminalExited = true; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
           if (outerAlive) try { runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) { outputFlushed = true; maybeAcknowledge(); } else detach(); }); } catch { detach(); }
         }
-        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) {
+        else if (frame.op === 'exit' && outerAlive && !confirmedExit(frame)) {
           terminalExited = true; retirementUncertain = true;
           if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
-          writeNotice('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
+          writeNotice('\r\n[Original task recovery is unconfirmed: ' + (frame.recoveryError || 'completion unavailable') + ']\r\n');
         }
       }
       if (!outputBlocked && Buffer.byteLength(pending) > 256 * 1024 || outputBlocked && Buffer.byteLength(pending) > 1024 * 1024) detach();

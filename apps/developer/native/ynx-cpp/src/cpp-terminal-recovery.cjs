@@ -2,6 +2,9 @@
 const net = require('node:net');
 const fs = require('node:fs');
 const { StringDecoder } = require('node:string_decoder');
+const hasRecoveryFailure = value => !!value && (Object.hasOwn(value, 'recoveryError') || Object.hasOwn(value, 'unknownSignal') ||
+  !(Number.isSafeInteger(value.code) && value.code >= 0 && value.code <= 0xffffffff && value.signal === null ||
+    value.code === null && typeof value.signal === 'string' && /^SIG[A-Z0-9]+$/.test(value.signal)));
 
 // Attach only to the authenticated original owner. Input is never queued or
 // replayed while the channel is unavailable.
@@ -92,9 +95,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
           if (bytes.toString('base64') !== frame.data || !Number.isSafeInteger(cursor + bytes.length)) { socket.destroy(); return; }
           cursor += bytes.length; write(decoder.write(bytes)); sendNextInput(bytes.length > 0);
         }
-        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; const incomplete = !!pendingHigh; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length || incomplete) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(frame.recoveryError ? '\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
+        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; const incomplete = !!pendingHigh; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length || incomplete) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(hasRecoveryFailure(frame) ? '\r\n[Original task recovery is unconfirmed: ' + (frame.recoveryError || 'completion unavailable') + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
         else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && ended) {
-          if (frame.code !== ended.code || frame.signal !== ended.signal || frame.recoveryError !== ended.recoveryError || frame.unknownSignal !== ended.unknownSignal) {
+          if (frame.code !== ended.code || frame.signal !== ended.signal || hasRecoveryFailure(frame) !== hasRecoveryFailure(ended) || frame.recoveryError !== ended.recoveryError || frame.unknownSignal !== ended.unknownSignal) {
             retirementUncertain = true; write('\r\n[Original task exit changed; its record is retained for review.]\r\n'); socket.destroy(); return;
           }
           exitSeen = true;
@@ -150,11 +153,11 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
-  return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, get canAcknowledge() {
+  return { terminal, pty, get ended() { return !!ended && !hasRecoveryFailure(ended); }, get canAcknowledge() {
     let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
-    return Boolean(current && !closed && !scopeInvalid && attached && exitSeen && ended && !ended.recoveryError && !retirementUncertain && !inputUncertain && !inputPending && !ackRequested);
+    return Boolean(current && !closed && !scopeInvalid && attached && exitSeen && ended && !hasRecoveryFailure(ended) && !retirementUncertain && !inputUncertain && !inputPending && !ackRequested);
   }, acknowledge() {
-    if (closed || !ensureCurrent() || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputUncertain || inputPending || ackRequested) return false;
+    if (closed || !ensureCurrent() || !attached || !exitSeen || !ended || hasRecoveryFailure(ended) || retirementUncertain || inputUncertain || inputPending || ackRequested) return false;
     ackRequested = true;
     const result = new Promise(resolve => { ackResolve = resolve; });
     ackTimer = setTimeout(() => settleAck(false), options.ackTimeoutMs ?? 5000); ackTimer.unref?.();

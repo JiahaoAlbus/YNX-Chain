@@ -179,6 +179,20 @@ test('an unconfirmed original exit stops terminal controls without acknowledging
   assert.equal(operations.includes('input'),false);assert.equal(operations.includes('resize'),false);assert.equal(operations.includes('ack'),false);assert.match(f.getOutputText(),/recovery is unconfirmed/i);
  }finally{f.close();}
 });
+for(const recoveryError of ['',null,false])test(`supervisor retains an original exit with recovery failure ${String(recoveryError)}`,async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n'+JSON.stringify({op:'exit',code:0,signal:null,recoveryError})+'\n');
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);assert.match(f.getOutputText(),/recovery is unconfirmed/i);
+ }finally{f.close();}
+});
+test('supervisor never acknowledges incomplete original exit records',async()=>{
+ for(const exit of [{},{code:null,signal:null},{code:-1,signal:null},{code:0,signal:'SIGTERM'},{code:null,signal:'invalid'},{code:0,signal:null,unknownSignal:9}]){
+  const f=await reconnectableSupervisorFixture(),{bridge}=f;try{
+   bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n'+JSON.stringify({op:'exit',...exit})+'\n');await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='ack'),false);assert.match(f.getOutputText(),/recovery is unconfirmed/i);
+  }finally{f.close();}
+ }
+});
 test('a late input receipt cannot acknowledge an unconfirmed original exit',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
   bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('original');await new Promise(resolve=>setImmediate(resolve));

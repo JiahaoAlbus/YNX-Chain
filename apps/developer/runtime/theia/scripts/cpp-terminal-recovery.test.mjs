@@ -48,6 +48,27 @@ test('closed recovered views reject late input, resize and acknowledgement',{tim
   view.pty.close();const prior=frames.length;view.pty.handleInput('late');view.pty.setDimensions({columns:90,rows:30});socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n');assert.equal(view.acknowledge(),false);assert.equal(frames.length,prior);
  }
 });
+test('a recovery failure field never authorizes acknowledgement even when its value is falsy',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-falsy-failure-'),socketPath=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),server=createServer();
+ await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ for(const recoveryError of ['',null,false]){
+  const socket=new EventEmitter(),frames=[];socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=value=>{frames.push(JSON.parse(value));return true;};socket.end=()=>{};socket.destroy=()=>{socket.destroyed=true;};
+  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal(){return{show(){}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request,token},{connect:()=>socket});
+  try{view.pty.open();socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify({op:'exit',code:0,signal:null,recoveryError})+'\n');
+   assert.equal(view.ended,false);assert.equal(view.canAcknowledge,false);assert.equal(view.acknowledge(),false);assert.equal(frames.some(frame=>frame.op==='ack'),false);
+  }finally{view.pty.close();}
+ }
+});
+test('an incomplete original exit never authorizes terminal acknowledgement',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-invalid-exit-'),socketPath=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),server=createServer();
+ await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ for(const exit of [{},{code:null,signal:null},{code:-1,signal:null},{code:0,signal:'SIGTERM'},{code:null,signal:'invalid'},{code:0,signal:null,unknownSignal:9}]){
+  const socket=new EventEmitter(),frames=[];socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=value=>{frames.push(JSON.parse(value));return true;};socket.end=()=>{};socket.destroy=()=>{socket.destroyed=true;};
+  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal(){return{show(){}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request,token},{connect:()=>socket});
+  try{view.pty.open();socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify({op:'exit',...exit})+'\n');assert.equal(view.ended,false);assert.equal(view.canAcknowledge,false);assert.equal(view.acknowledge(),false);assert.equal(frames.some(frame=>frame.op==='ack'),false);}
+  finally{view.pty.close();}
+ }
+});
 test('closing a recovered terminal twice detaches and notifies exactly once',{timeout:5000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-close-once-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let attached=false,closes=0;const frames=[],clients=new Set();
  const server=createServer(client=>{clients.add(client);client.on('close',()=>clients.delete(client));let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);frames.push(frame);if(frame.op==='attach'){attached=true;client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n');}}});});
