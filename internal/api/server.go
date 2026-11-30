@@ -1794,6 +1794,11 @@ func (s *Server) rpcResponse(req rpcRequest) rpcResponse {
 		if rpcErr, ok := err.(*rpcMethodError); ok {
 			code = rpcErr.code
 			data = rpcErr.data
+		} else if req.Method == "eth_call" {
+			var revert *chain.IDEStaticRevertError
+			if errors.As(err, &revert) {
+				data = revert.Data
+			}
 		}
 		rpcError := map[string]any{"code": code, "message": err.Error()}
 		if data != nil {

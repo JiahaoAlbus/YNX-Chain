@@ -526,6 +526,7 @@ func TestIDERevertReasonFallback(t *testing.T) {
 		{"empty", nil, ""},
 		{"empty-string", reason(""), ""},
 		{"unknown-selector", []byte{0xde, 0xad, 0xbe, 0xef}, ""},
+		{"short-payload", []byte{0xda, 0x7a}, ""},
 		{"truncated-panic", panicWord(0x11)[:35], ""},
 		{"oversized-panic", append(panicWord(0x11), 0), ""},
 		{"wide-panic-code", widePanic, ""},
@@ -549,8 +550,17 @@ func TestIDERevertReasonFallback(t *testing.T) {
 			if tc.want != "" {
 				want += ": " + tc.want
 			}
-			if err := vm.ideRevertError(); !errors.Is(err, errEVMExecutionReverted) || err.Error() != want {
+			err := vm.ideRevertError()
+			if !errors.Is(err, errEVMExecutionReverted) || err.Error() != want {
 				t.Fatalf("REVERT error = %v, want %q", err, want)
+			}
+			var revert *IDEStaticRevertError
+			if tc.name == "ends-outside-limit" || tc.name == "oversized" {
+				if errors.As(err, &revert) {
+					t.Fatalf("out-of-range revert returned API-visible data")
+				}
+			} else if !errors.As(err, &revert) || revert.Data != "0x"+hex.EncodeToString(tc.data) {
+				t.Fatalf("expected the exact bounded revert data for %s, got %+v", tc.name, revert)
 			}
 		})
 	}

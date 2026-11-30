@@ -76,6 +76,86 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetEthCallReturnsRevertData(t *testing.T) {
+	raw, err := os.ReadFile("../chain/testdata/ide-preview-panics.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		ContractName, Source, SourceName, BuildInfoID, DeployedBytecode string
+		MethodIdentifiers                                               map[string]string
+	}
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON := func(name string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(name, data)
+	}
+	artifactPath := "artifacts/" + compiled.SourceName + "/" + compiled.ContractName + ".json"
+	write("hardhat.config.ts", nil)
+	write(artifactPath, raw)
+	writeJSON("artifacts/build-info/"+compiled.BuildInfoID+".json", map[string]any{
+		"solcVersion": "0.8.24",
+		"input":       map[string]any{"sources": map[string]any{compiled.SourceName: map[string]string{"content": compiled.Source}}},
+	})
+	var functions []map[string]any
+	for signature, selector := range compiled.MethodIdentifiers {
+		functions = append(functions, map[string]any{
+			"signature": signature, "selector": "0x" + selector,
+			"bytecodeSelectorMatched": strings.Contains(compiled.DeployedBytecode, selector),
+		})
+	}
+	writeJSON("artifacts/ynx-selector-metadata.json", map[string]any{
+		"artifacts": map[string]any{artifactPath: map[string]any{"functions": functions}},
+	})
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	const deployer = "ynx_test_ide_revert_payload"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	artifact, _, err := d.DeployContract(deployer, compiled.ContractName, compiled.Source)
+	if err != nil || artifact.CompilerArtifact == nil || !artifact.CompilerArtifact.CompilerExecuted {
+		t.Fatalf("expected compiler-backed fixture, got %s (%v)", artifact.ArtifactKind, err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const word9 = "0000000000000000000000000000000000000000000000000000000000000009"
+	allocation := "0x" + compiled.MethodIdentifiers["allocationSize(uint256)"]
+	assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": allocation + word9}, "latest"}, "0x"+word9)
+	for _, tc := range []struct{ name, calldata, code string }{
+		{"allocation", allocation + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16), "41"},
+		{"callback", "0x" + compiled.MethodIdentifiers["callBeforeAssignment()"], "51"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response map[string]any
+			doRPC(t, server.URL, "eth_call", []any{map[string]string{"to": artifact.Address, "data": tc.calldata}, "latest"}, &response)
+			rpcError, ok := response["error"].(map[string]any)
+			message, _ := rpcError["message"].(string)
+			want := "0x4e487b71" + strings.Repeat("0", 62) + tc.code
+			if !ok || response["result"] != nil || rpcError["code"] != float64(-32603) ||
+				!strings.Contains(message, "Panic(0x"+tc.code+")") || rpcError["data"] != want {
+				t.Fatalf("unexpected revert response: %v, want ABI payload %s", response, want)
+			}
+		})
+	}
+}
+
 func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 	const sourcePath = "contracts/devtools/SampleEVMWriteCounter.sol"
 	const artifactPath = "artifacts/" + sourcePath + "/SampleEVMWriteCounter.json"

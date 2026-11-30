@@ -22,6 +22,21 @@ var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
 
+// IDEStaticRevertError carries bounded return data from a local IDE call.
+type IDEStaticRevertError struct {
+	Data   string
+	reason string
+}
+
+func (e *IDEStaticRevertError) Error() string {
+	if e.reason == "" {
+		return errEVMExecutionReverted.Error()
+	}
+	return errEVMExecutionReverted.Error() + ": " + e.reason
+}
+
+func (e *IDEStaticRevertError) Unwrap() error { return errEVMExecutionReverted }
+
 type evmStateTransitionResult struct {
 	EncodedResult string
 	StepCount     int
@@ -581,39 +596,48 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 func (vm *evmSubsetVM) ideRevertError() error {
 	const maxRevertData = 4 << 10
 	offset, size, err := vm.pop2()
-	if err != nil || !offset.IsUint64() || offset.Uint64() >= maxIDEMemory ||
-		!size.IsUint64() || size.Uint64() < 4 || size.Uint64() > maxRevertData ||
+	if err != nil || !size.IsUint64() || size.Uint64() > maxRevertData {
+		return errEVMExecutionReverted
+	}
+	if size.Sign() == 0 {
+		return &IDEStaticRevertError{Data: "0x"}
+	}
+	if !offset.IsUint64() || offset.Uint64() >= maxIDEMemory ||
 		size.Uint64() > maxIDEMemory-offset.Uint64() {
 		return errEVMExecutionReverted
 	}
 	data := vm.memSlice(offset, int(size.Uint64()), nil)
+	return &IDEStaticRevertError{Data: "0x" + hex.EncodeToString(data), reason: ideRevertReason(data)}
+}
+
+func ideRevertReason(data []byte) string {
 	if len(data) == 36 && bytes.Equal(data[:4], []byte{0x4e, 0x48, 0x7b, 0x71}) &&
 		bytes.Count(data[4:35], []byte{0}) == 31 { // Panic(uint256)
 		switch data[35] {
 		case 0x01:
-			return fmt.Errorf("%w: Panic(0x01): assertion failed", errEVMExecutionReverted)
+			return "Panic(0x01): assertion failed"
 		case 0x11:
-			return fmt.Errorf("%w: Panic(0x11): arithmetic overflow or underflow", errEVMExecutionReverted)
+			return "Panic(0x11): arithmetic overflow or underflow"
 		case 0x12:
-			return fmt.Errorf("%w: Panic(0x12): division or modulo by zero", errEVMExecutionReverted)
+			return "Panic(0x12): division or modulo by zero"
 		case 0x21:
-			return fmt.Errorf("%w: Panic(0x21): enum conversion out of bounds", errEVMExecutionReverted)
+			return "Panic(0x21): enum conversion out of bounds"
 		case 0x32:
-			return fmt.Errorf("%w: Panic(0x32): index out of bounds", errEVMExecutionReverted)
+			return "Panic(0x32): index out of bounds"
 		case 0x41:
-			return fmt.Errorf("%w: Panic(0x41): memory allocation exceeds Solidity limits", errEVMExecutionReverted)
+			return "Panic(0x41): memory allocation exceeds Solidity limits"
 		case 0x51:
-			return fmt.Errorf("%w: Panic(0x51): uninitialized internal function pointer", errEVMExecutionReverted)
+			return "Panic(0x51): uninitialized internal function pointer"
 		}
 	}
 	if !bytes.HasPrefix(data, []byte{0x08, 0xc3, 0x79, 0xa0}) { // Error(string)
-		return errEVMExecutionReverted
+		return ""
 	}
 	reason, ok := decodeABIDynamicBytes(data[4:])
 	if !ok || len(reason) == 0 || !utf8.Valid(reason) {
-		return errEVMExecutionReverted
+		return ""
 	}
-	return fmt.Errorf("%w: %s", errEVMExecutionReverted, strconv.Quote(string(reason)))
+	return strconv.Quote(string(reason))
 }
 
 func copyRuntimeStorage(storage map[string]string) map[string]string {
