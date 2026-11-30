@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const { createCppTaskIntent } = require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const { install, installCancellation } = require('../../ynx-workbench/lib/cpp-task-supervision.js');
 const supervisor = fileURLToPath(new URL('../../ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
-async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs}={}){
+async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs,retirementFailure}={}){
  class Socket extends EventEmitter {
   constructor(backend){super();this.backend=backend;this.destroyed=false;this.writes=[];this.paused=false;}
   setEncoding(){return this;} setTimeout(){return this;}
@@ -23,18 +23,21 @@ async function reconnectableSupervisorFixture({slowOutput=false,inputTimeoutMs}=
   destroy(){if(!this.destroyed){this.destroyed=true;this.emit('close');}} end(){this.destroy();}
  }
  const sockets=[],fakeNet={createConnection(){const socket=new Socket(sockets.length===0);sockets.push(socket);setImmediate(()=>socket.emit('connect'));return socket;}};
- const nativeFs=require('node:fs'),fakeFs={...nativeFs,lstatSync:()=>({isFile:()=>true,isSymbolicLink:()=>false}),realpathSync:p=>p,openSync:()=>42,fstatSync:()=>({dev:1,ino:1,nlink:1}),closeSync(){},unlinkSync(){}};
+ const nativeFs=require('node:fs'),fakeFs={...nativeFs,lstatSync:()=>({isFile:()=>true,isSymbolicLink:()=>false,dev:1,ino:1,nlink:1}),realpathSync:p=>p,openSync:()=>42,fstatSync:()=>({dev:1,ino:1,nlink:1}),closeSync(){if(retirementFailure==='close')throw Error('injected close failure');},unlinkSync(){if(retirementFailure==='unlink')throw Error('injected unlink failure');}};
  const owner={pid:123,async start(){},cancel(){},async shutdown(){}};
- const module=new Module(supervisor);module.filename=supervisor;module.paths=Module._nodeModulePaths(dirname(supervisor));const originalRequire=module.require;
- module.require=function(name){if(name==='node:net')return fakeNet;if(name==='node:fs')return fakeFs;if(name==='./cpp-pty-owner.cjs')return {createPtyOwner:()=>owner};if(name==='/fixture/pty.cjs')return {};return originalRequire.call(this,name);};
+ let ownerOptions,acknowledgements=0;const module=new Module(supervisor);module.filename=supervisor;module.paths=Module._nodeModulePaths(dirname(supervisor));const originalRequire=module.require;
+ module.require=function(name){if(name==='node:net')return fakeNet;if(name==='node:fs')return fakeFs;if(name==='./cpp-pty-owner.cjs')return {createPtyOwner:options=>{ownerOptions=options;return owner;}};if(name==='/fixture/pty.cjs')return {};return originalRequire.call(this,name);};
  module._compile((await readFile(supervisor,'utf8'))+'\nmodule.exports.testReconnectable = superviseReconnectable;\n',supervisor);
  const runtime=new EventEmitter();Object.assign(runtime,{stdin:new PassThrough(),stdout:new PassThrough(slowOutput?{highWaterMark:1024}:undefined),stderr:new PassThrough(),cwd:()=>'/fixture',pid:1,kill(){}});
  let outputBytes=0,outputText='';if(!slowOutput)runtime.stdout.on('data',chunk=>{outputBytes+=chunk.length;outputText+=chunk.toString();});
- const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){}};
+ const request=randomUUID(),journal={terminalLocation:join,publishTerminal(){},recordSupervisedTarget(){},finish:()=>true,terminalAcknowledged(){acknowledgements++;}};
  await module.exports.testReconnectable({binding:{TMPDIR:'/fixture'},request,command:'fixture',args:[],targetEnv:{},journal,ptyEntry:'/fixture/pty.cjs',liveness:{socket:'/fixture/backend.sock',token:'a'.repeat(64)},runtime,inputTimeoutMs});
  await new Promise(resolve=>setImmediate(resolve));const bridge=sockets[1];
- return {bridge,runtime,getOutputBytes:()=>outputBytes,getOutputText:()=>outputText,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
+ return {bridge,runtime,ownerOptions,getAcknowledgements:()=>acknowledgements,getOutputBytes:()=>outputBytes,getOutputText:()=>outputText,close(){sockets[0].destroy();runtime.stdin.destroy();runtime.stdout.destroy();runtime.stderr.destroy();}};
 }
+test('failed lease cleanup never records the original terminal as acknowledged',async t=>{
+ for(const retirementFailure of ['unlink','close'])await t.test(retirementFailure,async()=>{const f=await reconnectableSupervisorFixture({retirementFailure});try{assert.throws(()=>f.ownerOptions.onAcknowledge(),/injected/);assert.equal(f.getAcknowledgements(),0);}finally{f.close();}});
+});
 test('supervisor waits for terminal output backpressure before reading more or retiring',async()=>{
  const f=await reconnectableSupervisorFixture({slowOutput:true}),{bridge,runtime}=f;try{
   const first=Buffer.alloc(16384,65),second=Buffer.alloc(16384,66),frames=[{op:'attached',first:0,next:first.length+second.length},{op:'output',offset:0,data:first.toString('base64')},{op:'output',offset:first.length,data:second.toString('base64')},{op:'exit',code:0,signal:null}];bridge.emit('data',frames.map(frame=>JSON.stringify(frame)+'\n').join(''));await new Promise(resolve=>setImmediate(resolve));

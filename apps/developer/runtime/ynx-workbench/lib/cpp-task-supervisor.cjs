@@ -70,7 +70,10 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       onAcknowledge: () => {
         const current = fs.lstatSync(leasePath);
         if (!current.isFile() || current.isSymbolicLink() || current.dev !== leaseStat.dev || current.ino !== leaseStat.ino || current.nlink !== 1) throw Error('Original C/C++ terminal lease changed.');
-        journal.terminalAcknowledged(request); fs.unlinkSync(leasePath); fs.closeSync(lease);
+        // Do not publish completion until the original lease has retired.
+        // If either operation fails, the original terminal record remains
+        // visible and its owner reports an unknown retirement outcome.
+        fs.unlinkSync(leasePath); fs.closeSync(lease); journal.terminalAcknowledged(request);
         setImmediate(() => { void owner.shutdown().then(() => {
           runtime.removeListener('SIGHUP', hangup); runtime.removeListener('SIGTERM', terminate);
           backendConnection?.end();
