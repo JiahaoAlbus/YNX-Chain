@@ -126,6 +126,12 @@ test('explicit Python debug stop reports cleanup failure before closing its tran
   assert.match(error.message,/cleanup is unverified/i);assert.equal(f.supervisor.activeSessions(),1);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);
   const other=new Rpc(connect(f.supervisor.path));other.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});assert.match((await other.message('error')).message,/admission refused/i);other.close();rpc.close();
 }, { setupRuntime: async root => {const runtime=join(root,'explicit-stop-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
+test('Python protocol failure includes cleanup failure before the original transport closes', async () => fixture(async f => {
+  f.expectedCleanupFailure=true;const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);
+  rpc.send({op:'invalid-operation'});const error=await rpc.message('error');
+  assert.match(error.message,/Unknown debug session operation/);assert.match(error.message,/cleanup is unconfirmed.*cleanup is unverified/i);
+  assert.equal(rpc.messages.some(message=>message.kind==='exit'),false);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);rpc.close();
+}, { setupRuntime: async root => {const runtime=join(root,'protocol-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
 test('explicit Python debug stop returns its original result before closing', async () => fixture(async f => {
   const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});rpc.close();await until(()=>f.supervisor.activeSessions()===0);

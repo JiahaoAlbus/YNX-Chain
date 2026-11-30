@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {forwardDebugTerminalControl,pythonTerminalExitEvent,finishPythonDebugAdapter} from './local-debug-session.mjs';
+import {forwardDebugTerminalControl,pythonTerminalExitEvent,finishPythonDebugAdapter,finishPythonDebugFailure} from './local-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+test('Python failure reports the original error and unconfirmed cleanup before closing',async()=>{
+ let reject;const pending=new Promise((_,fail)=>reject=fail),events=[];
+ const finished=finishPythonDebugFailure(Error('original protocol failure'),()=>pending,message=>events.push(message),()=>events.push('closed'));
+ await Promise.resolve();assert.deepEqual(events,[]);reject(Error('original cleanup failure'));await finished;
+ assert.deepEqual(events,[{kind:'error',message:'original protocol failure; debug cleanup is unconfirmed: original cleanup failure'},'closed']);
+ const clean=[];await finishPythonDebugFailure(Error('original protocol failure'),()=>Promise.resolve(),message=>clean.push(message),()=>clean.push('closed'));
+ assert.deepEqual(clean,[{kind:'error',message:'original protocol failure'},'closed']);
+});
 test('Python adapter exit waits for cleanup and reports an unconfirmed cleanup failure',async()=>{
  let complete;const pending=new Promise(resolve=>complete=resolve),events=[];const finished=finishPythonDebugAdapter(0,null,()=>pending,message=>events.push(message),()=>events.push('closed'));
  await Promise.resolve();assert.deepEqual(events,[]);complete();await finished;assert.deepEqual(events,[{kind:'exit',code:0,signal:null},'closed']);

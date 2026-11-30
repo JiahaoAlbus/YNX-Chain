@@ -33,6 +33,12 @@ export async function finishPythonDebugAdapter(code, signal, stop, send, close) 
   catch { message = { kind: 'error', message: 'Python debug cleanup could not be verified' }; }
   try { send(message); } finally { close(); }
 }
+export async function finishPythonDebugFailure(error, stop, send, close) {
+  let message = debugFailureMessage(error);
+  try { if (stop) await stop(); }
+  catch (cleanup) { message += '; debug cleanup is unconfirmed: ' + debugFailureMessage(cleanup, 'original cleanup outcome is unconfirmed'); }
+  try { send({ kind: 'error', message }); } finally { close(); }
+}
 // A terminal exit can race already queued UI input/resize messages. Validate
 // their framing, but do not touch a PTY whose original exit is confirmed.
 export function forwardDebugTerminalControl(message, terminal, ended) {
@@ -306,7 +312,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false, stopRequested = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
     const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
-    const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: debugFailureMessage(error) }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: debugFailureMessage(error, 'Debug cleanup is unconfirmed') })); };
+    const fail = error => { if (failed) return; failed = true; void finishPythonDebugFailure(error, session ? () => session.stop() : undefined, send, () => socket.end()).catch(reportCleanup); };
     async function start(request) {
       if (admissionUnavailable() || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
       opening = true; seen.add(request.requestId); clearTimeout(handshake);
@@ -371,7 +377,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
         child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
-        child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
+        child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop && !failed) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
         session.receive = async message => {
           if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
           if (stopRequested) return;
