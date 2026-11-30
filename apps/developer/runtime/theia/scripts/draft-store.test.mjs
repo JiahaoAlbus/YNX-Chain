@@ -291,3 +291,18 @@ test('profile recovery rechecks project binding before returning original drafts
   assert.equal((await retry.list()).status,'unavailable');await writeFile(binding,JSON.stringify(valid));const result=await retry.list();assert.equal(result.status,'ready');assert.equal(result.entries[0].text,'retained original');
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+test('a live draft store does not adopt a replacement workspace at the same path',async()=>{
+ const f=await fixture(),original=f.workspace+'-original';try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);await rename(f.workspace,original);await mkdir(f.workspace,{mode:0o700});await writeFile(f.path,f.original);
+  const replacement=await f.store.list();assert.equal(replacement.status,'unavailable');
+  await assert.rejects(f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'replacement draft'},null),{code:'RECOVERY_SCOPE'});
+  await rm(f.workspace,{recursive:true});await rename(original,f.workspace);const restored=await f.store.list();assert.equal(restored.status,'ready');assert.equal(restored.entries[0].text,'original unsaved draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+for(const kind of ['profile','archive'])test(`a live draft store retains its original ${kind} when that directory is replaced`,async()=>{
+ const f=await fixture(),target=kind==='profile'?f.profile:f.archive,original=target+'-original';try{
+  await f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'original unsaved draft'},null);await rename(target,original);await mkdir(target,{mode:0o700});
+  assert.equal((await f.store.list()).status,'unavailable');await assert.rejects(f.store.upsertSnapshot({uri:f.uri,baseHash:f.baseHash,text:'replacement draft'},null),{code:'RECOVERY_SCOPE'});
+  await rm(target,{recursive:true});await rename(original,target);const restored=await f.store.list();assert.equal(restored.status,'ready');assert.equal(restored.entries[0].text,'original unsaved draft');
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});

@@ -9,6 +9,16 @@ const profileOperations = new Map();
 const profileFailures = new Map();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fault = (code, message) => Object.assign(Error(message), { code });
+async function directoryIdentity(path) {
+  try {
+    const stat = await fs.lstat(path, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(path) !== path) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
+    return { dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (error?.code === 'RECOVERY_SCOPE') throw error;
+    throw Object.assign(Error('Draft recovery directory is unavailable.', { cause: error }), { code: 'RECOVERY_SCOPE' });
+  }
+}
 
 // Profile-local data only. The registered driver supplies these two nonsecret
 // roots; this service creates no identity, admission, subprocess or connection.
@@ -32,7 +42,8 @@ class DraftRecoveryStore {
       const directory = join(profile, 'ynx-draft-recovery-v1');
       await fs.mkdir(directory, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
       if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== directory) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
-      return { workspace, profile, directory, workspaceHash: hash(workspace) };
+      const identities = await Promise.all([workspace, profile, directory].map(directoryIdentity));
+      return { workspace, profile, directory, workspaceHash: hash(workspace), identities };
       })();
       this.scopePromise = pending;
       // A failed read-only initialization is not a committed draft mutation.
@@ -40,7 +51,8 @@ class DraftRecoveryStore {
       pending.catch(() => { if (this.scopePromise === pending) this.scopePromise = undefined; });
     }
     const scope = await this.scopePromise;
-    if (await fs.realpath(this.inputs.profile) !== this.inputs.profile || await fs.realpath(scope.directory) !== scope.directory) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
+    const identities = await Promise.all([scope.workspace, scope.profile, scope.directory].map(directoryIdentity));
+    if (identities.some((identity, index) => identity.dev !== scope.identities[index].dev || identity.ino !== scope.identities[index].ino)) throw fault('RECOVERY_SCOPE', 'Draft recovery directory changed.');
     if (this.inputs.localProjectId !== undefined) {
       const file = join(scope.profile, 'ynx-local-project.json');
       if (!(await fs.lstat(file)).isFile() || await fs.realpath(file) !== file || (await fs.stat(file)).size > 16384) throw fault('RECOVERY_SCOPE', 'Local project binding changed.');
