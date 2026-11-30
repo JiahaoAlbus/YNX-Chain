@@ -101,6 +101,18 @@ test('different open editor models receive independent automatic draft checkpoin
  second.document.text='second updated';second.document.version++;second.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
  entries=(await store.list()).entries;assert.deepEqual(entries.map(entry=>entry.text).sort(),['first auto','second updated']);first.widget.dispose();second.widget.dispose();await recovery.serial;
 });
+for(const registered of [true,false])test(`two views sharing a secondary document keep one backup when the surviving view is ${registered?'already tracked':'new'}`,async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-shared-secondary-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:shared-secondary'},editorEvents=new Emitter(),views=[];
+ const model=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};return{document,changes};};
+ const view=document=>{const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return widget;};
+ const primary=model('primary'),secondary=model('shared secondary'),first=view(primary.document),second=view(secondary.document),third=view(secondary.document),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()});
+ const recovery=new DraftRecoveryContribution({all:views},createDraftApi(store),{warn(){}},{});recovery.track(first);recovery.track(second);if(registered)recovery.track(third);
+ try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['primary','shared secondary']);
+  second.dispose();secondary.document.text='updated shared secondary';secondary.document.version++;secondary.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
+  assert.deepEqual((await store.list()).entries.map(entry=>entry.text).sort(),['primary','updated shared secondary']);
+ }finally{first.dispose();if(!second.isDisposed)second.dispose();third.dispose();await recovery.serial;}
+});
 test('a promoted editor retires its duplicate only after its original draft is confirmed',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-promoted-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:promoted-view'},events=new Emitter(),views=[];

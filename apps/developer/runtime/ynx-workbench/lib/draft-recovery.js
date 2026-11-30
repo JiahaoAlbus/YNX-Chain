@@ -5,7 +5,7 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.separateDocuments = new WeakMap(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
@@ -295,7 +295,7 @@ class DraftRecoveryContribution {
       const record=this.tracked.get(uri);if(document!==record.document)this.monitorSeparate(widget,uri,document);
       this.watchClose(widget, uri, record);return;
     }
-    const adopted=this.stopSeparate(widget);
+    const adopted=this.stopSeparate(widget,true);
     const readBaseline = (snapshot, hasSnapshot = false) => {
       try { return Promise.resolve(this.service.getBaseline(uri, hasSnapshot ? snapshot : document.getText())).catch(error => ({ failed: true, error })); }
       catch (error) { return Promise.resolve({ failed: true, error }); }
@@ -348,13 +348,16 @@ class DraftRecoveryContribution {
     // or successful restoration.
     if (this.restoration) await this.whenRestored();
     for (;;) {
-      const generation = this.changeGeneration, observed = [], separate = [];
+      const generation = this.changeGeneration, observed = [], separate = [], capturedDocuments=new Map();
       for (const widget of this.editors.all || []) {
         if (widget.isDisposed) continue;
         const uri=widget.getResourceUri()?.toString(),record=this.tracked.get(uri),document=widget.editor?.document;
         if (!record || !document || document===record.document) continue;
         separate.push({widget,document,dirty:document.dirty,version:document.version});
-        if (document.dirty) this.captureSeparate(widget,uri,record,false);
+        if (document.dirty) {
+          const uris=capturedDocuments.get(document)||new Set();
+          if(!uris.has(uri)) { uris.add(uri);capturedDocuments.set(document,uris);this.captureSeparate(widget,uri,record,false); }
+        }
       }
       for (const [uri, entries] of this.detachedCheckpoints) {
         const captured = [...entries];
@@ -413,20 +416,26 @@ class DraftRecoveryContribution {
   }
   monitorSeparate(widget,uri,document) {
     if(this.separateMonitors.has(widget))return;
+    const existing=this.separateDocuments.get(document);
+    if(existing?.live && existing.sourceUri===uri) { existing.widgets.add(widget);this.separateMonitors.set(widget,existing);return; }
     const name=new URI(uri).path.base.replace(/[^a-zA-Z0-9._-]/g,'_').slice(-100)||'file';
     const copyUri=URI.fromComponents({scheme:'untitled',path:`Recovered-${generateUuid()}-${name}`}).toString();
-    const monitor={uri:copyUri,document,live:true};this.separateMonitors.set(widget,monitor);
+    const monitor={uri:copyUri,sourceUri:uri,document,widgets:new Set([widget]),live:true};this.separateMonitors.set(widget,monitor);this.separateDocuments.set(document,monitor);
     const schedule=()=>{
       this.changeGeneration++;clearTimeout(monitor.timer);
-      if(document.dirty)monitor.timer=setTimeout(()=>this.checkpointSeparate(widget,monitor),200);
-      else this.retireSeparate(widget,monitor);
+      if(document.dirty)monitor.timer=setTimeout(()=>this.checkpointSeparate(monitor),200);
+      else this.retireSeparate(monitor);
     };
     monitor.content=document.onContentChanged(schedule);monitor.dirty=document.onDirtyChanged(schedule);
     if(document.dirty)schedule();
   }
-  stopSeparate(widget) {
+  stopSeparate(widget,all=false) {
     const monitor=this.separateMonitors.get(widget);if(!monitor)return;
-    monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();this.separateMonitors.delete(widget);return monitor;
+    this.separateMonitors.delete(widget);monitor.widgets.delete(widget);
+    if(!all && monitor.widgets.size)return;
+    for(const other of monitor.widgets)this.separateMonitors.delete(other);monitor.widgets.clear();
+    monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();
+    if(this.separateDocuments.get(monitor.document)===monitor)this.separateDocuments.delete(monitor.document);return monitor;
   }
   copyIsOpen(uri) {
     return this.tracked.has(uri) || (this.editors.all || []).some(widget=>!widget.isDisposed && widget.getResourceUri()?.toString()===uri);
@@ -442,20 +451,20 @@ class DraftRecoveryContribution {
       if(record.adopted===monitor)record.adopted=undefined;
     });
   }
-  checkpointSeparate(widget,monitor) {
+  checkpointSeparate(monitor) {
     let text,version;try{text=monitor.document.getText();version=monitor.document.version;}
     catch(error){this.enqueue(monitor.uri,()=>{throw error;},()=>true);return;}
     this.enqueue(monitor.uri,async()=>{
-      if(!monitor.live || widget.isDisposed || widget.editor.document!==monitor.document || !monitor.document.dirty || monitor.document.version!==version)return;
+      if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===monitor.document) || !monitor.document.dirty || monitor.document.version!==version)return;
       const saved={uri:monitor.uri,text,baseHash:null},expected=this.snapshots.get(monitor.uri)||null;
       this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected);
       monitor.confirmed={version,text};
     });
   }
-  retireSeparate(widget,monitor) {
+  retireSeparate(monitor) {
     this.enqueue(monitor.uri,async()=>{
       const document=monitor.document,expected=this.snapshots.get(monitor.uri),confirmed=monitor.confirmed;
-      if(!monitor.live || widget.isDisposed || widget.editor.document!==document || document.dirty || !expected || !confirmed || this.copyIsOpen(monitor.uri) ||
+      if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===document) || document.dirty || !expected || !confirmed || this.copyIsOpen(monitor.uri) ||
          expected.entry.text!==confirmed.text || document.getText()!==confirmed.text)return;
       const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
       this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
@@ -486,6 +495,8 @@ class DraftRecoveryContribution {
       if (this.tracked.get(uri) !== record) return;
       const document = widget.editor.document;
       if (document !== record.document) {
+        const shared=this.editors.all.find(other=>other!==widget && !other.isDisposed && other.getResourceUri()?.toString()===uri && other.editor?.document===document);
+        if(shared) { this.track(shared);this.stopSeparate(widget);return; }
         // Separate models for the same URI can hold different unsaved text.
         // Capture this view independently before its own model is released.
         if (document.dirty) this.captureSeparate(widget,uri,record,true);
