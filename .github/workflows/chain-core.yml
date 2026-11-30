@@ -208,7 +208,8 @@ jobs:
           validate(Path(sys.argv[2]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {
               'TestEVMAccountReadRejectsSnapshotHeightMismatch': (),
               'TestWalletCommittedAccountObservation': (
-                  'exact-snapshot', 'absent-pin', 'one-validator', 'height-changed', 'wrong-genesis',
+                  'exact-snapshot', 'bound-absence', 'unbound-absence', 'absence-at-other-height',
+                  'absence-with-values', 'absence-with-success-code', 'absent-pin', 'one-validator', 'height-changed', 'wrong-genesis',
                   'noncanonical-pin', 'wrong-owner-key-from-node',
               ),
           })

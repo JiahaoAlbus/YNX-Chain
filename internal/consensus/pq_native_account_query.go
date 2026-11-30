@@ -9,17 +9,20 @@ import (
 )
 
 const (
-	PQWalletNativeAccountPath     = "/pq-wallet/native-account/v1/"
-	MaxPQWalletNativeAccountBytes = 16 << 10
+	PQWalletNativeAccountPath       = "/pq-wallet/native-account/v1/"
+	MaxPQWalletNativeAccountBytes   = 16 << 10
+	PQWalletNativeAccountAbsentCode = 1
+	PQWalletNativeAccountAbsentLog  = "YNX account not found"
 )
 
-// PQWalletNativeAccountView binds a native balance and nonce to the identity
-// reported by the same configured ABCI application snapshot.
+// PQWalletNativeAccountView binds an account's values or absence to the
+// identity reported by the same configured ABCI application snapshot.
 type PQWalletNativeAccountView struct {
 	Identity PQWalletIdentityView `json:"identity"`
 	Owner    string               `json:"owner"`
 	Balance  *int64               `json:"balance,string"`
 	Nonce    *uint64              `json:"nonce,string"`
+	Absent   bool                 `json:"absent,omitempty"`
 }
 
 // Application.Query holds the committed state read lock for the entire lookup.
@@ -43,14 +46,18 @@ func queryPQWalletNativeAccount(response *abci.ResponseQuery, req *abci.RequestQ
 		return fail(err.Error())
 	}
 	index, ok := accountIndex(s.Accounts, owner)
-	if !ok {
-		return fail("YNX account not found")
+	view := PQWalletNativeAccountView{Identity: identity, Owner: owner, Absent: !ok}
+	if ok {
+		account := s.Accounts[index]
+		view.Balance, view.Nonce = &account.Balance, &account.Nonce
 	}
-	account := s.Accounts[index]
-	raw, err := json.Marshal(PQWalletNativeAccountView{Identity: identity, Owner: owner, Balance: &account.Balance, Nonce: &account.Nonce})
+	raw, err := json.Marshal(view)
 	if err != nil || len(raw) > MaxPQWalletNativeAccountBytes {
 		return fail("native account snapshot exceeds its complete bound")
 	}
 	response.Key, response.Value = []byte(owner), raw
+	if view.Absent {
+		response.Code, response.Log = PQWalletNativeAccountAbsentCode, PQWalletNativeAccountAbsentLog
+	}
 	return true
 }

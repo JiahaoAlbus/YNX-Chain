@@ -262,11 +262,33 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	ownerBytes := readAccount(f.owner, wantNonce, wantBalance)
 	recipientBytes := readAccount(f.recipient, 0, 7)
 	var proofBytes, wholeAccountBytes []byte
+	var absentAccountBytes []byte
 	var walletGateway *loopbackWalletGateway
 	var walletFeeModel json.RawMessage
 	walletPins := consensus.ConsensusBootstrapPins{
 		OriginalGenesisHash: options.originalGenesisHash, CometGenesisSHA256: options.genesisHash,
 		MigrationStateHash: options.migrationHash,
+	}
+	readBoundAbsence := func() []byte {
+		t.Helper()
+		const owner = "0xffffffffffffffffffffffffffffffffffffffff"
+		got, err := client.ABCIQueryWithOptions(ctx, consensus.PQWalletNativeAccountPath+owner, nil,
+			rpcclient.ABCIQueryOptions{Height: checkpoint.applicationHeight})
+		if err != nil || got.Response.Code != consensus.PQWalletNativeAccountAbsentCode || got.Response.Log != consensus.PQWalletNativeAccountAbsentLog {
+			t.Fatalf("unexpected bound account absence status: %+v %v", got, err)
+		}
+		var view consensus.PQWalletNativeAccountView
+		if err := json.Unmarshal(got.Response.Value, &view); err != nil || !view.Absent ||
+			string(got.Response.Key) != owner || view.Owner != owner || view.Balance != nil || view.Nonce != nil ||
+			got.Response.Height != checkpoint.applicationHeight ||
+			consensus.ValidatePQWalletIdentityView(view.Identity, got.Response.Height) != nil ||
+			view.Identity.NativeGenesisHash != walletPins.OriginalGenesisHash ||
+			view.Identity.CometGenesisSHA256 != walletPins.CometGenesisSHA256 ||
+			view.Identity.MigrationStateHash != walletPins.MigrationStateHash ||
+			view.Identity.CurrentStateAppHash != hex.EncodeToString(checkpoint.appHash) {
+			t.Fatalf("account absence lacked the committed identity: %s (%v)", got.Response.Value, err)
+		}
+		return got.Response.Value
 	}
 	if accountPQ {
 		wholeAccountBytes = readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)
@@ -283,6 +305,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 			t.Fatalf("unexpected committed account absence response: %+v %v", absent, err)
 		}
 		t.Logf("normal Comet returned account absence code=1 at committed height=%d", absent.Response.Height)
+		absentAccountBytes = readBoundAbsence()
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
 		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, walletPins, checkpoint)
@@ -316,6 +339,10 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Fatal("cold process changed the original account readback")
 	}
 	if accountPQ {
+		if !bytes.Equal(absentAccountBytes, readBoundAbsence()) {
+			t.Fatal("cold Comet changed the bound account absence observation")
+		}
+		t.Log("normal Comet retained identity-bound account absence after cold restart")
 		if !bytes.Equal(walletFeeModel, walletGateway.checkAccountReads(t, ctx, f.owner, walletPins, checkpoint)) {
 			t.Fatal("cold Comet changed the Wallet fee model")
 		}

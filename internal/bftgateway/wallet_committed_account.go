@@ -91,6 +91,7 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 	var result struct {
 		Response struct {
 			Code   uint32 `json:"code"`
+			Log    string `json:"log"`
 			Height string `json:"height"`
 			Key    []byte `json:"key"`
 			Value  string `json:"value"`
@@ -100,7 +101,8 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 		return view, err
 	}
 	response := result.Response
-	if response.Code != 0 {
+	absent := response.Code == consensus.PQWalletNativeAccountAbsentCode && response.Log == consensus.PQWalletNativeAccountAbsentLog
+	if response.Code != 0 && !absent {
 		return view, fmt.Errorf("committed account query rejected with ABCI code %d", response.Code)
 	}
 	if response.Height != sync.LatestBlockHeight || string(response.Key) != owner {
@@ -124,7 +126,14 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 		identity.MigrationStateHash != pins.Get("migrationStateHash") {
 		return view, errors.New("committed account identity differs from the expected network")
 	}
-	if view.Owner != owner || view.Balance == nil || *view.Balance < 0 || view.Nonce == nil {
+	if view.Owner != owner || view.Absent != absent {
+		return view, errors.New("committed account status or owner differs from the response")
+	}
+	if absent {
+		if view.Balance != nil || view.Nonce != nil {
+			return view, errors.New("absent account response contains account values")
+		}
+	} else if view.Balance == nil || *view.Balance < 0 || view.Nonce == nil {
 		return view, errors.New("incomplete committed account observation")
 	}
 	return view, nil

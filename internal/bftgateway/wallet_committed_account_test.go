@@ -32,6 +32,11 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 		want, queries          int
 	}{
 		{"exact-snapshot", "5", identity.NativeGenesisHash, owner, 4, 200, 1},
+		{"bound-absence", "5", identity.NativeGenesisHash, owner, 4, 200, 1},
+		{"unbound-absence", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
+		{"absence-at-other-height", "6", identity.NativeGenesisHash, owner, 4, 502, 1},
+		{"absence-with-values", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
+		{"absence-with-success-code", "5", identity.NativeGenesisHash, owner, 4, 502, 1},
 		{"absent-pin", "5", "", owner, 4, 400, 0},
 		{"one-validator", "5", identity.NativeGenesisHash, owner, 1, 502, 0},
 		{"height-changed", "6", identity.NativeGenesisHash, owner, 4, 502, 1},
@@ -61,13 +66,28 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 						r.URL.Query().Get("path") != strconv.Quote(consensus.PQWalletNativeAccountPath+owner) {
 						t.Error("account query did not use the current height and requested owner")
 					}
-					raw, err := json.Marshal(view)
+					account := view
+					code, log := 0, ""
+					switch tc.name {
+					case "bound-absence", "absence-at-other-height", "absence-with-values", "unbound-absence":
+						code, log = consensus.PQWalletNativeAccountAbsentCode, consensus.PQWalletNativeAccountAbsentLog
+						account.Absent = true
+					case "absence-with-success-code":
+						account.Absent = true
+					}
+					if account.Absent && tc.name != "absence-with-values" {
+						account.Balance, account.Nonce = nil, nil
+					}
+					raw, err := json.Marshal(account)
 					if err != nil {
 						t.Error(err)
 						return
 					}
-					result = map[string]any{"response": map[string]any{"height": tc.height, "key": []byte(tc.key),
-						"value": base64.StdEncoding.EncodeToString(raw)}}
+					row := map[string]any{"height": tc.height, "code": code, "log": log}
+					if tc.name != "unbound-absence" {
+						row["key"], row["value"] = []byte(tc.key), base64.StdEncoding.EncodeToString(raw)
+					}
+					result = map[string]any{"response": row}
 				default:
 					t.Errorf("unexpected Comet route %q", r.URL.Path)
 					http.NotFound(w, r)
@@ -95,10 +115,15 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 				return
 			}
 			var received consensus.PQWalletNativeAccountView
-			if err := json.Unmarshal(response.Body.Bytes(), &received); err != nil || received.Identity != identity ||
-				received.Owner != owner || received.Balance == nil || *received.Balance != balance ||
-				received.Nonce == nil || *received.Nonce != nonce {
+			if err := json.Unmarshal(response.Body.Bytes(), &received); err != nil || received.Identity != identity || received.Owner != owner {
 				t.Fatalf("unexpected account observation: %s (%v)", response.Body, err)
+			}
+			if tc.name == "bound-absence" {
+				if !received.Absent || received.Balance != nil || received.Nonce != nil {
+					t.Fatalf("bound absence returned account values: %s", response.Body)
+				}
+			} else if received.Absent || received.Balance == nil || *received.Balance != balance || received.Nonce == nil || *received.Nonce != nonce {
+				t.Fatalf("unexpected positive account values: %s", response.Body)
 			}
 		})
 	}
