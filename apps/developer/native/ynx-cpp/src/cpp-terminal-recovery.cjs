@@ -59,6 +59,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const unavailable = () => {
     if (!closed && !warned) {
       warned = true; write('\r\n[Original C/C++ terminal is unavailable; its task record is retained.]\r\n');
+      try { if (typeof journal.terminalInputNeedsReview === 'function' && journal.terminalInputNeedsReview(control.request)) write('[Original terminal input needs review; its outcome may be unknown.]\r\n'); } catch { write('[Original terminal input status could not be read; its record was retained.]\r\n'); }
       if (typeof control.firstFailure === 'string') write('[Original task first failure: ' + control.firstFailure.slice(0, 2048).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') + ']\r\n');
       else if (control.firstFailureUnavailable === true) write('[Original task failure record could not be read; it was retained.]\r\n');
     }

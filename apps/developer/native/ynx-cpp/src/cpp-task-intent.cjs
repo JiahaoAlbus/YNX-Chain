@@ -319,6 +319,11 @@ function createCppTaskIntent(env) {
     if (requirePublication && (!published || !/^[a-f0-9]{64}$/.test(token || '') || published.token !== token)) throw retained('Original terminal publication is unavailable.');
     if (requirePublication) terminalInputOwner(request);
   }
+  // This is only a warning predicate. A false result does not establish that
+  // the original terminal or its task has completed.
+  function terminalInputNeedsReview(request) {
+    try { assertTerminalInputSettled(request); return false; } catch { return true; }
+  }
   function listTerminals() {
     const dir = directory(), terminals = join(dir, 'terminals'); let names;
     try { privateDirectory(terminals); names = fs.readdirSync(terminals); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
@@ -376,6 +381,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, initializeTerminalInputJournal, terminalInputRecord, assertTerminalInputSettled, listTerminals, terminalLocation, finish, recordFailure, recordBackendFailure };
+  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, initializeTerminalInputJournal, terminalInputRecord, assertTerminalInputSettled, terminalInputNeedsReview, listTerminals, terminalLocation, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };
