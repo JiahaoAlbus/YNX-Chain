@@ -1620,20 +1620,9 @@ func (g *Gateway) queryABCIJSON(ctx context.Context, path string, out any) error
 }
 
 func (g *Gateway) queryABCIJSONWithData(ctx context.Context, path string, data []byte, out any) error {
-	var upstream cometABCIQuery
-	params := url.Values{"path": {fmt.Sprintf("%q", path)}}
-	if len(data) != 0 {
-		params.Set("data", "0x"+hex.EncodeToString(data))
-	}
-	if err := g.client.get(ctx, "/abci_query", params, &upstream); err != nil {
-		return err
-	}
-	if upstream.Result.Response.Code != 0 {
-		return &abciQueryError{code: upstream.Result.Response.Code, log: strings.TrimSpace(upstream.Result.Response.Log)}
-	}
-	payload, err := base64.StdEncoding.DecodeString(upstream.Result.Response.Value)
+	payload, err := g.queryABCIValue(ctx, path, data)
 	if err != nil {
-		return errors.New("invalid ABCI query value encoding")
+		return err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -1644,6 +1633,25 @@ func (g *Gateway) queryABCIJSONWithData(ctx context.Context, path string, data [
 		return errors.New("ABCI query returned multiple JSON values")
 	}
 	return nil
+}
+
+func (g *Gateway) queryABCIValue(ctx context.Context, path string, data []byte) ([]byte, error) {
+	var upstream cometABCIQuery
+	params := url.Values{"path": {fmt.Sprintf("%q", path)}}
+	if len(data) != 0 {
+		params.Set("data", "0x"+hex.EncodeToString(data))
+	}
+	if err := g.client.get(ctx, "/abci_query", params, &upstream); err != nil {
+		return nil, err
+	}
+	if upstream.Result.Response.Code != 0 {
+		return nil, &abciQueryError{code: upstream.Result.Response.Code, log: strings.TrimSpace(upstream.Result.Response.Log)}
+	}
+	payload, err := base64.StdEncoding.DecodeString(upstream.Result.Response.Value)
+	if err != nil {
+		return nil, errors.New("invalid ABCI query value encoding")
+	}
+	return payload, nil
 }
 
 func (g *Gateway) handleAIPermissions(w http.ResponseWriter, r *http.Request) {

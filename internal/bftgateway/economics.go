@@ -34,8 +34,10 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 	}
 	query := consensus.FeeHistoryQuery{Payer: payer, Limit: limit, Before: before, Cursor: true}
 	data, _ := json.Marshal(query)
-	var raw json.RawMessage
-	if err := g.queryABCIJSONWithData(r.Context(), "/economics/fees", data, &raw); err != nil {
+	raw, err := g.queryABCIValue(r.Context(), "/economics/fees", data)
+	// Keep transport/syntax failures distinct from a structurally invalid page
+	// without buffering the whole value in a RawMessage.
+	if err != nil || !json.Valid(raw) {
 		var queryErr *abciQueryError
 		if before != "" && errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == consensus.ErrFeeHistoryCursor.Error() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": queryErr.log, "failure": true})
@@ -44,7 +46,7 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "fee history lookup unavailable", "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
-	page, err := decodeFeeHistory(raw, query)
+	page, err := decodeFeeHistory(bytes.TrimSpace(raw), query)
 	if errors.Is(err, consensus.ErrFeeHistoryCursor) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "failure": true})
 		return
