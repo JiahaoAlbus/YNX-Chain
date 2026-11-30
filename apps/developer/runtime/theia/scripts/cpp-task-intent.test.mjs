@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { createConnection } from 'node:net';
 import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const modulePath = require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
@@ -42,6 +43,17 @@ test('a killed original input owner cannot turn its pending input into retiremen
  try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('input owner did not publish its intent')),5000);owner.stdout.once('data',data=>{clearTimeout(timer);String(data).includes('recorded')?resolve():reject(Error('unexpected input owner output'));});owner.once('error',error=>{clearTimeout(timer);reject(error);});});owner.kill('SIGKILL');await exited;
   const reopened=createCppTaskIntent(env);assert.throws(()=>reopened.terminalAcknowledged(request),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
  }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
+});
+test('real PTY input intent survives its owning process being killed before acknowledgement',{skip:process.platform!=='darwin',timeout:15000},async t=>{
+ const env=await fixture(t),request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(env.YNX_LOCAL_PROFILE,'pty.sock'),ownerModule=require.resolve('../../ynx-workbench/lib/cpp-pty-owner.cjs'),ptyModule=require.resolve('node-pty');
+ const source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1])),r=process.argv[2],s=process.argv[3],token=process.argv[4];j.prepare(r);j.claimSupervisor(r);const owner=require(${JSON.stringify(ownerModule)}).createPtyOwner({pty:require(${JSON.stringify(ptyModule)}),command:process.execPath,args:['-e',"process.stdin.once('data',()=>setTimeout(()=>process.exit(0),300));setTimeout(()=>process.exit(0),5000).unref();"],cwd:process.env.HOME,env:process.env,request:r,token,socket:s,onListening:()=>j.initializeTerminalInputJournal(r),onStarted:pid=>j.recordSupervisedTarget(r,pid),onExit:value=>j.finish(r,value),onInput:id=>j.terminalInputRecord(r,id,false),onInputObserved:id=>j.terminalInputRecord(r,id,true),onAcknowledge:()=>j.terminalAcknowledged(r)});owner.start().then(()=>process.send({ready:true})).catch(e=>{console.error(e);process.exit(1)});`;
+ const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,socket,token],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>owner.once('exit',resolve));let connection;
+ try {
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('original PTY owner did not start')),7000);owner.once('message',()=>{clearTimeout(timer);resolve();});owner.once('error',error=>{clearTimeout(timer);reject(error);});owner.once('exit',()=>{clearTimeout(timer);reject(Error('original PTY owner exited before startup'));});});
+  connection=createConnection(socket);let buffer='';const accepted=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('original PTY did not accept the input')),5000);connection.setEncoding('utf8');connection.on('error',reject);connection.on('data',chunk=>{buffer+=chunk;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attached')connection.write(JSON.stringify({op:'input',sequence:1,data:'owned test input\n'})+'\n');if(frame.op==='input-accepted'){clearTimeout(timer);resolve();}}});connection.once('connect',()=>connection.write(JSON.stringify({op:'attach',request,token,cursor:0})+'\n'));});
+  await accepted;owner.kill('SIGKILL');await exited;connection.destroy();
+  const reopened=createCppTaskIntent(env),root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1');assert.equal((await readdir(join(root,'terminal-input',request))).length,1);assert.throws(()=>reopened.terminalAcknowledged(request),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
+ }finally{connection?.destroy();if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
 });
 for(const missing of ['marker','input directory'])test('missing '+missing+' never proves a terminal input journal empty',async t=>{
  const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
