@@ -328,7 +328,7 @@ test('local PTY owner relays normal input and retires only after output acknowle
   await new Promise((resolve,reject)=>{let text='';const timer=setTimeout(()=>reject(Error('supervised PTY not ready')),10000);run.child.stdout.on('data',chunk=>{text+=chunk;if(text.includes('READY')){clearTimeout(timer);resolve();}});});
   assert.equal(f.journal.listTerminals().length,1);run.child.stdin.write('go\n');const result=await run.done;assert.equal(result.code,3,result.err);assert.match(result.out,/DONE/);f.journal.assertClear();assert.deepEqual(f.journal.listTerminals(),[]);
   assert.deepEqual(JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8')).exit,{code:3,signal:null});
-  const journalRoot=join(f.profile,'ynx-cpp-task-intent-v1'),inputPath=join(journalRoot,'terminal-input',request),inputs=await readdir(inputPath);assert.ok(inputs.length>0);for(const name of inputs)assert.match(await readFile(join(inputPath,name),'utf8'),/\nconfirmed$/);
+  const journalRoot=join(f.profile,'ynx-cpp-task-intent-v1'),inputPath=join(journalRoot,'terminal-input',request),inputs=await readdir(inputPath);assert.deepEqual(inputs,['events.log']);assert.match(await readFile(join(inputPath,'events.log'),'utf8'),/^I ([a-f0-9-]{36})\nC \1\n$/);
  }finally{if(run.child.exitCode===null&&run.child.signalCode===null){run.child.kill('SIGTERM');await run.done;}liveness.close();}
 });
 test('supervised native compiler and executable perform a fresh build and run',{skip:process.platform==='win32'},async t=>{
