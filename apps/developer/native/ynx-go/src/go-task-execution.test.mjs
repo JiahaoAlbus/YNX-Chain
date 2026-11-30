@@ -844,6 +844,18 @@ async function currentGoButtonFixture() {
  const clickTriangle=()=>WorkbenchControlsContribution.prototype.runEditor.call({editors,run:id=>api.commands.executeCommand(id),closeRunMenu(){},translate:(_key,text)=>text},editors.currentEditor);
  return {...f,api,handlers,calls,warnings,errors,editors,configurations,contribution,clickTriangle,workflow:f.workflow};
 }
+test('native Go Run preserves cancelled setup and an original lost task without replay',{timeout:4000},async()=>{
+ const f=await currentGoButtonFixture(),require=createRequire(import.meta.url),{NativeWorkbenchCommands}=require('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
+ f.api.commands.getCommand=id=>f.handlers.has(id)?{id}:undefined;const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(f.api.commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ const invoke=()=>target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876');
+ try{
+  f.hooks.pick=()=>undefined;assert.equal((await invoke()).accepted,false);assert.deepEqual(f.executions,[]);
+  f.hooks.pick=items=>items[0];f.hooks.signalStart=true;let end,terminations=0;
+  f.hooks.execute=async(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;};end=()=>{for(const listener of listeners)listener({execution,exitCode:143});};throw Error('original build reply lost');};
+  assert.equal((await invoke()).accepted,false);assert.equal(f.workflow.status().running,true);assert.deepEqual(f.executions,['build']);assert.equal(terminations,1);
+  assert.equal((await invoke()).accepted,false);assert.deepEqual(f.executions,['build']);assert.equal(terminations,1);end();assert.equal(f.workflow.status().running,false);
+ }finally{native.onStop();await f.close();}
+});
 test('normal toolbar triangle reaches original Go task terminal, cwd and repeat result with first notice open',{timeout:2000},async()=>{
  const f=await currentGoButtonFixture();try {
   const run=f.handlers.get('ynx.workbench.runEditorFile');assert.equal(run.isEnabled(),true);
