@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);require('reflect-metadata');
-const {installOn}=require('../../ynx-workbench/lib/task-terminal-attachment');
+const {installOn,closeOwnedTerminal,beginOwnedTerminalStart}=require('../../ynx-workbench/lib/task-terminal-attachment');
 const {BaseTerminalServer}=require('@theia/terminal/lib/node/base-terminal-server');
 const {TaskTerminalProcess}=require('@theia/process/lib/node/task-terminal-process');
 const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer');
@@ -15,14 +15,47 @@ const attachBegin=source.indexOf('    async attachTerminal(id) {'),attachEnd=sou
 const actualAttach=vm.runInNewContext('({'+source.slice(attachBegin,attachEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).attachTerminal;
 const createBegin=source.indexOf('    async createTerminal() {'),createEnd=source.indexOf('    processMessage(',createBegin);
 const actualCreate=vm.runInNewContext('({'+source.slice(createBegin,createEnd)+'})',{base_terminal_protocol_1:require('@theia/terminal/lib/common/base-terminal-protocol')}).createTerminal;
+test('a close request receipt alone does not prove the original shell exited',async()=>{
+ const listeners=new Set(),widget={terminalWatcher:{onTerminalExit(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},server={async close(){}};
+ const closing=closeOwnedTerminal(widget,server,17,10000,true);await new Promise(resolve=>setImmediate(resolve));
+ assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);
+ for(const listener of listeners)listener({terminalId:18});assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);
+ for(const listener of listeners)listener({terminalId:17});await closing;assert.doesNotThrow(()=>beginOwnedTerminalStart(widget));assert.equal(listeners.size,0);
+});
+test('a shell close without an exit observer remains unconfirmed and is not retried',async()=>{
+ const widget={},calls=[],server={async close(id){calls.push(id);}};
+ await assert.rejects(closeOwnedTerminal(widget,server,17,10000,true),/exit observation.*unavailable/i);
+ await assert.rejects(closeOwnedTerminal(widget,server,17,10000,true),/exit observation.*unavailable/i);
+ assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);assert.deepEqual(calls,[17]);
+});
+test('an original shell exit delivered before its close reply remains bound to the same request',async()=>{
+ let listener,release;const widget={terminalWatcher:{onTerminalExit(fn){listener=fn;return{dispose(){listener=undefined;}};}}},server={close(){listener({terminalId:17});return new Promise(resolve=>release=resolve);}};
+ const closing=closeOwnedTerminal(widget,server,17,10000,true);await new Promise(resolve=>setImmediate(resolve));assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);release();await closing;assert.doesNotThrow(()=>beginOwnedTerminalStart(widget));assert.equal(listener,undefined);
+});
+test('an unconfirmed shell close expires without replay or a retained exit listener',async()=>{
+ const listeners=new Set(),widget={terminalWatcher:{onTerminalExit(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}};let calls=0,release;
+ const server={close(){calls++;return new Promise(resolve=>release=resolve);}},closing=closeOwnedTerminal(widget,server,17,10,true);
+ await assert.rejects(closing,/timed out.*unconfirmed/i);assert.equal(listeners.size,0);assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);
+ release();await new Promise(resolve=>setImmediate(resolve));assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);await assert.rejects(closeOwnedTerminal(widget,server,17,10,true),/timed out/i);assert.equal(calls,1);
+});
+test('an earlier close without an exit observer cannot be retroactively certified',async()=>{
+ const widget={},calls=[],server={async close(id){calls.push(id);}};await closeOwnedTerminal(widget,server,17);
+ await assert.rejects(closeOwnedTerminal(widget,server,17,10,true),/observation.*not started/i);assert.deepEqual(calls,[17]);
+});
+test('a failed exit observer disposal preserves the unconfirmed close and its original failure',async()=>{
+ const original=Error('close failed'),cleanup=Error('observer disposal failed'),widget={terminalWatcher:{onTerminalExit(){return{dispose(){throw cleanup;}};}}},server={async close(){throw original;}};
+ await assert.rejects(closeOwnedTerminal(widget,server,17,10000,true),error=>error instanceof AggregateError&&error.cause===original&&error.errors.includes(cleanup));assert.throws(()=>beginOwnedTerminalStart(widget),/unresolved/i);
+});
 function fixture({patch=true,connect=true,kind='task',timeout=100,existing}={}) {
  const records=existing?.records || new Map(),events=existing?.events || [];
  if(!existing){const terminal=Object.create(TaskTerminalProcess.prototype),ring=new MultiRingBuffer({size:4096});
  terminal.id=17;terminal.exited=true;terminal.unregisterProcess=()=>{events.push('unregister');records.delete(17);};ring.enq('Hello C++ 42\r\n');terminal.createOutputStream=()=>ring.getStream();records.set(17,terminal);}
  const server=new BaseTerminalServer({get:id=>records.get(id),onDelete:()=>({dispose(){}})},{warn(){}});
+ const exits=new Set();let close=server.close.bind(server);
+ Object.defineProperty(server,'close',{configurable:true,get(){return async id=>{const result=await close(id);for(const listener of exits)listener({terminalId:id});return result;};},set(value){close=value;}});
  class Widget{}Widget.prototype.start=actualStart;if(patch)installOn(Widget.prototype,timeout);
  const widget=new Widget(),listeners=new Set();let open;
- Object.assign(widget,{kind,options:{},shellTerminalServer:server,get terminalId(){return this._terminalId;},resizeTerminalProcess(){},attachTerminal:id=>server.attach(id),onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}},onDidDispose:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},connectTerminalProcess(){this.waitForConnection={promise:new Promise(resolve=>{open=()=>{const process=records.get(17);if(process){const stream=process.createOutputStream();stream.on('data',chunk=>events.push(String(chunk)));}resolve();};})};if(connect)setTimeout(()=>open(),10);}});
+ Object.assign(widget,{kind,options:{},shellTerminalServer:server,terminalWatcher:{onTerminalExit(fn){exits.add(fn);return{dispose(){exits.delete(fn);}};}},get terminalId(){return this._terminalId;},resizeTerminalProcess(){},attachTerminal:id=>server.attach(id),onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}},onDidDispose:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},connectTerminalProcess(){this.waitForConnection={promise:new Promise(resolve=>{open=()=>{const process=records.get(17);if(process){const stream=process.createOutputStream();stream.on('data',chunk=>events.push(String(chunk)));}resolve();};})};if(connect)setTimeout(()=>open(),10);}});
  Object.defineProperty(widget,'terminalId',{get(){return this._terminalId;}});
  return{widget,events,records,close(){widget.isDisposed=true;for(const fn of listeners)fn();},open:()=>open()};
 }
@@ -308,7 +341,7 @@ test('pseudo terminal keeps exact original send behavior',async()=>{
 });
 test('timed-out start never sends its pending text when channel arrives late',async()=>{
  const{Deferred}=require('@theia/core/lib/common/promise-util');class Widget{}Widget.prototype.start=actualStart;Widget.prototype.sendText=actualSendText;installOn(Widget.prototype,10);
- const w=new Widget();let pending,writes=0;Object.assign(w,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){pending=this.waitForConnection=new Deferred();},shellTerminalServer:{onAttachAttempted:async()=>{},close:async()=>{}},onDidOpenEmitter:{fire(){w.sendText('must-not-replay');}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(w,'terminalId',{get(){return this._terminalId;}});
+ const w=new Widget();let pending,writes=0,onExit;Object.assign(w,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){pending=this.waitForConnection=new Deferred();},terminalWatcher:{onTerminalExit(fn){onExit=fn;return{dispose(){onExit=undefined;}};}},shellTerminalServer:{onAttachAttempted:async()=>{},close:async()=>{onExit?.({terminalId:17});}},onDidOpenEmitter:{fire(){w.sendText('must-not-replay');}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(w,'terminalId',{get(){return this._terminalId;}});
  await assert.rejects(w.start(),/timed out/);pending.resolve({getWriteBuffer(){writes++;return{writeString(){return this;},commit(){}};}});await flush();assert.equal(writes,0);
 });
 test('terminal connection failure keeps first cause and both cleanup failures',async()=>{

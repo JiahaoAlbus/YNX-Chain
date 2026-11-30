@@ -242,10 +242,10 @@ test('connection failure and debug cleanup share one original shell close',async
  const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment');
  const {TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl'),{Deferred}=r('@theia/core/lib/common/promise-util');
  for(const fail of [false,true]){
-  const {manager,contribution}=fixture(),value=session();let closes=0;const failure=Error('original shell close unknown');
+  const {manager,contribution}=fixture(),value=session();let closes=0,onExit;const failure=Error('original shell close unknown');
   class Widget{}Widget.prototype.start=TerminalWidgetImpl.prototype.start;installOn(Widget.prototype,10);
   const terminal=new Widget();Object.assign(terminal,{options:{},kind:'debug',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){this.waitForConnection=new Deferred();},
-   shellTerminalServer:{async close(){closes++;if(fail)throw failure;},async onAttachAttempted(){}},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}}});
+   terminalWatcher:{onTerminalExit(fn){onExit=fn;return{dispose(){onExit=undefined;}};}},shellTerminalServer:{async close(){closes++;if(fail)throw failure;onExit?.({terminalId:17});},async onAttachAttempted(){}},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}}});
   Object.defineProperty(terminal,'terminalId',{get(){return this._terminalId;}});
   value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
   await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>{

@@ -15,15 +15,47 @@ function beginOwnedTerminalStart(widget) {
   }
   ownedCloses.delete(widget);
 }
-function closeOwnedTerminal(widget, server, id) {
+function closeOwnedTerminal(widget, server, id, timeoutMs = 10000, requireExit = false) {
   if (!Number.isSafeInteger(id) || id < 0) return Promise.resolve();
   let attempts = ownedCloses.get(widget);
   if (!attempts) { attempts = new Map(); ownedCloses.set(widget, attempts); }
   if (!attempts.has(id)) {
-    const record = { state: 'pending' };
-    record.outcome = Promise.resolve().then(() => server.close(id)).then(value => { record.state = 'confirmed'; return value; }, error => { record.state = 'unknown'; throw error; });
+    const record = { state: 'pending', requireExit };
+    record.outcome = Promise.resolve().then(async () => {
+      if (!requireExit) {
+        try { const value = await server.close(id); record.state = 'confirmed'; return value; }
+        catch (error) { record.state = 'unknown'; throw error; }
+      }
+      let subscription, proofFailure, firstFailure, resolveExit, timer, finished = false, failed = false, proofFailed = false;
+      const exited = new Promise(resolve => { resolveExit = resolve; });
+      try {
+        try {
+          if (typeof widget.terminalWatcher?.onTerminalExit !== 'function') throw Error('Original terminal exit observation is unavailable.');
+          subscription = widget.terminalWatcher.onTerminalExit(event => { if (event?.terminalId === id) resolveExit(); });
+          if (!subscription || typeof subscription.dispose !== 'function') throw Error('Original terminal exit observation is unavailable.');
+        } catch (error) { proofFailed = true; proofFailure = error; }
+        const operation = (async () => {
+          const value = await server.close(id);
+          if (proofFailed) throw proofFailure;
+          // The close RPC only requests termination. A matching event from the
+          // original terminal owner is required before admitting another start.
+          if (!finished) await exited;
+          return value;
+        })();
+        const value = await Promise.race([operation, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Original terminal close acknowledgement timed out; its outcome is unconfirmed.')), timeoutMs);
+        })]);
+        record.state = 'confirmed'; return value;
+      } catch (error) { record.state = 'unknown'; failed = true; firstFailure = error; throw error; }
+      finally {
+        finished = true; clearTimeout(timer);
+        try { subscription?.dispose?.(); }
+        catch (error) { record.state = 'unknown'; if (failed) throw new AggregateError([firstFailure, error], 'Original terminal close and observation cleanup are unconfirmed.', { cause: firstFailure }); throw error; }
+      }
+    });
     attempts.set(id, record);
   }
+  if (requireExit && !attempts.get(id).requireExit) return Promise.reject(Error('Original terminal exit observation was not started before its close request.'));
   return attempts.get(id).outcome;
 }
 function hasOwnedTerminalClose(widget, id) { return ownedCloses.get(widget)?.has(id) === true; }
@@ -204,7 +236,7 @@ function installOn(prototype, timeoutMs = 10000) {
           if (ownsProcess && Number.isSafeInteger(id) && id >= 0) {
             let closeTimer;
             try {
-              await Promise.race([closeOwnedTerminal(widget, server, id), new Promise((_, reject) => {
+              await Promise.race([closeOwnedTerminal(widget, server, id, timeoutMs, true), new Promise((_, reject) => {
                 closeTimer = setTimeout(() => reject(Error('Original terminal close acknowledgement timed out; its outcome is unconfirmed.')), timeoutMs);
               })]);
             } catch (cleanup) { cleanupFailures.push(cleanup); }
