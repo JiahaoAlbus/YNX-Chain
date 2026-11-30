@@ -295,10 +295,13 @@ func TestEVMWordLoadsPreservePadding(t *testing.T) {
 		{"calldata-partial", "600235", "0xaabbcdef", "cdef" + strings.Repeat("00", 30)},
 		{"calldata-end", "600435", "0xaabbcdef", zeroWord},
 		{"calldata-high-bit", "600035", "0x80" + strings.Repeat("00", 31), "80" + strings.Repeat("00", 31)},
+		{"calldata-small-word", "600035", "0x" + strings.Repeat("00", 31) + "ff", strings.Repeat("00", 31) + "ff"},
+		{"calldata-above-small-word", "600035", "0x" + strings.Repeat("00", 30) + "0100", strings.Repeat("00", 30) + "0100"},
 		{"memory-full", memory + "600051", "0x00000000", fullWord},
 		{"memory-load-then-overwrite", memory + "6000516000600052", "0x00000000", fullWord},
 		{"memory-partial", memory + "601e51", "0x00000000", "abab" + strings.Repeat("00", 30)},
 		{"memory-end", memory + "602051", "0x00000000", zeroWord},
+		{"memory-small-word-overwritten-after-load", "60ff600052600051610100600052", "0x00000000", strings.Repeat("00", 31) + "ff"},
 		{"memory-unaligned-store", "7f" + fullWord + "600152600051", "0x00000000", "00" + strings.Repeat("ab", 31)},
 		{"memory-overwrite-zero", memory + "6000600152600051", "0x00000000", "ab" + strings.Repeat("00", 31)},
 		{"memory-reserve-gap", memory + "600560e052608051", "0x00000000", zeroWord},
@@ -310,6 +313,10 @@ func TestEVMWordLoadsPreservePadding(t *testing.T) {
 			got, _, err := CallBoundedContract(code, tc.calldata, nil)
 			if err != nil || got != "0x"+tc.want {
 				t.Fatalf("word read got %q (%v), want %q", got, err, "0x"+tc.want)
+			}
+			ide, err := runStaticEVMSubset(code, tc.calldata, nil, true)
+			if err != nil || ide.EncodedResult != got {
+				t.Fatalf("IDE word read got %q (%v), want %q", ide.EncodedResult, err, got)
 			}
 		})
 	}

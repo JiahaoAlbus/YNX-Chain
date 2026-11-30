@@ -422,7 +422,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.stack = append(vm.stack, loadEVMWord(calldata, offset))
+			vm.stack = append(vm.stack, vm.loadWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			size := len(calldata)
 			switch {
@@ -481,7 +481,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.stack = append(vm.stack, loadEVMWord(vm.memory, offset))
+			vm.stack = append(vm.stack, vm.loadWord(vm.memory, offset))
 		case op == 0x52: // MSTORE
 			offset, value, err := vm.pop2()
 			if err != nil {
@@ -747,15 +747,22 @@ func (vm *evmSubsetVM) jump(code []byte, dest *big.Int) error {
 	return nil
 }
 
-// loadEVMWord returns a new word without retaining the source bytes.
-func loadEVMWord(data []byte, offset *big.Int) *big.Int {
+// loadWord reads a right-padded word without retaining the source bytes.
+func (vm *evmSubsetVM) loadWord(data []byte, offset *big.Int) *big.Int {
 	start := intFromBig(offset)
 	if start >= len(data) {
+		if vm.allowIDEOpcodes {
+			return &ideSmallStackWords[0]
+		}
 		return new(big.Int)
 	}
 	data = data[start:]
 	if len(data) >= 32 {
-		return new(big.Int).SetBytes(data[:32])
+		word := data[:32]
+		if vm.allowIDEOpcodes && [31]byte(word[:31]) == [31]byte{} {
+			return &ideSmallStackWords[word[31]]
+		}
+		return new(big.Int).SetBytes(word)
 	}
 	var word [32]byte
 	copy(word[:], data)
