@@ -63,6 +63,15 @@ test('a Unicode-folded sibling change is never reported inside a different watch
  const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project/%E2%84%AA'),{recursive:true});
  try{await waitFor(()=>polled);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events,[]);assert.equal(errors,1);}finally{watch.dispose();provider.dispose();}
 });
+test('a watch added during an older poll is refreshed without receiving the old batch',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let releasePoll,errors=0;const events=[];
+ const channel={async watchStart(){},async watchStop(){},watchPoll(){return new Promise(resolve=>releasePoll=resolve);}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));provider.onFileWatchError(()=>errors++);
+ const old=provider.watch(new URI('file:///C:/project'),{recursive:true});let replacement;
+ try{await waitFor(()=>releasePoll);old.dispose();replacement=provider.watch(new URI('file:///C:/project'),{recursive:true});releasePoll({overflow:false,changes:[{path:'before.cpp',type:0}]});
+  await waitFor(()=>events.length||errors);assert.deepEqual(events,[]);assert.equal(errors,1);
+ }finally{old.dispose();replacement?.dispose();provider.dispose();}
+});
 test('lost save acknowledgement invalidates the cached digest and is not retried', async () => {
  let saves = 0; const disk={capabilities:2,toFilePath:value=>value};
  const channel={async read(){return {content:Buffer.from('old'),sha256:'a'.repeat(64)};},async save(){saves++;throw Error('reply lost');}};

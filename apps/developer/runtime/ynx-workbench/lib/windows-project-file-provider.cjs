@@ -65,12 +65,14 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   async function poll() {
     monitorQueue = monitorQueue.then(async () => {
       if (disposed || !watches.size || monitor !== 'running') return;
+      const originalWatches = new Set(watches);
       const batch = await channel.watchPoll();
       if (!batch.overflow) retried = false;
       invalidateChanges(batch);
-      if (batch.overflow) reportWatchError();
+      if (disposed || !watches.size) return;
       const changes = [], seen = new Set(); let ambiguous = false;
       for (const change of batch.changes) for (const watch of watches) {
+        if (!originalWatches.has(watch)) continue;
         const base = authorityKey(watch.relative), candidate = authorityKey(change.path);
         if (base && candidate !== base && !candidate.startsWith(base + '/')) {
           const foldedBase = base.toLowerCase(), foldedCandidate = candidate.toLowerCase();
@@ -84,7 +86,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         const resource = tail ? watch.uri.resolve(tail) : watch.uri, key = resource.toString().toLowerCase() + ':' + change.type;
         if (!seen.has(key)) { seen.add(key); changes.push({ resource, type: change.type }); }
       }
-      if (ambiguous) reportWatchError();
+      if (batch.overflow || ambiguous || batch.changes.length && [...watches].some(watch => !originalWatches.has(watch))) reportWatchError();
       if (changes.length) emit(listeners, changes);
     }).catch(async () => {
       const wasRunning = monitor === 'running'; monitor = 'failed'; clearTimeout(timer); reportWatchError();
