@@ -31,35 +31,69 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   try {
   let sourceText, sourceVersion;
+  const projectInputs = new Map();
   const sameSource = (a, b) => a.isFile() && !a.isSymbolicLink() && ['dev','ino','mode','size','mtimeNs','ctimeNs'].every(key => a[key] === b[key]);
+  function readSnapshot(fd, version, label) {
+    const length = Number(version.size), max = require('node:buffer').constants.MAX_LENGTH;
+    if (!Number.isSafeInteger(length) || length < 0 || length >= max) throw Error(`${label} is too large to read safely.`);
+    const buffer = Buffer.allocUnsafe(length + 1); let used = 0;
+    while (used < buffer.length) { const count = fs.readSync(fd, buffer, used, buffer.length - used, used); if (!count) break; used += count; }
+    if (used !== length || !sameSource(fs.fstatSync(fd, { bigint: true }), version)) throw Error(`${label} changed while reading.`);
+    const bytes = buffer.subarray(0, length);
+    if (length >= 2 && bytes[0] === 254 && bytes[1] === 255) return Buffer.from(bytes.subarray(0, length & ~1)).swap16().toString('utf16le', 2);
+    if (length >= 2 && bytes[0] === 255 && bytes[1] === 254) return bytes.toString('utf16le', 2);
+    if (length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) return bytes.toString('utf8', 3);
+    return bytes.toString('utf8');
+  }
   if (requestedSource) {
     sourceFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     sourceVersion = fs.fstatSync(sourceFd, { bigint: true });
     if (!sameSource(sourceVersion, requestedSource)) throw Error('Compiler source changed before reading.');
-    const length = Number(sourceVersion.size), max = require('node:buffer').constants.MAX_LENGTH;
-    if (!Number.isSafeInteger(length) || length < 0 || length >= max) throw Error('Compiler source is too large to read safely.');
-    const buffer = Buffer.allocUnsafe(length + 1); let used = 0;
-    while (used < buffer.length) { const count = fs.readSync(sourceFd, buffer, used, buffer.length - used, used); if (!count) break; used += count; }
-    if (used !== length || !sameSource(fs.fstatSync(sourceFd, { bigint: true }), sourceVersion)) throw Error('Compiler source changed while reading.');
-    const bytes = buffer.subarray(0, length);
-    if (length >= 2 && bytes[0] === 254 && bytes[1] === 255) sourceText = Buffer.from(bytes.subarray(0, length & ~1)).swap16().toString('utf16le', 2);
-    else if (length >= 2 && bytes[0] === 255 && bytes[1] === 254) sourceText = bytes.toString('utf16le', 2);
-    else if (length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) sourceText = bytes.toString('utf8', 3);
-    else sourceText = bytes.toString('utf8');
+    sourceText = readSnapshot(sourceFd, sourceVersion, 'Compiler source');
   }
   function verifySource() {
     if (!sourceVersion) return;
     let current; try { current = fs.lstatSync(file, { bigint: true }); } catch { throw Error('Compiler source changed during compilation.'); }
     if (!sameSource(fs.fstatSync(sourceFd, { bigint: true }), sourceVersion) || !sameSource(current, sourceVersion) || fs.realpathSync(file) !== file) throw Error('Compiler source changed during compilation.');
+    for (const [logical, input] of projectInputs) {
+      let stat, resolved; try { resolved = fs.realpathSync(logical); stat = fs.lstatSync(input.path, { bigint: true }); } catch { throw Error('Compiler project input changed during compilation.'); }
+      if (resolved !== input.path || !sameSource(stat, input.version)) throw Error('Compiler project input changed during compilation.');
+    }
   }
   const compilerRoot = fs.realpathSync(path.dirname(ts.getDefaultLibFilePath({})));
   function permitted(candidate) {
     try { const real = fs.realpathSync(candidate); return inside(real, root) || inside(real, compilerRoot); }
     catch { return false; }
   }
+  function readProjectInput(name) {
+    const logical = path.resolve(name); let resolved;
+    try { resolved = fs.realpathSync(logical); } catch { return undefined; }
+    if (sourceVersion && resolved === file) {
+      if (logical !== file) projectInputs.set(logical, { path: file, version: sourceVersion, text: sourceText });
+      return sourceText;
+    }
+    if (!inside(resolved, root) && !inside(resolved, compilerRoot)) return undefined;
+    if (!sourceVersion || inside(resolved, compilerRoot)) return ts.sys.readFile(name);
+    if (projectInputs.has(logical)) {
+      const prior = projectInputs.get(logical);
+      if (resolved !== prior.path || !sameSource(fs.lstatSync(resolved, { bigint: true }), prior.version)) throw Error('Compiler project input changed during compilation.');
+      return prior.text;
+    }
+    let fd;
+    try {
+      const before = fs.lstatSync(resolved, { bigint: true });
+      if (!before.isFile() || before.isSymbolicLink()) throw Error('Compiler project input changed before reading.');
+      fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const version = fs.fstatSync(fd, { bigint: true });
+      if (!sameSource(version, before)) throw Error('Compiler project input changed before reading.');
+      const text = readSnapshot(fd, version, 'Compiler project input');
+      if (fs.realpathSync(logical) !== resolved || !sameSource(fs.lstatSync(resolved, { bigint: true }), version)) throw Error('Compiler project input changed while reading.');
+      projectInputs.set(logical, { path: resolved, version, text }); return text;
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
   const host = {
     ...ts.sys,
-    readFile: name => sourceVersion && path.resolve(name) === file ? sourceText : permitted(name) ? ts.sys.readFile(name) : undefined,
+    readFile: readProjectInput,
     fileExists: name => permitted(name) && ts.sys.fileExists(name),
     directoryExists: name => permitted(name) && ts.sys.directoryExists(name),
     readDirectory: (...args) => permitted(args[0]) ? ts.sys.readDirectory(...args).filter(permitted) : [],

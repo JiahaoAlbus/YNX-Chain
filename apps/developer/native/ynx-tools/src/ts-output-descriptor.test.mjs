@@ -122,6 +122,26 @@ test('an in-place change during descriptor source reading is rejected',{skip},()
  const module={exports:{}},sourceCode=await fsp.readFile(new URL('./ts-compile.cjs',import.meta.url),'utf8');vm.runInNewContext(sourceCode,{module,require:name=>name==='node:fs'?fakeFs:require(name),process,Buffer});
  assert.throws(()=>module.exports.compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);assert.equal(changed,true);assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');
 }));
+for(const kind of ['import','config'])test(`compiler rejects a changed project ${kind} before output`,{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'value.ts'),config=path.join(project,'tsconfig.json');
+ await fsp.writeFile(source,'import { value } from "./value"; console.log(value);');await fsp.writeFile(dependency,'export const value = 42;');await fsp.writeFile(config,JSON.stringify({compilerOptions:{module:'CommonJS'}}));const identity=await fsp.lstat(source,{bigint:true});let changed=false;
+ const compiler={...ts,createProgram(...args){const program=ts.createProgram(...args);fs.writeFileSync(kind==='import'?dependency:config,kind==='import'?'export const value = 999;':'{"compilerOptions":{"module":"CommonJS","strict":true}}');changed=true;return program;}};
+ assert.throws(()=>compile(compiler,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);
+ assert.equal(changed,true);assert.deepEqual(await fsp.readdir(output),[]);
+}));
+test('project import changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'value.ts'),wrapper=path.join(f.base,'change-import');
+ await fsp.writeFile(source,'import { value } from "./value"; console.log(value);');await fsp.writeFile(dependency,'export const value = 42;');const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
+ await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'export const value = 999;' > ${quote(dependency)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.ok((await fsp.readdir(output)).length>0);assert.equal(await fsp.readFile(dependency,'utf8'),'export const value = 999;');
+}));
+test('descriptor snapshots compile and run a multi-file project with inherited configuration',{skip,timeout:15000},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');
+ await fsp.writeFile(source,'import { value } from "./value"; console.log(value);');await fsp.writeFile(path.join(project,'value.ts'),'export const value = 42;');
+ await fsp.writeFile(path.join(project,'base.json'),'{"compilerOptions":{"module":"CommonJS","strict":true}}');await fsp.writeFile(path.join(project,'tsconfig.json'),'{"extends":"./base.json","include":["*.ts"]}');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+}));
 test('real compiler process binds its original task output and refuses a replacement',{skip,timeout:15000},()=>fixture(async f=>{
  const project=path.join(f.base,'project'),bundle=path.join(f.base,'bundle'),app=path.join(f.base,'app'),source=path.join(project,'main.ts');
  await fsp.mkdir(project);await fsp.writeFile(source,'console.log(42);');await fsp.mkdir(path.join(bundle,'src'),{recursive:true});await fsp.mkdir(path.join(bundle,'runtime'),{recursive:true});await fsp.mkdir(path.join(app,'lib','backend'),{recursive:true});
