@@ -61,7 +61,14 @@ class LocalWorkspaceContext {
         if(this.stopped || !root || !binding) throw Error('The original project window is unavailable.');
         const current = await this.waitForResult(()=>readProjectContext(this.context,this.contextTimeoutMs),this.contextTimeoutMs,'Original project verification timed out.');
         if(this.stopped || this.boundRoot !== root || this.projectBinding !== binding || !current || Object.keys(binding).some(key=>current[key]!==binding[key])) throw Error('The original project changed or is unavailable.');
-        return this.workspace.open(root, { preserveWindow: true });
+        if (this.returnOpen) return this.returnOpen;
+        const pending = Promise.resolve().then(() => {
+          if (this.stopped || this.boundRoot !== root || this.projectBinding !== binding) throw Error('The original project changed or is unavailable.');
+          return this.workspace.open(root, { preserveWindow: true });
+        });
+        this.returnOpen = pending;
+        try { return await pending; }
+        finally { if (this.returnOpen === pending) this.returnOpen = undefined; }
       },
     });
   }

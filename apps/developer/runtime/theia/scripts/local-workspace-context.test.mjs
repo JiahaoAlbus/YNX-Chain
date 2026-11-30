@@ -151,6 +151,12 @@ test('return to project refuses the same path after the original project identit
  await f.contribution.onStart();current.projectId='replacement';
  await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/original project.*changed/i);assert.deepEqual(f.opened,[]);
 });
+test('repeated return to the original project shares its pending workspace open',async t=>{
+ const f=fixture(t);await f.contribution.onStart();let release,opens=0;const waiting=new Promise(resolve=>release=resolve);
+ f.workspace.open=async()=>{opens++;await waiting;return 'original receipt';};
+ const first=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();const second=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();
+ assert.equal(opens,1);release();assert.deepEqual(await Promise.all([first,second]),['original receipt','original receipt']);
+});
 test('return to project does not open after its context verification resolves after stop',async t=>{
  let release,reads=0;const f=fixture(t,{getContext:async()=>{if(++reads>2)return new Promise(resolve=>release=resolve);return {mode:'local',workspace:boundPath,projectId:'original'};}});
  await f.contribution.onStart();const returning=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();f.contribution.onStop();release({mode:'local',workspace:boundPath,projectId:'original'});
