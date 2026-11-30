@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.startTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -89,10 +89,13 @@ class LocalJsDebugTerminalContribution {
         if (record.ended || owner.stopped) { terminal.dispose(); throw Error('Local JavaScript terminal launch has ended'); }
         try { await ensureProject(); } catch (error) { terminal.dispose?.(); throw error; }
         retainTerminalOutput(terminal);
-        record.terminals.add(terminal);
-        let result, inputDispatched = false;
+        let result, inputDispatched = false, startUnknown = false;
         try {
-          await terminal.start();
+          let startTimer;
+          try { await Promise.race([Promise.resolve().then(() => terminal.start()), new Promise((_, reject) => {
+            startTimer = setTimeout(() => { startUnknown = true; reject(Error('Original JavaScript terminal start timed out; its outcome is unconfirmed.')); }, owner.startTimeoutMs);
+          })]); } finally { clearTimeout(startTimer); }
+          record.terminals.add(terminal);
           await ensureProject();
           await this.terminalServer.open(terminal);
           await ensureProject();
@@ -119,6 +122,9 @@ class LocalJsDebugTerminalContribution {
           if (record.ended || owner.stopped) throw Error('Local JavaScript terminal launch has ended');
           if (!Number.isSafeInteger(result.processId) || result.processId <= 0) throw Error('Local terminal did not return a real shell PID');
         } catch (error) {
+          // A timed-out start may still create a shell. Its original widget
+          // and result must remain available; neither close nor retry it.
+          if (startUnknown) { record.inputFailed = true; (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error; }
           if (inputDispatched || getUncertainTerminalStart(terminal)) record.inputFailed = true;
           try { await owner.closeTerminal(terminal); } catch (cleanup) {
             record.inputFailed = true;

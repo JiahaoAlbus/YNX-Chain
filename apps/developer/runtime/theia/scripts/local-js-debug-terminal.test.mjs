@@ -130,6 +130,22 @@ test('a lost terminal widget creation reply never starts or replaces its late wi
  await assert.rejects(value.runInTerminal(request),/unresolved/);release(late);await new Promise(resolve=>setImmediate(resolve));
  assert.equal(created,1);assert.equal(started,0);assert.equal(commands,0);assert.equal(disposed,0);contribution.onStop();
 });
+test('a lost terminal start reply preserves the original shell and never dispatches another',async()=>{
+ const {manager,contribution}=fixture(),value=session();let release,created=0,starts=0,commands=0,closes=0;
+ contribution.startTimeoutMs=10;const terminal={terminalId:456,start(){starts++;return new Promise(resolve=>release=resolve);},async executeCommand(){commands++;},shellTerminalServer:{async close(){closes++;}}};
+ value.terminalServer={async newTerminal(){created++;return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')release();assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/start.*timed out/i);
+ await assert.rejects(value.runInTerminal(request),/unresolved/i);manager.onDidDestroyDebugSessionEmitter.fire(value);release();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(created,1);assert.equal(starts,1);assert.equal(commands,0);assert.equal(closes,0);contribution.onStop();
+});
+test('ending a session while terminal start is unresolved does not close an unconfirmed shell',async()=>{
+ const {manager,contribution}=fixture(),value=session();let release,entered,closes=0,commands=0;
+ contribution.startTimeoutMs=20;const started=new Promise(resolve=>entered=resolve),terminal={terminalId:456,start(){entered();return new Promise(resolve=>release=resolve);},async executeCommand(){commands++;},shellTerminalServer:{async close(){closes++;}}};
+ value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;manager.onDidDestroyDebugSessionEmitter.fire(value);
+ await assert.rejects(pending,/start.*timed out/i);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,0);assert.equal(commands,0);contribution.onStop();
+});
 test('destroy while the debug terminal is opening never executes its original command',async()=>{
  const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
