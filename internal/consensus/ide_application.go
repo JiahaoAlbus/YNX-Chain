@@ -214,8 +214,23 @@ func cloneBFTEVMReceipts(values []BFTEVMReceipt) []BFTEVMReceipt {
 func cloneBFTEVMLogs(values []BFTEVMLog) []BFTEVMLog {
 	out := make([]BFTEVMLog, len(values))
 	copy(out, values)
+	topicCount := 0
 	for i := range out {
-		out[i].Topics = append([]string(nil), out[i].Topics...)
+		topicCount += len(out[i].Topics)
+		if len(out[i].Topics) == 0 {
+			out[i].Topics = nil
+		}
+	}
+	if topicCount == 0 {
+		return out
+	}
+	topics := make([]string, topicCount)
+	for i := range out {
+		if n := len(out[i].Topics); n != 0 {
+			copy(topics[:n], out[i].Topics)
+			// Appending topics to one log must not overwrite the next log.
+			out[i].Topics, topics = topics[:n:n], topics[n:]
+		}
 	}
 	return out
 }

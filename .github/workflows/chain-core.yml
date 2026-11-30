@@ -594,7 +594,7 @@ jobs:
           fi
           cat "$events"
           deployments="$RUNNER_TEMP/ynx-migrated-contract-deployment-evidence.jsonl"
-          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^(TestMigrationContractDeploymentEvidence|TestCommittedPQContractExecutionObservationLifecycle|TestPQContractCallTransportPreservesOriginalBytes|TestBFTEVMReceiptClonePreservesHistoryAndIsolation)$' ./internal/consensus > "$deployments"; then
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^(TestMigrationContractDeploymentEvidence|TestCommittedPQContractExecutionObservationLifecycle|TestPQContractCallTransportPreservesOriginalBytes|TestBFTEVM(Receipt|Log)ClonePreservesHistoryAndIsolation)$' ./internal/consensus > "$deployments"; then
             cat "$deployments"
             exit 1
           fi
@@ -658,6 +658,7 @@ jobs:
               'TestCommittedPQContractExecutionObservationLifecycle': (),
               'TestPQContractCallTransportPreservesOriginalBytes': (),
               'TestBFTEVMReceiptClonePreservesHistoryAndIsolation': (),
+              'TestBFTEVMLogClonePreservesHistoryAndIsolation': (),
           })
           validate(Path(sys.argv[3]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
               'TestBootstrapCometProcessMigratedContractColdRead': ('classic', 'account-pq'),
