@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,112 @@ func TestCheckTxPreservesCommittedStateAndSpareCapacity(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestClassicCheckTxPreservesAdmissionAndLedgerEffects(t *testing.T) {
+	key := deterministicPrivateKey(93)
+	sender := mustNativeAddress(t, key)
+	receiver := mustNativeAddress(t, deterministicPrivateKey(94))
+	network := chain.DefaultNetworkConfig("testnet")
+	tx, err := NewSignedTransfer(key, network.ChainID, receiver, 3, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := EncodeSignedTransaction(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := SignedTransactionHash(raw)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name             string
+		lotBalance       int64
+		senderBalance    int64
+		nonce            uint64
+		recipientBalance int64
+		wantCode         uint32
+		wantLog          string
+	}{
+		{"valid-transfer", 100, 100, 0, 0, abcitypes.CodeTypeOK, ""},
+		{"fee-fails-after-amount", 3, 100, 0, 0, CodeInsufficientYNXT, "insufficient traceable YNXT lot balance"},
+		{"nonce-before-insufficient-balance", 1, 1, 2, 0, CodeInvalidNonce, "signed transaction nonce 1 must equal next account nonce 3"},
+		{"recipient-overflow-before-lot-failure", 1, 100, 0, math.MaxInt64, CodeInvalidTx, "native recipient balance would overflow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accounts := []chain.ConsensusAccount{{Address: sender, Balance: tc.senderBalance, Nonce: tc.nonce, Lots: map[string]int64{"lot": tc.lotBalance}}}
+			if tc.recipientBalance != 0 {
+				i, _ := accountIndex(accounts, receiver)
+				accounts = append(accounts, chain.ConsensusAccount{})
+				copy(accounts[i+1:], accounts[i:])
+				accounts[i] = chain.ConsensusAccount{Address: receiver, Balance: tc.recipientBalance}
+			}
+			app := &Application{
+				migration:    chain.ConsensusMigrationState{Network: network},
+				feeRecipient: "ynx_validator_fee",
+				committed: CommittedState{
+					Version:         CommittedStateVersion,
+					Height:          2,
+					Accounts:        accounts,
+					TraceLots:       map[string]chain.TrustTraceLot{"lot": {LotID: "lot", LastInbound: "previous"}},
+					NativeTransfers: []BFTNativeTransfer{{TransactionHash: "previous"}},
+				},
+			}
+			assertCheckTxMatchesIsolatedExecution(t, app, raw)
+			check, err := app.CheckTx(ctx, &abcitypes.RequestCheckTx{Tx: raw, Type: abcitypes.CheckTxType_Recheck})
+			if err != nil || check.Code != tc.wantCode || check.Log != tc.wantLog {
+				t.Fatalf("recheck result=%v err=%v", check, err)
+			}
+			proposal, err := app.ProcessProposal(ctx, &abcitypes.RequestProcessProposal{Height: 3, Txs: [][]byte{raw}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := app.committedExecutionStateView()
+			next, _, err := app.applyTransaction(state, raw, 3, time.Unix(100, 0))
+			if tc.wantCode != abcitypes.CodeTypeOK {
+				if err == nil || transactionCode(err) != tc.wantCode || proposal.Status != abcitypes.ResponseProcessProposal_REJECT {
+					t.Fatalf("invalid transfer must reject application and proposal: result=%v err=%v", proposal, err)
+				}
+				if app.committed.TraceLots["lot"].LastInbound != "previous" || len(app.committed.NativeTransfers) != 1 {
+					t.Fatal("failed attempt published trace or receipts")
+				}
+				return
+			}
+			if err != nil || proposal.Status != abcitypes.ResponseProcessProposal_ACCEPT {
+				t.Fatalf("valid transfer must execute and pass proposal: result=%v err=%v", proposal, err)
+			}
+			if next.traceLots["lot"].LastInbound != hash || len(next.nativeTransfers) != 2 ||
+				next.nativeTransfers[0].TransactionHash != hash || next.nativeTransfers[1].TransactionHash != "previous" ||
+				len(next.feeEvents.events()) != 1 {
+				t.Fatal("full execution lost the transfer's trace, receipt, or fee")
+			}
+			if app.committed.TraceLots["lot"].LastInbound != "previous" || len(app.committed.NativeTransfers) != 1 {
+				t.Fatal("execution modified shared committed state")
+			}
+		})
+	}
+	t.Run("ethereum-keeps-gas-and-hash", func(t *testing.T) {
+		raw, tx, err := NewEthereumLegacyTransfer(key, network.ChainID, 0, 2, receiver, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := &Application{
+			migration:    chain.ConsensusMigrationState{Network: network},
+			feeRecipient: "ynx_validator_fee",
+			committed: CommittedState{
+				Version: CommittedStateVersion,
+				Height:  2,
+				Accounts: []chain.ConsensusAccount{
+					{Address: sender, Balance: 100_000, Lots: map[string]int64{"lot": 100_000}},
+				},
+			},
+		}
+		assertCheckTxMatchesIsolatedExecution(t, app, raw)
+		check, err := app.CheckTx(ctx, &abcitypes.RequestCheckTx{Tx: raw})
+		if err != nil || check.Code != abcitypes.CodeTypeOK || string(check.Data) != tx.Hash ||
+			check.Info != EthereumLegacyTransferType || check.GasWanted != int64(EthereumTransferGasLimit) || check.GasUsed != int64(EthereumTransferGasLimit) {
+			t.Fatalf("Ethereum CheckTx result=%v err=%v", check, err)
+		}
+	})
 }
 
 func BenchmarkCheckTxTransfer(b *testing.B) {

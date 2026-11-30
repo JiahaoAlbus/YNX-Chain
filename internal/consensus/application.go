@@ -861,7 +861,7 @@ func (a *Application) CheckTx(_ context.Context, req *abcitypes.RequestCheckTx) 
 	if err != nil {
 		return &abcitypes.ResponseCheckTx{Code: CodeInvalidTx, Log: err.Error()}, nil
 	}
-	_, tx, err := a.applyTransaction(state, req.Tx, a.committed.Height+1, time.Time{})
+	_, tx, err := a.executeTransactionAt(state, req.Tx, a.committed.Height+1, time.Time{}, 0, true)
 	if err != nil {
 		return &abcitypes.ResponseCheckTx{Code: transactionCode(err), Log: err.Error(), Data: tx.resultData}, nil
 	}
@@ -1209,6 +1209,10 @@ func (a *Application) applyTransaction(state executionState, payload []byte, hei
 }
 
 func (a *Application) applyTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32) (executionState, transactionExecution, error) {
+	return a.executeTransactionAt(state, payload, height, blockTime, transactionIndex, false)
+}
+
+func (a *Application) executeTransactionAt(state executionState, payload []byte, height int64, blockTime time.Time, transactionIndex uint32, checkTx bool) (executionState, transactionExecution, error) {
 	kind, err := TransactionEnvelopeType(payload)
 	if err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
@@ -1257,7 +1261,7 @@ func (a *Application) applyTransactionAt(state executionState, payload []byte, h
 	if err := requireConsensusLegacy(state.accountPolicy, tx.From, height); err != nil {
 		return executionState{}, transactionExecution{}, invalidTransaction(CodeInvalidTx, err)
 	}
-	return a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true})
+	return a.executeNativeTransfer(state, tx, SignedTransactionHash(payload), height, blockTime, nativeTransferOptions{moveFeeLots: true, useFirstFundedLot: true, checkOnly: checkTx})
 }
 
 func (a *Application) applyAuthorizedTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time) (executionState, transactionExecution, error) {
@@ -1273,6 +1277,7 @@ type nativeTransferOptions struct {
 	moveFeeLots       bool
 	traceOwned        bool
 	useFirstFundedLot bool
+	checkOnly         bool
 }
 
 func (a *Application) executeNativeTransfer(state executionState, tx SignedTransaction, transactionHash string, height int64, blockTime time.Time, options nativeTransferOptions) (executionState, transactionExecution, error) {
@@ -1347,6 +1352,12 @@ func (a *Application) executeNativeTransfer(state executionState, tx SignedTrans
 			return executionState{}, transactionExecution{}, invalidTransaction(CodeInsufficientYNXT, err)
 		}
 		tracePrefix = max(tracePrefix, feePrefix)
+	}
+
+	// Only classic CheckTx uses this result. Both lot movements checked
+	// their limits on local records, and the caller discards the ledger.
+	if options.checkOnly {
+		return state, transactionExecution{typeName: tx.Type, hash: transactionHash}, nil
 	}
 
 	// Publish trace updates only after both fallible lot movements have succeeded.
