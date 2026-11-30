@@ -1,6 +1,7 @@
 package bftgateway
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -69,7 +70,12 @@ func (g *Gateway) handleEconomicsFee(w http.ResponseWriter, r *http.Request) {
 	}
 	var record consensus.BFTFeeEvent
 	if err := g.queryABCIJSON(r.Context(), "/economics/fees/"+id, &record); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fee event not found", "source": "ynx-consensus-abci", "failure": true})
+		status, message := http.StatusBadGateway, "fee event lookup unavailable"
+		var queryErr *abciQueryError
+		if errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == "Fee event not found" {
+			status, message = http.StatusNotFound, "fee event not found"
+		}
+		writeJSON(w, status, map[string]any{"error": message, "source": "ynx-consensus-abci", "failure": true})
 		return
 	}
 	if record.ID != id {

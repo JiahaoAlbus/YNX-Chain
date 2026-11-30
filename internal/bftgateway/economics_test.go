@@ -14,6 +14,66 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
+func TestGatewayFeeDetailDistinguishesMissingFromUnavailable(t *testing.T) {
+	const id = "fee_000000000000000000000001"
+	valid, err := json.Marshal(consensus.BFTFeeEvent{ID: id, PolicyVersion: consensus.FeePolicyVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := base64.StdEncoding.EncodeToString(valid)
+	for _, tc := range []struct {
+		name, raw        string
+		upstream, status int
+	}{
+		{"available", fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, value), http.StatusOK, http.StatusOK},
+		{"missing", `{"result":{"response":{"code":1,"log":"Fee event not found"}}}`, http.StatusOK, http.StatusNotFound},
+		{"different-application-error", `{"result":{"response":{"code":1,"log":"Fee history unavailable"}}}`, http.StatusOK, http.StatusBadGateway},
+		{"http-unavailable", `{"error":{"code":-32603,"message":"unavailable"}}`, http.StatusServiceUnavailable, http.StatusBadGateway},
+		{"malformed-payload", `{"result":{"response":{"value":"!"}}}`, http.StatusOK, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("path") != `"/economics/fees/`+id+`"` {
+					t.Errorf("unexpected upstream request %s", r.URL)
+				}
+				w.WriteHeader(tc.upstream)
+				fmt.Fprint(w, tc.raw)
+			}))
+			defer upstream.Close()
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/economics/fees/"+id, nil))
+			if recorder.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", recorder.Code, tc.status, recorder.Body)
+			}
+			var result struct {
+				Error   string
+				Failure bool
+				Event   consensus.BFTFeeEvent
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == http.StatusOK {
+				if result.Failure || result.Event.ID != id {
+					t.Fatalf("unexpected fee record: %+v", result)
+				}
+			} else {
+				want := "fee event lookup unavailable"
+				if tc.status == http.StatusNotFound {
+					want = "fee event not found"
+				}
+				if !result.Failure || result.Error != want {
+					t.Fatalf("unexpected fee lookup error: %+v", result)
+				}
+			}
+		})
+	}
+}
+
 func TestGatewayFeeListValidatesAndKeepsNewestMatches(t *testing.T) {
 	const payer = "0x0000000000000000000000000000000000000001"
 	const other = "0x0000000000000000000000000000000000000002"

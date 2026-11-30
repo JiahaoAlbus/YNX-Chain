@@ -1607,13 +1607,20 @@ func (g *Gateway) broadcastApplicationAction(ctx context.Context, payload []byte
 	return mapped, nil
 }
 
+type abciQueryError struct {
+	code uint32
+	log  string
+}
+
+func (e *abciQueryError) Error() string { return e.log }
+
 func (g *Gateway) queryABCIJSON(ctx context.Context, path string, out any) error {
 	var upstream cometABCIQuery
 	if err := g.client.get(ctx, "/abci_query", url.Values{"path": {fmt.Sprintf("%q", path)}}, &upstream); err != nil {
 		return err
 	}
 	if upstream.Result.Response.Code != 0 {
-		return errors.New(strings.TrimSpace(upstream.Result.Response.Log))
+		return &abciQueryError{code: upstream.Result.Response.Code, log: strings.TrimSpace(upstream.Result.Response.Log)}
 	}
 	payload, err := base64.StdEncoding.DecodeString(upstream.Result.Response.Value)
 	if err != nil {
