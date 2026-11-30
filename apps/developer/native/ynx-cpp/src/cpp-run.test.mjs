@@ -465,6 +465,20 @@ test('clean extension mirror still crosses actual document save RPC before compi
  assert.equal(executions,0);assert.equal(f.document.isDirty,false);release();await running;
  assert.equal(saves,1);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('CURRENT_EDITOR'));assert.ok(!f.output.includes('STALE_DISK'));
 });
+test('C++ run failure is returned without waiting for its error notification to close',async t=>{
+ const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));f.vscode.window.activeTextEditor=undefined;let notice,shown;const visible=new Promise(resolve=>shown=resolve);
+ f.vscode.window.showErrorMessage=message=>{notice=message;shown();return new Promise(()=>{});};
+ const running=f.commands.get('ynx.cpp.runActive')();await visible;
+ const result=await Promise.race([running,new Promise(resolve=>setImmediate(()=>resolve('pending')))]);
+ assert.equal(result,false);assert.ok(notice);
+});
+test('C++ run failure remains unsuccessful when the error notification fails',async t=>{
+ for(const mode of ['throw','reject']){
+  const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));f.vscode.window.activeTextEditor=undefined;
+  f.vscode.window.showErrorMessage=()=>{if(mode==='throw')throw Error('notification unavailable');return Promise.reject(Error('notification unavailable'));};
+  assert.equal(await f.commands.get('ynx.cpp.runActive')(),false);
+ }
+});
 test('an edit during the save RPC blocks compilation until that version is saved',async t=>{
  const f=await fixture();t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let executions=0;
  f.document.save=async()=>{f.document.version++;return true;};f.vscode.tasks.executeTask=async()=>{executions++;throw Error('Unexpected compile');};

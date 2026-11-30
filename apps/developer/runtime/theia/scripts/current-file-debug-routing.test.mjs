@@ -22,6 +22,14 @@ test('native run command preserves cancellation and original launch failure thro
   action=async()=>true;assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',id)).accepted,true);
  }finally{native.onStop();}
 });
+test('native C++ run reports an unsuccessful runner outcome',async()=>{
+ const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands'),registry=new CommandRegistry({getContributions:()=>[]});
+ const {createCppCommandHandler}=require('../../../native/ynx-cpp/src/cpp-command-handler.cjs');let notice;
+ registry.registerCommand({id:'ynx.cpp.runActive'},{execute:createCppCommandHandler({window:{showErrorMessage:message=>{notice=message;return new Promise(()=>{});}}},async()=>{throw Error('Original compile failure');},value=>value)});
+ const uri={scheme:'file'},document={languageId:'cpp'};new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ try{assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,false);assert.equal(notice,'Original compile failure');}finally{native.onStop();}
+});
 test('Theia debug command retains an ambiguous JavaScript launch after an early session exit',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
  try {

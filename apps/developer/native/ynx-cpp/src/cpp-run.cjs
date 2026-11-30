@@ -596,7 +596,7 @@ function registerCppRun(vscode, context, env) {
       }
     }
   }
-  function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, () => callback().catch(error => vscode.window.showErrorMessage(typeof error?.message === 'string' && error.message ? error.message : t('taskEnded'))))); }
+  function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, require('./cpp-command-handler.cjs').createCppCommandHandler(vscode, callback, t))); }
   command('ynx.cpp.runActive', () => operation(false));
   command('ynx.cpp.debugActive', () => operation(true));
   command('ynx.cpp.reconnectOriginalTask', () => restoreOriginalTerminals());
