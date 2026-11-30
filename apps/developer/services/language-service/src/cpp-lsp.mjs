@@ -24,7 +24,7 @@ async function runStdioLanguageRequestNow({files,activePath,operation,position,n
       for(const[path,content]of Object.entries(files).filter(([path])=>config.extensions.has(extname(path).toLowerCase())))rpc.notify("textDocument/didOpen",{textDocument:{uri:pathToFileURL(join(visibleRoot,path)).href,languageId:config.languageId(path),version:1,text:content}});
       if(config.openDelayMs)await new Promise(resolve=>setTimeout(resolve,config.openDelayMs));
       let result;
-      if(operation==="diagnostics")result=await diagnosticsPromise.then(message=>message.params?.diagnostics||[]).catch(()=>[]);
+      if(operation==="diagnostics")result=await diagnosticsPromise.then(message=>message.params?.diagnostics||[]);
       else if(operation==="completion"){for(let attempt=0;attempt<(config.completionAttempts||1);attempt++){result=await rpc.request("textDocument/completion",{textDocument,position},requestTimeout);const items=Array.isArray(result)?result:result?.items||[];if(items.length||attempt===(config.completionAttempts||1)-1)break;await new Promise(resolve=>setTimeout(resolve,config.completionRetryMs||250))}}
       else if(operation==="definition")result=await rpc.request("textDocument/definition",{textDocument,position},requestTimeout);
       else if(operation==="references")result=await rpc.request("textDocument/references",{textDocument,position,context:{includeDeclaration:true}},requestTimeout);
