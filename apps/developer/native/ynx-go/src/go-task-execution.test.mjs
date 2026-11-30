@@ -47,7 +47,7 @@ test('first-use Go uses native admission without granting or launching in the ol
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
    commands:{executeCommand:async id=>{if(id==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>({effective:'after-reopen',version:'go version go1.25.7 darwin/arm64'})}});}},
-   tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
+   tasks:{taskExecutions:[],registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
   const workflow=createGoTasks(api,{subscriptions:[]},environment);
   await workflow.run();assert.equal(selections,1);assert.equal(launches,0);assert.equal(writes,0);assert.equal(environment.YNX_IDE_GO_ROOT,undefined);assert.deepEqual(workflow.status(),{running:false,configuring:false});
@@ -67,7 +67,7 @@ test('native Go picker cancellation crosses command RPC as a normal result, perm
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
    commands:{executeCommand:async id=>id==='ynx.workbench.awaitTaskRestoration'?1:JSON.parse(JSON.stringify(await selectNativeGoToolchain({ynxDesktopGo:{selectToolchain:async()=>{selections++;throw Object.assign(Error('Go toolchain selection cancelled.'),{cancelled:true});}}})))},
-   tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
+   tasks:{taskExecutions:[],registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const workflow=createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   try {await workflow.run();await workflow.run();assert.equal(selections,2);assert.equal(launches,0);assert.equal(writes,0);assert.deepEqual(workflow.status(),{running:false,configuring:false});}
   finally{workflow.dispose();}
@@ -115,7 +115,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
   window:{activeTextEditor:{document},onDidChangeActiveTextEditor:fn=>{editorListeners.add(fn);return{dispose:()=>editorListeners.delete(fn)};},showQuickPick:async items=>{picks++;return hooks.pick?hooks.pick(items):items[0];},showInformationMessage:()=>{notices++;hooks.notice?.();return new Promise(()=>{});}},
   CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},Task,ProcessExecution,CustomExecution,EventEmitter,TaskGroup:{Build:'build',Test:'test'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
   commands:{executeCommand:async(id,expected)=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return hooks.restoration?hooks.restoration(expected):1;}},
-  tasks:{registerTaskProvider:(_type,value)=>{provider=value;return{dispose(){}};},onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
+  tasks:{taskExecutions:[],registerTaskProvider:(_type,value)=>{provider=value;return{dispose(){}};},onDidStartTask:fn=>{startListeners.add(fn);return{dispose:()=>startListeners.delete(fn)};},onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{
    executions.push(task.definition.stage);submitted.push(task);const execution={task,terminate(){return Promise.resolve();}};
    if(hooks.signalStart)for(const fn of startListeners)fn({execution});
    if(hooks.execute)return hooks.execute(task,execution,listeners);
@@ -127,6 +127,15 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
  return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
+
+test('Go project commands preserve unknown restoration when the execution snapshot is missing',async()=>{
+ const f=await requestFixture();try{
+  for(const missing of [undefined,null,{},[null],[{}]]){
+   f.api.tasks.taskExecutions=missing;assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.configure(),/task.*terminal/i);assert.deepEqual(f.executions,[]);assert.equal(f.counts().picks,0);
+  }
+  f.api.tasks.taskExecutions=[];await f.workflow.configure();assert.equal(f.workflow.status().running,false);assert.equal(f.counts().picks,1);
+ }finally{await f.close();}
+});
 
 test('Go Project Test uses the actual offline compiler and reports a real test failure',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
@@ -695,7 +704,7 @@ test('repeated package task enumeration retains unique execution IDs and uses re
   class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
   class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
   class CustomExecution {constructor(callback){this.callback=callback;}}
-  const api={workspace:{isTrusted:true,workspaceFolders:[folder],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:config})})},tasks:{registerTaskProvider:(type,value)=>{assert.equal(type,'ynx-go-menu');provider=value;return{dispose(){}};}},Task,ProcessExecution,CustomExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}};
+  const api={workspace:{isTrusted:true,workspaceFolders:[folder],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:config})})},tasks:{taskExecutions:[],registerTaskProvider:(type,value)=>{assert.equal(type,'ynx-go-menu');provider=value;return{dispose(){}};}},Task,ProcessExecution,CustomExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}};
   const workflow=module.exports.createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   const [first]=await provider.provideTasks(),[retry]=await provider.provideTasks();
   assert.notEqual(first.definition.runId,retry.definition.runId);
@@ -726,7 +735,7 @@ test('first Go run proceeds while its informational notification stays open or r
     window:{activeTextEditor:{document:{uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true}},showQuickPick:async items=>items[0],showInformationMessage:()=>{notices++;return notification();}},
     CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},
     commands:{executeCommand:async id=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return 1;}},
-    tasks:{registerTaskProvider:()=>({dispose(){}}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{launches++;const execution={task,terminate(){}};setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;}},
+    tasks:{taskExecutions:[],registerTaskProvider:()=>({dispose(){}}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{launches++;const execution={task,terminate(){}};setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;}},
     Task,ProcessExecution,TaskGroup:{Build:'build'},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1,Dedicated:2}
    };
    const workflow=module.exports.createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
@@ -948,7 +957,7 @@ test('persisted Go choice without current runtime admission uses native selectio
   const api={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:old}),update:()=>{writes++;}})},
    CancellationTokenSource:class{token={};cancel(){}dispose(){}},
    commands:{executeCommand:async id=>{if(id==='ynx.workbench.awaitTaskRestoration')return 1;assert.equal(id,'ynx.workbench.selectGoToolchain');selections++;return{effective:'after-reopen'};}},
-   tasks:{registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
+   tasks:{taskExecutions:[],registerTaskProvider:()=>({dispose(){}}),executeTask:()=>{launches++;}}};
   const workflow=createGoTasks(api,{subscriptions:[]},{YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'});
   await workflow.run();assert.equal(selections,1);assert.equal(launches,0);assert.equal(writes,0);assert.equal(workflow.status().running,false);workflow.dispose();
  }finally{await rm(root,{recursive:true,force:true});}

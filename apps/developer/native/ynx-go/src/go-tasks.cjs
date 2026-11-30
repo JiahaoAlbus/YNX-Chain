@@ -20,8 +20,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
  // checks. The former must never turn an unproven handle into a cancellable one.
  function recoveredTasks() {
   const owned=[],root=environment.YNX_LOCAL_WORKSPACE,folder=api.workspace.workspaceFolders?.[0];let unknown=false;
-  for(const execution of api.tasks.taskExecutions||[]) {
-   const task=execution.task,definition=task?.definition;
+  const executions=api.tasks?.taskExecutions;
+  // An unavailable or malformed restoration snapshot is not an empty set.
+  if(!Array.isArray(executions))return {owned,unknown:true};
+  for(const execution of executions) {
+   const task=execution?.task;
+   if(!task || typeof task!=='object') {unknown=true;continue;}
+   const definition=task.definition;
    if(definition?.type!=='ynx-go' && task?.source!=='YNX Go')continue;
    const uri=task.scope?.uri;
    if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root)continue;
