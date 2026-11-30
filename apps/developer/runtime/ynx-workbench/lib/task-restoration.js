@@ -38,7 +38,7 @@ function createTaskRestoration(options = {}) {
       let retire;
       const retired = new Promise((_, reject) => { retire = reject; });
       void retired.catch(() => {});
-      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Map(), earlyTaskEnds: new Set(), rawProcessEnds: new Map(), rawTaskEnds: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
+      const record = { proxy, retired, events: [], known: new Set(), identities: new Map(), ended: new Set(), started: new Map(), processStarted: new Map(), processEnded: new Map(), earlyProcessEnds: new Map(), earlyTaskEnds: new Set(), earlyTaskEvidence: new Map(), rawProcessEnds: new Map(), rawTaskEnds: new Map(), live: true, hydrated: false, failed: false, liveTail: Promise.resolve() };
       records.set(host, record); generation++;
       // The framework's plugin bridge strips the backend configuration from
       // process-exit events. Capture it while still on the original watcher;
@@ -71,12 +71,29 @@ function createTaskRestoration(options = {}) {
         if(record.identities.has(execution.id) && record.identities.get(execution.id)!==identity)throw Error('Conflicting identity for the original task. Reload the window before retrying.');
         record.identities.set(execution.id,identity);
       };
+      const matchingExit = (early, taskExit) => !!(early?.identity && taskExit && taskExit.identity === early.identity && taskExit.code === early.values[0] &&
+        Number.isSafeInteger(taskExit.processId) && taskExit.processId >= 0 && taskExit.processId === early.processId &&
+        Number.isSafeInteger(taskExit.terminalId) && taskExit.terminalId >= 0 && taskExit.terminalId === early.terminalId);
+      const deliverObservedExit = async (id, early) => {
+        const observed={id,task:JSON.parse(early.identity)};confirmIdentity(observed);
+        const receipt=await Promise.race([proxy.$ynxDeliverObservedGoExit(observed,early.values[0]),retired]);current();
+        if(receipt?.execution!==observed.task.__ynxGoExecution)throw Error('Original Go task exit acknowledgement is unresolved.');
+        record.earlyProcessEnds.delete(id);record.earlyTaskEnds.delete(id);record.earlyTaskEvidence.delete(id);
+        record.processEnded.set(id,stableJson(early.values));record.ended.add(id);
+      };
       const deliver = async (key, values) => {
         current();
         const execution = key === '$onDidStartTask' ? values[0] : key === '$onDidStartTaskProcess' ? values[1] : undefined;
         const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
         const raw = key === '$onDidEndTaskProcess' ? record.rawProcessEnds.get(id) : undefined;
         if (key === '$onDidEndTaskProcess') record.rawProcessEnds.delete(id);
+        if (key === '$onDidEndTaskProcess' && !record.known.has(id) && record.ended.has(id) && record.earlyTaskEnds.has(id)) {
+          const previous=record.earlyProcessEnds.get(id);
+          const early=previous ? {values,identity:undefined} : {values,identity:raw && raw.code===values[0] ? raw.identity : undefined,processId:raw?.processId,terminalId:raw?.terminalId};
+          record.earlyProcessEnds.set(id,early);
+          if(matchingExit(early,record.earlyTaskEvidence.get(id))) await deliverObservedExit(id,early);
+          return;
+        }
         if (key === '$onDidEndTask') {
           const taskExit=record.rawTaskEnds.get(id);record.rawTaskEnds.delete(id);
           // A second bare numeric event cannot resolve the identity of a
@@ -84,15 +101,14 @@ function createTaskRestoration(options = {}) {
           // original task configuration can be matched.
           if (!record.known.has(id) && record.earlyProcessEnds.has(id)) {
             const early=record.earlyProcessEnds.get(id);
-            if (!early.identity || !taskExit || taskExit.identity!==early.identity || taskExit.code!==early.values[0] ||
-                !Number.isSafeInteger(taskExit.processId) || taskExit.processId < 0 || taskExit.processId!==early.processId ||
-                !Number.isSafeInteger(taskExit.terminalId) || taskExit.terminalId < 0 || taskExit.terminalId!==early.terminalId) { record.earlyTaskEnds.add(id); return; }
-            const observed={id,task:JSON.parse(early.identity)};confirmIdentity(observed);
+            if (!matchingExit(early,taskExit)) { record.earlyTaskEnds.add(id); return; }
             // The plugin host validates any existing handle and delivers both
             // original events in one RPC, so ID reuse cannot target another task.
-            const receipt=await Promise.race([proxy.$ynxDeliverObservedGoExit(observed,early.values[0]),retired]);current();
-            if(receipt?.execution!==observed.task.__ynxGoExecution)throw Error('Original Go task exit acknowledgement is unresolved.');
-            record.earlyProcessEnds.delete(id);record.processEnded.set(id,stableJson(early.values));record.ended.add(id);return;
+            await deliverObservedExit(id,early);return;
+          }
+          if (!record.known.has(id)) {
+            if (record.earlyTaskEnds.has(id)) record.earlyTaskEvidence.set(id,{ ambiguous:true });
+            else { record.earlyTaskEnds.add(id); record.earlyTaskEvidence.set(id,taskExit || null); }
           }
           record.ended.add(id); record.earlyProcessEnds.delete(id);
         }
@@ -210,7 +226,8 @@ function createTaskRestoration(options = {}) {
     }
     if (changed() || current.some(record => !record.live)) throw Error('Task restoration session changed. Reload the window before retrying.');
     for (const record of current) if (record.failed) throw record.error;
-    if (current.some(record => record.earlyProcessEnds.size)) throw Error('Original task process identity is unresolved. Wait for its original task to end.');
+    if (current.some(record => record.earlyProcessEnds.size || [...record.earlyTaskEvidence.values()].some(evidence => evidence?.identity || evidence?.ambiguous)))
+      throw Error('Original task process identity is unresolved. Wait for its original task to end.');
     return version;
   }
   function settleWaiter(waiter, failed, value) {

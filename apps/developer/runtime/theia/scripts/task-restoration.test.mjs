@@ -260,6 +260,40 @@ test('matching original Go process and task exit events restore the result witho
  assert.deepEqual(f.trace,['exit:7','end:fast Go']);assert.equal(f.ext.taskExecutions.length,0);
  f.client.onTaskCreated({taskId:234,config:task,terminalId:123});await f.restoration.wait(generation);assert.deepEqual(f.trace,['exit:7','end:fast Go']);
 });
+test('matching Go task end before process exit restores the original result without a start notification',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('fast Go reverse',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:243,code:7,processId:123,terminalId:123,config:task};
+ f.client.onTaskExit(event);f.client.onDidEndTaskProcess(event);assert.equal(await f.restoration.wait(generation),generation);
+ assert.deepEqual(f.trace,['exit:7','end:fast Go reverse']);assert.equal(f.ext.taskExecutions.length,0);
+ f.client.onTaskCreated({taskId:243,config:task,terminalId:123});await f.restoration.wait(generation);assert.deepEqual(f.trace,['exit:7','end:fast Go reverse']);
+});
+test('a Go task end alone remains unresolved until its matching process exit arrives',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('await Go process exit',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:244,code:7,processId:123,terminalId:123,config:task};
+ f.client.onTaskExit(event);await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);
+ f.client.onDidEndTaskProcess(event);assert.equal(await f.restoration.wait(generation),generation);assert.deepEqual(f.trace,['exit:7','end:await Go process exit']);
+});
+for(const field of ['processId','terminalId','code','config'])test(`Go task-end-first ${field} mismatch remains unresolved`,async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('reverse mismatch',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:245,code:7,processId:123,terminalId:123,config:task};
+ const other={...event,[field]:field==='config'?{...task,__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}:event[field]+1};
+ f.client.onTaskExit(event);f.client.onDidEndTaskProcess(other);await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
+test('a lost task-end-first Go exit acknowledgement is retained and never replayed',async t=>{
+ const failure=Error('original reverse exit acknowledgement lost');let calls=0;const f=fixture({exitAck(){calls++;throw failure;}});t.after(f.close);const generation=await f.restoration.wait(),task=config('reverse lost reply',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:246,code:7,processId:123,terminalId:123,config:task};
+ f.client.onTaskExit(event);f.client.onDidEndTaskProcess(event);await assert.rejects(f.restoration.wait(generation),/reverse exit acknowledgement lost/);
+ assert.deepEqual(f.trace,['exit:7','end:reverse lost reply']);await assert.rejects(f.restoration.wait(generation));assert.equal(calls,1);
+});
+test('duplicate task-end-first evidence cannot be assigned to a Go process exit',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('ambiguous reverse',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:247,code:7,processId:123,terminalId:123,config:task};
+ f.client.onTaskExit(event);await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);f.client.onTaskExit(event);f.client.onDidEndTaskProcess(event);
+ await assert.rejects(f.restoration.wait(generation),/identity is unresolved/);assert.deepEqual(f.trace,[]);
+});
+test('the real Go caller receives its exit when task end precedes process exit and launch acknowledgement',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),dto=config('reverse Go caller',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:248,code:7,processId:123,terminalId:123,config:dto};
+ const {Task,ProcessExecution}=require('@theia/plugin-ext/lib/plugin/types-impl'),{executeGoTask}=require('../../../native/ynx-go/src/go-tasks.cjs');
+ const task=new Task({type:'ynx-go',runId:dto.runId,stage:'run',target:'.'},{uri:{scheme:'file',fsPath:'/project'}},'reverse Go caller','YNX Go',new ProcessExecution('/usr/bin/true'),[]);let reply,observed;
+ f.ext.onDidEndTaskProcess(value=>{observed=value.execution;});const api={tasks:{onDidEndTaskProcess:f.ext.onDidEndTaskProcess,onDidEndTask:f.ext.onDidEndTask,onDidStartTask:f.ext.onDidStartTask,executeTask(){return new Promise(resolve=>reply=resolve);}}};
+ const result=executeGoTask(api,task,{cancelled:false});await tick();f.client.onTaskExit(event);f.client.onDidEndTaskProcess(event);await f.restoration.wait(generation);
+ assert.ok(observed);reply(observed);assert.equal(await result,7);assert.deepEqual(f.trace,['exit:7','end:reverse Go caller']);
+});
 test('observed Go exits cannot complete a different pre-existing plugin execution with the same ID',async t=>{
  const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),task=config('actual Go',{__ynxGoExecution:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),foreign=config('foreign Go',{__ynxGoExecution:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'}),event={taskId:235,code:7,processId:123,terminalId:123,config:task};
  await f.ext.$initLoadedTasks([{id:235,task:foreign}]);f.client.onDidEndTaskProcess(event);f.client.onTaskExit(event);
