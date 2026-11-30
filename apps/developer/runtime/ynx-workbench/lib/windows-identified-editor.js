@@ -71,7 +71,8 @@ function protectResource(resource, relative, rpc, helpers) {
   let lease, digest, bytes, encoding, uncertain = false, closed = false;
   const service = resource.fileService, originalDispose = resource.dispose.bind(resource), originalUpdate = resource.updateSavingContentChanges.bind(resource);
   const hash = async value => Array.from(new Uint8Array(await helpers.crypto.subtle.digest('SHA-256', value)), b => b.toString(16).padStart(2, '0')).join('');
-  async function release(token) { if (token) await rpc.release(token); }
+  async function verifyProject() { if (helpers.verifyProject) await helpers.verifyProject(); }
+  async function release(token) { if (token) { await verifyProject(); await rpc.release(token); } }
   async function metadata() {
     let timer;
     try {
@@ -83,6 +84,7 @@ function protectResource(resource, relative, rpc, helpers) {
     const unlock = await resource.writingLock.acquire(); let acquired;
     try {
       if (closed || uncertain) throw Error('The original project file is unavailable; review the retained save before retrying.');
+      await verifyProject();
       let row;
       try { row = await rpc.read(relative); }
       catch (error) { if (helpers.isNotFound?.(error)) throw helpers.notFound(resource.uri, error); if (helpers.isDenied?.(error)) throw helpers.denied(resource.uri, error); throw error; }
@@ -100,6 +102,7 @@ function protectResource(resource, relative, rpc, helpers) {
       const text = service.encodingService.decode(binary, chosen);
       const modified = await metadata();
       if (closed) throw Error('The original editor closed while reading.');
+      await verifyProject();
       if (lease) await release(lease);
       lease = acquired; acquired = undefined; digest = row.sha256; bytes = content; encoding = chosen;
       resource._version = { etag: `ynx:${lease}`, mtime: modified, encoding };
@@ -113,6 +116,7 @@ function protectResource(resource, relative, rpc, helpers) {
     const unlock = await resource.writingLock.acquire();
     try {
       if (closed || uncertain || !lease || !digest) throw Error('The original project file must be read before saving.');
+      await verifyProject();
       const text = typeof content === 'string' ? content : helpers.readableToString(content);
       const warnConflict = () => { try { helpers.onConflict?.(resource.uri, text, helpers.projectBinding); } catch {} };
       if (options?.version && options.version.etag !== resource._version?.etag) { warnConflict(); throw Error('The original editor version changed.'); }
@@ -122,6 +126,7 @@ function protectResource(resource, relative, rpc, helpers) {
       const output = encoded instanceof helpers.BinaryBuffer ? encoded : helpers.BinaryBufferReadable.toBuffer(encoded);
       if (output.byteLength > 16 * 1024 * 1024) throw Error('The original project file exceeds its size limit.');
       const contentBytes = new Uint8Array(output.buffer), expectedOutput = await hash(contentBytes), oldLease = lease;
+      await verifyProject();
       // Once sent, the previous one-use capability must never be replayed.
       lease = undefined; uncertain = true;
       let receipt;
@@ -169,7 +174,11 @@ function install(resolver, context, rpc, helpers) {
     }
     catch (error) { return blockResource(await original(uri), error); }
     const resource = await original(uri);
-    return relative === null ? resource : protectResource(resource, relative, rpc, { ...helpers, projectBinding: binding });
+    const verifyProject = async () => {
+      const current = await readProjectContext(context, 1000);
+      if (!current || Object.keys(binding).some(key => current[key] !== binding[key])) throw Error('The original local project changed.');
+    };
+    return relative === null ? resource : protectResource(resource, relative, rpc, { ...helpers, projectBinding: binding, verifyProject });
   };
   resolver.resolve = wrapped;
   return () => { if (resolver.resolve === wrapped) resolver.resolve = original; };

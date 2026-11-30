@@ -147,6 +147,25 @@ test('resolver installs the identity-backed path before the real resource reads 
  await assert.rejects(blocked.readContents(),/binding is unavailable/);await assert.rejects(blocked.saveContents('no'),/binding is unavailable/);
  assert.equal(calls,2);assert.equal(f.saveCount,1);blocked.dispose();missing();
 });
+test('the identified editor never saves after same-path project identity changes',async()=>{
+ const f=fixture(),current={mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project',projectId:'original'},resolver={async resolve(){return f.raw();}};
+ const undo=install(resolver,{async getContext(){return current;}},f.rpc,helpers),resource=await resolver.resolve(new URI('file:///C:/project/main.cpp'));
+ try{assert.equal(await resource.readContents(),'original');current.projectId='replacement';await assert.rejects(resource.saveContents('unsaved edit'),/project changed/i);
+  assert.equal(f.saveCount,0);assert.equal(f.bytes.toString(),'original');}finally{resource.dispose();undo();}
+});
+test('a project replacement during editor encoding prevents identified save dispatch',async()=>{
+ const f=fixture(),current={mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project',projectId:'original'},resolver={async resolve(){return f.raw();}};
+ const undo=install(resolver,{async getContext(){return current;}},f.rpc,helpers),resource=await resolver.resolve(new URI('file:///C:/project/main.cpp'));let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ try{await resource.readContents();resource.fileService.getEncodingForResource=async()=>{entered();await gate;return 'utf8';};const saving=resource.saveContents('unsaved edit');
+  await started;current.projectId='replacement';release();await assert.rejects(saving,/project changed/i);assert.equal(f.saveCount,0);assert.equal(f.bytes.toString(),'original');
+ }finally{resource.dispose();undo();}
+});
+test('an explicitly requested identified save completes if its editor closes during encoding',async()=>{
+ const f=fixture(),resource=f.open();let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+ await resource.readContents();resource.fileService.getEncodingForResource=async()=>{entered();await gate;return 'utf8';};const saving=resource.saveContents('unsaved edit');
+ await started;resource.dispose();release();await saving;assert.equal(f.saveCount,1);assert.equal(f.bytes.toString(),'unsaved edit');
+});
 test('real resource provider does not fall through on length-changing Unicode ambiguity',async()=>{
  const f=fixture();let fallback=0;const resolver={priority:1,async resolve(){return f.raw();}},other={priority:0,async resolve(){fallback++;return f.raw();}};
  const undo=install(resolver,{async getContext(){return{mode:'local',platform:'win32',workspaceUri:'file:///C:/%C4%B0'};}},f.rpc,helpers);
