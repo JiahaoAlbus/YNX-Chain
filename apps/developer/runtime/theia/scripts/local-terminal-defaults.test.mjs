@@ -207,6 +207,17 @@ test('late context replies cannot restart a stopped terminal contribution',async
  await contribution.onStart();contribution.onStop();for(const resolve of late)resolve({mode:'local'});await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls,2);assert.equal(contribution.registration,undefined);assert.deepEqual(f.preferences.get(key),['-l']);
 });
+test('a second late context response can recover after the first retry also times out',async t=>{
+ const f=await fixture(t);let calls=0;const late=[];const contribution=new LocalTerminalDefaults({getContext(){if(++calls<=4)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',workspace:'/current',projectId:'current'});}},f.schema,{contextTimeoutMs:10});
+ t.after(()=>contribution.onStop());await contribution.onStart();late[0]({mode:'local'});for(let i=0;i<100&&calls<4;i++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.equal(calls,4);await new Promise(resolve=>setTimeout(resolve,20));late[1]({mode:'local'});for(let i=0;i<100&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.equal(calls,6);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
+test('simultaneous late terminal context responses share one initialization',async t=>{
+ const f=await fixture(t);let calls=0;const late=[];const contribution=new LocalTerminalDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local'});}},f.schema,{contextTimeoutMs:10});
+ t.after(()=>contribution.onStop());await contribution.onStart();for(const resolve of late)resolve({mode:'local'});for(let i=0;i<100&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,2));
+ assert.equal(calls,4);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
 test('delayed preference readiness does not block startup and later installs the original terminal defaults',async t=>{
  const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),preferences={ready,get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)},prototype={async createTerminal(){}};
  const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{contextTimeoutMs:10,preferences,terminalPrototype:prototype});t.after(()=>contribution.onStop());

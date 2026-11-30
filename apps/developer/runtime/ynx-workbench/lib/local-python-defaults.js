@@ -26,9 +26,8 @@ class LocalPythonDefaults {
       try { context = await this.readContext(pendingContexts); } catch {
         // Late replies are only a signal that the backend may be ready. The
         // interpreter must come from a new query of the current project.
-        let retried = false;
         for (const pending of pendingContexts) void pending.then(() => {
-          if (retried || this.stopped) return; retried = true;
+          if (this.stopped) return;
           return Promise.resolve(this.initialization).catch(() => {}).then(() => {
             if (!this.stopped) return this.initialize();
           });

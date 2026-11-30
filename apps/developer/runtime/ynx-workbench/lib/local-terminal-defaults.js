@@ -95,9 +95,8 @@ class LocalTerminalDefaults {
         // A timed-out context query can still establish that the backend is
         // responsive later. Never use its stale value: retry initialization,
         // which queries and verifies the current project again.
-        let retried = false;
         for (const pending of pendingContexts) void pending.then(() => {
-          if (retried || this.stopped) return; retried = true;
+          if (this.stopped) return;
           return Promise.resolve(this.initialization).catch(() => {}).then(() => {
             if (!this.stopped) return this.initialize();
           });

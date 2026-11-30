@@ -88,3 +88,16 @@ test('late Python context responses cannot restart a stopped contribution',async
  await contribution.onStart();contribution.onStop();for(const resolve of late)resolve({mode:'local',pythonDefault:executable});await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls,2);assert.equal(schema.getDefaultValue(key),'python');assert.equal(contribution.registration,undefined);
 });
+test('a second late Python context response recovers after a retry times out',async()=>{
+ const schema=await actualSchema();let calls=0;const late=[];const contribution=new defaults.LocalPythonDefaults({getContext(){if(++calls<=4)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',pythonDefault:executable});}},schema,{contextTimeoutMs:10});
+ try{await contribution.onStart();late[0]({mode:'local',pythonDefault:executable});for(let i=0;i<100&&calls<4;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.equal(calls,4);await new Promise(resolve=>setTimeout(resolve,20));late[1]({mode:'local',pythonDefault:executable});for(let i=0;i<100&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.equal(calls,5);assert.equal(schema.getDefaultValue(key),executable);
+ }finally{contribution.onStop();}
+});
+test('simultaneous late Python context responses share one initialization',async()=>{
+ const schema=await actualSchema();let calls=0;const late=[];const contribution=new defaults.LocalPythonDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local',pythonDefault:executable});}},schema,{contextTimeoutMs:10});
+ try{await contribution.onStart();for(const resolve of late)resolve({mode:'local',pythonDefault:executable});for(let i=0;i<100&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.equal(calls,3);assert.equal(schema.getDefaultValue(key),executable);
+ }finally{contribution.onStop();}
+});
