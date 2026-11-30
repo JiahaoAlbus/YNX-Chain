@@ -150,7 +150,10 @@ function createTaskRestoration(options = {}) {
         }
         // Keep ended identities for the original session so a delayed start
         // cannot recreate an execution which the backend already retired.
-        if (execution && record.ended.has(id)) return;
+        if (execution && record.ended.has(id)) {
+          if (record.identities.has(id)) confirmIdentity(execution);
+          return;
+        }
         if (!execution && !record.known.has(id)) {
           if (key === '$onDidEndTaskProcess' && !record.ended.has(id)) {
             const previous=record.earlyProcessEnds.get(id);
@@ -189,7 +192,7 @@ function createTaskRestoration(options = {}) {
           const pending=record.liveTail.then(async()=>{
             current();const additions=[],adding=new Set();
             for(const value of snapshot){
-              if(record.ended.has(value.id))continue;
+              if(record.ended.has(value.id)) { if(record.identities.has(value.id))confirmIdentity(value);continue; }
               confirmIdentity(value);
               if(!record.known.has(value.id)&&!adding.has(value.id)){additions.push(value);adding.add(value.id);}
             }

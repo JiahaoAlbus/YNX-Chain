@@ -604,6 +604,18 @@ test('a late ready-session start cannot resurrect an ended task or block a new t
  f.client.onTaskCreated({taskId:106,terminalId:10,config:fresh});await f.restoration.wait(generation);
  assert.deepEqual(f.trace,['start:old completed','end:old completed','start:new task']);assert.deepEqual([...f.ext.executions.keys()],[106]);
 });
+test('a different task reusing a completed ID in a start event remains unresolved',async t=>{
+ const f=fixture();t.after(f.close);const generation=await f.restoration.wait(),old=config('completed original'),replacement=config('different task');
+ f.client.onTaskCreated({taskId:151,terminalId:9,config:old});f.client.onTaskExit({taskId:151});await f.restoration.wait(generation);
+ f.client.onTaskCreated({taskId:151,terminalId:9,config:replacement});await assert.rejects(f.restoration.wait(generation),/Conflicting identity/);
+ assert.deepEqual(f.trace,['start:completed original','end:completed original']);assert.deepEqual(f.ext.taskExecutions,[]);
+});
+test('a different task reusing a completed ID in a refreshed snapshot remains unresolved',async t=>{
+ let snapshot=[];const f=fixture({query:()=>Promise.resolve(snapshot)});t.after(f.close);const generation=await f.restoration.wait(),old=config('completed original');
+ f.client.onTaskCreated({taskId:152,terminalId:9,config:old});f.client.onTaskExit({taskId:152});await f.restoration.wait(generation);
+ snapshot=[{taskId:152,config:config('different task')}];await assert.rejects(f.restoration.wait(generation),/Conflicting identity/);
+ assert.deepEqual(f.trace,['start:completed original','end:completed original']);assert.deepEqual(f.ext.taskExecutions,[]);
+});
 test('ready-session end without a known start stays retired, but a new RPC session may use the same id',async t=>{
  const restoration=createTaskRestoration(),old=fixture({},restoration);t.after(old.close);const generation=await restoration.wait(),task=config('old session');
  old.client.onTaskExit({taskId:107});old.client.onTaskCreated({taskId:107,terminalId:11,config:task});await restoration.wait(generation);assert.deepEqual(old.trace,[]);assert.equal(old.ext.taskExecutions.length,0);
