@@ -1,0 +1,33 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c8063c04f01fc14602a575b5f80fd5b603a6035366004604c565b900a90565b60405190815260200160405180910390f35b5f8060408385031215605c575f80fd5b5050803592602090910135915056fea2646970667358221220da234490718d4957abed259bbc79dd95ae9a659f583761b3af41effa8e9f721c64736f6c63430008180033",
+  "methodIdentifiers": {
+    "power(uint256,uint256)": "c04f01fc"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "base",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "exponent",
+          "type": "uint256"
+        }
+      ],
+      "name": "power",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}

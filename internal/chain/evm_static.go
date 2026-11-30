@@ -193,6 +193,13 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				result.Mod(result, modulus)
 			}
 			vm.stack = append(vm.stack, result)
+		case op == 0x0a && vm.allowIDEOpcodes: // EXP
+			base, exponent, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			// Reduce during exponentiation, including for full-width exponents.
+			vm.stack = append(vm.stack, new(big.Int).Exp(base, exponent, uint256Mod))
 		case op == 0x0b && vm.allowIDEOpcodes: // SIGNEXTEND
 			index, value, err := vm.pop2()
 			if err != nil {

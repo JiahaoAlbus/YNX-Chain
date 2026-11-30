@@ -164,6 +164,55 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledPower(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-power.json", 1)
+	selector := methods["power(uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for power(uint256,uint256)")
+	}
+	word := func(digits string) string { return strings.Repeat("0", 64-len(digits)) + digits }
+	highestBit := "8" + strings.Repeat("0", 63)
+	maximum := strings.Repeat("f", 64)
+	for _, tc := range []struct{ name, base, exponent, want string }{
+		{"small", word("3"), word("4"), word("51")},
+		{"zero-to-zero", word("0"), word("0"), word("1")},
+		{"zero-base", word("0"), word("1"), word("0")},
+		{"highest-bit", word("2"), word("ff"), highestBit},
+		{"wrap-to-zero", word("2"), word("100"), word("0")},
+		{"large-odd-exponent", maximum, maximum, maximum},
+		{"large-even-exponent", maximum, maximum[:63] + "e", word("1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			got, err := devnet.CallContract(address, "0x"+selector+tc.base+tc.exponent)
+			if err != nil || got.ReturnValue != value.String() || got.EncodedResult != "0x"+tc.want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI word %s", got, err, tc.want)
+			}
+		})
+	}
+	t.Run("opcode-boundary", func(t *testing.T) {
+		const calldata = "0x12345678"
+		const code = "0x600460030a60005260206000f3"
+		const unsupported = "unsupported opcode 0x0a in local EVM subset"
+		if _, err := runStaticEVMSubset("0x5f0a", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+			t.Errorf("IDE short stack returned %v", err)
+		}
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("ordinary static call returned %v", err)
+		}
+		if _, _, err := CallBoundedContractAs(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("static call with caller returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledModularArithmetic(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-modular.json", 2)
 	word := func(n int64) string { return hexWord(big.NewInt(n))[2:] }
