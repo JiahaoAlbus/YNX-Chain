@@ -17,7 +17,7 @@ const boundPath = '/private/tmp/YNX 项目 #one';
 const bound = URI.fromComponents({ scheme: 'file', path: boundPath });
 const wrong = URI.fromComponents({ scheme: 'file', path: '/private/tmp/other-project' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, { native = true, windows = false, autoAck = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs, pickerTimeoutMs } = {}) {
+function fixture(t, { native = true, windows = false, autoAck = true, getContext = async () => ({ mode: 'local', workspace: boundPath }), ready = Promise.resolve(), contextTimeoutMs, pickerTimeoutMs, workspaceReadyTimeoutMs } = {}) {
   const commands = new CommandRegistry({ getContributions: () => [] }), changed = new Emitter();
   const posted = [], warnings = [], opened = [], choices = [];
   let roots = [{ resource: bound }], listeners = 0;
@@ -33,7 +33,7 @@ function fixture(t, { native = true, windows = false, autoAck = true, getContext
   const webListeners=new Set(),webview={addEventListener:(_name,fn)=>webListeners.add(fn),removeEventListener:(_name,fn)=>webListeners.delete(fn),postMessage:value=>{posted.push(value);if(autoAck)queueMicrotask(()=>{for(const fn of webListeners)fn({data:{action:'folder-picker',requestId:value.slice('ynx-open-folder:'.length),status:'accepted'}});});}};
   const target = windows ? { crypto:globalThis.crypto, chrome: { webview } } : native ? { webkit: { messageHandlers: { ynxLocalWorkbench: { postMessage: value => posted.push(value) } } } } : {};
   const messages = { async warn(...args) { warnings.push(args); return choices.shift(); } };
-  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs, pickerTimeoutMs });
+  const contribution = new LocalWorkspaceContext(workspace, { getContext }, commands, messages, target, undefined, { contextTimeoutMs, pickerTimeoutMs, workspaceReadyTimeoutMs });
   contribution.registerCommands(commands);
   t.after(() => { contribution.onStop(); changed.dispose(); });
   return { contribution, commands, messages, posted, warnings, opened, choices, workspace, webListeners, get listeners() { return listeners; },
@@ -211,6 +211,18 @@ test('workspace readiness failure offers retry without exposing an unverified pr
  f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>{choose=resolve;});};
  await f.contribution.onStart();assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
  fail=false;choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('a stalled workspace readiness reports failure and binds only after an explicit retry',async t=>{
+ let resolveReady,choose,errors=0;const ready=new Promise(resolve=>resolveReady=resolve),f=fixture(t,{ready,workspaceReadyTimeoutMs:20});
+ f.messages.error=(_message,action)=>{errors++;assert.equal(action,'Retry');return new Promise(resolve=>choose=resolve);};
+ const startup=f.contribution.onStart();const result=await Promise.race([startup.then(()=> 'settled'),new Promise(resolve=>setTimeout(()=>resolve('stalled'),150))]);
+ assert.equal(result,'settled');assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);
+ resolveReady();await settle();assert.equal(f.listeners,0);choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
+});
+test('stopping while workspace readiness stalls settles startup without binding later',async t=>{
+ let resolveReady,errors=0;const ready=new Promise(resolve=>resolveReady=resolve),f=fixture(t,{ready,workspaceReadyTimeoutMs:10000});f.messages.error=()=>{errors++;};
+ const startup=f.contribution.onStart();await settle();f.contribution.onStop();const result=await Promise.race([startup.then(()=> 'settled'),new Promise(resolve=>setTimeout(()=>resolve('stalled'),150))]);
+ assert.equal(result,'settled');resolveReady();await settle();assert.equal(f.listeners,0);assert.equal(errors,0);assert.equal(f.contribution.boundRoot,undefined);
 });
 test('stopping during failed workspace readiness cannot offer or run a retry',async t=>{
  let rejectReady,errors=0;const f=fixture(t,{ready:new Promise((_,reject)=>{rejectReady=reject;})});f.messages.error=()=>{errors++;};
