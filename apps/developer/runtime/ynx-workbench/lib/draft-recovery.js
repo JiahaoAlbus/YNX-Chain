@@ -13,18 +13,20 @@ class DraftRecoveryContribution {
     if(this.knownGeneration!==undefined && generation===this.knownGeneration+1) for(const snapshot of this.snapshots.values()) if(snapshot.generation===this.knownGeneration) snapshot.generation=generation;
     this.knownGeneration=generation;
   }
-  confirmSave(receipt) {
-    if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1)
+  confirmSave(receipt, expected = null) {
+    if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1 ||
+        expected !== null && (!Number.isSafeInteger(expected?.generation) || receipt.generation !== expected.generation + 1))
       throw Error('The original draft write acknowledgement is unavailable. Existing drafts were kept.');
     return receipt;
   }
   confirmRemoval(receipt, expected) {
     if (receipt?.status === 'unchanged' && expected === null) return receipt;
-    if (!receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1)
+    if (expected === null || !receipt || receipt.status !== 'saved' || !Number.isSafeInteger(receipt.generation) || receipt.generation < 1 ||
+        expected !== null && (!Number.isSafeInteger(expected?.generation) || receipt.generation !== expected.generation + 1))
       throw Error('The original draft removal acknowledgement is unavailable. Existing drafts were kept.');
     return receipt;
   }
-  remember(entry,receipt) { this.confirmSave(receipt); this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt.generation}); }
+  remember(entry,receipt,expected = null) { this.confirmSave(receipt,expected); this.advanceGeneration(receipt); this.snapshots.set(entry.uri,{entry:{...entry},generation:receipt.generation}); }
   // Preserve a new recovery copy before opening it. A failed receipt is not
   // retried: the copy may already be present in the original draft store.
   createRecoveryCopy(text, name) {
@@ -226,7 +228,7 @@ class DraftRecoveryContribution {
           }
           if (!document.dirty || document.getText() !== entry.text) throw Error('The recovered draft changed and needs review.');
           prewriteFailed = false;
-          try { const saved={ uri: copy.uri, text: entry.text, baseHash: null };this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(copy.uri) || null)); }
+          try { const saved={ uri: copy.uri, text: entry.text, baseHash: null },expected=this.snapshots.get(copy.uri) || null;this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected); }
           catch (error) {
             if (isConflictError(error)) prewriteFailed = true;
             else if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
@@ -262,7 +264,7 @@ class DraftRecoveryContribution {
         try { if (!matchesReopened()) throw Error('The reopened draft changed and needs review.'); }
         catch (error) { prewriteFailed = true; throw error; }
         const saved={ uri, text, baseHash: original.hash };
-        try { this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null)); }
+        try { const expected=this.snapshots.get(uri) || null;this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected); }
         catch (error) { if(isConflictError(error))prewriteFailed=true;throw error; }
         let unchanged = false;
         try { unchanged = matchesReopened(); } catch {}
@@ -320,7 +322,7 @@ class DraftRecoveryContribution {
         const predecessors = [...(this.detachedCheckpoints.get(uri) || [])];
         if (predecessors.some(entry => entry.text !== text)) { baselineFailed = true; throw Error('An earlier closed draft differs and needs review.'); }
         const saved={ uri, text, baseHash: baseline.hash };
-        try { this.remember(saved,await this.service.upsertSnapshot(saved,this.snapshots.get(uri) || null)); }
+        try { const expected=this.snapshots.get(uri) || null;this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected); }
         catch (error) { if(isConflictError(error))baselineFailed=true;throw error; }
         if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
       }
