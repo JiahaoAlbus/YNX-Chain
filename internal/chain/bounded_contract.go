@@ -92,7 +92,7 @@ func BoundedContractInitialStorage(source, deployer string, constructorArgs []st
 }
 
 func ExecuteBoundedContract(deployedBytecode, calldata, caller string, storage map[string]string) (BoundedContractTransition, error) {
-	transition, err := runStatefulEVMSubset(deployedBytecode, calldata, evmAddressForLog(caller), storage)
+	transition, err := runStatefulEVMSubset(deployedBytecode, calldata, caller, storage)
 	if err != nil {
 		return BoundedContractTransition{}, err
 	}

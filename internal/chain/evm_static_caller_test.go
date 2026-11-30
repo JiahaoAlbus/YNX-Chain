@@ -40,9 +40,19 @@ func TestStaticEVMCallerRequiresOriginalContext(t *testing.T) {
 	if _, _, err := CallBoundedContractAs("0x60006000a000", "0x00000000", caller, nil); err == nil || !strings.Contains(err.Error(), "LOG is not allowed") {
 		t.Fatalf("static caller enabled a log: %v", err)
 	}
-	stateful, err := runStatefulEVMSubset(code, "0x00000000", caller, nil)
-	if err != nil || stateful.EncodedResult != "0x"+strings.Repeat("0", 24)+strings.Repeat("1", 40) {
-		t.Fatalf("stateful CALLER changed: %+v %v", stateful, err)
+	for _, tc := range []struct {
+		input, address string
+	}{
+		{caller, caller},
+		{" " + strings.ToUpper(leadingZero) + " ", leadingZero},
+		{"0x" + strings.Repeat("0", 40), "0x" + strings.Repeat("0", 40)},
+		{" Legacy-Builder ", evmAddressForLog("legacy-builder")},
+		{"0x" + strings.Repeat("g", 40), evmAddressForLog("0x" + strings.Repeat("g", 40))},
+	} {
+		stateful, err := ExecuteBoundedContract(code, "0x00000000", tc.input, nil)
+		if err != nil || stateful.EncodedResult != "0x"+strings.Repeat("0", 24)+tc.address[2:] || stateful.StepCount != 6 {
+			t.Fatalf("stateful caller %q: got %+v (%v), want %s", tc.input, stateful, err, tc.address)
+		}
 	}
 }
 
