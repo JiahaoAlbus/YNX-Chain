@@ -73,3 +73,27 @@ test('a stale removal allows a later edit to reach conflict handling without ret
  assert.deepEqual(actions,['remove','checkpoint']);assert.equal(isConflictError(recovery.errors.get(uri)),true);assert.equal(recovery.prewriteErrors.has(uri),true);
  assert.equal(recovery.snapshots.get(uri).entry.text,'old');
 });
+for(const kind of ['stale','unknown'])test(`${kind==='stale'?'a':'an'} ${kind} separate-draft retirement retains the original and ${kind==='stale'?'allows conflict handling':'blocks further writes'}`,async()=>{
+ const uri='untitled:existing-recovery',actions=[],failure=kind==='stale'?Object.assign(Error('snapshot changed'),{code:'RECOVERY_STALE'}):Error('removal receipt lost');
+ const factory=new RpcProxyFactory(createDraftApi({async remove(){actions.push('remove');throw failure;},async upsertSnapshot(){actions.push('checkpoint');throw Object.assign(Error('snapshot changed'),{code:'RECOVERY_STALE'});}}));
+ const call=method=>(...args)=>Promise.resolve(factory.onRequest(method,...args)).catch(error=>{throw factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(error)));});
+ const document={dirty:false,version:1,text:'old',getText(){return this.text;}},widget={isDisposed:false,editor:{document}},monitor={uri,document,live:true,widgets:new Set([widget]),confirmed:{version:1,text:'old'}};
+ const recovery=new DraftRecoveryContribution({all:[]},{removeSnapshot:call('removeSnapshot'),upsertSnapshot:call('upsertSnapshot')},{warn(){}},{});
+ recovery.snapshots.set(uri,{entry:{uri,text:'old',baseHash:null},generation:1});recovery.retireSeparate(monitor);await recovery.serial;
+ assert.equal(recovery.prewriteErrors.has(uri),kind==='stale');assert.equal(recovery.snapshots.get(uri).entry.text,'old');
+ recovery.retireSeparate(monitor);await recovery.serial;assert.deepEqual(actions,['remove']);
+ document.dirty=true;document.version++;document.text='new unsaved edit';recovery.checkpointSeparate(monitor);await recovery.serial;
+ assert.deepEqual(actions,kind==='stale'?['remove','checkpoint']:['remove']);assert.equal(recovery.snapshots.get(uri).entry.text,'old');
+ assert.equal(recovery.prewriteErrors.has(uri),kind==='stale');
+});
+for(const kind of ['stale','unknown'])test(`${kind==='stale'?'a':'an'} ${kind} adopted-draft retirement preserves its snapshot and original error boundary`,async()=>{
+ const original='file:///project/a.cpp',copy='untitled:existing-copy',failure=kind==='stale'?Object.assign(Error('snapshot changed'),{code:'RECOVERY_STALE'}):Error('removal receipt lost');let removals=0;
+ const factory=new RpcProxyFactory(createDraftApi({async remove(){removals++;throw failure;}}));
+ const service={removeSnapshot:(...args)=>Promise.resolve(factory.onRequest('removeSnapshot',...args)).catch(error=>{throw factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(error)));})};
+ const document={dirty:true,version:1,getText:()=> 'original'},monitor={uri:copy,confirmed:{text:'original'}},record={document,adopted:monitor};
+ const recovery=new DraftRecoveryContribution({all:[]},service,{warn(){}},{});recovery.tracked.set(original,record);
+ recovery.snapshots.set(original,{entry:{uri:original,text:'original',baseHash:null},generation:1});recovery.snapshots.set(copy,{entry:{uri:copy,text:'original',baseHash:null},generation:1});
+ recovery.retireAdopted(original,record,1,'original');await recovery.serial;
+ assert.equal(removals,1);assert.equal(recovery.prewriteErrors.has(copy),kind==='stale');assert.equal(recovery.snapshots.get(copy).entry.text,'original');assert.equal(record.adopted,monitor);
+ recovery.retireAdopted(original,record,1,'original');await recovery.serial;assert.equal(removals,1);
+});

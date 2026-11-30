@@ -500,34 +500,42 @@ class DraftRecoveryContribution {
   }
   retireAdopted(uri,record,version,text) {
     const monitor=record.adopted;if(!monitor || !monitor.confirmed || monitor.confirmed.text!==text)return;
+    if(this.prewriteErrors.has(monitor.uri) && isConflictError(this.errors.get(monitor.uri)))return;
+    let prewriteConflict=false;
     this.enqueue(monitor.uri,async()=>{
       const document=record.document,original=this.snapshots.get(uri),expected=this.snapshots.get(monitor.uri);
       if(this.tracked.get(uri)!==record || record.adopted!==monitor || !document.dirty || document.version!==version || document.getText()!==text ||
          !original || original.entry.text!==text || !expected || expected.entry.text!==text || this.copyIsOpen(monitor.uri))return;
-      const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
+      let receipt;try { receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected); }
+      catch(error) { if(isConflictError(error))prewriteConflict=true;throw error; }
       this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
       if(record.adopted===monitor)record.adopted=undefined;
-    });
+    },()=>prewriteConflict);
   }
   checkpointSeparate(monitor) {
     let text,version;try{text=monitor.document.getText();version=monitor.document.version;}
     catch(error){this.trackSeparatePending(monitor,this.enqueue(monitor.uri,()=>{throw error;},()=>true));return;}
+    let prewriteConflict=false;
     this.trackSeparatePending(monitor,this.enqueue(monitor.uri,async()=>{
       if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===monitor.document) || !monitor.document.dirty || monitor.document.version!==version)return;
       const saved={uri:monitor.uri,text,baseHash:null},expected=this.snapshots.get(monitor.uri)||null;
-      this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected);
+      try { this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected); }
+      catch(error) { if(isConflictError(error))prewriteConflict=true;throw error; }
       monitor.confirmed={version,text};
-    }));
+    },()=>prewriteConflict));
   }
   retireSeparate(monitor) {
+    if(this.prewriteErrors.has(monitor.uri) && isConflictError(this.errors.get(monitor.uri)))return;
+    let prewriteConflict=false;
     this.trackSeparatePending(monitor,this.enqueue(monitor.uri,async()=>{
       const document=monitor.document,expected=this.snapshots.get(monitor.uri),confirmed=monitor.confirmed;
       if(!monitor.live || ![...monitor.widgets].some(widget=>!widget.isDisposed && widget.editor.document===document) || document.dirty || !expected || !confirmed || this.copyIsOpen(monitor.uri) ||
          expected.entry.text!==confirmed.text || document.getText()!==confirmed.text)return;
-      const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
+      let receipt;try { receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected); }
+      catch(error) { if(isConflictError(error))prewriteConflict=true;throw error; }
       this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
       if(monitor.confirmed===confirmed)monitor.confirmed=undefined;
-    }));
+    },()=>prewriteConflict));
   }
   trackSeparatePending(monitor,operation) {
     monitor.pending=(monitor.pending||0)+1;
