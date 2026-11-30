@@ -119,6 +119,24 @@ test('failed initial restore cannot be overwritten by a fresh default snapshot',
   await assert.rejects(persistDebugState([state]), /invalid saved state/);
 });
 
+test('an expired close does not save debug state after its pending load settles',async()=>{
+ let release,started,saves=0;const entered=new Promise(resolve=>started=resolve);
+ class State {load(){started();return new Promise(resolve=>release=resolve);}save(){saves++;}}
+ trackLoad(State.prototype);const state=new State(),loading=state.load();await entered;
+ const messages=[],ui=target(messages),close=new NativeWindowClose({isSafeToShutDown:async()=>true},ui,undefined,undefined,current=>persistDebugState([state],current),undefined,5000,undefined,undefined,1000,1000,20);
+ try{close.onStart({});assert.equal(await ui.__ynxLocalWorkbenchClose(requestId),false);release();await loading;await new Promise(resolve=>setImmediate(resolve));assert.equal(saves,0);}
+ finally{release();close.onStop();}
+});
+test('an expired close does not dispatch another debug save after the original save settles',async()=>{
+ let release,entered,second=0;const started=new Promise(resolve=>entered=resolve);
+ class First {async load(){}save(){entered();return new Promise(resolve=>release=resolve);}}
+ class Second {async load(){}save(){second++;}}
+ trackLoad(First.prototype);trackLoad(Second.prototype);const first=new First(),next=new Second();await Promise.all([first.load(),next.load()]);
+ const messages=[],ui=target(messages),close=new NativeWindowClose({isSafeToShutDown:async()=>true},ui,undefined,undefined,current=>persistDebugState([first,next],current),undefined,5000,undefined,undefined,1000,1000,20);
+ try{close.onStart({});const closing=ui.__ynxLocalWorkbenchClose(requestId);await started;assert.equal(await closing,false);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(second,0);}
+ finally{release();close.onStop();}
+});
+
 test('real DefaultWindowService restores dirty-editor veto after approved close fails persistence or final flush', async () => {
   const path = require.resolve('@theia/core/lib/browser/window/default-window-service');
   const localRequire = createRequire(path), upstream = { exports: {} };

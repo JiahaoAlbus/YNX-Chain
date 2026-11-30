@@ -65,17 +65,21 @@ function trackConfigurationSave(prototype) {
     return original.apply(this, args);
   };
 }
-async function persistDebugState(managers) {
+async function persistDebugState(managers, assertCurrent = () => {}) {
   for (const manager of managers) {
+    assertCurrent();
     let record = loads.get(manager);
     // Closing before this contribution started must preserve its saved state.
     if (!record) continue;
     while (record) {
       await record.promise;
+      assertCurrent();
       if (record === loads.get(manager)) break;
       record = loads.get(manager);
     }
+    assertCurrent();
     await manager.save();
+    assertCurrent();
   }
 }
 function install() {

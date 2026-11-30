@@ -86,7 +86,7 @@ class NativeWindowClose {
           }
           current();
           if (!safe) return false;
-          await this.persistDebugState?.(); current();
+          await this.persistDebugState?.(current); current();
           if (this.initialized) { await this.layout?.storeLayout(application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
           await this.storage?.flush?.(); current();
