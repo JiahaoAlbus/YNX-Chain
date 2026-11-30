@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,7 +125,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 	artifactsRoot := filepath.Join(root, "artifacts", "contracts")
 	var matched *ContractCompilerArtifact
 	_ = filepath.WalkDir(artifactsRoot, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || matched != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "artifacts.d.ts" {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "artifacts.d.ts" {
 			return nil
 		}
 		payload, err := os.ReadFile(path)
@@ -174,7 +175,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 			CompilerExecuted:                true,
 			Status:                          "matched_hardhat_artifact",
 		}
-		return nil
+		return fs.SkipAll
 	})
 	return matched, matched != nil
 }
