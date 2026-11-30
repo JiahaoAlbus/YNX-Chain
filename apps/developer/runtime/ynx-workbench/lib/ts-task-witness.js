@@ -29,7 +29,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
   }
   function observe(event,task,ended,server) {
     const config=task?.options?.config,request=config?.[requestKey],entry=entries.get(request);
-    if(!entry || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && (entry.task!==task || entry.config!==config || entry.manager!==server?.taskManager) || exclusive && entry.managerBound && !sameProcess(entry,task)) return;
+    if(!entry || config?.type!==type || config._source!=='YNX' || config._scope!==entry.scope || config[markerKey]!==entry.marker || !Number.isSafeInteger(task?.id) || event?.taskId!==task.id || entry.task && (entry.task!==task || entry.config!==config || entry.manager!==server?.taskManager) || entry.managerBound && !sameProcess(entry,task)) return;
     if(exclusive && !entry.managerBound)return;
     // RPC callers can serialize lookalike event objects. Only the exact task
     // object already owned by the original task manager may establish a start;
@@ -55,9 +55,9 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     const config=task?.options?.config,entry=entries.get(config?.[requestKey]);
     if(!entry || config?.type!==type || config._source!=='YNX' || config[markerKey]!==entry.marker || !Number.isSafeInteger(id) || id<0 || task.id!==id || manager?.get?.(id)!==task || boundTasks.has(task) || typeof task.onExit!=='function')return;
     const process=task.process,pid=process?.pid,terminal=process?.id;
-    if(exclusive && (!process || typeof process!=='object' || !Number.isSafeInteger(pid) || pid<=1 || !Number.isSafeInteger(terminal) || terminal<0))return;
+    if(!process || typeof process!=='object' || !Number.isSafeInteger(pid) || pid<=1 || !Number.isSafeInteger(terminal) || terminal<0)return;
+    entry.process=process; entry.pid=pid; entry.terminal=terminal;
     if(exclusive) {
-      entry.process=process; entry.pid=pid; entry.terminal=terminal;
       try {
         if(typeof process.onExit!=='function') throw Error('Original process exit observation is unavailable.');
         entry.processExitSubscription=process.onExit(()=>{entry.processExited=true;});
@@ -70,7 +70,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
   }
   function noteForwarded(event,task) {
     const entry=entries.get(task?.options?.config?.[requestKey]);
-    if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId && (!exclusive || !entry.managerBound || sameProcess(entry,task)))entry.forwarded=true;
+    if(entry?.state==='ended' && entry.task===task && event?.taskId===entry.taskId && (!entry.managerBound || sameProcess(entry,task)))entry.forwarded=true;
   }
   async function cancel(request) {
     if(!exclusive || !uuid(request))throw Error(`Original ${label} task identity is unavailable.`);
@@ -84,10 +84,10 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
   }
   function afterRun(server,request,result) {
     const entry=entries.get(request),event=entry?.exitEvent,task=entry?.task;
-    if(!exclusive || !entry || result?.taskId!==entry.taskId)return;
+    if(!entry || result?.taskId!==entry.taskId)return;
     if(entry.state!=='ended') { entry.runSettled=true; return; }
     if(entry.forwarded) { entry.runSettled=true; return; }
-    if(entry.replaying || !event || event.taskId!==entry.taskId || server.taskManager?.get?.(entry.taskId)!==task || entry.managerBound && !sameProcess(entry,task))return;
+    if(entry.replaying || !event || event.taskId!==entry.taskId || server.taskManager!==entry.manager || server.taskManager?.get?.(entry.taskId)!==task || entry.managerBound && !sameProcess(entry,task))return;
     // The runner returned after the original Task had already emitted exit,
     // before TaskServer subscribed. Replay that exact event only after the
     // server's normal created event, and retire only its still-owned object.

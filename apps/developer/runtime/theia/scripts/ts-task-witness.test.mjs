@@ -195,11 +195,45 @@ test('EVM product stop reaches only its real backend task and observes child exi
 test('real Theia task server witnesses its original child start and exit',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createTsTaskWitness(env),request=randomUUID();
- require('../../ynx-workbench/lib/cpp-task-end-reconciliation').install(TaskServerImpl.prototype,{env});install(TaskServerImpl.prototype,witness);server.logger=logger;server.taskManager=manager;let child,finish;const ended=new Promise(resolve=>finish=resolve);
+ const serverProto=Object.create(TaskServerImpl.prototype);require('../../ynx-workbench/lib/cpp-task-end-reconciliation').install(serverProto,{env});install(serverProto,witness);Object.setPrototypeOf(server,serverProto);server.logger=logger;server.taskManager=manager;let child,finish;const ended=new Promise(resolve=>finish=resolve);
  server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){finish();}}];
  server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:73,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'compile'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
  try{const info=await server.run({...config(request),executionType:'process',command:process.execPath,args:[],label:'compile'},'test');assert.deepEqual(witness.query(request),{request,status:'running',taskId:info.taskId});child.kill('SIGTERM');await ended;assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.equal(child.signalCode,'SIGTERM');}
  finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();}
+});
+test('a real early TypeScript child exit is witnessed and forwarded once after creation',async()=>{
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),witness=createTsTaskWitness(env),request=randomUUID(),mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype),events=[];
+ installManager(mp,witness,'ynx-typescript');install(sp,witness);Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;let child;
+ server.clients=[{onTaskCreated(){events.push('created');},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(){events.push('exit');}}];
+ server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:['ignore','pipe','pipe']});const listeners=new Set(),processHandle={id:74,pid:child.pid,outputStream:child.stdout,onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'compile'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});await new Promise(resolve=>task.onExit(resolve));return task;}})};
+ try{const info=await server.run({...config(request),executionType:'process',command:process.execPath,args:[],label:'compile'},'test');assert.deepEqual(witness.query(request),{request,status:'ended',taskId:info.taskId});assert.deepEqual(events,['created','exit']);assert.equal(manager.get(info.taskId),undefined);}
+ finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();}
+});
+test('TypeScript early exit stays unknown if its original process or manager identity changes',async()=>{
+ for(const changed of ['process','manager']){
+  const witness=createTsTaskWitness(env),request=randomUUID(),admitted=witness.admit(config(request));let listener,deletions=0,forwarded=0;
+  const process={pid:3210,id:44},task={id:7,options:{config:admitted},process,onExit(fn){listener=fn;return{dispose(){}};}},manager={current:task,get(){return this.current;},delete(){deletions++;}};
+  witness.bindManagerTask(manager,task,7);listener({taskId:7,code:0});assert.equal(witness.query(request).status,'unknown');
+  if(changed==='process')task.process={pid:3211,id:45};else manager.current={id:7};
+  witness.afterRun({taskManager:manager,fireTaskExitedEvent(){forwarded++;}},request,{taskId:7});assert.equal(witness.query(request).status,'unknown');assert.equal(deletions,0);assert.equal(forwarded,0);
+ }
+});
+test('production backend attaches the TypeScript witness at task manager registration',async()=>{
+ const source=await readFile(new URL('../../ynx-workbench/lib/backend-module.js',import.meta.url),'utf8');assert.match(source,/installManager\([^\n]*tsTaskWitness,\s*'ynx-typescript'\)/);
+});
+test('TypeScript and EVM witnesses coexist on the same real task manager',async()=>{
+ const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),ts=createTsTaskWitness(env),evm=createEvmTaskWitness(env),tsId=randomUUID(),evmId=randomUUID(),mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype),children=[],exits=[];
+ install(sp,ts);installManager(mp,ts,'ynx-typescript');install(sp,evm,'ynx-evm');installManager(mp,evm,'ynx-evm');Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(event){exits.push(event.taskId);}}];
+ server.runnerRegistry={getRunner:()=>({run:async taskConfig=>{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','pipe','pipe']});children.push(child);const listeners=new Set(),processHandle={id:80+children.length,pid:child.pid,outputStream:child.stdout,onExit:fn=>(child.on('exit',fn),{dispose(){child.off('exit',fn);}}),onClose:fn=>(listeners.add(fn),{dispose(){listeners.delete(fn);}}),kill:()=>child.kill('SIGTERM')};const task=new ProcessTask(manager,logger,{process:processHandle,config:taskConfig,command:'node',context:'test',label:'run'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;}})};
+ try{
+  const ti=await server.run({...config(tsId),executionType:'process',command:process.execPath,args:[],label:'compile'},'test'),ei=await server.run({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:evmId,executionType:'process',command:process.execPath,args:[],label:'build'},'test');
+  assert.deepEqual(ts.query(tsId),{request:tsId,status:'running',taskId:ti.taskId});assert.deepEqual(evm.query(evmId),{request:evmId,status:'running',taskId:ei.taskId});
+  for(const child of children)child.kill('SIGTERM');for(let i=0;i<100 && exits.length<2;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(exits.length,2);assert.deepEqual(ts.query(tsId),{request:tsId,status:'ended',taskId:ti.taskId});assert.deepEqual(evm.query(evmId),{request:evmId,status:'ended',taskId:ei.taskId});
+ }finally{for(const child of children)if(child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();}
 });
 test('real Theia task server witnesses an EVM task independently of TypeScript',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');

@@ -19,6 +19,7 @@ require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, tsTaskWitness);
+require('./ts-task-witness').installManager(require('@theia/task/lib/node/task-manager').TaskManager.prototype, tsTaskWitness, 'ynx-typescript');
 const evmTaskWitness = require('./ts-task-witness').createEvmTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, evmTaskWitness, 'ynx-evm');
 require('./ts-task-witness').installManager(require('@theia/task/lib/node/task-manager').TaskManager.prototype, evmTaskWitness, 'ynx-evm');
