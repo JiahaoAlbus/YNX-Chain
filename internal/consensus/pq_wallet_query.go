@@ -319,6 +319,18 @@ func walletPolicyStatus(policy *ynxauth.State, owner string, height uint64) (str
 // cannot authenticate an RPC server or turn its self-reported AppHash into a
 // trusted checkpoint. Gateways additionally bind ABCI response.Height.
 func ValidatePQWalletAccountView(v PQWalletAccountView, owner string) error {
+	if err := validatePQWalletAccountProjection(v, owner); err != nil {
+		return err
+	}
+	next, nextEnabled := walletPolicyStatus(v.Policy, owner, v.ExecutionHeight)
+	current, currentEnabled := walletPolicyStatus(v.Policy, owner, uint64(v.CommittedHeight))
+	if v.AuthorizationStatus != next || v.PQSigningEnabled != nextEnabled || v.CommittedAuthorizationStatus != current || v.CommittedPQSigningEnabled != currentEnabled {
+		return errors.New("PQ Wallet status disagrees with complete history")
+	}
+	return nil
+}
+
+func validatePQWalletAccountProjection(v PQWalletAccountView, owner string) error {
 	if !accountaddress.IsCanonical(owner) || v.Owner != owner || v.Source != "comet-rpc" || v.RecordsView != "committed" || v.PolicyView != "next_execution" || !v.RecordsComplete || v.NativeChainID <= 0 || !walletHex(v.NetworkID, 32, false) || !walletHex(v.CommittedAppHash, 32, false) || v.CommittedHeight < 0 || v.CommittedHeight == math.MaxInt64 || v.ExecutionHeight != uint64(v.CommittedHeight)+1 {
 		return errors.New("invalid committed PQ Wallet account view")
 	}
@@ -341,11 +353,6 @@ func ValidatePQWalletAccountView(v PQWalletAccountView, owner string) error {
 				return errors.New("PQ Wallet revocation is not in this committed account")
 			}
 		}
-	}
-	next, nextEnabled := walletPolicyStatus(v.Policy, owner, v.ExecutionHeight)
-	current, currentEnabled := walletPolicyStatus(v.Policy, owner, uint64(v.CommittedHeight))
-	if v.AuthorizationStatus != next || v.PQSigningEnabled != nextEnabled || v.CommittedAuthorizationStatus != current || v.CommittedPQSigningEnabled != currentEnabled {
-		return errors.New("PQ Wallet status disagrees with complete history")
 	}
 	return nil
 }
@@ -390,9 +397,12 @@ func pqWalletAccountView(s CommittedState, migration chain.ConsensusMigrationSta
 		}
 		v.Policy = p
 	}
+	if err := validatePQWalletAccountProjection(v, owner); err != nil {
+		return v, err
+	}
 	v.AuthorizationStatus, v.PQSigningEnabled = walletPolicyStatus(v.Policy, owner, v.ExecutionHeight)
 	v.CommittedAuthorizationStatus, v.CommittedPQSigningEnabled = walletPolicyStatus(v.Policy, owner, uint64(s.Height))
-	return v, ValidatePQWalletAccountView(v, owner)
+	return v, nil
 }
 
 func pqWalletOriginalEnvelope(tx chain.Transaction) ([]byte, []byte, error) {

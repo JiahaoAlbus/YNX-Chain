@@ -126,6 +126,23 @@ func TestPQWalletQueryCommittedMigrationRotationRevocationAndRestart(t *testing.
 	if active.CommittedHeight != 2 || active.ExecutionHeight != 3 || active.LedgerNonce != 1 || active.CommittedAuthorizationStatus != "pending_activation" || active.CommittedPQSigningEnabled || active.AuthorizationStatus != "active" || !active.PQSigningEnabled || len(active.Policy.Records) != 1 || active.Policy.Records[0].Owner != f.owner || !bytes.Equal(active.Policy.Records[0].PKA, f.public.PKA) || active.NetworkID != f.m.OriginalGenesisHash || active.NativeChainID != 6423 {
 		t.Fatalf("incomplete next/committed account view: %+v", active)
 	}
+	for _, tc := range []struct {
+		name   string
+		change func(*PQWalletAccountView)
+	}{
+		{"next-status", func(v *PQWalletAccountView) { v.AuthorizationStatus = "legacy" }},
+		{"next-signing", func(v *PQWalletAccountView) { v.PQSigningEnabled = false }},
+		{"committed-status", func(v *PQWalletAccountView) { v.CommittedAuthorizationStatus = "active" }},
+		{"committed-signing", func(v *PQWalletAccountView) { v.CommittedPQSigningEnabled = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := active
+			tc.change(&reported)
+			if err := ValidatePQWalletAccountView(reported, f.owner); err == nil || err.Error() != "PQ Wallet status disagrees with complete history" {
+				t.Fatalf("owner observation accepted a status inconsistent with its policy: %v", err)
+			}
+		})
+	}
 	// Mutating decoded output cannot replace the ledger's full registered key.
 	active.Policy.Records[0].PKA[0] ^= 1
 	if bytes.Equal(walletAccountQuery(t, f.a, f.owner).Policy.Records[0].PKA, active.Policy.Records[0].PKA) {
