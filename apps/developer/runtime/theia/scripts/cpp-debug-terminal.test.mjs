@@ -109,6 +109,22 @@ test('a lost C++ PTY start receipt retains the original holder and never closes 
  await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/i);release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(h.counts(),{close:0,opens:0});
  await assert.rejects(h.contribution.release(id),/start.*unconfirmed/i);assert.equal(h.contribution.records.size,1);
 });
+test('a lost C++ terminal creation receipt retains the late widget without starting or replacing it',async()=>{
+ const h=setup();h.contribution.creationTimeoutMs=10;let release,created=0,starts=0,disposed=0;
+ h.terminals.newTerminal=()=>{created++;return new Promise(resolve=>release=resolve);};h.terminal.start=async()=>{starts++;};h.terminal.dispose=()=>{disposed++;};
+ const pending=h.contribution.prepare(id,'/project'),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release(h.terminal);await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.ok(outcome instanceof AggregateError);assert.match(outcome.cause.message,/creation.*timed out/i);
+ await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/i);release(h.terminal);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.contribution.records.get(id).unconfirmedTerminal,h.terminal);assert.equal(created,1);assert.equal(starts,0);assert.equal(disposed,0);assert.deepEqual(h.counts(),{close:0,opens:0});
+ await assert.rejects(h.contribution.release(id),/creation.*unconfirmed/i);
+});
+test('a lost C++ terminal open receipt closes the original holder and preserves the unknown request',async()=>{
+ const h=setup();h.contribution.openTimeoutMs=10;let release,opens=0;h.terminals.open=()=>{opens++;return new Promise(resolve=>release=resolve);};
+ const pending=h.contribution.prepare(id,'/project'),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release();await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.ok(outcome instanceof AggregateError);assert.match(outcome.cause.message,/open.*timed out/i);
+ await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/i);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(opens,1);assert.equal(h.counts().close,1);
+ await assert.rejects(h.contribution.release(id),/open.*unconfirmed/i);assert.equal(h.contribution.records.size,1);
+});
 test('session destruction closes only its matching terminal and preserves the widget output', async () => {
   const h=setup(); await h.contribution.prepare(id,'/project'); let stops=0;
   const session = { id:'owned-fixture', configuration:{type:'lldb-dap',__ynxCppRunId:id}, options:{workspaceFolderUri:'file:///project'}, isStopping:true, async stop(){stops++;} };

@@ -3,7 +3,7 @@ const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal
 const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
-  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; this.startTimeoutMs = 10000; }
+  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; this.startTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.openTimeoutMs = 10000; }
   initialize() {
     if (this.initialized || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => {
@@ -48,7 +48,12 @@ class CppDebugTerminalContribution {
       if (!current() || context?.mode !== 'local' || context.workspace !== workspace) throw Error('C/C++ terminal project changed');
       if (!UUID.test(context.projectId || '')) throw Error('C/C++ terminal project identity is unavailable');
       record.projectId = context.projectId;
-      record.terminal = await this.terminals.newTerminal({ title: 'C/C++ Debug', cwd: new this.URI(workspace).withScheme('file'), shellPath: '/usr/bin/tail', shellArgs: ['-f', '/dev/null'], env: { YNX_CPP_DEBUG_TERMINAL: id }, kind: 'debug', useServerTitle: false });
+      let creationTimer;
+      const creation = Promise.resolve().then(() => this.terminals.newTerminal({ title: 'C/C++ Debug', cwd: new this.URI(workspace).withScheme('file'), shellPath: '/usr/bin/tail', shellArgs: ['-f', '/dev/null'], env: { YNX_CPP_DEBUG_TERMINAL: id }, kind: 'debug', useServerTitle: false }));
+      void creation.then(terminal => { if (record.creationUnknown) record.unconfirmedTerminal = terminal; }, () => {});
+      try { record.terminal = await Promise.race([creation, new Promise((_, reject) => {
+        creationTimer = setTimeout(() => { record.creationUnknown = Error('C/C++ terminal creation timed out; its outcome is unconfirmed.'); reject(record.creationUnknown); }, this.creationTimeoutMs);
+      })]); } finally { clearTimeout(creationTimer); }
       this.retainOutput(record.terminal);
       record.closeListener = record.terminal.onTerminalDidClose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       record.disposeListener = record.terminal.onDidDispose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
@@ -66,7 +71,10 @@ class CppDebugTerminalContribution {
       })]); } finally { clearTimeout(deviceTimer); }
       if (!current() || !/^\/dev\/ttys[0-9]+$/.test(info?.device || '')) throw Error('C/C++ terminal request ended');
       await ensureProject(); ensureTerminal();
-      await this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } });
+      let openTimer;
+      try { await Promise.race([Promise.resolve().then(() => this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } })), new Promise((_, reject) => {
+        openTimer = setTimeout(() => { record.openUnknown = Error('C/C++ terminal open timed out; its outcome is unconfirmed.'); reject(record.openUnknown); }, this.openTimeoutMs);
+      })]); } finally { clearTimeout(openTimer); }
       await ensureProject(); ensureTerminal();
       return info;
     } catch (error) { record.ended = true; preparationFailed = true; preparationError = error; throw error; }
@@ -120,6 +128,7 @@ class CppDebugTerminalContribution {
       let stopError, closeError, stopFailed = false, closeFailed = false;
       try { await this.stopSession(record); } catch (error) { stopFailed = true; stopError = error; }
       try {
+        if (record.creationUnknown) throw record.creationUnknown;
         if (record.startUnknown) throw record.startUnknown;
         if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
           throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
@@ -130,6 +139,7 @@ class CppDebugTerminalContribution {
       if (stopFailed && closeFailed) throw new AggregateError([stopError, closeError], 'C/C++ debug cleanup was not confirmed.', { cause: stopError });
       if (stopFailed) throw stopError;
       if (closeFailed) throw closeError;
+      if (record.openUnknown) throw record.openUnknown;
       record.closeListener?.dispose(); record.disposeListener?.dispose();
       if ((record.discard || record.session) && this.records.get(id) === record) this.records.delete(id);
       // A user may close the PTY between preparation and session creation.
