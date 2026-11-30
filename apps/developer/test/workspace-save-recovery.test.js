@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createWorkspaceSave, resumeWorkspaceSave } from '../frontend/src/runtime/workspaceSave.ts';
 import { createWorkspaceStore } from '../services/workspace-manager/src/store.mjs';
 
@@ -81,4 +84,29 @@ test('real workspace store receipt and revision reconcile the original lost repl
     assert.equal((await resumed.submit()).state, 'saved');
     assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
   } finally { store.close(); }
+});
+
+test('a reopened durable store retains the original receipt for read-only recovery', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ynx-workspace-save-receipt-')), filename = join(dir, 'workspace.sqlite');
+  let store = createWorkspaceStore({ filename }), record; const calls = [];
+  try {
+    const firstRequest = async (_url, options) => {
+      calls.push(options.method || 'GET');
+      const body = JSON.parse(options.body);
+      store.put('owner-a', input.projectId, { expectedRevision: body.expectedRevision, idempotencyKey: body.idempotencyKey, payload: body.workspace });
+      throw Error('original reply lost after commit');
+    };
+    const operation = createWorkspaceSave({ ...input, expectedRevision: 0 }, { request: firstRequest, persist: async value => { record = structuredClone(value); } });
+    assert.equal((await operation.submit()).state, 'unknown');
+    store.close(); store = createWorkspaceStore({ filename });
+    const request = async (url, options) => {
+      calls.push(options.method || 'GET');
+      if (options.method) throw Error('recovery must not write');
+      if (url.includes('view=mutation')) return json({ receipt: store.mutationReceipt('owner-a', input.projectId, input.idempotencyKey) });
+      return json({ workspace: store.snapshot('owner-a', input.projectId, 1) });
+    };
+    const resumed = resumeWorkspaceSave(record, { request, persist: async () => { throw Error('recovery must not persist'); } });
+    assert.equal((await resumed.submit()).state, 'saved');
+    assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
