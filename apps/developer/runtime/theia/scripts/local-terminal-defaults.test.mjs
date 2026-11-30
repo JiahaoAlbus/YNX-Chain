@@ -183,7 +183,7 @@ test('native default change events report restoration exactly once after removin
 });
 test('transient local context failure retries terminal defaults during the same startup',async t=>{
  const f=await fixture(t);let calls=0;const contribution=new LocalTerminalDefaults({getContext:async()=>{if(++calls===1)throw Error('temporary context failure');return {mode:'local'};}},f.schema);
- await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
+ await contribution.initialize();assert.equal(calls,3);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
 });
 test('terminal default context retries are bounded and stop prevents late registration',async t=>{
  const f=await fixture(t);let calls=0;const failed=new LocalTerminalDefaults({getContext:async()=>{calls++;throw Error('unavailable');}},f.schema);
@@ -193,7 +193,7 @@ test('terminal default context retries are bounded and stop prevents late regist
 });
 test('an unresponsive context cannot hang terminal startup and a later frontend start restores defaults',async t=>{
  const f=await fixture(t);let calls=0;const late=[];const contribution=new LocalTerminalDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local'});}},f.schema,{contextTimeoutMs:10});
- await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),['-l']);await contribution.onStart();assert.equal(calls,3);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+ await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),['-l']);await contribution.onStart();assert.equal(calls,4);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
  for(const resolve of late)resolve({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
 });
 test('delayed preference readiness does not block startup and later installs the original terminal defaults',async t=>{
@@ -208,6 +208,19 @@ test('delayed terminal schema readiness does not block startup and restores defa
  const started=contribution.initialize(),result=await Promise.race([started.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),60))]);
  if(!result)release();assert.equal(result,true,'startup must not wait indefinitely for schema readiness');assert.deepEqual(f.preferences.get(key),['-l']);
  release();for(let i=0;i<30&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
+for(const phase of ['schema','preferences'])test(`project identity change during ${phase} readiness cannot install terminal defaults`,async t=>{
+ const f=await fixture(t),current={mode:'local',platform:'darwin',workspace:'/project',projectId:'original'};let release;
+ const ready=new Promise(resolve=>release=resolve),schema=phase==='schema'?new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}}):f.schema;
+ const preferences=phase==='preferences'?{ready,get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)}:undefined;
+ const contribution=new LocalTerminalDefaults({getContext:async()=>current},schema,{contextTimeoutMs:1000,preferences});t.after(()=>contribution.onStop());
+ const starting=contribution.initialize();await new Promise(resolve=>setImmediate(resolve));current.projectId='replacement';release();await starting;
+ assert.equal(contribution.registration,undefined);assert.deepEqual(f.preferences.get(key),['-l']);
+});
+test('unavailable final project verification preserves defaults and permits a later retry',async t=>{
+ const f=await fixture(t);let reads=0;const contribution=new LocalTerminalDefaults({getContext:async()=>{if(++reads===2)throw Error('unavailable');return {mode:'local',workspace:'/project',projectId:'original'};}},f.schema);
+ t.after(()=>contribution.onStop());await contribution.initialize();assert.equal(contribution.registration,undefined);assert.deepEqual(f.preferences.get(key),['-l']);
+ await contribution.initialize();assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
 });
 test('stopping while schema is unavailable prevents a late terminal default',async t=>{
  const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),schema=new Proxy(f.schema,{get(target,key){const value=key==='ready'?ready:Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});

@@ -91,6 +91,7 @@ class LocalTerminalDefaults {
       try { context = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
     }
     if (this.stopped || context?.mode !== 'local') return;
+    const binding = { mode: context.mode, platform: context.platform, workspace: context.workspace, projectId: context.projectId };
     try { await readProjectContext({getContext:()=>this.schema.ready},this.contextTimeoutMs); }
     catch {
       // A delayed schema must not hold workbench startup. Once the same
@@ -113,6 +114,9 @@ class LocalTerminalDefaults {
       }
     }
     if (this.stopped) return;
+    let current;
+    try { current = await readProjectContext(this.contextApi, this.contextTimeoutMs); } catch { return false; }
+    if (this.stopped || !current || Object.keys(binding).some(key => current[key] !== binding[key])) return false;
     if (!(this.schema.defaultOverrides instanceof Map) || typeof this.schema.getDefaultValue !== 'function'
       || typeof this.schema.changeFor !== 'function' || typeof this.schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the retained terminal default cleanup contract.');
     // Default scope only. User/workspace/folder/session settings remain
