@@ -85,6 +85,15 @@ test('Windows can retry the same unavailable draft restoration without presentin
  const recovery={async whenRestored(){if(!restored)throw Error('unavailable');},async retryRestoration(){retries++;restored=true;return'ready';}};
  const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:restored?'ready':'unavailable',entries:[]})},{reachedState:async()=>{}},target,recovery);await contribution.onStart();await assert.rejects(target.__ynxWindowsWorkbenchReady(),/unavailable/);assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),true);assert.equal(retries,1);assert.equal(await target.__ynxWindowsWorkbenchReady(),true);contribution.onStop();assert.equal(target.__ynxWindowsWorkbenchRetryDraft,undefined);
 });
+for(const phase of ['before-check','during-inventory','before-retry'])test(`Windows draft readiness rejects a different project identity at the same path ${phase}`,async t=>{
+ const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project',projectId:'original'};let retries=0,lists=0;
+ const drafts={async list(){lists++;if(phase==='during-inventory')binding.projectId='replacement';return{status:'ready',entries:[]};}};
+ const recovery={async whenRestored(){},async retryRestoration(){retries++;return'ready';}};
+ const contribution=new WindowsLocalReadiness({getContext:async()=>binding},drafts,{reachedState:async()=>{}},target,recovery);t.after(()=>contribution.onStop());await contribution.onStart();
+ if(phase!=='during-inventory')binding.projectId='replacement';
+ if(phase==='before-retry'){assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),false);assert.equal(retries,0);}
+ else{assert.equal(await target.__ynxWindowsWorkbenchReady(),false);assert.equal(lists,phase==='during-inventory'?1:0);}
+});
 test('Windows draft retry refuses a changed local project before touching recovery',async()=>{
  const target={chrome:{webview:{}}};let binding={mode:'local',platform:'win32',workspace:'C:\\original'},retries=0;const contribution=new WindowsLocalReadiness({getContext:async()=>binding},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,{async whenRestored(){},async retryRestoration(){retries++;return'ready';}});await contribution.onStart();binding={...binding,workspace:'C:\\other'};assert.equal(await target.__ynxWindowsWorkbenchRetryDraft(),false);assert.equal(retries,0);contribution.onStop();
 });

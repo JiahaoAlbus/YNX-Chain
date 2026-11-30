@@ -38,18 +38,20 @@ class WindowsLocalReadiness {
       catch (second) { if (this.stopped) return; throw new AggregateError([first, second], 'The original Windows project context is unavailable.', { cause: first }); }
     }
     if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || typeof binding.workspace !== 'string' || !binding.workspace) return;
-    const workspace = binding.workspace;
+    // Copy the original identity: a service can reuse and mutate its object.
+    const original = { mode: binding.mode, platform: binding.platform, workspace: binding.workspace, workspaceUri: binding.workspaceUri, projectId: binding.projectId };
+    const matchesOriginal = current => !!current && Object.keys(original).every(key => current[key] === original[key]);
     this.check = async () => {
       try {
         await this.bounded(() => this.state.reachedState('ready'));
         await this.bounded(() => this.recovery?.whenRestored());
         if (this.stopped) return false;
         const current = await readProjectContext(this.context, this.contextTimeoutMs);
-        if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
+        if (!matchesOriginal(current)) return false;
         const drafts = await this.bounded(() => this.drafts.list());
         if (this.stopped) return false;
         const confirmed = await readProjectContext(this.context, this.contextTimeoutMs);
-        if (this.stopped || confirmed?.mode !== 'local' || confirmed.platform !== 'win32' || confirmed.workspace !== workspace) return false;
+        if (this.stopped || !matchesOriginal(confirmed)) return false;
         if (drafts?.status !== 'ready' || !Array.isArray(drafts.entries)) throw Error('Original draft recovery is unavailable.');
         this.needsReadinessRecheck = false;
         return !this.stopped;
@@ -58,7 +60,7 @@ class WindowsLocalReadiness {
     this.retry = async () => {
       if (this.stopped || typeof this.recovery?.retryRestoration !== 'function') return false;
       const current = await readProjectContext(this.context, this.contextTimeoutMs);
-      if (this.stopped || current?.mode !== 'local' || current.platform !== 'win32' || current.workspace !== workspace) return false;
+      if (this.stopped || !matchesOriginal(current)) return false;
       // A timed-out readiness check may still own an original restoration.
       // Check that operation again without dispatching another restoration.
       if (this.needsReadinessRecheck) return this.check();
