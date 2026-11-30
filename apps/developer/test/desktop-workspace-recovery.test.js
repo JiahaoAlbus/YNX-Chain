@@ -53,6 +53,27 @@ test('a failed native snapshot write rejects its caller without blocking a later
   assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).id, 'second');
 });
 
+test('close flush saves the latest project and does not remove a newer handler', async () => {
+  globalThis.localStorage = browserStorage();
+  let disk, current = { ...snapshot(), id: 'first' };
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => { disk = structuredClone(value); } } };
+  const workspace = await loadModule();
+  const dispose = workspace.installWorkspaceFlush(window, () => current);
+  current = { ...snapshot(), id: 'second', revision: 8 };
+  await window.__ynxFlushWorkspace();
+  assert.equal(disk.id, 'second');
+  assert.equal(disk.revision, 8);
+  const replacement = () => Promise.resolve();
+  window.__ynxFlushWorkspace = replacement;
+  dispose();
+  assert.equal(window.__ynxFlushWorkspace, replacement);
+});
+
+test('native close requires a workspace flush function before confirming save', async () => {
+  const native = await readFile(new URL('../desktop/macos/main.m', import.meta.url), 'utf8');
+  assert.match(native, /typeof window\.__ynxFlushWorkspace!==\x27function\x27\)throw new Error\(\x27Workspace is not ready to save\x27\)/);
+});
+
 test("native relaunch restores the same project and edits with a completely empty new-origin localStorage", async () => {
   let disk = null;
   globalThis.localStorage = browserStorage();

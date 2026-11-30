@@ -15,7 +15,7 @@ import { ExtensionPanel } from "../extensions/ExtensionPanel";
 import { FileExplorer } from "../explorer/FileExplorer";
 import { PROJECT_BYTE_LIMIT, PROJECT_FILE_LIMIT, PROJECT_TRANSFER_SCHEMA, projectExportJSON, validateImportedProject, type ImportedProject } from "../explorer/projectTransfer";
 import { loadTerminalSessions, stopTerminalSession, installContainerPackage, installContainerPythonPackage, loadChainStatus, loadWorkspace, loadExtensions, runActive, runContainerActive, runProjectTests, runtimeHealth, saveWorkspace, type CollaborationRole, type InstalledExtension } from "../runtime/client";
-import { loadProject, foldersFromFiles, saveProject, validPath, type ProjectState } from "../state/workspace";
+import { installWorkspaceFlush, loadProject, foldersFromFiles, saveProject, validPath, type ProjectState } from "../state/workspace";
 import { SourceControlPanel } from "../scm/SourceControlPanel";
 import { InteractiveTerminal, TerminalPanel } from "../terminal/TerminalPanel";
 import { PortPreviewDialog } from "../runtime/PortPreviewDialog";
@@ -220,9 +220,11 @@ export function Workbench() {
   );
   useEffect(() => {
     void saveProject(project).catch(() => setRuntime("Workspace recovery could not be saved"));
-    if (window.ynxDesktopWorkspace) window.__ynxFlushWorkspace = () => saveProject(project);
-    return () => { delete window.__ynxFlushWorkspace; };
   }, [project]);
+  useLayoutEffect(() => {
+    if (!window.ynxDesktopWorkspace) return;
+    return installWorkspaceFlush(window, () => projectSourceRef.current);
+  }, []);
   useEffect(() => {
     const key = `ynx-code-runtime:${project.id}`;
     if (selectedRuntime) localStorage.setItem(key, selectedRuntime);

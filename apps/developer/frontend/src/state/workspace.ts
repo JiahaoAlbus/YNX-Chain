@@ -8,6 +8,11 @@ type DesktopWorkspace = {
 declare global { interface Window { ynxDesktopWorkspace?: DesktopWorkspace; __ynxFlushWorkspace?: () => Promise<void> } }
 const KEY="ynx-code-project-v1";
 export type WorkspaceRecoveryProblem = { kind: "invalid"; raw: string } | { kind: "unreadable"; raw: null };
+export function installWorkspaceFlush(target: Window, currentProject: () => ProjectState): () => void {
+  const flush = () => saveProject(currentProject());
+  target.__ynxFlushWorkspace = flush;
+  return () => { if (target.__ynxFlushWorkspace === flush) delete target.__ynxFlushWorkspace; };
+}
 export function workspaceRecoveryProblem(): WorkspaceRecoveryProblem | null {
   let raw: string | null;
   try { raw = localStorage.getItem(KEY); } catch {

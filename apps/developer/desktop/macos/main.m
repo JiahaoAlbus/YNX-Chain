@@ -1676,7 +1676,7 @@ static NSString *YNXDesktopTitle(NSString *label) {
     if(!_webView || !_workspaceBridge || !_workspaceBridge.restoreComplete)return [self finishLocalWalletAdmissionCleanup]?NSTerminateNow:NSTerminateCancel;
     // Wait for the real Workbench's current snapshot and native disk ACK. A
     // random-port relaunch must not race the final edited character at quit.
-    [_webView callAsyncJavaScript:@"if(location.origin!==origin)throw new Error('Workspace origin changed');if (typeof window.__ynxFlushWorkspace === 'function') await window.__ynxFlushWorkspace();" arguments:@{@"origin":YNXOrigin(_port)} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error){
+    [_webView callAsyncJavaScript:@"if(location.origin!==origin)throw new Error('Workspace origin changed');if(typeof window.__ynxFlushWorkspace!=='function')throw new Error('Workspace is not ready to save');await window.__ynxFlushWorkspace();" arguments:@{@"origin":YNXOrigin(_port)} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error){
         if(!error){[sender replyToApplicationShouldTerminate:[self finishLocalWalletAdmissionCleanup]];return;}
         NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace recovery could not be saved";alert.informativeText=@"Keep editing to retry Save, or quit without saving the latest changes.";[alert addButtonWithTitle:@"Keep Editing"];[alert addButtonWithTitle:@"Quit Without Saving"];
         [sender replyToApplicationShouldTerminate:[alert runModal]==NSAlertSecondButtonReturn&&[self finishLocalWalletAdmissionCleanup]];
