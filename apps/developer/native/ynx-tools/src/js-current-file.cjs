@@ -100,7 +100,10 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         program: originalFile, cwd: folderPath,
         console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug, ...(job ? { ynxJsRequest: job.token } : {}),
       }, { noDebug }); } catch (error) {
-        if (job) { job.error = error; unresolved = job; warn(job); }
+        // A rejected launch can have been dispatched even when this host does
+        // not expose debug-session events. Lack of tracking is not evidence
+        // that the original process did not start.
+        unresolved = job || {}; unresolved.error = error; warn(unresolved);
         throw error;
       } finally {
         if (job) { job.settled = true; releaseListeners(); }

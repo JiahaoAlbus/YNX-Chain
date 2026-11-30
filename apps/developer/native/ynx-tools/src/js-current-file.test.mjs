@@ -126,6 +126,15 @@ test('a warning failure never hides the original unresolved JavaScript launch er
  const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
  await assert.rejects(run(),error=>error===failure);await assert.rejects(run(),error=>error.cause===failure);assert.equal(dispatches,1);
 }));
+test('a lost JavaScript launch result stays unresolved without session event support',()=>fixture(async f=>{
+ const failure=Error('original launch receipt lost'),warnings=[];let dispatches=0;
+ f.vscode.window.showWarningMessage=message=>warnings.push(message);
+ f.vscode.debug.startDebugging=async()=>{dispatches++;throw failure;};
+ const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ await assert.rejects(run(),error=>error===failure);
+ await assert.rejects(run(),error=>/unresolved/.test(error.message)&&error.cause===failure);
+ assert.equal(dispatches,1);assert.equal(warnings.length,1);assert.match(warnings[0],/may still be running/);
+}));
 test('JavaScript launch refusal after an observed session remains unresolved',()=>fixture(async f=>{
  let onStart,onEnd,session;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);
  f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
