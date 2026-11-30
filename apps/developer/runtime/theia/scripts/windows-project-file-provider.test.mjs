@@ -32,6 +32,31 @@ test('Theia provider routes project browse, read and existing-file save through 
  assert.equal(provider.capabilities & (4 | 8 | 16 | 4096 | 33554432),0);
  await assert.rejects(provider.writeFile('C:\\project\\new.cpp',Buffer.from('x'),{}),/read before saving/);
 });
+test('Unicode case folding cannot authorize a save to a different unread project file',async()=>{
+ const disk={capabilities:2,toFilePath:value=>value},original=Buffer.from('same'),files=new Map([['K.txt',Buffer.from(original)],['k.txt',Buffer.from(original)]]);let saves=0;
+ const channel={async read(path){const content=files.get(path);return{content,sha256:digestOf(content)};},async save(path,_expected,bytes){saves++;files.set(path,Buffer.from(bytes));return{sha256:digestOf(bytes)};}};
+ const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\K.txt');
+ await assert.rejects(provider.writeFile('C:\\project\\k.txt',Buffer.from('unexpected'),{}),/read before saving/);
+ assert.equal(saves,0);assert.equal(files.get('K.txt').toString(),'same');assert.equal(files.get('k.txt').toString(),'same');
+});
+test('a save invalidates other Unicode-folded baselines while ASCII path aliases still work',async()=>{
+ const disk={capabilities:2,toFilePath:value=>value},files=new Map([['K.txt',Buffer.from('same')],['k.txt',Buffer.from('same')]]);let saves=0;
+ const channel={async read(path){const content=files.get(path);return{content,sha256:digestOf(content)};},async save(path,_expected,bytes){saves++;files.set(path,Buffer.from(bytes));return{sha256:digestOf(bytes)};}};
+ const provider=projectProvider(disk,channel,'C:\\project');await provider.readFile('C:\\project\\K.txt');await provider.readFile('C:\\project\\k.txt');
+ await provider.writeFile('C:\\project\\K.txt',Buffer.from('edited'),{});await assert.rejects(provider.writeFile('C:\\project\\k.txt',Buffer.from('wrong'),{}),/read before saving/);
+ await provider.readFile('C:\\project\\k.txt');await provider.writeFile('C:\\project\\K.txt',Buffer.from('second'),{});assert.equal(saves,2);
+});
+test('Unicode folding cannot route a different project root to the original host',async()=>{
+ let reads=0,fallback=0;const disk={capabilities:2,toFilePath:value=>value,async readFile(){fallback++;}},channel={async read(){reads++;return{content:Buffer.from('wrong project'),sha256:digestOf('wrong project')};}};
+ const provider=projectProvider(disk,channel,'C:\\K');await assert.rejects(provider.readFile('C:\\k\\main.cpp'),/casing cannot be confirmed/i);
+ assert.equal(reads,0);assert.equal(fallback,0);
+});
+test('project watch delivers distinct Unicode-folded file changes',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let polled=false;const events=[];
+ const channel={async watchStart(){},async watchStop(){},async watchPoll(){if(polled)return{overflow:false,changes:[]};polled=true;return{overflow:false,changes:[{path:'K.txt',type:0},{path:'k.txt',type:0}]};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
+ try{await waitFor(()=>polled);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events.map(event=>event.resource.path.base).sort(),['k.txt','K.txt']);}finally{watch.dispose();provider.dispose();}
+});
 test('lost save acknowledgement invalidates the cached digest and is not retried', async () => {
  let saves = 0; const disk={capabilities:2,toFilePath:value=>value};
  const channel={async read(){return {content:Buffer.from('old'),sha256:'a'.repeat(64)};},async save(){saves++;throw Error('reply lost');}};

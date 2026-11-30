@@ -7,6 +7,10 @@ const { createHash } = require('node:crypto');
 function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   if (!path.isAbsolute(root) || path.normalize(root) !== root) throw Error('The original project path is invalid.');
   const versions = new Map(), generations = new Map(), saving = new Map(), readSequences = new Map(), acceptedReads = new Map(), listeners = new Set(), watchErrors = new Set(), watches = new Set();
+  // JavaScript Unicode lowercase is not Windows file identity. Only fold
+  // ASCII for authority keys; broader folding is used solely to invalidate
+  // possible aliases conservatively, never to authorize a different path.
+  const authorityKey = value => value.replace(/[A-Z]/g, char => char.toLowerCase());
   let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, hasMonitored = false, disposed = false;
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
   const reportWatchError = () => { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); };
@@ -15,7 +19,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     const known = new Set([...versions.keys(), ...readSequences.keys(), ...saving.keys()]);
     for (const key of known) {
       let candidate = key, changed = batch.overflow;
-      while (!changed && candidate) { changed = paths.has(candidate); const slash = candidate.lastIndexOf('/'); candidate = slash < 0 ? '' : candidate.slice(0, slash); }
+      while (!changed && candidate) { changed = paths.has(candidate.toLowerCase()); const slash = candidate.lastIndexOf('/'); candidate = slash < 0 ? '' : candidate.slice(0, slash); }
       if (changed) { versions.delete(key); generations.set(key, (generations.get(key) || 0) + 1); }
     }
   }
@@ -95,8 +99,11 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   const generation = key => generations.get(key) || 0;
   function relative(uri) {
     const file = disk.toFilePath(uri), candidate = path.relative(root, file);
-    if (candidate === '') return '';
     if (candidate === '..' || candidate.startsWith('..\\') || path.isAbsolute(candidate)) return null;
+    // win32.relative folds Unicode using JavaScript rules, which can claim
+    // two distinct Windows names are the same project. Refuse ambiguity.
+    if (authorityKey(path.normalize(file)) !== authorityKey(path.resolve(root, candidate || '.'))) throw Error('The original Windows project path casing cannot be confirmed.');
+    if (candidate === '') return '';
     return candidate.replace(/\\/g, '/');
   }
   const metadata = value => ({ type: value.directory ? 2 : 1, size: value.size, ctime: value.ctime, mtime: value.mtime });
@@ -126,7 +133,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       // A concurrently opening watch must bind its monitor before this read
       // establishes a version; otherwise initial startup invalidates the read.
       if (watches.size && (monitor === 'stopped' || monitor === 'starting')) await monitorQueue;
-      const key = r.toLowerCase(), active = saving.get(key);
+      const key = authorityKey(r), active = [...saving].find(([name]) => name.toLowerCase() === key.toLowerCase())?.[1];
       if (active) { const outcome = await active; if (!outcome.success) throw outcome.error; }
       const sequence = (readSequences.get(key) || 0) + 1; readSequences.set(key, sequence);
       const before = generation(key);
@@ -140,8 +147,11 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     async writeFile(uri, content, options) {
       const r = relative(uri); if (r === null) return disk.writeFile(uri, content, options);
       if (options?.overwrite === false) throw Error('The original project file already exists.');
-      const key = r.toLowerCase(), expected = versions.get(key); if (!expected || saving.has(key)) throw Error('The original project file must be read before saving.');
+      const key = authorityKey(r), expected = versions.get(key); if (!expected || [...saving.keys()].some(name => name.toLowerCase() === key.toLowerCase())) throw Error('The original project file must be read before saving.');
       versions.delete(key); // A lost acknowledgement must never trigger an automatic replay.
+      for (const name of new Set([...versions.keys(), ...readSequences.keys()])) if (name !== key && name.toLowerCase() === key.toLowerCase()) {
+        versions.delete(name); generations.set(name, generation(name) + 1);
+      }
       let finish, success = false, failure;
       saving.set(key, new Promise(resolve => { finish = resolve; })); generations.set(key, generation(key) + 1);
       const saveGeneration = generation(key);
