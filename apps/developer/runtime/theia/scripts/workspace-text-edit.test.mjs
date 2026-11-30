@@ -295,6 +295,14 @@ test('an unavailable edit calculation cannot partially apply a multi-file transa
  await assert.rejects(applyTextTransaction(h.workspace,edits,h.dependencies),/edit calculation.*unavailable/i);
  assert.deepEqual(h.values(),before);assert.equal(calls,2);assert.ok(h.resources.every(uri=>!h.undoRedo.getElements(uri).past.length));
 });
+test('line ending conversion counts inserted newlines before any workspace edit',async t=>{
+ for(const newline of ['\n','\r']) {
+  const h=fixture(t,['twice','twice']),before=h.values(),edits=h.edits();
+  edits[0].textEdit={range:new Range(1,1,1,1),text:newline.repeat(4*1024*1024),eol:1};
+  await assert.rejects(applyTextTransaction(h.workspace,edits,h.dependencies),/results exceed/);
+  assert.deepEqual(h.values(),before);assert.ok(h.resources.every(uri=>!h.undoRedo.getElements(uri).past.length));
+ }
+});
 test('version changes during async preparation and unsupported mixed workspace operations never mutate buffers or history',async t=>{
  const h=fixture(t),edits=h.edits(),before=h.values();let first=true;h.dependencies.minimalEdits=async(_,values)=>{if(first){first=false;h.models.get(h.resources[0].toString()).applyEdits([{range:new Range(1,1,1,1),text:'user '}]);}return values;};
  await assert.rejects(applyTextTransaction(h.workspace,edits,h.dependencies),/changed during preparation/);assert.equal(h.values()[0],'user '+before[0]);assert.deepEqual(h.values().slice(1),before.slice(1));assert.equal(h.resources.every(uri=>!h.undoRedo.getElements(uri).past.length),true);

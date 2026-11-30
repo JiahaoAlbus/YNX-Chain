@@ -149,6 +149,18 @@ async function readClosedDocument(fileService, resource, encoding) {
   return (await fileService.read(resource, { encoding, acceptTextOnly: true })).value.replace(/^\uFEFF/, '');
 }
 function matches(model, expected) { return !model.isDisposed() && model.getAlternativeVersionId() === expected.alternativeVersion && model.getEOL() === expected.eol && model.getValue() === expected.value; }
+function normalizedLength(text, eolLength) {
+  let length = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 13) {
+      const crlf = text.charCodeAt(i + 1) === 10;
+      length += eolLength - (crlf ? 2 : 1);
+      if (crlf) i++;
+    } else if (code === 10) length += eolLength - 1;
+  }
+  return length;
+}
 function refuse(message, warn) { warn(message); return { returnValue: undefined }; }
 function relocateResources(service, mappings) {
   const bySource = new Map(), destinations = new Set(), elements = new Set();
@@ -297,9 +309,9 @@ async function applyTextTransaction(workspace, edits, dependencies) {
         const previous = ordered[index - 1].range, next = ordered[index].range;
         if (previous.endLineNumber > next.startLineNumber || previous.endLineNumber === next.startLineNumber && previous.endColumn > next.startColumn) throw Error('Workspace edit ranges overlap. No files were changed.');
       }
-      let resultingSize = before.value.length;
-      for (const operation of operations) resultingSize += (operation.text || '').replace(/\r?\n/g, model.getEOL()).length - model.getValueInRange(operation.range).length;
-      if (eol !== undefined && (eol === 0 ? '\n' : '\r\n') !== model.getEOL()) resultingSize += (eol === 1 ? 1 : -1) * (model.getLineCount() - 1);
+      const finalEolLength = eol === undefined ? model.getEOL().length : eol === 0 ? 1 : 2;
+      let resultingSize = before.value.length + (finalEolLength - model.getEOL().length) * (model.getLineCount() - 1);
+      for (const operation of operations) resultingSize += normalizedLength(operation.text || '', finalEolLength) - normalizedLength(model.getValueInRange(operation.range), finalEolLength);
       if ((resultCharacters += resultingSize) > 8 * 1024 * 1024) throw Error('Workspace text edit results exceed 16 MiB of UTF-16 text. No files were changed.');
       prepared.push({ document, model, version, before, initialUndoRedoSnapshot: model.getInitialUndoRedoSnapshot(), operations, eol, encoding: document.getEncoding?.(), cursor: selections(document), snippet });
     }
