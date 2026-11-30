@@ -71,6 +71,23 @@ test('an unconfirmed compiler output stream never produces a complete log receip
  const {createOwnedCompilerLog}=require('./ts-operation-log.cjs'),app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fsp.mkdir(backend,{recursive:true});await fsp.copyFile(f.helper,path.join(backend,'ynx-process-tree'));
  const stat=await fsp.lstat(f.output),log=createOwnedCompilerLog({output:f.output,outputDevice:stat.dev,outputInode:stat.ino},{THEIA_APP_PROJECT_PATH:app});log.write('partial output');log.fail();assert.deepEqual(await log.finish(),{status:'unavailable'});assert.equal(await fsp.readFile(path.join(f.output,'.ynx-compiler.log'),'utf8'),'partial output');
 }));
+test('missing compiler log helper leaves the original output untouched and unavailable',{skip,timeout:10000},()=>fixture(async f=>{
+ const {createOwnedCompilerLog,readOriginalCompilerLog}=require('./ts-operation-log.cjs'),app=path.join(f.base,'missing-app');await fsp.mkdir(app);
+ const stat=await fsp.lstat(f.output),intent={output:f.output,outputDevice:stat.dev,outputInode:stat.ino},env={THEIA_APP_PROJECT_PATH:app};
+ const log=createOwnedCompilerLog(intent,env);log.write('compiler output');assert.deepEqual(await log.finish(),{status:'unavailable'});
+ assert.deepEqual(await readOriginalCompilerLog(intent,env,{status:'complete',bytes:0,sha256:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'}),{status:'unavailable'});
+ assert.deepEqual(await fsp.readdir(f.output),[]);
+}));
+test('compiler log can be written and read under the workspace-only sandbox',{skip,timeout:10000},()=>fixture(async f=>{
+ const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),escape=value=>value.replaceAll('\\','\\\\').replaceAll('"','\\"');
+ try{
+  const policy=`(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${escape(f.output)}"))`;
+  const write=spawnSync('/usr/bin/sandbox-exec',['-p',policy,f.helper,'--ts-log-write-fd'],{input:'compiler diagnostics\n',encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});
+  assert.equal(write.status,0,write.stderr);
+  const read=spawnSync('/usr/bin/sandbox-exec',['-p',policy,f.helper,'--ts-log-read-fd'],{encoding:'utf8',stdio:['ignore','pipe','pipe',fd]});
+  assert.equal(read.status,0,read.stderr);assert.equal(read.stdout,'compiler diagnostics\n');assert.deepEqual(await fsp.readdir(f.outside),[]);
+ }finally{fs.closeSync(fd);}
+}));
 test('descriptor writer rejects symlink, traversal and output collisions without touching targets',{skip},()=>fixture(async f=>{
  const fd=fs.openSync(f.output,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
  const run=(mode,name,input='')=>spawnSync(f.helper,[mode,name],{input,encoding:'utf8',stdio:['pipe','pipe','pipe',fd]});
