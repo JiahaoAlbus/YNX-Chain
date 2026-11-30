@@ -4,17 +4,51 @@ import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {createServer,createConnection} from 'node:net';
 import {once} from 'node:events';
+import {EventEmitter} from 'node:events';
+import {PassThrough} from 'node:stream';
 import {registerHooks} from 'node:module';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive,decodeJsDebugInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('JavaScript terminal input requires canonical base64 without silently changing bytes',()=>{
  for(const input of ['A','YR==','YW=J','@@==','YQ='])assert.throws(()=>decodeJsDebugInput(input),/invalid.*input/i);
  const original=Buffer.from([0,255,128,65]);assert.deepEqual(decodeJsDebugInput(original.toString('base64')),original);assert.deepEqual(decodeJsDebugInput(''),Buffer.alloc(0));
+});
+test('real JavaScript process output pauses until its slow client drains without losing bytes',{timeout:8000},async()=>{
+ const child=spawn(process.execPath,['-e','process.stdout.write(Buffer.alloc(2*1024*1024,65),()=>process.exit(0))'],{stdio:['ignore','pipe','pipe']}),socket=new PassThrough({highWaterMark:1024}),entry={consoleMode:'internalConsole',child};
+ const flow=createJsDebugOutputFlow(entry,socket);child.stdout.on('data',data=>flow.write('stdout',data));child.stderr.on('data',data=>flow.write('stderr',data));const done=once(child,'close');
+ try{
+  const deadline=Date.now()+2000;while(!child.stdout.isPaused()){if(Date.now()>deadline)throw Error('Expected original output backpressure');await new Promise(resolve=>setTimeout(resolve,5));}
+  await new Promise(resolve=>setTimeout(resolve,50));assert.equal(child.exitCode,null);assert.ok(socket.writableLength<256*1024);
+  let pending='',bytes=0;socket.setEncoding('utf8');socket.on('data',chunk=>{pending+=chunk;for(let at;(at=pending.indexOf('\n'))>=0;){const frame=JSON.parse(pending.slice(0,at));pending=pending.slice(at+1);assert.equal(frame.stream,'stdout');bytes+=Buffer.from(frame.data,'base64').length;}});socket.resume();
+  const [code,signal]=await done;assert.equal(code,0);assert.equal(signal,null);assert.equal(bytes,2*1024*1024);assert.equal(pending,'');
+ }finally{flow.dispose();socket.destroy();if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await done.catch(()=>{});}}
+});
+test('PTY output resumes after drain only while the original session remains active',()=>{
+ const socket=new EventEmitter();socket.destroyed=false;socket.writableEnded=false;socket.write=()=>false;let pauses=0,resumes=0;const entry={consoleMode:'integratedTerminal',child:{pause(){pauses++;},resume(){resumes++;}}};const flow=createJsDebugOutputFlow(entry,socket);
+ flow.write('stdout','x');assert.equal(pauses,1);socket.emit('drain');assert.equal(resumes,1);flow.write('stdout','y');entry.stopping=Promise.resolve();socket.emit('drain');assert.equal(resumes,1);flow.dispose();
+});
+test('verified output fence releases paused guardian pipes without waiting for the client',()=>{
+ const socket=new EventEmitter();socket.destroyed=false;socket.writableEnded=false;socket.write=()=>false;let paused=0,resumed=0;
+ const source=()=>({pause(){paused++;},resume(){resumed++;}}),entry={consoleMode:'internalConsole',child:{stdout:source(),stderr:source()}},flow=createJsDebugOutputFlow(entry,socket);
+ flow.write('stdout','last output');assert.equal(paused,2);flow.releaseAfterFence();assert.equal(resumed,2);entry.stopping=Promise.resolve();socket.emit('drain');assert.equal(resumed,2);flow.dispose();
+});
+test('output fence preserves binary and split output until both original streams end',()=>{
+ const token='a'.repeat(64),seen={stdout:[],stderr:[]};let completed=0;
+ const fence=createJsDebugOutputFence(token,(stream,bytes)=>seen[stream].push(bytes),()=>completed++);
+ const marker=stream=>Buffer.from(`\0YNX-JS-${token}-${stream}\0`),out=Buffer.from([0,255,65,0,66]),err=Buffer.from('original error');
+ const first=Buffer.concat([out,marker('stdout')]),second=Buffer.concat([err,marker('stderr')]);for(const byte of first)fence.write('stdout',Buffer.from([byte]));
+ assert.equal(completed,0);for(const byte of second)fence.write('stderr',Buffer.from([byte]));assert.equal(completed,1);assert.equal(fence.complete(),true);assert.deepEqual(Buffer.concat(seen.stdout),out);assert.deepEqual(Buffer.concat(seen.stderr),err);
+ assert.throws(()=>fence.write('stdout',Buffer.from('late')),/after its fence/);
+});
+test('output fence immediately forwards short interactive prompts',()=>{
+ const output=[],fence=createJsDebugOutputFence('a'.repeat(64),(stream,bytes)=>output.push([stream,bytes.toString()]),()=>assert.fail('fence not yet complete'));
+ fence.write('stdout',Buffer.from('Enter value: '));assert.deepEqual(output,[['stdout','Enter value: ']]);
+ fence.write('stdout',Buffer.from([0]));assert.equal(output.length,1);fence.write('stdout',Buffer.from('not-a-marker'));assert.equal(output[1][1],'\0not-a-marker');
 });
 
 test('current JavaScript supervisor loads with the retained sealed PTY dependency contract',async()=>{

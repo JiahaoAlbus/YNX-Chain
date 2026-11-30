@@ -20,17 +20,27 @@ if (process.argv[2] === '--ynx-watchdog') {
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>{});
   const channel=connect(process.env.YNX_JS_DEBUG_SOCKET);channel.setEncoding('utf8');let buffer='',target;
   const send=value=>channel.write(JSON.stringify(value)+'\n');
-  channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid}));
-  channel.on('error',()=>{if(target)target.kill('SIGTERM');});
+  channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid,outputFenceVersion:1}));
+  const stopOriginalTarget=()=>{if(target&&target.exitCode===null&&target.signalCode===null)target.kill('SIGTERM');};
+  channel.on('error',stopOriginalTarget);
   channel.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(message.kind!=='target'||target)continue;
-    target=spawn(message.executable,message.args,{cwd:message.cwd,env:message.env,stdio:'inherit'});
+    const fence=/^[a-f0-9]{64}$/.test(message.outputFence||'')?message.outputFence:undefined;
+    target=spawn(message.executable,message.args,{cwd:message.cwd,env:message.env,stdio:fence?['inherit','pipe','pipe']:'inherit'});
+    if(fence){process.stdout.on('error',()=>{});process.stderr.on('error',()=>{});target.stdout.pipe(process.stdout,{end:false});target.stderr.pipe(process.stderr,{end:false});}
     let targetError;
     // ChildProcess emits both error and close after a failed spawn. Publish
     // one original result only after the corresponding close has arrived.
-    target.once('error',error=>{targetError=error;});
-    target.once('close',(code,signal)=>send({op:'target-exit',code,signal,...(targetError?{error:targetError.message}:{})}));
+    let pendingTimer;target.once('error',error=>{targetError=error;});
+    if(fence)target.once('exit',()=>{pendingTimer=setTimeout(()=>send({op:'target-output-pending'}),2000);pendingTimer.unref?.();});
+    target.once('close',(code,signal)=>{
+      clearTimeout(pendingTimer);
+      const result={op:'target-exit',code,signal,...(targetError?{error:targetError.message}:{})};
+      if(!fence){send(result);return;}
+      const mark=(stream,name)=>new Promise((resolve,reject)=>stream.write(Buffer.from(`\0YNX-JS-${fence}-${name}\0`),error=>error?reject(error):resolve()));
+      Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>send(result),error=>send({...result,error:error.message||'Output fence failed'}));
+    });
   }});
-  channel.on('close',()=>{if(target)target.kill('SIGTERM');});
+  channel.on('close',stopOriginalTarget);
 } else {
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--version') { process.stdout.write(process.version + '\n'); process.exit(0); }
@@ -70,6 +80,7 @@ function processFrames() {
       const message = JSON.parse(line);
       if (message.kind === 'ready' && !stopping) { admitted = true;inputMode=message.inputMode;inputReceipts=inputMode==='internalConsole'&&message.inputReceipts===true;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
       else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping)process.stdin.resume(); }
+      else if (message.kind === 'notice') { if(typeof message.message!=='string'||message.message.length>1024)throw Error('Invalid JavaScript session notice');process.stderr.write(message.message+'\n'); }
       else if (message.kind === 'output') {
         if (!['stdout','stderr'].includes(message.stream) || typeof message.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(message.data)) throw Error('Invalid JavaScript output frame');
         const bytes=Buffer.from(message.data,'base64');if(bytes.toString('base64')!==message.data)throw Error('Invalid JavaScript output frame');

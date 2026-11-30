@@ -30,6 +30,47 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
 export function assertJsDebugLaunchActive(isClosed, entry) {
   if (isClosed() || entry.stopping) throw Error('JavaScript debug connection closed before target launch');
 }
+export function createJsDebugOutputFlow(entry, socket) {
+  let paused=false,disposed=false;
+  const active=()=>!disposed&&!socket.destroyed&&!socket.writableEnded&&!entry.closed&&!entry.stopping;
+  const sources=()=>entry.consoleMode==='integratedTerminal'?[entry.child]:[entry.child.stdout,entry.child.stderr];
+  const onDrain=()=>{
+    paused=false;
+    if(!active())return;
+    try { for(const source of sources())source.resume(); } catch { socket.destroy(); }
+  };
+  const dispose=()=>{if(disposed)return;disposed=true;socket.off('drain',onDrain);socket.off('close',dispose);};
+  socket.once('close',dispose);
+  return {
+    write(stream,data) {
+      if(!active())return;
+      try {
+        const writable=socket.write(JSON.stringify({kind:'output',stream,data:Buffer.from(data).toString('base64')})+'\n');
+        if(!writable&&!paused){paused=true;for(const source of sources())source.pause();socket.once('drain',onDrain);}
+      } catch { socket.destroy(); }
+    },
+    // After both fenced streams have ended, only the guardian's pipe EOFs
+    // remain. Resume those pipes so its close can be observed even if the
+    // client socket is still draining already-enqueued output.
+    releaseAfterFence() { if(!paused||!active())return;paused=false;socket.off('drain',onDrain);try{for(const source of sources())source.resume();}catch{socket.destroy();} },
+    dispose,
+  };
+}
+export function createJsDebugOutputFence(token, output, complete) {
+  if(!/^[a-f0-9]{64}$/.test(token||''))throw Error('Invalid JavaScript output fence');
+  const states=Object.fromEntries(['stdout','stderr'].map(stream=>[stream,{marker:Buffer.from(`\0YNX-JS-${token}-${stream}\0`),buffer:Buffer.alloc(0),seen:false}]));
+  return {
+    write(stream,chunk) {
+      const state=states[stream];if(!state||state.seen)throw Error('Unexpected JavaScript output after its fence');
+      const bytes=Buffer.concat([state.buffer,Buffer.from(chunk)]),at=bytes.indexOf(state.marker);
+      if(at>=0){if(at)output(stream,bytes.subarray(0,at));if(at+state.marker.length!==bytes.length)throw Error('Unexpected JavaScript output after its fence');state.buffer=Buffer.alloc(0);state.seen=true;if(states.stdout.seen&&states.stderr.seen)complete();return;}
+      let keep=Math.min(bytes.length,state.marker.length-1);
+      while(keep>0&&!bytes.subarray(bytes.length-keep).equals(state.marker.subarray(0,keep)))keep--;
+      if(bytes.length>keep)output(stream,bytes.subarray(0,bytes.length-keep));state.buffer=keep?Buffer.from(bytes.subarray(bytes.length-keep)):Buffer.alloc(0);
+    },
+    complete:()=>states.stdout.seen&&states.stderr.seen,
+  };
+}
 export const JS_DEBUG_PINS = Object.freeze({
   'src/extension.js': '06ec7bec3fc7023f09c1ee2ebad2f0e360f62abb5ecc77401a89e4a8fa11b846',
   'src/bootloader.js': 'd5d4ca4d1e87d5840042a4ad93221bae84596d69c459e9c3d3210d77a4401ff2',
@@ -130,6 +171,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
         }
       entry.data?.dispose();entry.exit?.dispose();
+      entry.outputFlow?.dispose();
       launches.delete(entry.id);if(!failure)leased.delete(entry.port);
       for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
@@ -152,7 +194,13 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         if(!entry && message.op!=='input' && message.op!=='resize' && message.op!=='stop') {
           if(message.credential!==credential||message.projectId!==context.id||stopped)throw Error('JavaScript debug project admission was refused');
           if(message.op==='guard'){
-            entry=launches.get(message.launchId);if(!entry||entry.phase!=='running'||entry.guard||entry.child?.pid!==message.pid)throw Error('JavaScript guardian binding was refused');entry.guard=socket;guard=true;reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias});return;
+            entry=launches.get(message.launchId);if(!entry||entry.phase!=='running'||entry.guard||entry.child?.pid!==message.pid)throw Error('JavaScript guardian binding was refused');entry.guard=socket;guard=true;
+            let outputFence;
+            if(message.outputFenceVersion===1&&entry.consoleMode==='internalConsole'){
+              outputFence=randomBytes(32).toString('hex');entry.outputFlow=createJsDebugOutputFlow(entry,entry.launchSocket);
+              entry.outputFence=createJsDebugOutputFence(outputFence,(stream,bytes)=>entry.outputFlow.write(stream,bytes),()=>{if(entry.targetExit){entry.outputFlow.releaseAfterFence();void retire(entry).catch(warn);}});
+            }
+            reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);reply({kind:'cancelled'});return;}
@@ -203,7 +251,8 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           entry.targetArgs=[...(entry.noDebug?[]:[`--inspect=127.0.0.1:${entry.port}`]),...message.args];entry.targetEnv=targetEnv;entry.targetCwd=cwd;
           const guardianEnv={...targetEnv,YNX_JS_DEBUG_SOCKET:path,YNX_JS_DEBUG_CREDENTIAL:credential,YNX_JS_DEBUG_LAUNCH:entry.id,YNX_LOCAL_PROJECT_ID:context.id};delete guardianEnv.NODE_OPTIONS;delete guardianEnv.VSCODE_INSPECTOR_OPTIONS;
           const argv=['-p',entry.noDebug?basePolicy:jsDebugSessionPolicy(basePolicy,entry.port),node,join(dirname(node),'local-js-debug-launcher.mjs'),'--ynx-guardian'];
-          const output=(stream,data)=>reply({kind:'output',stream,data:Buffer.from(data).toString('base64')});
+          entry.launchSocket=socket;
+          const output=(stream,data)=>{if(!entry.outputFence){reply({kind:'output',stream,data:Buffer.from(data).toString('base64')});return;}try{entry.outputFence.write(stream,data);}catch(error){warn(error);socket.destroy();}};
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
           const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();reply(jsTargetExitFrame(entry.targetExit));retire(entry).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
@@ -211,7 +260,13 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
-        if(guard){if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};await retire(entry);return;}
+        if(guard){
+          if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
+          if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
+          entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
+          if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
+          if(!entry.outputFence||entry.outputFence.complete()||message.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
+        }
         if(message.op==='stop'){await retire(entry);return;}
         if(message.op==='input'){
           const bytes=decodeJsDebugInput(message.data);
