@@ -288,8 +288,8 @@ test('ordinary real terminal disposal retains upstream behavior; shutdown drops 
 async function asyncPythonAdapterFixture(options={}) {
  const helper=require('../../ynx-workbench/lib/python-terminal-creation');helper.registerCompiledCreationContract(helper.CONTRACT);
  const sockets=[],factories=new Map(),calls=[],errors=[],events=new Emitter();let sessionNumber=0;
- const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});options.onWrite?.(message,socket);if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
- const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});options.onPty?.(input.pty);if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
+ const socketFactory=()=>{const socket=new NodeEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>{};socket.write=raw=>{const message=JSON.parse(raw);calls.push({id:message.op,socket,...(message.op==='input'?{data:message.data}:{})});options.onWrite?.(message,socket);if(message.op==='start')queueMicrotask(()=>socket.emit('data',JSON.stringify({kind:'ready'})+'\n'));if(message.op==='stop'&&!options.manualStop)socket.emit('data',JSON.stringify({kind:'stop-result'})+'\n');};socket.end=()=>{socket.destroyed=true;};sockets.push(socket);queueMicrotask(()=>socket.emit('connect'));return socket;};
+ const api={EventEmitter:Emitter,DebugAdapterInlineImplementation:class{constructor(value){Object.assign(this,value);}},debug:{registerDebugAdapterDescriptorFactory(type,factory){factories.set(type,factory);return{dispose(){}};},onDidTerminateDebugSession:events.event},commands:{executeCommand(id,...args){calls.push({id,args});return options.command?.(id,args)??Promise.resolve(true);}},window:{showErrorMessage:message=>options.onNotice?.(message),createTerminal(input){helper.takeCreationAttributes(input);calls.push({id:'createTerminal'});options.onPty?.(input.pty);if(options.openImmediately)input.pty.open({columns:80,rows:24});const terminal={id:{promise:options.idPromise??Promise.resolve('OWNED_TERMINAL')},show(){calls.push({id:'showTerminal'});}};return terminal;}}};
  const module={exports:{}},source=readFileSync(new URL('../../ynx-workbench/lib/plugin-vscode-init-adapter.js',import.meta.url),'utf8');
  vm.runInNewContext(source,{module,exports:module.exports,require:id=>id==='node:net'?{connect:socketFactory}:id==='./python-terminal-creation'?helper:require(id),process,Buffer,setTimeout,clearTimeout,console:{error:(...args)=>errors.push(args)}});
  module.exports.adaptLocalDebugging(api,{YNX_WORKSPACE_MODE:'local',YNX_DEBUG_SOCKET:'/TEST_ONLY/debug.sock',YNX_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_DEBUG_PROJECT:'TEST_ONLY',YNX_LOCAL_PROJECT_ID:'TEST_ONLY'});
@@ -299,6 +299,19 @@ async function asyncPythonAdapterFixture(options={}) {
 }
 const flushPythonCallbacks=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
+test('Python adapter waits for the original stop response and surfaces cleanup failure',async()=>{
+ for(const result of ['stop-result','error']){const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});
+  try{const run=await f.open();run.adapter.dispose();assert.equal(run.socket.destroyed,false);assert.equal(f.calls.filter(item=>item.id==='stop').length,1);
+   run.socket.emit('data',JSON.stringify(result==='error'?{kind:'error',message:'cleanup failed'}:{kind:'stop-result'})+'\n');await flushPythonCallbacks();assert.equal(run.socket.destroyed,true);assert.equal(f.calls.filter(item=>item.id==='stop').length,1);assert.equal(notices.length,result==='error'?1:0);
+  }finally{f.dispose();}
+ }
+});
+test('Python stop transport loss reports an unconfirmed result without replay',async()=>{
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});
+ try{const run=await f.open();run.adapter.dispose();assert.equal(run.socket.destroyed,false);run.socket.emit('close');await flushPythonCallbacks();assert.equal(run.socket.destroyed,true);assert.equal(f.calls.filter(item=>item.id==='stop').length,1);assert.equal(notices.length,1);assert.match(notices[0],/unconfirmed/i);
+  run.socket.emit('data','{"kind":"stop-result"}\n');assert.equal(f.calls.filter(item=>item.id==='stop').length,1);
+ }finally{f.dispose();}
+});
 test('actual Python lifecycle rejection stops the adapter before it creates or starts a terminal',async()=>{
  for(const reason of ['replacement','timeout']){
   const owner=fixture();owner.lifecycle.contextTimeoutMs=20;let release,entered;const waiting=new Promise(resolve=>entered=resolve);

@@ -108,6 +108,31 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           return terminalAbandonment ||= Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.abandon', terminalCapability))
             .catch(error => console.error('Python terminal cleanup:', error)).finally(releaseTerminal);
         };
+        const requestStop = () => {
+          if (socket.destroyed) return;
+          let remaining = buffer, settled = false, timer;
+          const finish = error => {
+            if (settled) return; settled = true; clearTimeout(timer); socket.off('data', onData); socket.off('close', onClose);
+            if (error) {
+              try { console.error('Python debug cleanup:', error); } catch {}
+              try { Promise.resolve(api.window?.showErrorMessage?.('Python debug cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
+            }
+            if (!socket.destroyed) socket.end();
+          };
+          const onClose = () => finish(Error('Python debug stop response was not received'));
+          const onData = chunk => {
+            remaining += chunk; if (Buffer.byteLength(remaining) > 8 * 1024 * 1024) return finish(Error('Invalid Python debug stop response'));
+            for (let end; (end = remaining.indexOf('\n')) >= 0;) {
+              const line = remaining.slice(0, end); remaining = remaining.slice(end + 1);
+              let message; try { message = JSON.parse(line); } catch { return finish(Error('Invalid Python debug stop response')); }
+              if (message.kind === 'stop-result') return finish();
+              if (message.kind === 'error') return finish(Error('Python debug cleanup is unconfirmed'));
+            }
+          };
+          socket.on('data', onData); socket.once('close', onClose);
+          timer = setTimeout(() => finish(Error('Python debug stop response timed out')), 22000); timer.unref?.();
+          try { socket.write(JSON.stringify({ op: 'stop' }) + '\n'); } catch (error) { finish(error); }
+        };
         const dispose = (force = false) => {
           if (!force && terminal && !terminalExited && graceful) {
             // A normal DAP termination can precede the PTY's final data/exit.
@@ -116,11 +141,10 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             return;
           }
           if (disposed) return; disposed = true;
-          try { if (!socket.destroyed) socket.write(JSON.stringify({ op: 'stop' }) + '\n'); }
-          catch (error) { try { console.error('Python debug stop transport:', error); } catch {} }
+          requestStop();
           pendingInput.length = 0; pendingInputBytes = 0; inputHighSurrogate = '';
           if (!graceful) testDebugAttempts.get(session.configuration.__ynxTestAdapterRequest)?.cancel();
-          clearTimeout(timeout); clearTimeout(drainTimer); cleanup(); socket.end();
+          clearTimeout(timeout); clearTimeout(drainTimer); cleanup();
           // Result widgets are user-owned after process completion. Disposing
           // the adapter must not discard their transcript or actual exit code.
           if (!terminal || terminalClosed) releaseTerminal();

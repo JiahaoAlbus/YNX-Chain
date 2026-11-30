@@ -300,7 +300,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
   const server = createServer(socket => {
     sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
-    const send = message => { if (!socket.destroyed) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
+    const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
     const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
     async function start(request) {
       if (stopped || faulted || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
@@ -316,7 +316,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         }
       }
       catch (error) { preparing--; if (error?.code === 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN') { faulted = true; reportCleanup(error); } throw error; }
-      let child, terminal, childDone, terminalEnded = false, terminated = false, stopPromise, launch, reverse;
+      let child, terminal, childDone, terminalEnded = false, terminated = false, explicitStop = false, stopPromise, launch, reverse;
       const escape = path => path.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
       const policy = debugSessionPolicy(basePolicy, allocation.ports, bootstrap) + (bootstrapProof ? bootstrapProof.paths.map(path => `\n(allow file-read* (literal "${escape(path)}"))`).join('') + bootstrapProof.ancestors.map(path => `\n(allow file-read-metadata (literal "${escape(path)}"))`).join('') : '');
       async function stop() {
@@ -363,8 +363,9 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
         child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
-        child.once('close', (code, signal) => { void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
+        child.once('close', (code, signal) => { if (!explicitStop) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
         session.receive = async message => {
+          if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
           if (terminated) throw Error('Debug session has ended');
           if (message.op === 'dap') {
             const dap = message.message;
@@ -410,7 +411,6 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
             child.stdin.write(encodeDap({ type: 'response', seq: 0, request_seq: reverse.seq, command: 'runInTerminal', success: true, body: { processId: terminal.pid } }));
             send({ kind: 'terminalReady', pid: terminal.pid });
           } else if (forwardDebugTerminalControl(message, terminal, terminalEnded)) { /* Already delivered or the original PTY has exited. */ }
-          else if (message.op === 'stop') { socket.end(); await stop(); }
           else throw Error('Unknown debug session operation');
         };
         send({ kind: 'ready', sessionId: session.id, ports: allocation.ports });

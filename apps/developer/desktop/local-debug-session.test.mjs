@@ -107,6 +107,15 @@ test('debugpy adapter exit reports cleanup failure before closing its transport'
   const states=f.supervisor.sessionStates();assert.equal(states.length,1);assert.ok(Number.isSafeInteger(states[0].adapterPid)&&states[0].adapterPid>0);process.kill(states[0].adapterPid,'SIGTERM');
   const error=await rpc.message('error',message=>/cleanup could not be verified/i.test(message.message));assert.match(error.message,/cleanup could not be verified/i);assert.equal(rpc.messages.some(message=>message.kind==='exit'),false);rpc.close();
 }, { setupRuntime: async root => {const runtime=join(root,'cleanup-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
+test('explicit Python debug stop reports cleanup failure before closing its transport', async () => fixture(async f => {
+  f.expectedCleanupFailure = true;const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
+  const error=await until(()=>{const found=rpc.messages.find(message=>message.kind==='error');if(found)return found;if(rpc.socket.destroyed)throw Error('Stop transport closed before reporting cleanup failure');});
+  assert.match(error.message,/cleanup is unverified/i);rpc.close();
+}, { setupRuntime: async root => {const runtime=join(root,'explicit-stop-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
+test('explicit Python debug stop returns its original result before closing', async () => fixture(async f => {
+  const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
+  assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});rpc.close();await until(()=>f.supervisor.activeSessions()===0);
+}));
 test('official debugpy integratedTerminal uses real node-pty and same standard launch lifecycle', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc); rpc.close(); }));
 test('official debugpy debugs a Python file in a special-character project path', async () => fixture(async f => { const rpc = await admitted(f); await launch(f, 'integratedTerminal', rpc, '.'); rpc.close(); }, {}, { project: '项目 # % space', target: '目标 # %?.py' }));
 test('ordinary host still denies fixed debug ports, bind zero, and session cannot bind or connect another endpoint', async () => fixture(async f => {
