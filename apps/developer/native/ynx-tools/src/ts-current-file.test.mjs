@@ -361,6 +361,12 @@ test('TypeScript saves only admitted project documents instead of the global sav
  f.api.workspace.textDocuments=[f.document,projectConfig,foreign];f.api.workspace.saveAll=async()=>{saved.push('GLOBAL');return false;};
  assert.equal(await f.runner.start(),false);assert.deepEqual(saved,['source','config']);assert.equal(f.calls.length,0);
 }));
+test('editing a saved JSONC project configuration during compilation prevents stale launch', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),configPath=path.join(root,'tsconfig.base.jsonc');await fs.writeFile(configPath,'{}');await fs.writeFile(path.join(root,'tsconfig.json'),'{"extends":"./tsconfig.base.jsonc"}');
+ const config={uri:{scheme:'file',fsPath:configPath},version:1,isDirty:false,save:async()=>true};f.api.workspace.textDocuments=[f.document,config];
+ const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);config.version++;config.isDirty=true;
+ f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
+}));
 test('cancel retires a pending TypeScript save before its reply and allows retry without late revival', () => lifecycle(async f => {
  let reply,result;const save=()=>new Promise(resolve=>reply=resolve);f.document.save=save;f.api.workspace.saveAll=save;
  const pending=f.runner.start().then(v=>{result=v;return v},e=>{result=e.message;return e.message});await waitUntil(()=>reply);f.runner.cancel();

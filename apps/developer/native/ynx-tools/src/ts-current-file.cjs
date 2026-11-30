@@ -201,7 +201,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         if (!saved) return false;
         if (candidate.isClosed || candidate.isDirty || candidate.uri.fsPath !== candidatePath) throw Error('The TypeScript file changed after saving. Run it again.');
         // Fence compilation inputs; unrelated project notes may still be edited.
-        if (candidate === document || /\.(?:[cm]?[jt]sx?|json)$/i.test(candidatePath))
+        if (candidate === document || /\.(?:[cm]?[jt]sx?|jsonc?)$/i.test(candidatePath))
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
       }
       version = document.version; validate();
