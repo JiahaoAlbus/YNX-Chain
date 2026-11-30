@@ -4,9 +4,9 @@ const { realpath, lstat, stat } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
-// Runner instances belonging to one live debug host must not replay an
-// unresolved launch when an extension is reactivated in the same process.
-const hostLaunches = new WeakMap();
+// Theia may recreate the API wrapper while keeping its debug event owner.
+// Keep both event identities so unrelated hosts do not share an admission.
+const hostLaunches = new WeakMap(), trackedHostLaunches = new WeakMap();
 async function fileVersion(file) {
   try {
     const [link, target] = await Promise.all([lstat(file, { bigint: true }), stat(file, { bigint: true })]);
@@ -17,11 +17,14 @@ async function fileVersion(file) {
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.
 function createJsCurrentFile(vscode, environment = process.env, context) {
-  let shared = hostLaunches.get(vscode.debug);
-  if (!shared) { shared = { starting: false, unresolved: undefined }; hostLaunches.set(vscode.debug, shared); }
+  const startEvent = vscode.debug.onDidStartDebugSession, endEvent = vscode.debug.onDidTerminateDebugSession;
+  const tracking = typeof startEvent === 'function' && typeof endEvent === 'function';
+  let owners = hostLaunches, key = vscode.debug;
+  if (tracking) { owners = trackedHostLaunches.get(startEvent); if (!owners) { owners = new WeakMap(); trackedHostLaunches.set(startEvent, owners); } key = endEvent; }
+  let shared = owners.get(key);
+  if (!shared) { shared = { starting: false, unresolved: undefined }; owners.set(key, shared); }
   let disposed = false, pending;
   const jobs = new Map(), listeners = [];
-  const tracking = typeof vscode.debug.onDidStartDebugSession === 'function' && typeof vscode.debug.onDidTerminateDebugSession === 'function';
   function releaseListeners() {
     if (!disposed || jobs.size) return;
     for (const listener of listeners.splice(0)) listener.dispose();

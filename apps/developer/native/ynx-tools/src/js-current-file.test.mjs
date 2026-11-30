@@ -156,6 +156,22 @@ test('a replacement runner retains a refused launch with an observed session',()
  const replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
  await assert.rejects(replacement(),/unresolved/);assert.equal(dispatches,1);
 }));
+test('Theia debug API wrappers over the same event owner retain an unknown launch',()=>fixture(async f=>{
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {DebugExtImpl}=runtime('@theia/plugin-ext/lib/plugin/debug/debug-ext'),backend=new DebugExtImpl(),failure=Error('original wrapper launch lost');let dispatches=0;
+ const wrapper=()=>({get onDidStartDebugSession(){return backend.onDidStartDebugSession;},get onDidTerminateDebugSession(){return backend.onDidTerminateDebugSession;},startDebugging:async()=>{dispatches++;throw failure;}});
+ const firstApi={...f.vscode,debug:wrapper()},nextApi={...f.vscode,debug:wrapper()};
+ assert.notEqual(firstApi.debug,nextApi.debug);assert.equal(firstApi.debug.onDidStartDebugSession,nextApi.debug.onDidStartDebugSession);
+ const original=createJsCurrentFile(firstApi,f.environment,{subscriptions:[]});await assert.rejects(original(),error=>error===failure);
+ const replacement=createJsCurrentFile(nextApi,f.environment,{subscriptions:[]});await assert.rejects(replacement(),error=>error.cause===failure&&/unresolved/.test(error.message));assert.equal(dispatches,1);
+}));
+test('different debug event-owner pairs do not share an unresolved launch',()=>fixture(async f=>{
+ const event=()=>({dispose(){}}),endA=()=>({dispose(){}}),endB=()=>({dispose(){}}),failure=Error('first host failed');let second=0;
+ const firstApi={...f.vscode,debug:{onDidStartDebugSession:event,onDidTerminateDebugSession:endA,startDebugging:async()=>{throw failure;}}};
+ const otherApi={...f.vscode,debug:{onDidStartDebugSession:event,onDidTerminateDebugSession:endB,startDebugging:async()=>{second++;return true;}}};
+ await assert.rejects(createJsCurrentFile(firstApi,f.environment,{subscriptions:[]})(),error=>error===failure);
+ assert.equal(await createJsCurrentFile(otherApi,f.environment,{subscriptions:[]})(),true);assert.equal(second,1);
+}));
 test('JavaScript launch refusal after an observed session remains unresolved',()=>fixture(async f=>{
  let onStart,onEnd,session;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);
  f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
