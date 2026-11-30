@@ -1,0 +1,23 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c8063949d225d14602a575b5f80fd5b3d60405190815260200160405180910390f3fea264697066735822122064887f763c2f1a29d0b76e8cfe9938853555b2e885125a48f6c49e271c29880c64736f6c63430008180033",
+  "methodIdentifiers": {
+    "size()": "949d225d"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "size",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\n\ncontract ReturnDataSize {\n    function size() external pure returns (uint256 length) {\n        assembly {\n            length := returndatasize()\n        }\n    }\n}\n"
+}

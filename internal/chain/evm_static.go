@@ -584,6 +584,9 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			clear(target[copied:])
 		case op == 0x38 && vm.allowIDEOpcodes: // CODESIZE
 			vm.stack = append(vm.stack, big.NewInt(int64(len(code))))
+		case op == 0x3d && vm.allowIDEOpcodes: // RETURNDATASIZE
+			// The buffer starts empty, and this interpreter has no child calls.
+			vm.pushIDEUint64(0)
 		case op == 0x46 && vm.allowIDEOpcodes: // CHAINID
 			if vm.chainID <= 0 {
 				return evmStaticResult{}, errEVMStaticChainIDUnavailable
