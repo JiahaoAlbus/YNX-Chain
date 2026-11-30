@@ -61,7 +61,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         let socket;
         try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
         catch (error) { cleanup(); socket?.destroy(); throw error; }
-        let ready = false, disposed = false, graceful = false, terminationPublished = false, buffer = '', terminal, terminalExited = false, terminalRequest;
+        let ready = false, disposed = false, startDispatched = false, graceful = false, terminationPublished = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
@@ -110,6 +110,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         };
         const requestStop = () => {
           if (socket.destroyed) return;
+          if (!startDispatched) { socket.end(); return; }
           let remaining = buffer, settled = false, timer;
           const finish = error => {
             if (settled) return; settled = true; clearTimeout(timer); socket.off('data', onData); socket.off('close', onClose);
@@ -171,8 +172,8 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           }
           dispose(true);
         }
-        socket.once('connect', () => send({ op: 'start', credential: environment.YNX_DEBUG_CREDENTIAL,
-          projectId: environment.YNX_DEBUG_PROJECT, requestId: randomUUID(), command: descriptor.command, args: descriptor.args, options: descriptor.options }));
+        socket.once('connect', () => { if (disposed) return; startDispatched = true; send({ op: 'start', credential: environment.YNX_DEBUG_CREDENTIAL,
+          projectId: environment.YNX_DEBUG_PROJECT, requestId: randomUUID(), command: descriptor.command, args: descriptor.args, options: descriptor.options }); });
         socket.on('error', fail);
         socket.on('close', () => {
           // Socket close can precede completion of async bind/finish handlers.
