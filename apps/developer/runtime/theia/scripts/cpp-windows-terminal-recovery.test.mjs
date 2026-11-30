@@ -60,6 +60,22 @@ test('Windows recovery does not send a partial Unicode character after task stat
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const until=Date.now()+3000;for(;;){if(check())return;if(Date.now()>until)throw Error('Original terminal did not update');await new Promise(resolve=>setTimeout(resolve,10));}}
 function ui(){let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open({columns:80,rows:24});}};}}};return{vscode,text:()=>text};}
+test('a stalled read-only recovery query can retry without applying its stale late reply',async()=>{
+ const request=randomUUID(),calls=[];let release;const snapshot=text=>({op:'snapshot',request,first:0,next:Buffer.byteLength(text),output:[{offset:0,data:Buffer.from(text).toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false});
+ const channel={call(frame){calls.push(frame);if(frame.op==='inspect'&&calls.filter(row=>row.op==='inspect').length===1)return new Promise(resolve=>release=resolve);if(frame.op==='inspect')return Promise.resolve(snapshot('fresh'));throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10,inspectTimeoutMs:20});
+ try{
+  const outcome=await Promise.race([waitFor(()=>view.ended).then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),200))]);assert.equal(outcome,true);
+  assert.match(viewUi.text(),/fresh/);release(snapshot('stale'));await new Promise(resolve=>setImmediate(resolve));assert.doesNotMatch(viewUi.text(),/stale/);assert.equal(calls.filter(row=>row.op==='inspect').length,2);
+ }finally{release?.(snapshot('stale'));view.pty.close();}
+});
+test('recovery limits stalled read-only queries and resumes once one original call settles',async()=>{
+ const request=randomUUID(),calls=[],releases=[];const snapshot=text=>({op:'snapshot',request,first:0,next:Buffer.byteLength(text),output:[{offset:0,data:Buffer.from(text).toString('base64')}],ended:true,code:0,unknown:false,outputUnavailable:false});
+ const channel={call(frame){calls.push(frame);if(frame.op==='inspect'&&calls.length<=2)return new Promise(resolve=>releases.push(resolve));if(frame.op==='inspect')return Promise.resolve(snapshot('current'));throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10,inspectTimeoutMs:20});
+ try{
+  await waitFor(()=>releases.length===2);await new Promise(resolve=>setTimeout(resolve,100));assert.equal(calls.length,2);assert.match(viewUi.text(),/recovery is unavailable/i);
+  releases[0](snapshot('obsolete'));await waitFor(()=>view.ended);assert.equal(calls.length,3);assert.match(viewUi.text(),/current/);releases[1](snapshot('obsolete'));await new Promise(resolve=>setImmediate(resolve));assert.doesNotMatch(viewUi.text(),/obsolete/);
+ }finally{for(const release of releases)release(snapshot('obsolete'));view.pty.close();}
+});
 test('recovered Windows view bounds oversized resize and ignores zero dimensions',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};return{op:'control-accepted',request};}},view=createWindowsRecoveredTerminal(ui().vscode,channel,request,{intervalMs:10000});
  try{await waitFor(()=>calls.some(frame=>frame.op==='resize'));view.pty.setDimensions({columns:0,rows:24});view.pty.setDimensions({columns:1200,rows:1500});await new Promise(resolve=>setTimeout(resolve,80));assert.deepEqual(calls.filter(frame=>frame.op==='resize').map(({cols,rows})=>[cols,rows]),[[80,24],[1000,1000]]);}

@@ -4,15 +4,26 @@ const { StringDecoder } = require('node:string_decoder');
 // A recovered view controls only the existing authenticated request. It does
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
-  const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set();
+  const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
   let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
+  async function inspect(frame) {
+    // Inspection is read-only; a late result cannot update this view after a
+    // timeout. Bound outstanding original calls so an unavailable host cannot
+    // accumulate an unlimited number of pending RPCs while polling.
+    if (inspections.size >= 2) throw Error('Original task inspections are still pending.');
+    const original = Promise.resolve().then(() => channel.call(frame)); inspections.add(original);
+    void original.then(() => inspections.delete(original), () => inspections.delete(original));
+    let timer;
+    try { return await Promise.race([original, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Original task inspection timed out.')), options.inspectTimeoutMs ?? 5000); timer.unref?.(); })]); }
+    finally { clearTimeout(timer); }
+  }
   function rpc(frame, requireOpen = false, onReply, ticket) {
     const result = queue.then(async () => {
       if (requireOpen && (closed || ticket?.cancelled || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
-        const reply = await channel.call(frame);
+        const reply = await (frame.op === 'inspect' ? inspect(frame) : channel.call(frame));
         if (frame.op === 'resize' && notSent(reply)) { ready = false; losePartialInput(); dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
         if ((frame.op === 'input' || frame.op === 'resize') && (reply?.op !== 'control-accepted' || reply.request !== request)) throw Error('Invalid original control acknowledgement.');
         if (frame.op === 'resize' && dimensions?.columns === frame.cols && dimensions?.rows === frame.rows) dimensions = undefined;
