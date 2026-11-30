@@ -39,6 +39,34 @@ func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
 			assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{"to": tc.to, "data": selector}, "latest"}, want)
 		})
 	}
+	t.Run("state-selection", func(t *testing.T) {
+		call := map[string]string{"to": artifact.Address, "data": selector}
+		assertRPCResultValue(t, server.URL, "eth_call", []any{call}, want)
+		for _, tc := range []struct {
+			name string
+			args []any
+			want string
+		}{
+			{"earliest", []any{"earliest"}, "eth_call supports only latest state"},
+			{"historical-quantity", []any{"0x0"}, "eth_call supports only latest state"},
+			{"pending", []any{"pending"}, "eth_call supports only latest state"},
+			{"safe", []any{"safe"}, "eth_call supports only latest state"},
+			{"finalized", []any{"finalized"}, "eth_call supports only latest state"},
+			{"hash-object", []any{map[string]any{"blockHash": "0x" + strings.Repeat("ab", 32)}}, "eth_call supports only latest state"},
+			{"null-tag", []any{nil}, "eth_call supports only latest state"},
+			{"numeric-tag", []any{0}, "eth_call supports only latest state"},
+			{"overrides", []any{"latest", map[string]any{}}, "eth_call accepts a call object and optional latest block tag"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var response map[string]any
+				doRPC(t, server.URL, "eth_call", append([]any{call}, tc.args...), &response)
+				rpcError, ok := response["error"].(map[string]any)
+				if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) || rpcError["message"] != tc.want {
+					t.Fatalf("unexpected response: %v, want invalid params %q", response, tc.want)
+				}
+			})
+		}
+	})
 	t.Run("data-alias", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string

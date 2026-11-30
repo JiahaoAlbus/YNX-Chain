@@ -1958,6 +1958,15 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		if !ok {
 			return nil, rpcInvalidParams("eth_call requires a call object")
 		}
+		if len(params) > 2 {
+			return nil, rpcInvalidParams("eth_call accepts a call object and optional latest block tag")
+		}
+		if len(params) == 2 {
+			tag, _ := params[1].(string)
+			if tag != "latest" {
+				return nil, rpcInvalidParams("eth_call supports only latest state")
+			}
+		}
 		to, _ := call["to"].(string)
 		to = strings.TrimSpace(to)
 		if to == "" {
