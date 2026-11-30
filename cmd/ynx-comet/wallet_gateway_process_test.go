@@ -102,6 +102,11 @@ func (g *loopbackWalletGateway) read(t *testing.T, ctx context.Context, method s
 
 func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context, path string, status int, limit int64) (http.Header, []byte) {
 	t.Helper()
+	return g.readJSONHTTP(t, ctx, path, status, limit, true)
+}
+
+func (g *loopbackWalletGateway) readJSONHTTP(t *testing.T, ctx context.Context, path string, status int, limit int64, noStore bool) (http.Header, []byte) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(g.endpoint, "/evm")+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +118,8 @@ func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context,
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || len(raw) == 0 || int64(len(raw)) > limit || response.StatusCode != status ||
-		response.Header.Get("Content-Type") != "application/json" || response.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("unexpected bootstrap read %s: HTTP %d, %d bytes, %v", path, response.StatusCode, len(raw), err)
+		response.Header.Get("Content-Type") != "application/json" || noStore && response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected Gateway read %s: HTTP %d, %d bytes, %v", path, response.StatusCode, len(raw), err)
 	}
 	return response.Header, raw
 }

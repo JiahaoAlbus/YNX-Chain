@@ -129,14 +129,18 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 	}
 	openGateway := func() *loopbackWalletGateway {
 		return startLoopbackWalletGateway(t, ctx, gateway, manifest.Nodes[0].RPCURL,
+			"-migration-height", strconv.FormatUint(migration.Height, 10), "-migration-block-hash", migration.LastBlockHash,
 			"-pq-observer-node-id", manifest.Nodes[0].NodeID, "-pq-observer-native-genesis", migration.OriginalGenesisHash,
 			"-pq-observer-comet-genesis", manifest.GenesisHash, "-pq-observer-migration-state", manifest.MigrationStateHash)
 	}
 	proxy := openGateway()
 	target := artifact.Address
+	firstCommitted := int64(migration.Height) + 2
+	sourceCheckpoint := migratedQuorumWalletCheckpoint{height: firstCommitted}
 	read := func(stage string, at int64, appHash []byte, storage int) (consensus.PQContractExecutionState, chain.ConsensusAccount, []byte) {
 		t.Helper()
 		appHash = waitMigratedQuorumCheckpoint(t, ctx, manifest, clients, at, appHash)
+		sourceCheckpoint.verify(t, ctx, proxy, clients[0], migration, gatewayBuild, at, appHash, evidenceEnv, stage)
 		route := "/ide/contracts/" + target + "/pq-execution-state?height=" + strconv.FormatInt(at, 10)
 		headers, raw := proxy.readBootstrap(t, ctx, route, http.StatusOK, 16<<10)
 		var view struct {
@@ -208,7 +212,6 @@ func TestBootstrapCometProcessMigratedPQQuorumContinuation(t *testing.T) {
 		t.Logf("%s four loopback validator reads at height=%d appHash=%x bodySHA256=%x", stage, at, appHash, sha256.Sum256(raw))
 		return view.ExecutionState, account, raw
 	}
-	firstCommitted := int64(migration.Height) + 2
 	before, initialAccount, _ := read("initial", firstCommitted, nil, 7)
 	if before.ExpectedStorageCommitment != originalCommitment {
 		t.Fatal("Gateway did not observe the original migrated contract")
@@ -259,6 +262,82 @@ func migratedQuorumGatewayBuild(t *testing.T, binary, expectedCommit string) bui
 		}
 	}
 	return info
+}
+
+type migratedQuorumWalletCheckpoint struct {
+	height int64
+	hash   string
+}
+
+func (anchor *migratedQuorumWalletCheckpoint) verify(t *testing.T, ctx context.Context, gateway *loopbackWalletGateway, client *rpchttp.HTTP, migration chain.ConsensusMigrationState, build buildinfo.Info, at int64, appHash []byte, evidenceEnv, stage string) {
+	t.Helper()
+	const genesisRoute = "/blocks/0"
+	genesisHeaders, genesisRaw := gateway.readJSONHTTP(t, ctx, genesisRoute, http.StatusOK, 32<<10, false)
+	var genesis struct {
+		Height              *uint64 `json:"height"`
+		Hash                string  `json:"hash"`
+		Source              string  `json:"source"`
+		IndependentFinality *bool   `json:"independentFinality"`
+	}
+	if err := json.Unmarshal(genesisRaw, &genesis); err != nil || genesis.Height == nil || *genesis.Height != 0 ||
+		genesis.Hash != migration.OriginalGenesisHash || genesis.Source != "source_import" ||
+		genesis.IndependentFinality == nil || *genesis.IndependentFinality {
+		t.Fatalf("%s: Gateway source genesis is not the original native anchor: %v", stage, err)
+	}
+
+	const statusRoute = "/status"
+	statusHeaders, statusRaw := gateway.readBootstrap(t, ctx, statusRoute, http.StatusOK, 32<<10)
+	var status struct {
+		ChainID                int64                                `json:"chainId"`
+		Height                 int64                                `json:"height"`
+		CometChainID           string                               `json:"cometChainId"`
+		LatestBlockHash        string                               `json:"latestBlockHash"`
+		Build                  buildinfo.Info                       `json:"build"`
+		ValidatorCount         int                                  `json:"validatorCount"`
+		CatchingUp             *bool                                `json:"catchingUp"`
+		Persistence            *bool                                `json:"persistence"`
+		PersistenceError       *string                              `json:"persistenceError"`
+		PersistenceObservation consensus.ApplicationPersistenceView `json:"persistenceObservation"`
+		MigrationHeight        uint64                               `json:"migrationHeight"`
+		MigrationBlockHash     string                               `json:"migrationBlockHash"`
+		PublicCutoverReady     bool                                 `json:"publicCutoverReady"`
+	}
+	if err := json.Unmarshal(statusRaw, &status); err != nil || status.Build != build ||
+		status.ChainID != migration.Network.ChainID || status.CometChainID != "ynx_6423-1" || status.Height != at ||
+		status.ValidatorCount != 4 || status.CatchingUp == nil || *status.CatchingUp ||
+		status.Persistence == nil || !*status.Persistence || status.PersistenceError == nil || *status.PersistenceError != "" ||
+		status.PersistenceObservation.StateHeight != at || status.PersistenceObservation.StateAppHash != hex.EncodeToString(appHash) ||
+		status.MigrationHeight != migration.Height || status.MigrationBlockHash != migration.LastBlockHash || status.PublicCutoverReady {
+		t.Fatalf("%s: Gateway health differs from the selected committed snapshot: %v, %s", stage, err, statusRaw)
+	}
+
+	block, err := client.Block(ctx, &at)
+	if err != nil || block == nil || block.Block == nil || block.Block.Height != at || len(block.BlockID.Hash) != sha256.Size {
+		t.Fatalf("%s: local Comet status block could not be read: %v", stage, err)
+	}
+	if status.LatestBlockHash != hex.EncodeToString(block.BlockID.Hash) {
+		t.Fatalf("%s: Gateway status hash does not match the local committed block", stage)
+	}
+	if anchor.hash == "" {
+		if at != anchor.height {
+			t.Fatal("first Wallet source checkpoint was not selected independently of the Gateway")
+		}
+		anchor.hash = hex.EncodeToString(block.BlockID.Hash)
+	}
+	checkpointRoute := "/blocks/" + strconv.FormatInt(anchor.height, 10)
+	checkpointHeaders, checkpointRaw := gateway.readJSONHTTP(t, ctx, checkpointRoute, http.StatusOK, 32<<10, false)
+	var checkpoint struct {
+		Height int64  `json:"height"`
+		Hash   string `json:"hash"`
+	}
+	if err := json.Unmarshal(checkpointRaw, &checkpoint); err != nil ||
+		checkpoint.Height != anchor.height || checkpoint.Hash != anchor.hash {
+		t.Fatalf("%s: Gateway checkpoint does not match the selected original Comet block: %v", stage, err)
+	}
+	captureWalletPublicHTTP(t, evidenceEnv, stage+"-genesis", genesisRoute, migration.OriginalGenesisHash, http.StatusOK, genesisHeaders, genesisRaw)
+	captureWalletPublicHTTP(t, evidenceEnv, stage+"-status", statusRoute, migration.OriginalGenesisHash, http.StatusOK, statusHeaders, statusRaw)
+	captureWalletPublicHTTP(t, evidenceEnv, stage+"-checkpoint", checkpointRoute, migration.OriginalGenesisHash, http.StatusOK, checkpointHeaders, checkpointRaw)
+	t.Logf("%s Wallet source anchor height=%d blockHash=%s nativeGenesis=%s", stage, anchor.height, anchor.hash, migration.OriginalGenesisHash)
 }
 
 func assertMigratedQuorumCall(t *testing.T, previous consensus.PQContractExecutionState, before chain.ConsensusAccount, current consensus.PQContractExecutionState, after chain.ConsensusAccount) {

@@ -668,8 +668,11 @@ jobs:
               'TestGatewayProcessDrainsActiveObservation': ('supervisor-sigterm', 'interactive-sigint'),
           })
           PY
-          for name in fixture-source initial initial-authorization committed committed-authorization cold cold-authorization continued continued-authorization; do
-            test -s "$quorum_data/$name.json"
+          test -s "$quorum_data/fixture-source.json"
+          for stage in initial committed cold continued; do
+            for suffix in '' -authorization -status -genesis -checkpoint; do
+              test -s "$quorum_data/$stage$suffix.json"
+            done
           done
           cp "$processes" "$quorum_data/process-events.jsonl"
           git show -s --format='%H%n%T%n%P' > "$quorum_data/source.txt"
