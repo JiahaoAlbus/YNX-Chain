@@ -17,6 +17,11 @@ import (
 // A separate /accounts or /status query cannot supply an atomic nonce/policy
 // snapshot. This remains configured-RPC evidence, never a light-client proof.
 func (g *Gateway) queryPQWalletJSON(ctx context.Context, path string, out any) (int64, error) {
+	height, _, err := g.readPQWalletJSON(ctx, path, out)
+	return height, err
+}
+
+func (g *Gateway) readPQWalletJSON(ctx context.Context, path string, out any) (int64, []byte, error) {
 	var upstream struct {
 		cometABCIQuery
 		Error *cometRPCError `json:"error"`
@@ -30,47 +35,55 @@ func (g *Gateway) queryPQWalletJSON(ctx context.Context, path string, out any) (
 	queryClient := *g.client
 	queryClient.httpClient = &httpClient
 	if err := queryClient.getBounded(ctx, "/abci_query", url.Values{"path": {fmt.Sprintf("%q", path)}}, &upstream, limit); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if upstream.Error != nil {
-		return 0, errors.New(cometError(upstream.Error))
+		return 0, nil, errors.New(cometError(upstream.Error))
 	}
 	response := upstream.Result.Response
 	if response.Code != 0 {
-		return 0, errors.New("PQ Wallet ABCI query rejected: " + response.Log)
+		return 0, nil, errors.New("PQ Wallet ABCI query rejected: " + response.Log)
 	}
 	height, err := strconv.ParseInt(response.Height, 10, 64)
 	if err != nil || height < 0 || strconv.FormatInt(height, 10) != response.Height {
-		return 0, errors.New("invalid PQ Wallet ABCI response height")
+		return 0, nil, errors.New("invalid PQ Wallet ABCI response height")
 	}
 	if len(response.Value) > base64.StdEncoding.EncodedLen(consensus.MaxPQWalletQueryBytes) {
-		return 0, errors.New("invalid bounded PQ Wallet ABCI value")
+		return 0, nil, errors.New("invalid bounded PQ Wallet ABCI value")
 	}
 	payload, err := base64.StdEncoding.Strict().DecodeString(response.Value)
 	// The exact encoded length excludes CR and LF ignored by the decoder.
 	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxPQWalletQueryBytes ||
 		base64.StdEncoding.EncodedLen(len(payload)) != len(response.Value) {
-		return 0, errors.New("invalid bounded PQ Wallet ABCI value")
+		return 0, nil, errors.New("invalid bounded PQ Wallet ABCI value")
 	}
 	if err := strictPQJSON(payload, out); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return height, nil
+	return height, payload, nil
 }
 
 func (g *Gateway) queryPQWalletAuthorization(ctx context.Context, owner string) (consensus.PQWalletAccountView, error) {
+	view, _, err := g.readPQWalletAuthorization(ctx, owner)
+	return view, err
+}
+
+func (g *Gateway) readPQWalletAuthorization(ctx context.Context, owner string) (consensus.PQWalletAccountView, []byte, error) {
 	var view consensus.PQWalletAccountView
 	if !accountaddress.IsCanonical(owner) {
-		return view, errors.New("canonical lowercase account owner is required")
+		return view, nil, errors.New("canonical lowercase account owner is required")
 	}
-	height, err := g.queryPQWalletJSON(ctx, consensus.PQWalletAuthorizationPath+owner, &view)
+	height, payload, err := g.readPQWalletJSON(ctx, consensus.PQWalletAuthorizationPath+owner, &view)
 	if err != nil {
-		return view, err
+		return view, nil, err
 	}
 	if view.CommittedHeight != height {
-		return view, errors.New("PQ Wallet account value and ABCI response height disagree")
+		return view, nil, errors.New("PQ Wallet account value and ABCI response height disagree")
 	}
-	return view, consensus.ValidatePQWalletAccountView(view, owner)
+	if err := consensus.ValidatePQWalletAccountView(view, owner); err != nil {
+		return view, nil, err
+	}
+	return view, payload, nil
 }
 
 func (g *Gateway) handlePQAuthorization(w http.ResponseWriter, r *http.Request) {
@@ -80,10 +93,13 @@ func (g *Gateway) handlePQAuthorization(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical lowercase account owner and no query parameters are required"})
 		return
 	}
-	view, err := g.queryPQWalletAuthorization(r.Context(), owner)
+	_, payload, err := g.readPQWalletAuthorization(r.Context(), owner)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	// The upstream policy bytes have passed canonical JSON and observation
+	// validation. Keep the existing HTTP JSON framing without encoding again.
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(append(payload, '\n'))
 }

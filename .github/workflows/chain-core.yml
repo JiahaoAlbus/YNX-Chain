@@ -230,7 +230,7 @@ jobs:
           export YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$candidate/ynx-bft-gatewayd"
           (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           wallet_events="$RUNNER_TEMP/ynx-wallet-account-read-events.jsonl"
-          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalEstimatePinsSenderHeight|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift)$' ./internal/bftgateway | tee "$wallet_events"
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestEVMLatestAccountReadResamplesForwardSnapshot|TestEVMOriginalEstimatePinsSenderHeight|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayStatusResamplesObservedForwardCommits|TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold|TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift|TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery)$' ./internal/bftgateway | tee "$wallet_events"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
           events="$candidate/ynx-comet-process-recovery.jsonl"
           wallet_handoff="$RUNNER_TEMP/ynx-wallet-authorization-handoff"
@@ -265,6 +265,11 @@ jobs:
               'TestPQIdentityStrictRPCJSONGrammar': (),
               'TestGatewayPQConsensusGenesisExactRawOwnerCoordinateAndCold': (),
               'TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift': (),
+              'TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery': (
+                  'base64-framing', 'wrong_owner', 'wrong_original_network', 'future_execution',
+                  'foreign_history', 'rolled_back_nonce', 'native_source_claim', 'pending_records_claim',
+                  'hidden_signing_disable', 'empty_v2',
+              ),
               'TestGatewayStatusResamplesObservedForwardCommits': (
                   'info-one-commit', 'persistence-one-commit', 'info-two-commits',
                   'persistence-two-commits', 'repeated-advance-stops',

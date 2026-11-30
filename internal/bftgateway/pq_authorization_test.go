@@ -18,8 +18,13 @@ import (
 
 func TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery(t *testing.T) {
 	f := newPQGatewayFixture(t)
+	original, err := f.a.Query(context.Background(), &abcitypes.RequestQuery{Path: consensus.PQWalletAuthorizationPath + f.owner})
+	if err != nil || original.Code != 0 {
+		t.Fatalf("read original application authorization: %v (%v)", original, err)
+	}
 	calls := 0
 	var mutation func([]byte) []byte
+	var encodedFraming atomic.Int32
 	wrongHeight := false
 	rpcErrorStatus := 0
 	redirectURL := ""
@@ -48,7 +53,14 @@ func TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery(t *testing.T) {
 		if wrongHeight {
 			height++
 		}
-		envelope := map[string]any{"result": map[string]any{"response": map[string]any{"code": result.Code, "log": result.Log, "height": strconv.FormatInt(height, 10), "value": base64.StdEncoding.EncodeToString(value)}}}
+		encoded := base64.StdEncoding.EncodeToString(value)
+		switch encodedFraming.Load() {
+		case 1:
+			encoded = encoded[:8] + "\r\n" + encoded[8:]
+		case 2:
+			encoded += "\n"
+		}
+		envelope := map[string]any{"result": map[string]any{"response": map[string]any{"code": result.Code, "log": result.Log, "height": strconv.FormatInt(height, 10), "value": encoded}}}
 		if rpcErrorStatus != 0 {
 			envelope["error"] = cometRPCError{Code: -32603, Message: "original query unavailable", Data: "retained first cause"}
 			w.WriteHeader(rpcErrorStatus)
@@ -71,6 +83,9 @@ func TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery(t *testing.T) {
 	var view consensus.PQWalletAccountView
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &view) != nil {
 		t.Fatalf("authorization route: %d %s", w.Code, w.Body)
+	}
+	if w.Header().Get("Content-Type") != "application/json" || !bytes.Equal(w.Body.Bytes(), append(bytes.Clone(original.Value), '\n')) {
+		t.Fatal("HTTP authorization changed the validated application bytes or JSON framing")
 	}
 	if calls != 1 || view.Source != "comet-rpc" || view.RecordsView != "committed" || view.ExecutionHeight != 3 || view.CommittedHeight != 2 || view.LedgerNonce != 1 || view.AuthorizationStatus != "active" || view.CommittedAuthorizationStatus != "pending_activation" || view.NetworkID != f.migration.OriginalGenesisHash || view.Policy == nil || len(view.Policy.Records) != 1 || view.Policy.Records[0].Owner != f.owner {
 		t.Fatalf("incorrect atomic projection: %+v calls=%d", view, calls)
@@ -107,6 +122,16 @@ func TestGatewayPQAuthorizationUsesOneCommittedApplicationQuery(t *testing.T) {
 	if good := request(path); good.Code != http.StatusOK {
 		t.Fatal("original configured authority was not usable after rejected redirect")
 	}
+	t.Run("base64-framing", func(t *testing.T) {
+		defer encodedFraming.Store(0)
+		for _, framing := range []int32{1, 2} {
+			encodedFraming.Store(framing)
+			if bad := request(path); bad.Code != http.StatusBadGateway ||
+				!strings.Contains(bad.Body.String(), "invalid bounded PQ Wallet ABCI value") {
+				t.Fatalf("noncanonical Base64 framing returned HTTP %d: %s", bad.Code, bad.Body)
+			}
+		}
+	})
 	for name, change := range map[string]func(*consensus.PQWalletAccountView){
 		"wrong owner":            func(v *consensus.PQWalletAccountView) { v.Owner = f.recipient },
 		"wrong original network": func(v *consensus.PQWalletAccountView) { v.NetworkID = strings.Repeat("0", 64) },
