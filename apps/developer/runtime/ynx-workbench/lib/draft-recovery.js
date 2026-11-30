@@ -295,12 +295,12 @@ class DraftRecoveryContribution {
       const record=this.tracked.get(uri);if(document!==record.document)this.monitorSeparate(widget,uri,document);
       this.watchClose(widget, uri, record);return;
     }
-    this.stopSeparate(widget);
+    const adopted=this.stopSeparate(widget);
     const readBaseline = (snapshot, hasSnapshot = false) => {
       try { return Promise.resolve(this.service.getBaseline(uri, hasSnapshot ? snapshot : document.getText())).catch(error => ({ failed: true, error })); }
       catch (error) { return Promise.resolve({ failed: true, error }); }
     };
-    const record = { widget, document, hadDirty: document.dirty, baseline: readBaseline(), readBaseline, retryBaseline: false };
+    const record = { widget, document, adopted, hadDirty: document.dirty, baseline: readBaseline(), readBaseline, retryBaseline: false };
     this.tracked.set(uri, record);
     const schedule = () => {
       this.changeGeneration++;
@@ -336,7 +336,9 @@ class DraftRecoveryContribution {
         const saved={ uri, text, baseHash: baseline.hash };
         try { const expected=this.snapshots.get(uri) || null;this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected); }
         catch (error) { if(isConflictError(error))baselineFailed=true;throw error; }
-        if (this.tracked.get(uri) === record && document.dirty && document.version === version) this.forgetDetached(uri, predecessors);
+        if (this.tracked.get(uri) === record && document.dirty && document.version === version) {
+          this.forgetDetached(uri, predecessors);this.retireAdopted(uri,record,version,text);
+        }
       }
     }, () => baselineFailed);
   }
@@ -424,7 +426,21 @@ class DraftRecoveryContribution {
   }
   stopSeparate(widget) {
     const monitor=this.separateMonitors.get(widget);if(!monitor)return;
-    monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();this.separateMonitors.delete(widget);
+    monitor.live=false;clearTimeout(monitor.timer);monitor.content.dispose();monitor.dirty.dispose();this.separateMonitors.delete(widget);return monitor;
+  }
+  copyIsOpen(uri) {
+    return this.tracked.has(uri) || (this.editors.all || []).some(widget=>!widget.isDisposed && widget.getResourceUri()?.toString()===uri);
+  }
+  retireAdopted(uri,record,version,text) {
+    const monitor=record.adopted;if(!monitor || !monitor.confirmed || monitor.confirmed.text!==text)return;
+    this.enqueue(monitor.uri,async()=>{
+      const document=record.document,original=this.snapshots.get(uri),expected=this.snapshots.get(monitor.uri);
+      if(this.tracked.get(uri)!==record || record.adopted!==monitor || !document.dirty || document.version!==version || document.getText()!==text ||
+         !original || original.entry.text!==text || !expected || expected.entry.text!==text || this.copyIsOpen(monitor.uri))return;
+      const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
+      this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
+      if(record.adopted===monitor)record.adopted=undefined;
+    });
   }
   checkpointSeparate(widget,monitor) {
     let text,version;try{text=monitor.document.getText();version=monitor.document.version;}
@@ -439,7 +455,7 @@ class DraftRecoveryContribution {
   retireSeparate(widget,monitor) {
     this.enqueue(monitor.uri,async()=>{
       const document=monitor.document,expected=this.snapshots.get(monitor.uri),confirmed=monitor.confirmed;
-      if(!monitor.live || widget.isDisposed || widget.editor.document!==document || document.dirty || !expected || !confirmed ||
+      if(!monitor.live || widget.isDisposed || widget.editor.document!==document || document.dirty || !expected || !confirmed || this.copyIsOpen(monitor.uri) ||
          expected.entry.text!==confirmed.text || document.getText()!==confirmed.text)return;
       const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
       this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
