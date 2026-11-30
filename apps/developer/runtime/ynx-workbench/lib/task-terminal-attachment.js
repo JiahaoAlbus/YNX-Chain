@@ -127,7 +127,18 @@ function installOn(prototype, timeoutMs = 10000) {
     // A short task may have exited already. Acknowledging attachment before
     // its output channel opens unregisters the retained backend ring buffer.
     const wrapped = new Proxy(server, { get(target, key) {
-      if (key === 'create') return (...values) => { creationDispatched = true; return target.create(...values); };
+      if (key === 'create' || key === 'getProcessInfo') return (...values) => {
+        if (key === 'create') creationDispatched = true;
+        const result = target[key](...values);
+        if (!creationDispatched) return result;
+        let timer;
+        return Promise.race([Promise.resolve(result), new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const error = Error(`Original terminal ${key === 'create' ? 'creation' : 'process information'} timed out; its outcome is unconfirmed.`);
+            uncertainStarts.set(widget, error); reject(error);
+          }, timeoutMs);
+        })]).finally(() => clearTimeout(timer));
+      };
       if (key === 'attach') return async (...values) => {
         let attachTimer;
         try {

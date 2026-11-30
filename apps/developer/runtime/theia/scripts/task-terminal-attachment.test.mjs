@@ -169,6 +169,15 @@ test('the real Theia creation path never repeats a process after metadata lookup
  const results=await Promise.allSettled([f.widget.start(),f.widget.start()]);
  assert.ok(results.every(row=>row.status==='rejected'&&row.reason===failure));assert.equal(creates,1);
 });
+for(const missing of ['create','metadata'])test(`a lost ${missing} reply cannot hang or replay real terminal creation`,async()=>{
+ const f=fixture({kind:'user',timeout:10}),calls=[];let release,connected=0;
+ Object.assign(f.widget,{createTerminal:actualCreate,options:{cwd:{toString:()=> 'file:///project'},shellPath:'/bin/sh',shellArgs:[]},term:{cols:80,rows:24},preferences:{}});
+ f.widget.connectTerminalProcess=()=>connected++;f.widget.shellTerminalServer.create=()=>{calls.push('create');return missing==='create'?new Promise(resolve=>release=resolve):Promise.resolve(17);};
+ f.widget.shellTerminalServer.getProcessInfo=()=>{calls.push('metadata');return new Promise(resolve=>release=resolve);};
+ const first=f.widget.start(),settled=await Promise.race([first.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({hung:true}),100))]);
+ if(settled.hung)release(missing==='create'?17:{executable:'/bin/sh'});assert.ok(!settled.hung,'startup must settle after an unavailable original reply');assert.match(settled.error?.message||'',/terminal.*timed out/i);
+ await assert.rejects(f.widget.start(),/terminal.*timed out/i);release(missing==='create'?17:{executable:'/bin/sh'});await flush();assert.equal(connected,0);assert.deepEqual(calls,missing==='create'?['create']:['create','metadata']);
+});
 test('disposed queued start never creates another process; widgets remain independent',async()=>{
  const a=fixture({kind:'user'}),b=fixture({kind:'user'});let releaseA,releaseB,countA=0,countB=0;
  a.widget.createTerminal=()=>{countA++;return new Promise(resolve=>{releaseA=resolve;});};
