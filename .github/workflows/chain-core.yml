@@ -669,7 +669,7 @@ jobs:
           fi
           cat "$gateway_processes"
           external_abci="$RUNNER_TEMP/ynx-ide-external-abci"
-          go test -mod=readonly -p 1 -count=1 -timeout=45s -run '^TestIDEContract(Name|Deployer)PageSkipsUnrelatedRows$' ./internal/consensus
+          go test -mod=readonly -p 1 -count=1 -timeout=45s -run '^TestIDEContract(Name|NamePrefix|Deployer)PageSkipsUnrelatedRows$' ./internal/consensus
           go build -mod=readonly -p 1 -buildvcs=true -o "$external_abci" ./cmd/ynx-abci
           go version -m "$external_abci" > "$RUNNER_TEMP/ynx-ide-external-abci.buildinfo.txt"
           grep -F "vcs.revision=$GITHUB_SHA" "$RUNNER_TEMP/ynx-ide-external-abci.buildinfo.txt"

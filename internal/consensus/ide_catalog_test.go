@@ -70,3 +70,52 @@ func TestIDEContractDeployerPageSkipsUnrelatedRows(t *testing.T) {
 		t.Fatalf("invalid deployer returned %v (%v)", response, err)
 	}
 }
+
+func TestIDEContractNamePrefixPageSkipsUnrelatedRows(t *testing.T) {
+	address := func(last string) string { return "0x" + strings.Repeat("0", 39) + last }
+	contracts := []BFTContract{
+		{Address: address("1"), Name: "counter"},
+		{Address: address("2"), Name: "Counter"},
+		{Address: address("3"), Name: "OtherCounter"},
+		{Address: address("4"), Name: "CounterV2"},
+		{Address: address("5"), Name: "Unrelated"},
+	}
+	query := IDEContractPageQuery{Limit: 1, NamePrefix: "Count"}
+	for _, want := range []struct{ address, name, next string }{
+		{address("2"), "Counter", address("2")},
+		{address("4"), "CounterV2", ""},
+	} {
+		data, err := json.Marshal(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := queryIDEContractPage(20, contracts, data)
+		var page IDEContractPage
+		if err != nil || response.Code != 0 || response.Height != 20 || json.Unmarshal(response.Value, &page) != nil ||
+			len(page.Contracts) != 1 || page.Contracts[0] != (IDEContractSummary{Address: want.address, Name: want.name}) ||
+			page.NextAfter != want.next {
+			t.Fatalf("page after %q: %v (%v)", query.After, response, err)
+		}
+		query.After = page.NextAfter
+	}
+	escapedName := strings.Repeat("<", MaxIDEContractNameBytes)
+	escapedQuery, err := json.Marshal(IDEContractPageQuery{
+		Limit: 1, After: address("1"), Name: escapedName, NamePrefix: escapedName,
+		Prefix: address("2"), Deployer: address("a"), IncludeDeployer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := queryIDEContractPage(20, []BFTContract{
+		{Address: address("2"), Name: escapedName, Deployer: address("a")},
+	}, escapedQuery)
+	var escapedPage IDEContractPage
+	if err != nil || response.Code != 0 || json.Unmarshal(response.Value, &escapedPage) != nil ||
+		len(escapedPage.Contracts) != 1 || escapedPage.Contracts[0].Name != escapedName {
+		t.Fatalf("maximum-length escaped filters returned %v (%v)", response, err)
+	}
+	response, err = queryIDEContractPage(20, contracts, []byte(`{"limit":1,"name":"OtherCounter","namePrefix":"Count"}`))
+	if err != nil || response.Code != 0 || string(response.Value) != `{"contracts":[]}` {
+		t.Fatalf("incompatible name filters returned %v (%v)", response, err)
+	}
+}

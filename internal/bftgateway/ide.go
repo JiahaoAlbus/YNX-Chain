@@ -130,7 +130,7 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid IDE contract list query"})
 		return
 	}
-	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
+	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("namePrefix") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
 		rawAfter := params.Get("after")
 		query := consensus.IDEContractPageQuery{
 			Limit: 50,
@@ -164,6 +164,13 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 			query.Name = strings.TrimSpace(params.Get("name"))
 			if query.Name == "" || len(query.Name) > consensus.MaxIDEContractNameBytes {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name must contain between 1 and 64 bytes"})
+				return
+			}
+		}
+		if params.Has("namePrefix") {
+			query.NamePrefix = strings.TrimSpace(params.Get("namePrefix"))
+			if query.NamePrefix == "" || len(query.NamePrefix) > consensus.MaxIDEContractNameBytes {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "namePrefix must contain between 1 and 64 bytes"})
 				return
 			}
 		}
@@ -211,7 +218,8 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 	includeDeployer := query.IncludeDeployer || query.Deployer != ""
 	for _, contract := range page.Contracts {
 		if !consensus.IsNativeAddress(contract.Address) || contract.Address <= previous ||
-			(query.Name != "" && contract.Name != query.Name) || !strings.HasPrefix(contract.Address, query.Prefix) ||
+			(query.Name != "" && contract.Name != query.Name) || !strings.HasPrefix(contract.Name, query.NamePrefix) ||
+			!strings.HasPrefix(contract.Address, query.Prefix) ||
 			(query.Deployer != "" && contract.Deployer != query.Deployer) ||
 			(includeDeployer && !consensus.IsNativeAddress(contract.Deployer)) ||
 			(!includeDeployer && contract.Deployer != "") {
@@ -229,6 +237,9 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		next := url.Values{"after": {page.NextAfter}, "limit": {strconv.Itoa(query.Limit)}}
 		if query.Name != "" {
 			next.Set("name", query.Name)
+		}
+		if query.NamePrefix != "" {
+			next.Set("namePrefix", query.NamePrefix)
 		}
 		if query.Prefix != "" {
 			next.Set("prefix", query.Prefix)

@@ -183,6 +183,32 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			t.Fatalf("catalog deployer projection returned %d %s %q", response.Code, response.Body, response.Header().Get("Link"))
 		}
 	})
+	t.Run("catalog-name-prefix", func(t *testing.T) {
+		first := `{"contracts":[{"address":"` + address + `","name":"Counter"}],"nextAfter":"` + address + `"}`
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			document, err := hex.DecodeString(strings.TrimPrefix(r.URL.Query().Get("data"), "0x"))
+			var query struct {
+				NamePrefix string `json:"namePrefix"`
+			}
+			if err != nil || json.Unmarshal(document, &query) != nil || query.NamePrefix != "Count" {
+				t.Error("catalog did not forward the contract name prefix")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString([]byte(first)))
+		}))
+		defer upstream.Close()
+		gateway, err := New(Config{CometRPCURL: upstream.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=1&namePrefix=Count", nil))
+		wantLink := "</ide/contracts?after=" + address + `&limit=1&namePrefix=Count>; rel="next"`
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != first || response.Header().Get("Link") != wantLink {
+			t.Fatalf("catalog name prefix returned %d %s %q", response.Code, response.Body, response.Header().Get("Link"))
+		}
+	})
 	t.Run("catalog-bad-query", func(t *testing.T) {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Errorf("invalid catalog query reached %s", r.URL.Path)

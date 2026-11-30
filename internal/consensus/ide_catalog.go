@@ -12,12 +12,15 @@ import (
 const (
 	MaxIDEContractPageSize  = 100
 	MaxIDEContractNameBytes = 64
+	// A query can contain both name filters, with up to six JSON bytes per input byte.
+	maxIDEContractPageQueryBytes = 1024
 )
 
 type IDEContractPageQuery struct {
 	Limit           int    `json:"limit"`
 	After           string `json:"after,omitempty"`
 	Name            string `json:"name,omitempty"`
+	NamePrefix      string `json:"namePrefix,omitempty"`
 	Prefix          string `json:"prefix,omitempty"`
 	Deployer        string `json:"deployer,omitempty"`
 	IncludeDeployer bool   `json:"includeDeployer,omitempty"`
@@ -41,9 +44,10 @@ func IsIDEContractPrefix(prefix string) bool { return ideContractPrefixPattern.M
 func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*abci.ResponseQuery, error) {
 	response := &abci.ResponseQuery{Height: height}
 	var query IDEContractPageQuery
-	if len(data) > 640 || json.Unmarshal(data, &query) != nil ||
+	if len(data) > maxIDEContractPageQueryBytes || json.Unmarshal(data, &query) != nil ||
 		query.Limit < 1 || query.Limit > MaxIDEContractPageSize || (query.After != "" && !IsNativeAddress(query.After)) ||
 		len(query.Name) > MaxIDEContractNameBytes || query.Name != strings.TrimSpace(query.Name) ||
+		len(query.NamePrefix) > MaxIDEContractNameBytes || query.NamePrefix != strings.TrimSpace(query.NamePrefix) ||
 		(query.Prefix != "" && !IsIDEContractPrefix(query.Prefix)) ||
 		(query.Deployer != "" && !IsNativeAddress(query.Deployer)) {
 		response.Code, response.Log = 1, "invalid IDE contract page query"
@@ -59,7 +63,9 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 		if !strings.HasPrefix(contract.Address, query.Prefix) {
 			break
 		}
-		if (query.Name != "" && contract.Name != query.Name) || (query.Deployer != "" && contract.Deployer != query.Deployer) {
+		if (query.Name != "" && contract.Name != query.Name) ||
+			!strings.HasPrefix(contract.Name, query.NamePrefix) ||
+			(query.Deployer != "" && contract.Deployer != query.Deployer) {
 			continue
 		}
 		if cap(page.Contracts) == 0 {

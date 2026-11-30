@@ -340,6 +340,23 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	secondPageBody = request(http.MethodGet, secondPagePath, "", http.StatusOK)
 	prefixBody = request(http.MethodGet, prefixPath, "", http.StatusOK)
 
+	const namePrefixPath = firstPagePath + "&namePrefix=SampleEVM"
+	namePrefixFirst, namePrefixHeaders := requestWithHeaders(http.MethodGet, namePrefixPath, "", http.StatusOK)
+	namePrefixNext := strings.Replace(newNamedPath, "&name="+name, "&namePrefix=SampleEVM", 1)
+	namePrefixLink := "<" + namePrefixNext + nextSuffix
+	if !bytes.Equal(namePrefixFirst, namedFirst) || namePrefixHeaders.Get("Link") != namePrefixLink {
+		t.Fatalf("unexpected name prefix page: %s %q", namePrefixFirst, namePrefixHeaders.Get("Link"))
+	}
+	namePrefixSecond := request(http.MethodGet, namePrefixNext, "", http.StatusOK)
+	if !bytes.Equal(namePrefixSecond, namedLast) {
+		t.Fatalf("name prefix continuation returned %s", namePrefixSecond)
+	}
+	if body := request(http.MethodGet, catalog+"?namePrefix=sampleEVM", "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
+		t.Fatalf("case-sensitive name prefix returned %s", body)
+	}
+	request(http.MethodGet, catalog+"?namePrefix=%20", "", http.StatusBadRequest)
+	request(http.MethodGet, catalog+"?namePrefix="+strings.Repeat("s", 65), "", http.StatusBadRequest)
+
 	projectionPath := catalog + "?limit=2&includeDeployer=true"
 	projectionBody, projectionHeaders := requestWithHeaders(http.MethodGet, projectionPath, "", http.StatusOK)
 	var projection struct {
@@ -421,6 +438,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
+	}
+	coldNamePrefix, coldNamePrefixHeaders := requestWithHeaders(http.MethodGet, namePrefixPath, "", http.StatusOK)
+	if !bytes.Equal(coldNamePrefix, namePrefixFirst) || coldNamePrefixHeaders.Get("Link") != namePrefixLink ||
+		!bytes.Equal(namePrefixSecond, request(http.MethodGet, namePrefixNext, "", http.StatusOK)) {
+		t.Fatal("cold restart changed name prefix pagination")
 	}
 	coldProjected, coldProjectedHeaders := requestWithHeaders(http.MethodGet, projectionPath, "", http.StatusOK)
 	coldProjectedLast, coldProjectedLastHeaders := requestWithHeaders(http.MethodGet, projectionNext, "", http.StatusOK)
