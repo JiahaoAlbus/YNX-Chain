@@ -108,6 +108,12 @@ test('debugpy adapter exit reports cleanup failure before closing its transport'
   const states=f.supervisor.sessionStates();assert.equal(states.length,1);assert.ok(Number.isSafeInteger(states[0].adapterPid)&&states[0].adapterPid>0);process.kill(states[0].adapterPid,'SIGTERM');
   const error=await rpc.message('error',message=>/cleanup could not be verified/i.test(message.message));assert.match(error.message,/cleanup could not be verified/i);assert.equal(rpc.messages.some(message=>message.kind==='exit'),false);rpc.close();
 }, { setupRuntime: async root => {const runtime=join(root,'cleanup-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
+test('unexpected Python adapter death retains unconfirmed cleanup', async () => fixture(async f => {
+  const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);const state=f.supervisor.sessionStates();assert.equal(state.length,1);assert.ok(Number.isSafeInteger(state[0].adapterPid)&&state[0].adapterPid>0);
+  process.kill(state[0].adapterPid,'SIGKILL');const outcome=await until(()=>rpc.messages.find(message=>message.kind==='error'||message.kind==='exit'));assert.equal(outcome.kind,'error');f.expectedCleanupFailure=true;
+  assert.match(outcome.message,/cleanup could not be verified/i);assert.equal(f.supervisor.activeSessions(),1);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);
+  const other=new Rpc(connect(f.supervisor.path));other.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});assert.match((await other.message('error')).message,/admission refused/i);other.close();rpc.close();
+}));
 test('explicit Python debug stop reports cleanup failure before closing its transport', async () => fixture(async f => {
   f.expectedCleanupFailure = true;const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   const error=await until(()=>{const found=rpc.messages.find(message=>message.kind==='error');if(found)return found;if(rpc.socket.destroyed)throw Error('Stop transport closed before reporting cleanup failure');});

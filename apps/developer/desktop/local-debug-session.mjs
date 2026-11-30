@@ -319,7 +319,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         }
       }
       catch (error) { preparing--; if (error?.code === 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN') { faulted = true; reportCleanup(error); } throw error; }
-      let child, terminal, childDone, terminalEnded = false, terminated = false, cleanupFailed = false, explicitStop = false, stopPromise, launch, reverse;
+      let child, terminal, childDone, terminalEnded = false, terminated = false, adapterLost = false, cleanupFailed = false, explicitStop = false, stopPromise, launch, reverse;
       const escape = path => path.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
       const policy = debugSessionPolicy(basePolicy, allocation.ports, bootstrap) + (bootstrapProof ? bootstrapProof.paths.map(path => `\n(allow file-read* (literal "${escape(path)}"))`).join('') + bootstrapProof.ancestors.map(path => `\n(allow file-read-metadata (literal "${escape(path)}"))`).join('') : '');
       async function stop() {
@@ -327,7 +327,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         terminated = true;
         stopPromise = (async () => {
           clearTimeout(timer);
-          const failures = [];
+          const failures = adapterLost ? [Error('Original Python debug adapter exited before cleanup was requested')] : [];
           try {
             try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
             for (const pid of [terminal?.pid, child?.pid].filter(Boolean)) {
@@ -366,7 +366,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
         child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
-        child.once('close', (code, signal) => { if (!explicitStop) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
+        child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
         session.receive = async message => {
           if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
           if (stopRequested) return;
