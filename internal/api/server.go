@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1560,6 +1561,9 @@ func (s *Server) handleIDEVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, artifact)
 }
+
+var ideSignatureSpacing = regexp.MustCompile(`[ \t\r\n]*([(),\[\]])[ \t\r\n]*`)
+
 func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Address  string `json:"address"`
@@ -1568,7 +1572,11 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result, err := s.devnet.CallContract(strings.ToLower(strings.TrimSpace(req.Address)), req.Function)
+	function := strings.TrimSpace(req.Function)
+	if strings.Contains(function, "(") && strings.ContainsAny(function, " \t\r\n") {
+		function = ideSignatureSpacing.ReplaceAllString(function, "$1")
+	}
+	result, err := s.devnet.CallContract(strings.ToLower(strings.TrimSpace(req.Address)), function)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

@@ -301,6 +301,7 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		const source = "pragma solidity ^0.8.24; contract Counter { " +
 			"function read() public pure returns (uint256) { return 7; } " +
 			"function read(uint256 x) public pure returns (uint256) { return 9; } " +
+			"function read(uint256 x, bool enabled) public pure returns (uint256) { return 11; } " +
 			"function unique() public pure returns (uint256) { return 4; } }"
 		if _, err := devnet.Faucet(deployer, 100); err != nil {
 			t.Fatal(err)
@@ -318,21 +319,30 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		}
 
 		for _, function := range deployed.Contract.Functions {
-			argument := function.Signature
-			want := "7"
+			argument, spaced, want := function.Signature, "read ( )", "7"
 			switch function.Signature {
 			case "read(uint256)":
-				want = "9"
+				spaced, want = "read( uint256 )", "9"
+			case "read(uint256,bool)":
+				spaced, want = "read ( uint256 , bool )", "11"
 			case "unique()":
-				argument, want = "unique", "4"
+				argument, spaced, want = "unique", "unique ( )", "4"
 			}
-			for _, form := range []string{argument, strings.ToUpper(function.Selector)} {
+			for _, form := range []string{argument, spaced, strings.ToUpper(function.Selector)} {
 				params["function"] = form
 				var result chain.ContractCallResult
 				doJSON(t, http.MethodPost, server.URL+"/ide/call", params, http.StatusOK, &result)
 				if result.Signature != function.Signature || result.ReturnValue != want {
 					t.Fatalf("call %q returned %q = %q, want %q = %q", form, result.Signature, result.ReturnValue, function.Signature, want)
 				}
+			}
+		}
+		for _, form := range []string{"re ad(uint256)", "read(uint 256)", "Read( uint256 )", "read( uint )"} {
+			params["function"] = form
+			var missing map[string]string
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", params, http.StatusBadRequest, &missing)
+			if missing["error"] != "function not found in local contract artifact" {
+				t.Fatalf("unexpected result for %q: %v", form, missing)
 			}
 		}
 	})
