@@ -227,6 +227,13 @@ test('Python terminal binding rejects project changes and late original session 
  f.lifecycle.context.getContext=async()=>{entered();return gate;};const pending=f.lifecycle.bind(cap,widget.id);await started;f.sessions.delete('one');release({mode:'local',workspace:'/private/tmp/project'});
  await assert.rejects(pending,/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');f.lifecycle.abandon(cap);f.lifecycle.onStop();
 });
+for(const phase of ['bind','activate'])test(`Python terminal ${phase} rejects a new project identity at the same workspace path`,async()=>{
+ const f=fixture(),{localProjectContext}=require('../../ynx-workbench/lib/local-project-context'),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'/private/tmp/project',YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'};f.lifecycle.context.getContext=async()=>localProjectContext(env,'darwin');
+ const cap=await f.lifecycle.prepare('one'),widget=f.create(cap);if(phase==='activate')await f.lifecycle.bind(cap,widget.id);
+ env.YNX_LOCAL_PROJECT_ID='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+ try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
+ finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
 for(const [field,value] of [['type','node'],['request','attach'],['program','/private/tmp/project/other.py'],['cwd','/private/tmp/project/sub']])test(`Python terminal refuses a changed original launch ${field}`,async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);try{
   const session=f.sessions.get('one');session.configuration[field]=value;

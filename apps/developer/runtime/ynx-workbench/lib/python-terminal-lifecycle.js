@@ -55,7 +55,7 @@ class PythonTerminalLifecycle {
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     this.installThreadLifecycle(session);
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, session, identity, workspace: context.workspace, phase: 'prepared' };
+    const entry = { sessionId, session, identity, workspace: context.workspace, projectId:context.projectId, phase: 'prepared' };
     entry.timeout = setTimeout(() => this.abandon(capability), 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
@@ -126,7 +126,7 @@ class PythonTerminalLifecycle {
     validate();
     const context = await readProjectContext(this.context, this.contextTimeoutMs);
     validate();
-    if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
+    if (context?.mode !== 'local' || context.workspace !== entry.workspace || context.projectId !== entry.projectId || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
     clearTimeout(entry.timeout); entry.phase = 'bound'; return true;
   }
@@ -138,7 +138,7 @@ class PythonTerminalLifecycle {
           this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability) throw Error('Python terminal activation is stale.');
     };
     validate(); const context = await readProjectContext(this.context, this.contextTimeoutMs); validate();
-    if (context?.mode !== 'local' || context.workspace !== entry.workspace || !belongsToProject(entry.session, context.workspace))
+    if (context?.mode !== 'local' || context.workspace !== entry.workspace || context.projectId !== entry.projectId || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
     entry.phase = 'running'; return true;
   }
