@@ -12,6 +12,27 @@ const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-termina
 const {createPtyOwner}=require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
 function emitter(){const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for recovered terminal');await new Promise(resolve=>setTimeout(resolve,20));}}
+test('recovered input overflow stops later input on the same attachment',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-input-full-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connected=false,text='';const inputs=[];
+ const server=createServer(client=>{let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){connected=true;client.write(JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');}else if(frame.op==='input')inputs.push(frame.data);}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>connected);await new Promise(resolve=>setTimeout(resolve,30));view.pty.handleInput('a'.repeat(1024*1024+1));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,50));
+ assert.match(text,/input queue is full/i);assert.deepEqual(inputs,[]);
+});
+test('recovered input overflow still confirms an already dispatched input',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-input-pending-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connected=false,text='',clientSocket,observed=0;const inputs=[];
+ const server=createServer(client=>{clientSocket=client;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){connected=true;client.write(JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');}else if(frame.op==='input')inputs.push(frame.data);else if(frame.op==='input-observed'){observed++;client.write(JSON.stringify({op:'input-confirmed',sequence:frame.sequence})+'\n');}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>connected);await new Promise(resolve=>setTimeout(resolve,30));view.pty.handleInput('first');await waitFor(()=>inputs.length===1);
+ view.pty.handleInput('a'.repeat(1024*1024));view.pty.handleInput('later');clientSocket.write(JSON.stringify({op:'input-accepted',sequence:1})+'\n');
+ await waitFor(()=>observed===1);await new Promise(resolve=>setTimeout(resolve,50));assert.deepEqual(inputs,['first']);assert.match(text,/input queue is full/i);
+});
 test('cold recovery reconnects to the original socket when it appears after the view opens', { timeout: 5000 }, async t => {
  const base=await mkdtemp('/private/tmp/ynxpty-late-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let text='',connections=0;
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>{text+=value;});return{show(){pty.open();}};}}};

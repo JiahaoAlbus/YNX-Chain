@@ -7,7 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 // replayed while the channel is unavailable.
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, replayWarned = false, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0;
+  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, replayWarned = false, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0;
   const inputQueue = [];
   const write = text => output.fire(text);
   function send(value) {
@@ -24,7 +24,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   }
   function armInputTimeout() { clearTimeout(inputTimer); inputTimer = setTimeout(() => { markInputUnknown(); socket?.destroy(); }, options.inputTimeoutMs ?? 10000); inputTimer.unref?.(); }
   function sendNextInput() {
-    if (!attached || !inputReceipts || inputPending || inputUncertain || ended || closed || !inputQueue.length) return;
+    if (!attached || !inputReceipts || inputPending || inputUncertain || inputOverflow || ended || closed || !inputQueue.length) return;
     const item = inputQueue.shift(); inputPending = { ...item, sequence: ++inputSequence, phase: 'accepted' };
     if (send({ op: 'input', sequence: inputPending.sequence, data: item.data })) armInputTimeout();
     else markInputUnknown();
@@ -83,6 +83,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     open(dimensions) { connect(); if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
       if (typeof data !== 'string') return;
+      if (inputOverflow) return;
       if (attached && !ended && !inputUncertain && (cursor < replayFirst || cursor < replayEnd)) { pendingHigh = ''; if (!replayWarned) { replayWarned = true; write('\r\n[Original terminal output is still being restored; input was not sent.]\r\n'); } return; }
       if (attached && !ended && !inputUncertain) {
         data = pendingHigh + data; pendingHigh = '';
@@ -90,7 +91,10 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         // Keep only that code unit while this exact connection remains live.
         if (data.length && /[\uD800-\uDBFF]/.test(data[data.length - 1])) { pendingHigh = data.slice(-1); data = data.slice(0, -1); }
         const bytes = Buffer.byteLength(data);
-        if (bytes + inputBytes > 1024 * 1024 || bytes + (socket?.writableLength || 0) > 1024 * 1024) { pendingHigh = ''; write('\r\n[Original task input was not sent; the input queue is full.]\r\n'); return; }
+        if (bytes + inputBytes > 1024 * 1024 || bytes + (socket?.writableLength || 0) > 1024 * 1024) {
+          inputOverflow = true; pendingHigh = ''; inputQueue.length = 0; inputBytes = inputPending?.bytes || 0;
+          write('\r\n[The input queue is full. Queued and later terminal input was not sent; reopen this recovery view before entering more.]\r\n'); return;
+        }
         for (let index = 0; index < data.length;) { let end = Math.min(index + 4096, data.length); if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--; const part = data.slice(index, end); if (inputReceipts) inputQueue.push({ data: part, bytes: Buffer.byteLength(part) }); else { legacyInputSent = true; if (!send({ op: 'input', data: part })) break; } index = end; }
         if (inputReceipts) { inputBytes += bytes; sendNextInput(); }
       } else if (!ended && inputUncertain) write('\r\n[Original task control is unknown; input was not sent.]\r\n');

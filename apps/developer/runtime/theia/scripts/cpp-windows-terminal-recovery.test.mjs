@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
+test('Windows recovered terminal stops later input after overflow',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,30));assert.equal(calls.filter(frame=>frame.op==='input').length,0);assert.match(viewUi.text(),/input was not sent/i);}
+ finally{view.pty.close();}
+});
+test('Windows input overflow observes the dispatched chunk but stops the rest',async()=>{
+ const request=randomUUID(),calls=[];let release;const gate=new Promise(resolve=>release=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='input')await gate;return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('a'.repeat(8192));await waitFor(()=>calls.some(frame=>frame.op==='input'));
+  view.pty.handleInput('x'.repeat(1024*1024));view.pty.handleInput('later');release();await new Promise(resolve=>setTimeout(resolve,40));
+  assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['a'.repeat(4096)]);assert.match(viewUi.text(),/input was not sent/i);assert.doesNotMatch(viewUi.text(),/outcome is unknown/i);
+ } finally{release();view.pty.close();}
+});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const until=Date.now()+3000;for(;;){if(check())return;if(Date.now()>until)throw Error('Original terminal did not update');await new Promise(resolve=>setTimeout(resolve,10));}}
 function ui(){let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open({columns:80,rows:24});}};}}};return{vscode,text:()=>text};}
@@ -118,8 +131,10 @@ test('a lost large-paste receipt never sends its later chunks or subsequent inpu
 });
 test('an earlier rejected paste does not hide a later unknown input outcome',async()=>{
  const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input')throw Error('receipt lost');throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
- try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));view.pty.handleInput('valid');await waitFor(()=>calls.some(frame=>frame.op==='input'));await new Promise(resolve=>setImmediate(resolve));assert.match(viewUi.text(),/input was not sent/);assert.match(viewUi.text(),/outcome is unknown/);}
- finally {view.pty.close();}
+ let reopened;try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('x'.repeat(1024*1024+1));view.pty.handleInput('valid');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.some(frame=>frame.op==='input'),false);assert.match(viewUi.text(),/input was not sent/);
+  view.pty.close();const nextUi=ui();reopened=createWindowsRecoveredTerminal(nextUi.vscode,channel,request,{intervalMs:10000});await waitFor(()=>calls.filter(frame=>frame.op==='inspect').length===2);await new Promise(resolve=>setImmediate(resolve));reopened.pty.handleInput('valid');await waitFor(()=>calls.some(frame=>frame.op==='input'));await waitFor(()=>nextUi.text().includes('outcome is unknown'));assert.equal(calls.filter(frame=>frame.op==='input').length,1);
+ }
+ finally {view.pty.close();reopened?.pty.close();}
 });
 test('closing during a large paste never sends the remaining chunks',async()=>{
  const request=randomUUID(),calls=[];let release;const hold=new Promise(resolve=>release=resolve),channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize')return{op:'control-accepted',request};if(frame.op==='input'){await hold;return{op:'control-accepted',request};}throw Error('unexpected');}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
