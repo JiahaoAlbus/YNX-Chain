@@ -365,6 +365,18 @@ test('Go embed input listing follows local package dependencies and retains thei
   await rm(join(root,'sub','content.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),/embedded resources.*unavailable/i);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+test('Go test discovers embedded resources in a test-only local dependency',{skip:!process.env.YNX_TEST_REAL_GO_ROOT},async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-test-embed-deps-'))),go=join(await realpath(process.env.YNX_TEST_REAL_GO_ROOT),'bin','go');
+ try{
+  await mkdir(join(root,'sub'));await writeFile(join(root,'go.mod'),'module example.test/fixture\n\ngo 1.25\n');
+  await writeFile(join(root,'main.go'),'package main\nfunc main(){}\n');
+  await writeFile(join(root,'main_test.go'),'package main\nimport ("testing"; "example.test/fixture/sub")\nfunc TestValue(t *testing.T){if sub.Message==""{t.Fatal("empty")}}\n');
+  await writeFile(join(root,'sub','sub.go'),'package sub\nimport _ "embed"\n//go:embed content.txt\nvar Message string\n');await writeFile(join(root,'sub','content.txt'),'test data');
+  const {listGoEmbedInputs}=createRequire(import.meta.url)('./go-embed-inputs.cjs'),env={GO111MODULE:'on',GOWORK:'off',GOTOOLCHAIN:'local',GOENV:'off',GOPROXY:'off',GOSUMDB:'off',CGO_ENABLED:'0'};
+  assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[]);
+  assert.deepEqual(await listGoEmbedInputs(go,root,env,root,true),[join(root,'sub','content.txt')]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 test('admitted Go task saves a real listed embed resource before build dispatch',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
  try{
@@ -386,6 +398,16 @@ test('admitted Go task saves an embedded input in a local dependency before buil
   let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
   f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('admitted Go test saves an embedded input used only by a test dependency',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  const workspace=f.environment.YNX_LOCAL_WORKSPACE,sub=join(workspace,'sub'),asset=join(sub,'content.txt');await mkdir(sub);await writeFile(join(workspace,'go.mod'),'module example.test/fixture\n\ngo 1.25\n');
+  await writeFile(f.document.uri.fsPath,'package main\nfunc main(){}\n');await writeFile(join(workspace,'main_test.go'),'package main\nimport ("testing"; "example.test/fixture/sub")\nfunc TestValue(t *testing.T){if sub.Message==""{t.Fatal("empty")}}\n');
+  await writeFile(join(sub,'sub.go'),'package sub\nimport _ "embed"\n//go:embed content.txt\nvar Message string\n');await writeFile(asset,'old');
+  let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.test()).exitCode,0);assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}
 });
 test('admitted Go listing binds a differently cased embedded editor to its original file',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async t=>{
