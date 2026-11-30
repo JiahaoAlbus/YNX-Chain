@@ -147,6 +147,7 @@ if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string l
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string watchTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string watchTestChannel) {
     await WindowsProjectWatchBridgeTests.RunAsync(watchTestNode, watchTestChannel);
     await WindowsProjectWatchBridgeTests.RunFailureRecoveryAsync(watchTestNode, watchTestChannel);
+    await WindowsProjectWatchBridgeTests.RunAncestorRenameAsync(watchTestNode, watchTestChannel);
 }
 if (Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_NODE") is string transcriptTestNode && Environment.GetEnvironmentVariable("YNX_DRAFT_BRIDGE_TEST_CHANNEL") is string transcriptTestChannel)
 {
