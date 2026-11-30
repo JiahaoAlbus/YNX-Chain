@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { Duplex, PassThrough } from 'node:stream';
 const require=createRequire(import.meta.url);
 const {createRecoveryRpc}=require('../../ynx-workbench/lib/cpp-windows-recovery-rpc.cjs');
 const {createWindowsRecoveryChannel}=require('../../../native/ynx-cpp/src/cpp-windows-recovery-command.cjs');
@@ -30,4 +31,19 @@ test('the original Theia transport preserves a definite unsent control result',a
  const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
  const request=randomUUID(),api=createRecoveryRpc({async call(){throw Object.assign(Error('not sent'),{sent:false});}}),factory=new RpcProxyFactory(api);
  const wire=await factory.onRequest('call',{op:'input',request,data:'keep'});assert.deepEqual(defaultMsgPack.decode(defaultMsgPack.encode(wire)),{op:'not-sent',request});
+});
+test('shared relay, Theia RPC and recovery view preserve a cross-view unsent result',async()=>{
+ require('@theia/core/lib/common/message-rpc');const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder');
+ const {createTaskRelayClient}=require('../../ynx-workbench/lib/cpp-windows-task-relay-channel.cjs'),{createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
+ const request=randomUUID(),toHost=new PassThrough(),toClient=new PassThrough(),stream=Duplex.from({writable:toHost,readable:toClient}),seen=[];let buffer='',held,inspectCount=0,text='';
+ const snapshot=unknown=>({op:'snapshot',request,first:0,next:0,gap:false,ended:false,code:null,unknown,outputUnavailable:false,draining:false,output:[]});
+ toHost.setEncoding('utf8');toHost.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);seen.push(frame);if(frame.op==='inspect'){inspectCount++;if(inspectCount===1)toClient.write(JSON.stringify(snapshot(false))+'\n');else held=()=>toClient.write(JSON.stringify(snapshot(true))+'\n');}else toClient.write(JSON.stringify({op:'control-accepted',request})+'\n');}});
+ const relay=createTaskRelayClient(stream),factory=new RpcProxyFactory(createRecoveryRpc(relay)),round=value=>defaultMsgPack.decode(defaultMsgPack.encode(value));
+ const emitter=()=>{const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};};
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},commands:{executeCommand:(_id,frame)=>factory.onRequest('call',frame).then(round)},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const channel=createWindowsRecoveryChannel(vscode),view=createWindowsRecoveredTerminal(vscode,channel,request,{intervalMs:10000});
+ const wait=async condition=>{const deadline=Date.now()+3000;while(!condition()){if(Date.now()>deadline)throw Error('Recovery condition timed out.');await new Promise(resolve=>setTimeout(resolve,10));}};
+ try {await wait(()=>inspectCount===1);await new Promise(resolve=>setImmediate(resolve));const other=channel.call({op:'inspect',request,cursor:0});await wait(()=>held);view.pty.handleInput('keep');held();assert.equal((await other).unknown,true);await wait(()=>text.includes('input was not sent'));
+  assert.equal(seen.filter(frame=>frame.op==='input').length,0);assert.doesNotMatch(text,/outcome is unknown/i);
+ } finally {view.pty.close();relay.close();}
 });
