@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -4969,7 +4970,11 @@ scan:
 		offset = end
 	}
 	if len(outputs) == 1 && (strings.HasPrefix(value, `hex"`) || strings.HasPrefix(value, "hex'")) {
-		if width := fixedBytesABIWidth(outputs[0]); width != 0 {
+		if outputs[0] == "bytes" {
+			if _, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
+				return value
+			}
+		} else if width := fixedBytesABIWidth(outputs[0]); width != 0 {
 			if _, ok := fixedBytesABILiteralWord(value, width); ok {
 				return value
 			}
@@ -4987,36 +4992,41 @@ func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) 
 		_, err := hex.Decode(word[:], []byte(digits))
 		return word, err == nil
 	}
-	index := 0
+	_, ok = appendSolidityHexLiterals(word[:0], value, width)
+	return word, ok
+}
+
+func appendSolidityHexLiterals(data []byte, value string, limit int) ([]byte, bool) {
 	for {
 		quoted, isHex := strings.CutPrefix(value, "hex")
 		if !isHex || len(quoted) < 2 || (quoted[0] != '"' && quoted[0] != '\'') {
-			return word, false
+			return nil, false
 		}
 		digits, rest, closed := strings.Cut(quoted[1:], quoted[:1])
 		if !closed {
-			return word, false
+			return nil, false
 		}
 		// Solidity allows a separator between complete byte pairs.
 		for digits != "" {
-			if index == width || len(digits) < 2 {
-				return word, false
+			if len(data) == limit || len(digits) < 2 {
+				return nil, false
 			}
-			if _, err := hex.Decode(word[index:index+1], []byte(digits[:2])); err != nil {
-				return word, false
+			var decoded [1]byte
+			if _, err := hex.Decode(decoded[:], []byte(digits[:2])); err != nil {
+				return nil, false
 			}
-			index++
+			data = append(data, decoded[0])
 			digits = digits[2:]
 			if afterSeparator, separated := strings.CutPrefix(digits, "_"); separated {
 				if afterSeparator == "" {
-					return word, false
+					return nil, false
 				}
 				digits = afterSeparator
 			}
 		}
 		value = strings.TrimLeft(rest, " \t\r\n")
 		if value == "" {
-			return word, true
+			return data, true
 		}
 	}
 }
@@ -5031,6 +5041,12 @@ func encodeContractReturn(value string, outputs []string) string {
 			return "0x" + strings.Repeat("0", 63) + "1"
 		}
 		return zeroWord
+	}
+	if len(outputs) == 1 && outputs[0] == "bytes" {
+		if data, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
+			return encodeABIDynamicBytes(data)
+		}
+		return evmHexData(value)
 	}
 	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && width != 0 {
 		if word, ok := fixedBytesABILiteralWord(value, width); ok {
@@ -5175,6 +5191,16 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		}
 	}
 	return word.Text(10)
+}
+
+func encodeABIDynamicBytes(data []byte) string {
+	const wordSize = 32
+	padding := (wordSize - len(data)%wordSize) % wordSize
+	payload := make([]byte, 2*wordSize+len(data)+padding)
+	payload[wordSize-1] = wordSize
+	binary.BigEndian.PutUint64(payload[2*wordSize-8:2*wordSize], uint64(len(data)))
+	copy(payload[2*wordSize:], data)
+	return "0x" + hex.EncodeToString(payload)
 }
 
 func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {

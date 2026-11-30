@@ -84,6 +84,35 @@ func TestContractABIDynamicReturn(t *testing.T) {
 			t.Fatalf("unexpected local bytes return: %+v (%v)", got, err)
 		}
 	})
+	t.Run("local-source-literals", func(t *testing.T) {
+		long := strings.Repeat("b", 33)
+		source := fmt.Sprintf(`pragma solidity ^0.8.24; contract LiteralBytes {
+    function shortValue() public pure returns (bytes memory) { return hex"00" hex'FF_7F'; }
+    function emptyValue() public pure returns (bytes memory) { return hex""; }
+    function longValue() public pure returns (bytes memory) { return hex"%x"; }
+}`, long)
+		const address = "0x0000000000000000000000000000000000000001"
+		devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+		artifact := AnalyzeContractSource("LiteralBytes", source)
+		artifact.Address = address
+		devnet.contracts[address] = artifact
+		for _, tc := range []struct{ name, literal, data string }{
+			{"shortValue", `hex"00" hex'FF_7F'`, string([]byte{0x00, 0xff, 0x7f})},
+			{"emptyValue", `hex""`, ""},
+			{"longValue", fmt.Sprintf(`hex"%x"`, long), long},
+		} {
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.literal || got.EncodedResult != encode(tc.data) ||
+				got.ExecutionStatus != "source_analyzer_literal_return" {
+				t.Errorf("unexpected source literal return for %s: %+v (%v)", tc.name, got, err)
+			}
+		}
+		for _, expr := range []string{`hex"AB`, `hex"AB_"`, `hex"AB" + hex"CD"`, "0xAB", "compute()"} {
+			if got, want := encodeContractReturn(expr, []string{"bytes"}), evmHexData(expr); got != want {
+				t.Errorf("encode unsupported byte expression %q = %q, want original fallback %q", expr, got, want)
+			}
+		}
+	})
 }
 
 func TestContractUnsignedABIReturnWidths(t *testing.T) {
