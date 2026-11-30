@@ -2939,7 +2939,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if artifact.CompilerArtifact != nil {
 					artifactPath = artifact.CompilerArtifact.ArtifactPath
 				}
-				if bytecode, ok := hardhatDeployedBytecode(artifactPath); ok {
+				if runtime, ok := readHardhatRuntimeArtifact(artifactPath); ok {
 					callData := candidate.Selector
 					if callSelector != "" {
 						callData = normalizedCallData
@@ -2950,7 +2950,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 						chainID:         d.cfg.ChainID,
 						allowIDEOpcodes: true,
 					}
-					staticResult, err := vm.runStatic(bytecode, callData)
+					staticResult, err := vm.runStatic(runtime.bytecode, callData)
 					if err == nil {
 						// The IDE has a single display field. Keep the full ABI data
 						// when it represents multiple outputs.
@@ -2973,6 +2973,11 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 							BytecodeSelectorMatched: candidate.BytecodeSelectorMatched,
 							Limitations:             artifact.Limitations,
 						}, nil
+					}
+					if revert, ok := err.(*IDEStaticRevertError); ok && revert.reason == "" {
+						if signature := runtime.customErrorSignature(revert.Data); signature != "" {
+							revert.reason = "custom error " + signature
+						}
 					}
 					if callSelector == "" {
 						switch {

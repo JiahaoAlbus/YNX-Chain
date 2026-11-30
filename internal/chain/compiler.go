@@ -2,6 +2,7 @@ package chain
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -355,14 +356,24 @@ type discardedHardhatABI struct{}
 // The JSON decoder validates the value before calling UnmarshalJSON.
 func (*discardedHardhatABI) UnmarshalJSON([]byte) error { return nil }
 
+type hardhatRuntimeArtifact struct {
+	bytecode string
+	payload  []byte
+}
+
 func hardhatDeployedBytecode(artifactPath string) (string, bool) {
+	artifact, ok := readHardhatRuntimeArtifact(artifactPath)
+	return artifact.bytecode, ok
+}
+
+func readHardhatRuntimeArtifact(artifactPath string) (hardhatRuntimeArtifact, bool) {
 	root, ok := repoRoot()
 	if !ok || artifactPath == "" {
-		return "", false
+		return hardhatRuntimeArtifact{}, false
 	}
 	payload, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(artifactPath)))
 	if err != nil {
-		return "", false
+		return hardhatRuntimeArtifact{}, false
 	}
 	// Keep the artifact's existing metadata checks while avoiding a copy of
 	// the ABI, which is already available on the registered contract.
@@ -371,9 +382,63 @@ func hardhatDeployedBytecode(artifactPath string) (string, bool) {
 		ABI discardedHardhatABI `json:"abi"`
 	}
 	if err := json.Unmarshal(payload, &artifact); err != nil || artifact.DeployedBytecode == "" {
-		return "", false
+		return hardhatRuntimeArtifact{}, false
 	}
-	return artifact.DeployedBytecode, true
+	return hardhatRuntimeArtifact{bytecode: artifact.DeployedBytecode, payload: payload}, true
+}
+
+// customErrorSignature matches the revert selector to a unique ABI declaration.
+// The ABI is decoded from the same artifact bytes used for execution.
+func (artifact hardhatRuntimeArtifact) customErrorSignature(data string) string {
+	const selectorEnd = len("0x") + 2*4
+	const wordHexLength = 2 * 32
+	if len(data) < selectorEnd || (len(data)-selectorEnd)%wordHexLength != 0 {
+		return ""
+	}
+	selector := data[:selectorEnd]
+	switch selector {
+	case "0x00000000", "0xffffffff", "0x08c379a0", "0x4e487b71":
+		return ""
+	}
+	var compiled struct {
+		ABI []hardhatABIEntry `json:"abi"`
+	}
+	if json.Unmarshal(artifact.payload, &compiled) != nil {
+		return ""
+	}
+	words := (len(data) - selectorEnd) / wordHexLength
+	var match string
+	for _, entry := range compiled.ABI {
+		if entry.Type != "error" || entry.Name == "" || len(entry.Inputs) > words ||
+			(len(entry.Inputs) == 0 && words != 0) {
+			continue
+		}
+		signature := hardhatErrorSignature(entry)
+		if signature == "" || "0x"+hex.EncodeToString(legacyKeccak256([]byte(signature))[:4]) != selector {
+			continue
+		}
+		if match != "" && match != signature {
+			return ""
+		}
+		match = signature
+	}
+	return match
+}
+
+func hardhatErrorSignature(entry hardhatABIEntry) string {
+	var signature strings.Builder
+	signature.WriteString(entry.Name)
+	signature.WriteByte('(')
+	for i, input := range entry.Inputs {
+		if i > 0 {
+			signature.WriteByte(',')
+		}
+		if !input.writeSelectorType(&signature) {
+			return ""
+		}
+	}
+	signature.WriteByte(')')
+	return signature.String()
 }
 
 func hardhatBuildInfoSource(root, buildInfoID, sourceName string) (string, bool) {

@@ -436,6 +436,52 @@ func TestIDECompiledMissingBytecode(t *testing.T) {
 	checkCall()
 }
 
+func TestIDECompiledCustomErrors(t *testing.T) {
+	const fixture = "ide-custom-errors.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)
+	value := "0x" + methods["value(uint256)"]
+	got, err := devnet.CallContract(address, value+fmt.Sprintf("%064x", 9))
+	if err != nil || got.ReturnValue != "9" || got.EncodedResult != fmt.Sprintf("0x%064x", 9) {
+		t.Fatalf("successful local read returned %+v (%v), want 9", got, err)
+	}
+
+	tooHigh := value + fmt.Sprintf("%064x", 11)
+	var revert *IDEStaticRevertError
+	for _, tc := range []struct{ call, signature, data string }{
+		{tooHigh, "LimitReached((uint256,uint256))", fmt.Sprintf("0x15b857f2%064x%064x", 11, 10)},
+		{"unavailable", "Unavailable()", "0xa3b8915f"},
+		{"0x" + methods["unavailable()"], "Unavailable()", "0xa3b8915f"},
+	} {
+		_, err := devnet.CallContract(address, tc.call)
+		if !errors.Is(err, errEVMExecutionReverted) || !errors.As(err, &revert) ||
+			revert.Data != tc.data || !strings.Contains(err.Error(), "custom error "+tc.signature) {
+			t.Errorf("call %s returned (%v), want %s with %s", tc.call, err, tc.signature, tc.data)
+		}
+	}
+
+	// A runtime-only compiler artifact can report bytes without naming an error.
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var artifact map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &artifact); err != nil {
+		t.Fatal(err)
+	}
+	delete(artifact, "abi")
+	raw, err = json.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = devnet.CallContract(address, "unavailable")
+	if !errors.As(err, &revert) || revert.Data != "0xa3b8915f" || err.Error() != errEVMExecutionReverted.Error() {
+		t.Fatalf("runtime-only artifact returned %v, want the original generic revert with its bytes", err)
+	}
+}
+
 func TestIDECompiledRevertReporting(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-revert.json", 2)
 	selector := methods["fails()"]
