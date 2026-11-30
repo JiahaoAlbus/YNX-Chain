@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('native JavaScript cleanup cannot certify a missing original process',{skip:process.platform!=='darwin'},async()=>{
@@ -77,6 +77,14 @@ test('JavaScript debug connection loss retires pending preparation and prevents 
  let closed=false,release,retired=0;const original={id:'original'},pending=prepareConnectedJsLaunch(()=>closed,()=>new Promise(resolve=>release=()=>resolve(original)),async value=>{assert.equal(value,original);retired++;});
  closed=true;release();assert.equal(await pending,undefined);assert.equal(retired,1);assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{}),/closed before target launch/);
  closed=false;assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{stopping:Promise.resolve()}),/closed before target launch/);assert.doesNotThrow(()=>assertJsDebugLaunchActive(()=>closed,{}));
+});
+test('JavaScript admission rechecks an unconfirmed cleanup after port allocation',async()=>{
+ let finish,unavailable=false,allocations=0,created=0;const leased=new Set();
+ const allocation=()=>{allocations++;return new Promise(resolve=>finish=()=>{leased.add(41234);resolve(41234);});};
+ const pending=reserveJsDebugPort(allocation,()=>unavailable,port=>leased.delete(port),port=>{created++;return port;});
+ unavailable=true;finish();await assert.rejects(pending,/admission is unavailable/);assert.equal(allocations,1);assert.equal(leased.size,0);assert.equal(created,0);
+ unavailable=false;const port=await reserveJsDebugPort(async()=>{leased.add(41235);return 41235;},()=>unavailable,value=>leased.delete(value),value=>{created++;return value;});
+ assert.equal(port,41235);assert.equal(leased.has(port),true);assert.equal(created,1);
 });
 test('JavaScript debug queued messages are bounded while admission is pending',async()=>{
  let release,entered;const ready=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),seen=[],errors=[];

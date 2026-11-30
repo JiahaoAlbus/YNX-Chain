@@ -27,6 +27,11 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
+export async function reserveJsDebugPort(allocate, unavailable, release, create = port => port) {
+  const port = await allocate();
+  if (unavailable()) { release(port); throw Error('JavaScript debug session admission is unavailable'); }
+  return create(port);
+}
 export function assertJsDebugLaunchActive(isClosed, entry) {
   if (isClosed() || entry.stopping) throw Error('JavaScript debug connection closed before target launch');
 }
@@ -185,8 +190,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   function prepare(consoleMode,noDebug) {
     if(stopped||faulted||launches.size+preparing>=8||leased.size>=32)throw Error('JavaScript debug session admission is unavailable');
     if(!['internalConsole','integratedTerminal'].includes(consoleMode))throw Error('External JavaScript terminals are not supported by the local sandbox');
-    preparing++;return allocatePort().then(port=>{
-      if(stopped){leased.delete(port);throw Error('JavaScript supervisor stopped');}
+    preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
       const entry={id:randomUUID(),port,consoleMode,noDebug:noDebug===true,phase:'prepared'};entry.timer=setTimeout(()=>retire(entry).catch(warn),30000);entry.timer.unref();launches.set(entry.id,entry);return entry;
     }).finally(()=>{preparing--;});
   }
