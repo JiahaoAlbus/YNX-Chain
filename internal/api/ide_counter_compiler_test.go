@@ -796,6 +796,31 @@ contract JoinedHex {
 			t.Fatalf("dimension literals changed ABI: events=%+v functions=%+v", literal.Events, literal.Functions)
 		}
 	})
+	t.Run("unnamed-qualified-parameters", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24; contract ParameterNames {
+    event Reading(uint256 indexed, bool ready);
+    function sample(bytes calldata, string memory label, address payable)
+        external pure returns (uint256) { return 7; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "ParameterNames", "source": source,
+		}, http.StatusOK, &result)
+		if !result.OK || len(result.Events) != 1 || len(result.Functions) != 1 {
+			t.Fatalf("unexpected source projection: events=%+v functions=%+v", result.Events, result.Functions)
+		}
+		wantEvent := []chain.ContractEventInput{
+			{Name: "arg0", Type: "uint256", Indexed: true}, {Name: "ready", Type: "bool"},
+		}
+		wantFunction := []chain.ContractEventInput{
+			{Name: "arg0", Type: "bytes"}, {Name: "label", Type: "string"}, {Name: "arg2", Type: "address"},
+		}
+		if !reflect.DeepEqual(result.Events[0].Inputs, wantEvent) ||
+			result.Functions[0].Signature != "sample(bytes,string,address)" ||
+			!reflect.DeepEqual(result.Functions[0].Inputs, wantFunction) {
+			t.Fatalf("unexpected parameter metadata: events=%+v functions=%+v", result.Events, result.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

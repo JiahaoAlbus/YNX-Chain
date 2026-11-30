@@ -4744,6 +4744,8 @@ func parseContractEventInputs(raw string) []ContractEventInput {
 			switch token {
 			case "indexed":
 				input.Indexed = true
+			case "memory", "storage", "calldata", "payable":
+				// A type qualifier is not a parameter name.
 			default:
 				input.Name = token
 			}
