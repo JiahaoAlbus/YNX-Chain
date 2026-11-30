@@ -22,12 +22,16 @@ async function listGoEmbedInputs(command, cwd, env, root, includeTests, signal) 
   const { stdout } = await execFile(command, ['list', '-e', '-deps', ...(includeTests ? ['-test'] : []), ...(env.GO111MODULE === 'on' ? ['-mod=readonly'] : []), '-json=' + fields, '.'], {
     cwd, env: { ...process.env, ...env }, signal, timeout: 30000, maxBuffer: 16 * 1024 * 1024,
   });
-  const files = new Set(), patternDirectories = new Set();
+  const files = new Set(), patternDirectories = new Set(), patternRecords = [];
   for (const pkg of objects(stdout)) {
     if (typeof pkg.Dir !== 'string' || !path.isAbsolute(pkg.Dir)) continue;
     const relative = path.relative(root, pkg.Dir);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
-    if ([pkg.EmbedPatterns, ...(includeTests ? [pkg.TestEmbedPatterns, pkg.XTestEmbedPatterns] : [])].some(value => Array.isArray(value) && value.length)) patternDirectories.add(pkg.Dir);
+    for (const patterns of [pkg.EmbedPatterns, ...(includeTests ? [pkg.TestEmbedPatterns, pkg.XTestEmbedPatterns] : [])]) {
+      if (patterns === undefined) continue;
+      if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) throw Error('Invalid Go embedded resource listing.');
+      if (patterns.length) { patternDirectories.add(pkg.Dir); patternRecords.push({ directory: pkg.Dir, patterns }); }
+    }
     if (pkg.Error && /pattern .*: (?:no matching files found|cannot embed)/i.test(String(pkg.Error.Err || '')))
       throw Error('Go embedded resources are unavailable. Save the original resource files before running.');
     const names = [pkg.EmbedFiles, ...(includeTests ? [pkg.TestEmbedFiles, pkg.XTestEmbedFiles] : [])];
@@ -44,6 +48,22 @@ async function listGoEmbedInputs(command, cwd, env, root, includeTests, signal) 
   }
   const result = [...files].sort();
   Object.defineProperty(result, 'patternDirectories', { value: [...patternDirectories] });
+  Object.defineProperty(result, 'patternRecords', { value: patternRecords });
   return result;
 }
-module.exports = { listGoEmbedInputs };
+// This is a conservative precheck, not an implementation of Go's globbing.
+// A literal pattern can name a directory; for wildcard patterns only the
+// fixed prefix is used, so uncertain matches are still rejected safely.
+function couldMatchGoEmbed(file, records) {
+  return records.some(({ directory, patterns }) => {
+    const relative = path.relative(directory, file).split(path.sep).join('/');
+    if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) return false;
+    return patterns.some(value => {
+      const pattern = value.startsWith('all:') ? value.slice(4) : value;
+      const wildcard = pattern.search(/[?*\[\\]/);
+      if (wildcard < 0) return relative === pattern || relative.startsWith(pattern + '/');
+      return relative.startsWith(pattern.slice(0, wildcard));
+    });
+  });
+}
+module.exports = { listGoEmbedInputs, couldMatchGoEmbed };

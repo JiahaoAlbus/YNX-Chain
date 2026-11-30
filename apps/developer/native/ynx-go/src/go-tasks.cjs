@@ -2,7 +2,7 @@
 const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
-const {listGoEmbedInputs}=require('./go-embed-inputs.cjs');
+const {listGoEmbedInputs,couldMatchGoEmbed}=require('./go-embed-inputs.cjs');
 const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
@@ -352,6 +352,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    for(const document of api.workspace.textDocuments||[]) {
     const file=document?.uri?.fsPath;
     if(document?.uri?.scheme!=='file' || document.isClosed || typeof file!=='string' || !embedInputs.patternDirectories?.some(dir=>containsPath(dir,file)))continue;
+    if(embedInputs.patternRecords && !couldMatchGoEmbed(file,embedInputs.patternRecords))continue;
     try { await fs.lstat(file); } catch(error) { if(error.code==='ENOENT')throw Error(t('Save new project files before running a package with embedded resources.')); throw error; }
    }
    for(const file of embedInputs)operation.inputDescriptors.add(file);

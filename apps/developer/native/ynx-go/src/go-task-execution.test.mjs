@@ -103,7 +103,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
- vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-embed-inputs.cjs'?(actualAdmission?require(name):{listGoEmbedInputs:async(...args)=>hooks.embedInputs?hooks.embedInputs(...args):[]}):name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
+ vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-embed-inputs.cjs'?(actualAdmission?require(name):{...require(name),listGoEmbedInputs:async(...args)=>hooks.embedInputs?hooks.embedInputs(...args):[]}):name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow,provider;
@@ -211,6 +211,22 @@ test('an unsaved new file in an embed package is not silently omitted',async()=>
   await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+test('a clearly unrelated unsaved path does not block an embedded-resource build',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,inputs=[];let saves=0;
+  Object.defineProperties(inputs,{patternDirectories:{value:[root]},patternRecords:{value:[{directory:root,patterns:['assets/*.txt']}]}});
+  f.hooks.embedInputs=()=>inputs;f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:join(root,'notes.md')},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return false;}}];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,0);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('a potentially embedded unsaved path still prevents Go build dispatch',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,inputs=[];let saves=0;
+  Object.defineProperties(inputs,{patternDirectories:{value:[root]},patternRecords:{value:[{directory:root,patterns:['assets/*.txt']}]}});
+  f.hooks.embedInputs=()=>inputs;f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:join(root,'assets','new.txt')},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return false;}}];
+  await assert.rejects(f.workflow.build(),/save new project files/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('Go embed input listing uses the admitted toolchain for build and test resources',{skip:!process.env.YNX_TEST_REAL_GO_ROOT},async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-embed-list-'))),go=join(await realpath(process.env.YNX_TEST_REAL_GO_ROOT),'bin','go');
  try{
@@ -229,7 +245,8 @@ test('admitted Go task saves a real listed embed resource before build dispatch'
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');
   await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message string\nfunc main(){println(message)}\n');
   let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
-  f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
+  const note={uri:{scheme:'file',fsPath:join(f.environment.YNX_LOCAL_WORKSPACE,'new-notes.md')},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('unrelated document must remain unsaved')};
+  f.api.workspace.textDocuments=[f.document,document,note];assert.equal((await f.workflow.build()).exitCode,0);
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
@@ -778,7 +795,7 @@ test('first Go run proceeds while its informational notification stays open or r
    const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'};
    const helpers=require('./go-toolchain.cjs');
    const source=await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8');
-   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-embed-inputs.cjs'?{listGoEmbedInputs:async()=>[]}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
+   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-embed-inputs.cjs'?{...require(name),listGoEmbedInputs:async()=>[]}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
    const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
    const folder={uri:{scheme:'file',fsPath:root}},listeners=new Set();let saved,launches=0,notices=0;
    class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
