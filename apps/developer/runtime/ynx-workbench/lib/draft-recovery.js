@@ -348,12 +348,20 @@ class DraftRecoveryContribution {
     // or successful restoration.
     if (this.restoration) await this.whenRestored();
     for (;;) {
-      const generation = this.changeGeneration, observed = [], separate = [], capturedDocuments=new Map();
+      const generation = this.changeGeneration, observed = [], separate = [], capturedDocuments=new Map(), retriedMonitors=new Set();
       for (const widget of this.editors.all || []) {
         if (widget.isDisposed) continue;
         const uri=widget.getResourceUri()?.toString(),record=this.tracked.get(uri),document=widget.editor?.document;
         if (!record || !document || document===record.document) continue;
         separate.push({widget,document,dirty:document.dirty,version:document.version});
+        const monitor=this.separateMonitors.get(widget),failure=monitor && this.errors.get(monitor.uri);
+        if(monitor && this.errors.has(monitor.uri)) {
+          if(isRetryableError(failure) && !retriedMonitors.has(monitor)) {
+            retriedMonitors.add(monitor);clearTimeout(monitor.timer);
+            if(document.dirty)this.checkpointSeparate(monitor);else this.retireSeparate(monitor);
+          }
+          continue;
+        }
         if (document.dirty) {
           const uris=capturedDocuments.get(document)||new Set();
           if(!uris.has(uri)) { uris.add(uri);capturedDocuments.set(document,uris);this.captureSeparate(widget,uri,record,false); }
