@@ -7,7 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 // replayed while the channel is unavailable.
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
-  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, replayTimer, inputBytes = 0;
+  let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, opened = false, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, replayTimer, inputBytes = 0;
   let ackResolve, ackTimer;
   const settleAck = confirmed => {
     clearTimeout(ackTimer); ackTimer = undefined;
@@ -97,7 +97,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   }
   const pty = {
     onDidWrite: output.event, onDidClose: closedEvent.event,
-    open(dimensions) { connect(); if (dimensions) this.setDimensions(dimensions); },
+    open(dimensions) { if (closed) return; if (!opened) { opened = true; connect(); } if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
       if (typeof data !== 'string' || !data.length) return;
       if (inputOverflow) return;

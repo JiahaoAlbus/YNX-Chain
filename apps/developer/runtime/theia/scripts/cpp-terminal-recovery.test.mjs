@@ -12,6 +12,14 @@ const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-termina
 const {createPtyOwner}=require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
 function emitter(){const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for recovered terminal');await new Promise(resolve=>setTimeout(resolve,20));}}
+test('reopening a recovered terminal preserves its original connection and input',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-reopen-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,attached=false;const clients=new Set(),inputs=[];
+ const server=createServer(client=>{connections++;clients.add(client);client.on('close',()=>clients.delete(client));let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach'){attached=true;client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n');}else if(frame.op==='input')inputs.push(frame.data);}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal(){return{show(){}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});t.after(async()=>{view.pty.close();for(const client of clients)client.destroy();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ view.pty.open();await waitFor(()=>attached);view.pty.open({columns:100,rows:30});await new Promise(resolve=>setTimeout(resolve,60));assert.equal(connections,1);
+ view.pty.handleInput('hello');await waitFor(()=>inputs.length);assert.deepEqual(inputs,['hello']);
+});
 test('input during original attachment waits for authenticated task readiness',{timeout:5000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-attach-input-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let clientSocket,received=false,text='';const inputs=[];
  const server=createServer(client=>{clientSocket=client;let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')received=true;else if(frame.op==='input')inputs.push(frame.data);}});});
