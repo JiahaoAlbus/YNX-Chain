@@ -15,13 +15,26 @@ class LocalPythonDefaults {
   // Theia starts contributions after initialization. Retry a context outage
   // once at that real lifecycle boundary without failing application startup.
   onStart() { return this.initialize(); }
-  readContext() { return readProjectContext(this.contextApi, this.contextTimeoutMs); }
+  readContext(pendingContexts) { return readProjectContext({ getContext: () => {
+    const pending = Promise.resolve(this.contextApi.getContext()); pendingContexts.push(pending); return pending;
+  } }, this.contextTimeoutMs); }
   async initializeOnce() {
-    let context;
-    try { context = await this.readContext(); }
+    let context; const pendingContexts = [];
+    try { context = await this.readContext(pendingContexts); }
     catch {
       if (this.stopped) return;
-      try { context = await this.readContext(); } catch { return false; }
+      try { context = await this.readContext(pendingContexts); } catch {
+        // Late replies are only a signal that the backend may be ready. The
+        // interpreter must come from a new query of the current project.
+        let retried = false;
+        for (const pending of pendingContexts) void pending.then(() => {
+          if (retried || this.stopped) return; retried = true;
+          return Promise.resolve(this.initialization).catch(() => {}).then(() => {
+            if (!this.stopped) return this.initialize();
+          });
+        }).catch(() => {});
+        return false;
+      }
     }
     if (this.stopped || !context) return;
     const path = context.pythonDefault;
