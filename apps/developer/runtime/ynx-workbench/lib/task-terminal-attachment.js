@@ -91,6 +91,9 @@ function installOn(prototype, timeoutMs = 10000) {
     const ownAttach = Object.getOwnPropertyDescriptor(widget, 'attachTerminal'), originalAttach = widget.attachTerminal;
     const guardedAttach = typeof originalAttach === 'function' ? async function (id) {
       const actual = await originalAttach.call(this, id);
+      // A late reply for an existing task must not connect after the window
+      // closes. A newly created fallback still needs the owned cleanup path.
+      if (widget.isDisposed && !creationDispatched) throw Error('Terminal was closed before attachment completed.');
       if (!creationDispatched && actual !== -1 && actual !== id) throw Error('Original terminal attachment identity changed.');
       return actual;
     } : undefined;

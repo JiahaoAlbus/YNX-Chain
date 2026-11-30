@@ -41,6 +41,12 @@ test('a mismatched attachment response never closes or releases an unowned proce
  f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
  await assert.rejects(f.widget.start(17),/attachment identity changed/);assert.equal(connects,0);assert.equal(f.widget.attachTerminal,attach);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
 });
+test('closing while an original task attachment is pending never opens its channel',async()=>{
+ const f=fixture({connect:false}),calls=[];let release,connects=0;f.widget.attachTerminal=()=>new Promise(resolve=>release=resolve);f.widget.connectTerminalProcess=()=>{connects++;};
+ f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
+ const pending=f.widget.start(17);await Promise.resolve();f.close();release(17);
+ await assert.rejects(pending,/closed/);assert.equal(connects,0);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
+});
 test('a new shell created by the framework after a missing attachment remains owned',async()=>{
  const f=fixture({kind:'user',connect:false,timeout:10}),calls=[];
  f.widget.shellTerminalServer.create=async()=>18;f.widget.attachTerminal=async()=>f.widget.shellTerminalServer.create({});
