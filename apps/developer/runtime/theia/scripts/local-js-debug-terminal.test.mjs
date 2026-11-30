@@ -233,6 +233,18 @@ test('owned JavaScript launch waits for the original terminal input before retur
  connect({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}});assert.deepEqual(await run,{shellProcessId:123});assert.equal(writes,1);
  manager.onDidDestroyDebugSessionEmitter.fire(value);contribution.onStop();
 });
+test('a stalled process-info read cannot hang launch or send its command after timeout',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),{TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
+ let release,entered,writes=0,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);contribution.inputTimeoutMs=10;
+ class Widget{}Widget.prototype.start=async()=>{};Widget.prototype.sendText=function(){};Widget.prototype.executeCommand=TerminalWidgetImpl.prototype.executeCommand;installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:456,processId:Promise.resolve(123),shellCommandBuilder:{buildCommand:()=> 'original command'},resetCommandOutputMarker(){},start:async()=>{},
+  waitForConnection:{promise:Promise.resolve({getWriteBuffer(){return{writeString(){writes++;return this;},commit(){}};}})},shellTerminalServer:{async close(){closes++;}}});
+ Object.defineProperty(terminal,'processInfo',{get(){entered();return gate;}});value.terminalServer={async newTerminal(){return terminal;},async open(){}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request);await started;
+ const outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')release({});assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/timed out/i);assert.equal(closes,1);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);release({});await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(closes,1);contribution.onStop();
+});
 test('ending the original session during Theia process-info lookup prevents terminal input',async()=>{
  const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session(),{TerminalWidgetImpl}=r('@theia/terminal/lib/browser/terminal-widget-impl');
  let release,entered,writes=0,closes=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);

@@ -1,7 +1,7 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
 const { readProjectContext } = require('./bounded-project-context');
-const { beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart } = require('./task-terminal-attachment');
+const { beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
 // for this owned terminal, but use its existing wait-on-exit close interaction.
@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -94,7 +94,12 @@ class LocalJsDebugTerminalContribution {
           let confirmed = false;
           try {
             inputDispatched = true;
-            await terminal.executeCommand({ cwd, args });
+            if (input) {
+              let timer;
+              try { await Promise.race([Promise.resolve().then(() => terminal.executeCommand({ cwd, args })), new Promise((_, reject) => {
+                timer = setTimeout(() => { cancelTrackedInput(terminal, input); reject(Error('Original JavaScript terminal command timed out; its outcome is unconfirmed.')); }, owner.inputTimeoutMs);
+              })]); } finally { clearTimeout(timer); }
+            } else await terminal.executeCommand({ cwd, args });
             await confirmTrackedInput(terminal, input);
             confirmed = true;
           } finally { endInputTracking(terminal, input, confirmed); }

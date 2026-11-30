@@ -1,5 +1,6 @@
 const installed = new WeakSet();
 const patchedSend = new WeakSet(), lastInput = new WeakMap(), activeInput = new WeakMap();
+const blockedInput = new WeakSet();
 const ownedCloses = new WeakMap();
 const uncertainStarts = new WeakMap();
 function logConnection(widget, level, message) {
@@ -35,6 +36,10 @@ function endInputTracking(widget, ticket, confirmed = false) {
   ticket.cancelled = !confirmed;
   if (activeInput.get(widget) === ticket) activeInput.delete(widget);
 }
+function cancelTrackedInput(widget, ticket) {
+  if (!ticket || activeInput.get(widget) !== ticket) return;
+  ticket.cancelled = true; blockedInput.add(widget);
+}
 async function confirmTrackedInput(widget, ticket, timeoutMs = 10000) {
   if (!ticket) return;
   const input = lastInput.get(widget);
@@ -63,6 +68,7 @@ function installOn(prototype, timeoutMs = 10000) {
   if (typeof sendText === 'function') { prototype.sendText = function (text) {
     if (this.options?.isPseudoTerminal) return sendText.call(this, text);
     const pending = this.waitForConnection, widget = this;
+    if (blockedInput.has(widget)) { reportFailure(pending); return; }
     const sequence = (lastInput.get(widget)?.sequence || 0) + 1;
     const ticket = activeInput.get(widget);
     if (!pending?.promise) {
@@ -254,4 +260,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, beginInputTracking, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart, beginOwnedTerminalStart };
+module.exports = { install, installOn, setNotification, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart, beginOwnedTerminalStart };
