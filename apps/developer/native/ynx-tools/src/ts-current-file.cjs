@@ -123,6 +123,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       job.liveSessions.delete(session);
       if (job.liveSessions.size) { job.session = job.liveSessions.values().next().value; return; }
       job.ended = true;
+      if (job.identityUnconfirmed && unresolved === job) return;
       remove(job).then(() => { sessions.delete(token); if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
     }
   });
@@ -294,8 +295,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // A refusal cannot retire a session already observed from this launch.
         // Keep its original listener and output until that exact session ends.
         if (job.session && !job.ended) {
-          job.startError = error; job.unresolvedPhase = 'debug'; unresolved = job;
-          try { await stop(job); } catch (cleanup) { throw new AggregateError([error, cleanup], 'TypeScript debug start and original session stop failed.', { cause: error }); }
+          job.startError = error; job.unresolvedPhase = 'debug'; job.identityUnconfirmed = true; unresolved = job;
+          // A matching configuration token is not proof that a session is the
+          // original one. Preserve it without dispatching a stop request.
+          try { Promise.resolve(api.window.showWarningMessage?.('The original TypeScript debug session may still be running. Check it before starting another.')).catch(() => {}); } catch {}
         } else sessions.delete(job.token);
         throw error;
       }

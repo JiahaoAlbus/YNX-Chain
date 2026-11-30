@@ -268,21 +268,21 @@ test('confirmed debugger refusal removes generated output and allows a retry', (
   await assert.rejects(running, /launch failed/); await assert.rejects(fs.access(output));
   f.document.save = async () => false; assert.equal(await f.runner.start(), false);
 }));
-test('debugger refusal after an observed start retains the original session until it ends', () => lifecycle(async f => {
+test('debugger refusal after an observed start retains unresolved identity after session end', () => lifecycle(async f => {
  let session,stops=0;
  f.api.debug.startDebugging=async(_,configuration)=>{session={configuration};f.emit('start',session);return false;};
  f.api.debug.stopDebugging=async observed=>{assert.equal(observed,session);stops++;};
  const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
- f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,/launch failed/);assert.equal(stops,1);await fs.access(output);
+ f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,/launch failed/);assert.equal(stops,0);await fs.access(output);
  await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);assert.equal(f.calls.length,1);
- f.document.save=async()=>false;f.emit('debugEnd',session);await waitUntil(async()=>{try{return (await f.runner.start())===false;}catch{return false;}});
+ f.emit('debugEnd',session);await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);
 }));
-test('debugger refusal preserves an original session stop failure', () => lifecycle(async f => {
- let session;const stopFailure=Error('original stop failed');
+test('debugger refusal does not stop a session using a matching token alone', () => lifecycle(async f => {
+ let session,stops=0;
  f.api.debug.startDebugging=async(_,configuration)=>{session={configuration};f.emit('start',session);return false;};
- f.api.debug.stopDebugging=async()=>{throw stopFailure;};
+ f.api.debug.stopDebugging=async()=>{stops++;};
  const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
- f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,error=>/launch failed/.test(error.cause?.message)&&error.errors?.[1]===stopFailure);
+ f.handlers.process({execution:task,exitCode:0});await assert.rejects(running,/launch failed/);assert.equal(stops,0);
  await assert.rejects(f.runner.start(),/original TypeScript debug.*unresolved/i);await fs.access(output);f.emit('debugEnd',session);
 }));
 test('lost debugger start reply retains original output until its late session ends', () => lifecycle(async f => {
