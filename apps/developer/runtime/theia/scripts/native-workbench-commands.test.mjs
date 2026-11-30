@@ -5,7 +5,24 @@ const require = createRequire(import.meta.url);
 const { CommandRegistry } = require('@theia/core/lib/common/command');
 const { NativeWorkbenchCommands } = require('../../ynx-workbench/lib/native-workbench-commands');
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
+const { readProjectContext } = require('../../ynx-workbench/lib/bounded-project-context');
 const requestId = 'fbcf6585-a642-40b7-bc06-57d8f7aff876';
+test('timed-out context queries stay bounded and a settled original permits a fresh query',async()=>{
+ let calls=0;const pending=[],api={getContext(){calls++;return new Promise(resolve=>pending.push(resolve));}};
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(api,1),/timed out/);
+ await assert.rejects(readProjectContext(api,1),/unavailable|pending/i);assert.equal(calls,16);
+ assert.deepEqual(await readProjectContext({getContext:async()=>({mode:'hosted'})}),{mode:'hosted'});
+ pending.shift()({mode:'local',workspace:'/old'});await new Promise(resolve=>setImmediate(resolve));
+ const fresh=readProjectContext(api,1000);assert.equal(calls,17);pending.at(-1)({mode:'local',workspace:'/current'});
+ assert.deepEqual(await fresh,{mode:'local',workspace:'/current'});for(const resolve of pending)resolve({mode:'local',workspace:'/old'});
+});
+test('a late context rejection releases its slot without becoming unhandled',async()=>{
+ let calls=0;const pending=[],api={getContext(){calls++;return new Promise((_resolve,reject)=>pending.push(reject));}};
+ for(let index=0;index<16;index++)await assert.rejects(readProjectContext(api,1),/timed out/);
+ pending.shift()(Error('late original rejection'));await new Promise(resolve=>setImmediate(resolve));
+ const fresh=readProjectContext(api,1000);assert.equal(calls,17);pending.at(-1)(Error('current failure'));await assert.rejects(fresh,/current failure/);
+ for(const reject of pending)reject(Error('late original rejection'));
+});
 test('Windows local window receives only admitted native commands and returns their actual result',async()=>{
  const commands=new CommandRegistry({getContributions:()=>[]});let saves=0;
  commands.registerCommand({id:'core.save'},{execute:()=>{saves++;return{scheme:'file'};}});
