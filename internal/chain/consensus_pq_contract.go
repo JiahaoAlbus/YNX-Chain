@@ -41,8 +41,7 @@ func buildContractArtifactFromCompiler(address, deployer, name, source string, v
 	artifactKind := contractArtifactKind
 	compilerMode := compiler.CompilerMode
 	compilerExecutionStatus := "hardhat_artifact_not_found_for_submitted_source"
-	bytecodeHash := hashParts("bytecode", compiler.ConfigHash, contractArtifactKind, sourceHash, strings.Join(contractFunctionSignatures(functions), "|"))
-	deployedBytecodeHash := hashParts("deployed-bytecode", compiler.ConfigHash, contractArtifactKind, sourceHash, strings.Join(contractFunctionSignatures(functions), "|"))
+	var bytecodeHash, deployedBytecodeHash string
 	deployedComparisonStatus := "not_checked_no_pinned_solc_artifact"
 	if hasCompilerArtifact {
 		artifactKind = contractPinnedArtifactKind
@@ -52,6 +51,10 @@ func buildContractArtifactFromCompiler(address, deployer, name, source string, v
 		deployedBytecodeHash = compilerArtifact.DeployedBytecodeHash
 		deployedComparisonStatus = "not_checked_until_verify"
 		reproducibilityStatus = "pinned Hardhat artifact matched submitted source; deployed bytecode comparison not checked until verification"
+	} else {
+		signatures := strings.Join(contractFunctionSignatures(functions), "|")
+		bytecodeHash = hashParts("bytecode", compiler.ConfigHash, contractArtifactKind, sourceHash, signatures)
+		deployedBytecodeHash = hashParts("deployed-bytecode", compiler.ConfigHash, contractArtifactKind, sourceHash, signatures)
 	}
 	if verified {
 		status = "source_hash_and_pinned_compiler_config_matched_local_artifact"
