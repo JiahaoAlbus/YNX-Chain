@@ -397,10 +397,13 @@ func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
 func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
 	end := start + 32
-	if end > len(vm.memory) {
+	if end > cap(vm.memory) {
 		grown := make([]byte, end)
 		copy(grown, vm.memory)
 		vm.memory = grown
+	} else if end > len(vm.memory) {
+		// Memory starts zeroed and only grows, so its unused capacity is zero.
+		vm.memory = vm.memory[:end]
 	}
 	// The operand stack already holds a normalized 256-bit word.
 	value.FillBytes(vm.memory[start:end])

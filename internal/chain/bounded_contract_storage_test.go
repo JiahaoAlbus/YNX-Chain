@@ -154,6 +154,9 @@ func TestEVMWordLoadsPreservePadding(t *testing.T) {
 		{"memory-end", memory + "602051", "0x00000000", zeroWord},
 		{"memory-unaligned-store", "7f" + fullWord + "600152600051", "0x00000000", "00" + strings.Repeat("ab", 31)},
 		{"memory-overwrite-zero", memory + "6000600152600051", "0x00000000", "ab" + strings.Repeat("00", 31)},
+		{"memory-reserve-gap", memory + "600560e052608051", "0x00000000", zeroWord},
+		{"memory-growth-preserves-word", memory + "600560e05260066101005260e051", "0x00000000", strings.Repeat("00", 31) + "05"},
+		{"memory-growth-preserves-first-word", memory + "600560e052600661010052600051", "0x00000000", fullWord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code := "0x" + tc.code + returnWord
