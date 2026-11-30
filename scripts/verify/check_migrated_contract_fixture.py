@@ -26,6 +26,13 @@ def check_fixture(root):
     artifact = read_json(root / ARTIFACT, 1 << 20)
     if artifact["contractName"] != "SampleEVMWriteCounter" or artifact["sourceName"] != SOURCE:
         raise ValueError(f"{ARTIFACT} does not identify the migration fixture")
+    abi = artifact.get("abi")
+    if not isinstance(abi, list) or not abi or not all(isinstance(entry, dict) for entry in abi):
+        raise ValueError(f"{ARTIFACT} must contain the fixture abi entries")
+    for field in ("bytecode", "deployedBytecode"):
+        value = artifact.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"0x(?:[0-9a-f]{2})+", value):
+            raise ValueError(f"{ARTIFACT} has missing or invalid {field}")
     build_id = artifact["buildInfoId"]
     if not isinstance(build_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", build_id):
         raise ValueError(f"{ARTIFACT} has an invalid buildInfoId")

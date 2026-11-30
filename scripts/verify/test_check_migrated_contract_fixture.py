@@ -13,7 +13,14 @@ class MigratedContractFixture(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.build_path = "artifacts/build-info/fixture-08_24.json"
-        self.artifact = {"contractName": "SampleEVMWriteCounter", "sourceName": SOURCE, "buildInfoId": "fixture-08_24"}
+        self.artifact = {
+            "contractName": "SampleEVMWriteCounter",
+            "sourceName": SOURCE,
+            "buildInfoId": "fixture-08_24",
+            "abi": [{"type": "function", "name": "count"}],
+            "bytecode": "0x6000",
+            "deployedBytecode": "0x00",
+        }
         self.content = "contract SampleEVMWriteCounter {}\n"
         self.info = {
             "solcVersion": "0.8.24",
@@ -38,6 +45,22 @@ class MigratedContractFixture(unittest.TestCase):
     def test_accepts_pinned_compiler_and_original_source(self):
         self.write(self.build_path, json.dumps(self.info))
         self.assertEqual(check_fixture(self.root), self.build_path)
+
+    def test_rejects_incomplete_executable_artifact(self):
+        self.write(self.build_path, json.dumps(self.info))
+        for field, invalid in (
+            ("abi", None),
+            ("abi", []),
+            ("abi", ["count"]),
+            ("bytecode", "0x"),
+            ("bytecode", "0xxyz0"),
+            ("deployedBytecode", None),
+            ("deployedBytecode", "0xabc"),
+        ):
+            with self.subTest(field=field, invalid=invalid):
+                self.write(ARTIFACT, json.dumps({**self.artifact, field: invalid}))
+                with self.assertRaisesRegex(ValueError, field):
+                    check_fixture(self.root)
 
     def test_rejects_conflicting_compiled_source(self):
         self.info["input"]["sources"][SOURCE] = {"content": "contract Another {}"}
