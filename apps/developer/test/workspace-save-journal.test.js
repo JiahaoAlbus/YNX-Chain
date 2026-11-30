@@ -9,6 +9,8 @@ import { createWorkspaceSave, resumeWorkspaceSave } from '../frontend/src/runtim
 
 const compiled = await build({ entryPoints: [fileURLToPath(new URL('../frontend/src/runtime/workspaceSaveJournal.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
 const { createWorkspaceSaveJournal } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const coordinatorCompiled = await build({ entryPoints: [fileURLToPath(new URL('../frontend/src/runtime/workspaceSaveCoordinator.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
+const { createWorkspaceSaveCoordinator } = await import(`data:text/javascript;base64,${Buffer.from(coordinatorCompiled.outputFiles[0].text).toString('base64')}`);
 const workspace = { name: 'Fixture', files: { 'a.ts': 'original' }, folders: [], open: ['a.ts'], active: 'a.ts' };
 
 test('authenticated journal recovers a lost original PUT through the actual runtime route', async () => {
@@ -75,4 +77,36 @@ test('a lost rejection remains discoverable until the original rejection is ackn
     assert.equal(await journal.load('fixture-project'), null);
     assert.equal(calls.filter(call => call[1] === 'PUT').length, 1);
   } finally { await new Promise(resolve => server.close(resolve)); store.close(); }
+});
+
+test('coordinator recovers the original before allowing a later workspace save', async () => {
+  const store = createWorkspaceStore({ filename: ':memory:' });
+  const runtime = createWorkspaceRuntime({ workspaceStore: store, sessionKey: Buffer.alloc(32, 7), guestAdmission: { admit: () => true, close() {}, revoke() {} } });
+  const server = createServer((req, res) => runtime.handler(req, res).then(handled => { if (!handled) res.writeHead(404).end(); }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`, cookie = (await fetch(`${base}/runtime/health`)).headers.get('set-cookie').split(';')[0];
+    let loseFirst = true, writes = 0;
+    const request = async (url, init) => {
+      const response = await fetch(base + url, { ...init, headers: { ...init.headers, cookie } });
+      if (init.method === 'PUT') { writes++; if (loseFirst) { loseFirst = false; await response.text(); throw Error('reply lost'); } }
+      return response;
+    };
+    const first = createWorkspaceSaveCoordinator('fixture-project', request);
+    assert.equal((await first.save(0, workspace)).state, 'unknown');
+    const later = { ...workspace, files: { 'a.ts': 'later' } }, restarted = createWorkspaceSaveCoordinator('fixture-project', request);
+    const recovered = await restarted.save(0, later);
+    assert.equal(recovered.state, 'recovered'); assert.equal(recovered.workspace.files['a.ts'], 'original'); assert.equal(writes, 1);
+    const saved = await restarted.save(recovered.workspace.revision, later);
+    assert.equal(saved.state, 'saved'); assert.equal(saved.workspace.files['a.ts'], 'later'); assert.equal(writes, 2);
+  } finally { await new Promise(resolve => server.close(resolve)); store.close(); }
+});
+
+test('a different save cannot share an in-flight save acknowledgement', async () => {
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  const request = async (_url, init) => { if (!init.method) { await gate; return new Response(JSON.stringify({ protocolVersion: 'ynx-code/v1', pending: null }), { status: 200 }); } throw Error('fixture stops after lookup'); };
+  const coordinator = createWorkspaceSaveCoordinator('fixture-project', request);
+  const first = coordinator.save(0, workspace);
+  assert.deepEqual(await coordinator.save(0, { ...workspace, files: { 'a.ts': 'later' } }), { state: 'unknown', code: 'save_in_progress' });
+  release(); assert.equal((await first).state, 'unknown');
 });
