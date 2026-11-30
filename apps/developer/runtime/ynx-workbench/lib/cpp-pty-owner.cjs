@@ -54,7 +54,13 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
           if (inputPending) { send({ op:'error',message:'Original input receipt is not confirmed.',controlUnknown:true }); continue; }
-          try { onAcknowledge?.(); acknowledged = true; legacyInputPending = false; send({ op: 'acknowledged' }); connection.end(); }
+          try {
+            if (typeof onAcknowledge !== 'function') throw Error('Durable terminal retirement is unavailable.');
+            const result = onAcknowledge();
+            if (result && typeof result.then === 'function') { void Promise.resolve(result).catch(() => {}); throw Error('Durable terminal retirement was not synchronously confirmed.'); }
+            if (result === false) throw Error('Durable terminal retirement was not confirmed.');
+            acknowledged = true; legacyInputPending = false; send({ op: 'acknowledged' }); connection.end();
+          }
           catch (error) { retirementFailure = 'Original terminal retirement outcome is unknown: ' + (error?.message || 'retirement failed'); send({ op:'error',message:retirementFailure,retirementUnknown:true }); }
         }
         // An orderly detach follows all earlier frames on this connection.

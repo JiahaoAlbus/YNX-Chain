@@ -96,6 +96,13 @@ test('an uncertain cancellation keeps the owner and is not repeated after reconn
   const second=client(socket,token,request);await waitFor(()=>second.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));second.send({op:'cancel'});await new Promise(resolve=>setTimeout(resolve,30));assert.equal(kills,1);assert.equal(owner.exited,undefined);second.socket.destroy();
  }finally{onExit({exitCode:0});await owner.shutdown();}
 });
+test('missing or asynchronous durable retirement cannot acknowledge the original task',{timeout:5000},async t=>{
+ for(const callback of [undefined,()=>new Promise(()=>{}),()=>false])await t.test(callback?'unconfirmed callback':'missing callback',async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-no-retirement-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit;
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onAcknowledge:callback});await owner.start();onExit({exitCode:0});
+ try{const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'||frame.op==='acknowledged'));assert.ok(session.frames.some(frame=>frame.op==='error'&&frame.retirementUnknown===true));assert.equal(session.frames.some(frame=>frame.op==='acknowledged'),false);session.socket.destroy();}finally{await owner.shutdown();}
+ });
+});
 test('an uncertain terminal retirement is never repeated after reconnect',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-ack-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,attempts=0;
  const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
