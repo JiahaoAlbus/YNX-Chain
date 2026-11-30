@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -81,10 +82,19 @@ func main() {
 	}
 	server := &http.Server{Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
 
-	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), *cometRPCURL)
+	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), cometRPCLogOrigin(*cometRPCURL))
 	if err := serveGatewayHTTP(ctx, server, listener, 5*time.Second); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func cometRPCLogOrigin(configuredURL string) string {
+	upstream, err := url.Parse(strings.TrimSpace(configuredURL))
+	if err != nil || upstream.Hostname() == "" || (upstream.Scheme != "http" && upstream.Scheme != "https") {
+		return "configured endpoint"
+	}
+	origin := url.URL{Scheme: upstream.Scheme, Host: upstream.Host}
+	return origin.String()
 }
 
 func serveGatewayHTTP(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {

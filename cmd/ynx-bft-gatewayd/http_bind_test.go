@@ -61,6 +61,7 @@ func TestGatewayProcessReportsBoundListener(t *testing.T) {
 		}
 		defer log.Close()
 		process := newProcess(ctx, dir, "127.0.0.1:0")
+		process.Env = []string{"YNX_BFT_GATEWAY_COMET_RPC_URL=https://fixture-user:fixture-password@127.0.0.1:27757/fixture-path?selector=fixture-value#fixture-fragment"}
 		process.Stderr = log
 		if err := process.Start(); err != nil {
 			t.Fatal(err)
@@ -79,7 +80,10 @@ func TestGatewayProcessReportsBoundListener(t *testing.T) {
 			_, suffix, found := strings.Cut(string(raw), listenLog)
 			line, _, complete := strings.Cut(suffix, "\n")
 			if found && complete {
-				address, _, _ := strings.Cut(line, " ")
+				address, upstream, _ := strings.Cut(line, " with private CometBFT RPC ")
+				if upstream != "https://127.0.0.1:27757" {
+					t.Fatalf("listener log did not report only the upstream origin: %q", upstream)
+				}
 				host, port, err := net.SplitHostPort(address)
 				if err != nil || host != "127.0.0.1" || port == "0" {
 					t.Fatalf("Gateway did not report its allocated address: %q", address)
