@@ -4716,7 +4716,7 @@ func extractContractEvents(source string) []ContractEventABI {
 			continue
 		}
 		name := match[1]
-		inputs := parseContractEventInputs(match[2])
+		inputs := parseContractEventInputs(normalizeSolidityArraySpacing(match[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4786,12 +4786,12 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		source = source[bodyEnd+1:]
 
 		name := head[1]
-		inputs := parseContractEventInputs(inputsAndTail[:inputEnd])
+		inputs := parseContractEventInputs(normalizeSolidityArraySpacing(inputsAndTail[:inputEnd]))
 		stateMutability := solidityMutability.FindString(tail[1])
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(tail[2])
+		outputs := parseContractReturnTypes(normalizeSolidityArraySpacing(tail[2]))
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4898,6 +4898,17 @@ func withoutSolidityComments(raw string) string {
 	}
 	cleaned.WriteString(raw[copiedThrough:])
 	return cleaned.String()
+}
+
+var solidityArraySuffix = regexp.MustCompile(`[ \t\r\n]*\[[ \t\r\n]*[0-9]*[ \t\r\n]*\]`)
+
+func normalizeSolidityArraySpacing(raw string) string {
+	if !strings.Contains(raw, "[") {
+		return raw
+	}
+	return solidityArraySuffix.ReplaceAllStringFunc(raw, func(suffix string) string {
+		return strings.Join(strings.Fields(suffix), "")
+	})
 }
 
 func parseContractReturnTypes(raw string) []string {

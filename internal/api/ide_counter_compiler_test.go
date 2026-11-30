@@ -738,6 +738,35 @@ contract JoinedHex {
 			t.Fatalf("preflight did not preserve the source literals: %+v", result.Functions)
 		}
 	})
+	t.Run("array-type-spacing", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24; contract ArraySpacing {
+    event Reading(uint256 [ 2 ] indexed sequence, bytes4 [ ] tags);
+    function sample(uint256 [ 2 ] memory readings, bytes4 [ ] memory tags)
+        public pure returns (bytes4 [ 2 ] memory) {
+        return [bytes4(0x11223344), bytes4(0x55667788)];
+    }
+}`
+		compact := strings.NewReplacer(" [ 2 ]", "[2]", " [ ]", "[]").Replace(source)
+		var plain, spaced compileResult
+		for _, tc := range []struct {
+			source string
+			result *compileResult
+		}{{compact, &plain}, {source, &spaced}} {
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+				"name": "ArraySpacing", "source": tc.source,
+			}, http.StatusOK, tc.result)
+		}
+		if !plain.OK || len(plain.Events) != 1 || len(plain.Functions) != 1 ||
+			plain.Events[0].Signature != "Reading(uint256[2],bytes4[])" ||
+			plain.Functions[0].Signature != "sample(uint256[2],bytes4[])" ||
+			!reflect.DeepEqual(plain.Functions[0].Outputs, []string{"bytes4[2]"}) {
+			t.Fatalf("unexpected compact ABI: events=%+v functions=%+v", plain.Events, plain.Functions)
+		}
+		if !spaced.OK || !reflect.DeepEqual(plain.Events, spaced.Events) ||
+			!reflect.DeepEqual(plain.Functions, spaced.Functions) || !reflect.DeepEqual(plain.ABI, spaced.ABI) {
+			t.Fatalf("array spacing changed ABI: events=%+v functions=%+v", spaced.Events, spaced.Functions)
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
