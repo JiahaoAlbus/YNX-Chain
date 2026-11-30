@@ -29,6 +29,26 @@ test('a cross-process newer draft remains intact through a stale removal and lat
  assert.equal(removals,1);assert.equal(checkpoints,1);assert.equal(recovery.prewriteErrors.has(entry.uri),true);
  assert.equal((await store.list()).entries[0].text,'newer draft');assert.equal(document.text,'later unsaved edit');assert.equal(await readFile(file,'utf8'),'saved file');
 });
+test('a cross-process conflict retains an independent view snapshot without replaying retirement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-independent-cross-process-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper'),file=join(workspace,'existing.js');await mkdir(workspace);await mkdir(profile);await writeFile(file,'saved file');
+ const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
+ const store=new DraftRecoveryStore({workspace,profile,processLease:(directory,task)=>withDraftProcessLease(directory,task,helper)}),entry={uri:'untitled:existing-recovery-snapshot',text:'old independent view',baseHash:null},receipt=await store.upsertSnapshot(entry,null);
+ const storeFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-store.js',import.meta.url)),leaseFile=fileURLToPath(new URL('../../ynx-workbench/lib/draft-process-lease.js',import.meta.url));
+ const code="const {DraftRecoveryStore}=require(process.argv[1]),{withDraftProcessLease}=require(process.argv[2]);const [workspace,profile,helper,json]=process.argv.slice(3),entry=JSON.parse(json);new DraftRecoveryStore({workspace,profile,processLease:(d,t)=>withDraftProcessLease(d,t,helper)}).upsertSnapshot({...entry,text:'newer independent view'},{entry,generation:1}).catch(e=>{console.error(e);process.exitCode=1});";
+ const child=spawnSync(process.execPath,['-e',code,storeFile,leaseFile,workspace,profile,helper,JSON.stringify(entry)],{encoding:'utf8',timeout:10000});assert.equal(child.status,0,child.stderr);
+ const vm=await import('node:vm'),rpcModule={exports:{}},frontend={exports:{}};
+ vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js',import.meta.url),'utf8'),{module:rpcModule,require});
+ vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module:frontend,require:name=>name==='./draft-recovery-rpc'?rpcModule.exports:require(name),setTimeout,clearTimeout,Date});
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{defaultMsgPack}=require('@theia/core/lib/common/message-rpc/rpc-message-encoder'),factory=new RpcProxyFactory(rpcModule.exports.createDraftApi(store));let removals=0,checkpoints=0;
+ const call=method=>(...args)=>{if(method==='removeSnapshot')removals++;else checkpoints++;return Promise.resolve(factory.onRequest(method,...args)).catch(error=>{throw factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(error)));});};
+ const document={dirty:false,version:1,text:entry.text,getText(){return this.text;}},widget={isDisposed:false,editor:{document}},monitor={uri:entry.uri,document,live:true,widgets:new Set([widget]),confirmed:{version:1,text:entry.text}};
+ const recovery=new frontend.exports.DraftRecoveryContribution({all:[]},{removeSnapshot:call('removeSnapshot'),upsertSnapshot:call('upsertSnapshot')},{warn(){}},{});recovery.snapshots.set(entry.uri,{entry,generation:receipt.generation});
+ recovery.retireSeparate(monitor);await recovery.serial;assert.equal(recovery.prewriteErrors.has(entry.uri),true);assert.equal(rpcModule.exports.isConflictError(recovery.errors.get(entry.uri)),true);
+ recovery.retireSeparate(monitor);await recovery.serial;assert.equal(removals,1);
+ document.dirty=true;document.version++;document.text='later independent edit';recovery.checkpointSeparate(monitor);await recovery.serial;
+ assert.equal(checkpoints,1);assert.equal(recovery.prewriteErrors.has(entry.uri),true);assert.equal((await store.list()).entries[0].text,'newer independent view');assert.equal(document.text,'later independent edit');assert.equal(await readFile(file,'utf8'),'saved file');
+});
 test('independent backend cannot overwrite a newer draft using an old receipt',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const root=await realpath(await mkdtemp('/private/tmp/ynx-draft-cas-process-'));t.after(()=>rm(root,{recursive:true,force:true}));const workspace=join(root,'workspace'),profile=join(root,'profile'),helper=join(root,'helper');await mkdir(workspace);await mkdir(profile);
  const source=fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),built=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',source,'-o',helper],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
