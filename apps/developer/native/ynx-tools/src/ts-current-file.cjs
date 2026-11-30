@@ -245,7 +245,14 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if (exit !== 0) throw Error('TypeScript compilation failed or was cancelled. Check the terminal and Problems, then retry.');
       const suffix = /\.mts$/i.test(document.uri.fsPath) ? '.mjs' : /\.cts$/i.test(document.uri.fsPath) ? '.cjs' : '.js';
       const program = path.join(output, path.relative(location.realWorkspace, location.realFile).replace(/\.(?:tsx?|mts|cts)$/i, suffix));
-      await fs.access(program); validate();
+      await fs.access(program);
+      // Detect a replacement observed after compilation. The debugger still
+      // launches by path, so this does not close the subsequent rename race.
+      const currentOutput = await fs.lstat(output, { bigint: true }), resolvedOutput = await fs.realpath(output);
+      if (!currentOutput.isDirectory() || currentOutput.isSymbolicLink() || resolvedOutput !== output || currentOutput.dev !== outputIdentity.dev || currentOutput.ino !== outputIdentity.ino) throw Error('Original TypeScript output changed before debugging. Existing data was retained.');
+      const currentProgram = await fs.lstat(program, { bigint: true }), resolvedProgram = await fs.realpath(program);
+      if (!currentProgram.isFile() || currentProgram.isSymbolicLink() || resolvedProgram !== program) throw Error('Original TypeScript output changed before debugging. Existing data was retained.');
+      validate();
       sessions.set(job.token, job);
       let started;
       try { started = await api.debug.startDebugging(folder, {

@@ -151,7 +151,7 @@ async function lifecycle(fn) {
     };
     const module = { exports: {} }, filename = require.resolve('./ts-current-file.cjs');
     vm.runInNewContext(await fs.readFile(filename, 'utf8'), { module, process, __dirname: path.dirname(filename), require: id => id === 'node:fs/promises'
-      ? { ...fs, rm: (...args) => faults.rm ? faults.rm(...args) : fs.rm(...args), access: name => name.includes('/runtime/typescript/') ? Promise.resolve() : fs.access(name) }
+      ? { ...fs, rm: (...args) => faults.rm ? faults.rm(...args) : fs.rm(...args), access: async name => { if(name.includes('/runtime/typescript/'))return;await fs.access(name);await faults.afterAccess?.(name); } }
       : id === './guards.cjs' ? { ...require(id), assertWorkspacePath: async (...args) => {
         const result = await require(id).assertWorkspacePath(...args);
         faults.afterAdmission?.(...args);
@@ -173,6 +173,23 @@ test('compile exit zero launches one matching mapped debugger and normal end cle
   f.handlers.debugEnd(f.debugSessions[0]);
   for (let i = 0; i < 100; i++) { try { await fs.access(output); } catch { return; } await new Promise(resolve => setImmediate(resolve)); }
   assert.fail('run artifacts remained after debugger end');
+}));
+test('a replaced compile output is not launched after a successful task', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1),original=output+'-original';compile(ts,root,file,output);
+ await fs.rename(output,original);await fs.mkdir(output);await fs.writeFile(path.join(output,'hello.js'),'replacement');
+ f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/output.*changed/i);assert.equal(f.calls.length,1);
+ assert.equal(await fs.readFile(path.join(output,'hello.js'),'utf8'),'replacement');await fs.access(original);
+}));
+test('output replacement during program access cannot launch the replacement', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1),original=output+'-original';compile(ts,root,file,output);let swapped=false;
+ f.faults.afterAccess=async name=>{if(name!==path.join(output,'hello.js')||swapped)return;swapped=true;await fs.rename(output,original);await fs.mkdir(output);await fs.writeFile(path.join(output,'hello.js'),'replacement');};
+ f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/output.*changed/i);assert.equal(swapped,true);assert.equal(f.calls.length,1);
+ assert.equal(await fs.readFile(path.join(output,'hello.js'),'utf8'),'replacement');await fs.access(original);
+}));
+test('a linked program substituted after compilation is not launched', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1),program=compile(ts,root,file,output),target=path.join(root,'other.js');
+ await fs.writeFile(target,'other project file');await fs.unlink(program);await fs.symlink(target,program);
+ f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/output.*changed/i);assert.equal(f.calls.length,1);assert.equal(await fs.readFile(target,'utf8'),'other project file');
 }));
 test('a different debug session with the same request cannot retire a live original output', () => lifecycle(async f => {
  const running=f.runner.start(),task=await f.waitTask();const [root,file,output]=task.task.execution.args.slice(1);compile(ts,root,file,output);
