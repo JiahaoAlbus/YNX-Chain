@@ -50,9 +50,17 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     if(!entry || config?.type!==type || config._source!=='YNX' || config[markerKey]!==entry.marker || !Number.isSafeInteger(id) || id<0 || task.id!==id || manager?.get?.(id)!==task || boundTasks.has(task) || typeof task.onExit!=='function')return;
     const process=task.process,pid=process?.pid,terminal=process?.id;
     if(exclusive && (!process || typeof process!=='object' || !Number.isSafeInteger(pid) || pid<=1 || !Number.isSafeInteger(terminal) || terminal<0))return;
-    if(exclusive) { entry.process=process; entry.pid=pid; entry.terminal=terminal; }
+    if(exclusive) {
+      entry.process=process; entry.pid=pid; entry.terminal=terminal;
+      try {
+        if(typeof process.onExit!=='function') throw Error('Original process exit observation is unavailable.');
+        entry.processExitSubscription=process.onExit(()=>{entry.processExited=true;});
+        if(!entry.processExitSubscription || typeof entry.processExitSubscription.dispose!=='function')throw Error('Original process exit observation is unavailable.');
+        if(process.killed===true)entry.processExited=true;
+      } catch(error) { entry.exitObserverUnavailable=true;entry.exitObserverError=error; }
+    }
     boundTasks.add(task);entry.managerBound=true;observe({taskId:id},task,false,{taskManager:manager});
-    let subscription;subscription=task.onExit(event=>{try{observe(event,task,true,{taskManager:manager});}finally{subscription?.dispose();}});
+    let subscription;subscription=task.onExit(event=>{try{observe(event,task,true,{taskManager:manager});}finally{try{subscription?.dispose();}finally{try{entry.processExitSubscription?.dispose();}catch(error){entry.exitObserverError ||= error;}}}});
   }
   function noteForwarded(event,task) {
     const entry=entries.get(task?.options?.config?.[requestKey]);
@@ -62,7 +70,7 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     if(!exclusive || !uuid(request))throw Error(`Original ${label} task identity is unavailable.`);
     const entry=entries.get(request);if(entry?.cancelPromise)return entry.cancelPromise;
     const task=entry?.task,manager=entry?.manager,id=entry?.taskId,kill=task?.kill;
-    const current=()=>entry?.state==='running' && Number.isSafeInteger(id) && id>=0 && task?.id===id && manager?.get?.(id)===task && task?.process===entry.process && entry.process?.pid===entry.pid && entry.process?.id===entry.terminal && Number.isSafeInteger(entry.pid) && entry.pid>1 && Number.isSafeInteger(entry.terminal) && entry.terminal>=0 && task?.options?.config===entry.config && entry.config?.type===type && entry.config._source==='YNX' && entry.config._scope===entry.scope && entry.config[requestKey]===request && entry.config[markerKey]===entry.marker && task.kill===kill && typeof kill==='function';
+    const current=()=>entry?.state==='running' && !entry.processExited && !entry.exitObserverUnavailable && Number.isSafeInteger(id) && id>=0 && task?.id===id && manager?.get?.(id)===task && task?.process===entry.process && entry.process?.killed!==true && entry.process?.pid===entry.pid && entry.process?.id===entry.terminal && Number.isSafeInteger(entry.pid) && entry.pid>1 && Number.isSafeInteger(entry.terminal) && entry.terminal>=0 && task?.options?.config===entry.config && entry.config?.type===type && entry.config._source==='YNX' && entry.config._scope===entry.scope && entry.config[requestKey]===request && entry.config[markerKey]===entry.marker && task.kill===kill && typeof kill==='function';
     if(!current())throw Error(`Original ${label} task identity is unavailable.`);
     let dispatched=false;
     const attempt=Promise.resolve().then(()=>{if(!current())throw Error(`Original ${label} task identity is unavailable.`);dispatched=true;const result=kill.call(task);if(!result || typeof result.then!=='function')throw Error(`Original ${label} cancellation acknowledgement is unavailable.`);return result;}).then(()=>({request,status:'requested'})).catch(error=>{if(!dispatched && entry.cancelPromise===attempt)entry.cancelPromise=undefined;throw error;});
