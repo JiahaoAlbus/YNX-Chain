@@ -97,7 +97,12 @@ func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
 	}
 	var contract consensus.BFTContract
 	if err := g.queryABCIJSON(r.Context(), "/ide/contracts/"+address, &contract); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "IDE contract not found"})
+		status, message := http.StatusBadGateway, "IDE contract lookup unavailable"
+		var queryErr *abciQueryError
+		if errors.As(err, &queryErr) && queryErr.code == 1 && queryErr.log == "IDE contract not found" {
+			status, message = http.StatusNotFound, "IDE contract not found"
+		}
+		writeJSON(w, status, map[string]string{"error": message})
 		return
 	}
 	if contract.Address != address {

@@ -1,0 +1,89 @@
+package bftgateway
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+)
+
+func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
+	address := "0x" + strings.Repeat("a", 40)
+	path := "/ide/contracts/" + address
+	devnet := chain.NewDevnet(chain.DefaultNetworkConfig("testnet"))
+	devnet.ProduceBlock()
+	migration, err := devnet.ExportConsensusMigrationState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := consensus.NewApplication(migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := newABCICometFixture(t, app, int64(migration.Height))
+	payload := func(contractAddress string) string {
+		t.Helper()
+		document, err := json.Marshal(consensus.BFTContract{Address: contractAddress, Name: "PublicCounter"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(document))
+	}
+	for _, tc := range []struct {
+		name, body, message string
+		upstream, status    int
+	}{
+		{"success", payload(address), "", http.StatusOK, http.StatusOK},
+		{"missing", "", "IDE contract not found", 0, http.StatusNotFound},
+		{"upstream-unavailable", "", "IDE contract lookup unavailable", http.StatusServiceUnavailable, http.StatusBadGateway},
+		{"different-application-error", `{"result":{"response":{"code":1,"log":"contract state unavailable"}}}`, "IDE contract lookup unavailable", http.StatusOK, http.StatusBadGateway},
+		{"different-application-code", `{"result":{"response":{"code":2,"log":"IDE contract not found"}}}`, "IDE contract lookup unavailable", http.StatusOK, http.StatusBadGateway},
+		{"malformed-value", `{"result":{"response":{"value":"!"}}}`, "IDE contract lookup unavailable", http.StatusOK, http.StatusBadGateway},
+		{"wrong-address", payload("0x" + strings.Repeat("b", 40)), "ABCI IDE contract address mismatch", http.StatusOK, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) {
+					t.Errorf("unexpected upstream request: %s", r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.upstream == 0 {
+					application.ServeHTTP(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.upstream)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer upstream.Close()
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body)
+			}
+			if tc.status == http.StatusOK {
+				var got consensus.BFTContract
+				if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got.Address != address || got.Name != "PublicCounter" {
+					t.Fatalf("contract = %+v: %v", got, err)
+				}
+			} else {
+				var got map[string]string
+				if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || len(got) != 1 || got["error"] != tc.message {
+					t.Fatalf("error response = %s: %v", response.Body, err)
+				}
+			}
+			t.Logf("HTTP status=%d response=%s", response.Code, strings.TrimSpace(response.Body.String()))
+		})
+	}
+}
