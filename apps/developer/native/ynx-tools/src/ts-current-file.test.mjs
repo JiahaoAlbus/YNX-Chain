@@ -252,6 +252,7 @@ test('the original compile task carries observed output and source identities', 
  const running=f.runner.start(),task=await f.waitTask(),args=task.task.execution.args,output=args[3],identity=await fs.lstat(output,{bigint:true}),source=await fs.lstat(args[2],{bigint:true});
  assert.equal(args[4],identity.dev.toString());assert.equal(args[5],identity.ino.toString());
  assert.equal(args[6],source.dev.toString());assert.equal(args[7],source.ino.toString());
+ assert.equal(args[8],source.size.toString());assert.equal(args[9],source.mtimeNs.toString());assert.equal(args[10],source.ctimeNs.toString());
  f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,/compilation failed/);
 }));
 test('file switch during compilation prevents execution even after successful compiler exit', () => lifecycle(async f => {

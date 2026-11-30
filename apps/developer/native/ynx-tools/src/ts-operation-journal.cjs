@@ -5,6 +5,8 @@ const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const validExit = (code, signal) => (Number.isInteger(code) && code >= 0 && code <= 255 && signal === null) || (code === null && typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal));
 const fault = message => Error(`${message} Original TypeScript task data was retained.`);
+const versionNumber = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,31})$/.test(value);
+const validSourceVersion = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === 'ctimeNs,mtimeNs,size' && versionNumber(value.size) && !value.size.startsWith('-') && versionNumber(value.mtimeNs) && versionNumber(value.ctimeNs);
 const inside = (root, child) => { const relative = path.relative(root, child); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
 
 // Only this project-bound profile is used. An absent record reports absence;
@@ -62,7 +64,7 @@ function createTsOperationJournal(env = process.env) {
     let intent;
     try { intent = privateFile(path.join(active, 'intent.json')); }
     catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown' }; throw error; }
-    if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode)) return { state: 'unknown' };
+    if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode) || intent.sourceVersion !== undefined && !validSourceVersion(intent.sourceVersion)) return { state: 'unknown' };
     let outputState = 'changed';
     try { const stat = fs.lstatSync(intent.output); if (stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid() && fs.realpathSync(intent.output) === intent.output && stat.dev === intent.outputDevice && stat.ino === intent.outputInode) outputState = 'same'; }
     catch (error) { if (error.code === 'ENOENT') outputState = 'missing'; else throw error; }
@@ -98,6 +100,11 @@ function createTsOperationJournal(env = process.env) {
     const outputStat = fs.lstatSync(output); if (!outputStat.isDirectory() || outputStat.isSymbolicLink() || outputStat.uid !== process.getuid()) throw fault('Unsafe TypeScript output.');
     if (typeof source !== 'string' || !inside(root, source) || fs.realpathSync(source) !== source) throw fault('Invalid TypeScript source.');
     const sourceStat = fs.lstatSync(source); if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw fault('Unsafe TypeScript source.');
+    if (![sourceStat.dev, sourceStat.ino, outputStat.dev, outputStat.ino].every(Number.isSafeInteger)) throw fault('TypeScript source or output identity cannot be recorded safely.');
+    const sourceVersionStat = fs.lstatSync(source, { bigint: true });
+    if (!sourceVersionStat.isFile() || sourceVersionStat.isSymbolicLink() || sourceVersionStat.dev !== BigInt(sourceStat.dev) || sourceVersionStat.ino !== BigInt(sourceStat.ino)) throw fault('Original TypeScript source changed.');
+    const sourceVersion = { size: String(sourceVersionStat.size), mtimeNs: String(sourceVersionStat.mtimeNs), ctimeNs: String(sourceVersionStat.ctimeNs) };
+    if (!validSourceVersion(sourceVersion)) throw fault('TypeScript source version cannot be recorded safely.');
     const directory = scope(true), active = path.join(directory, 'active');
     const completed = path.join(directory, 'completed');
     const rejectReused = () => {
@@ -118,13 +125,17 @@ function createTsOperationJournal(env = process.env) {
     // Keep a reservation if an archive appeared during this operation; do not
     // erase a possibly concurrent original to make the next launch pass.
     rejectReused();
-    const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino };
+    const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino, sourceVersion };
     writeExclusive(path.join(active, 'intent.json'), intent); syncDirectory(active); return intent;
   }
   function claim(request) {
     const result = read(); if (result.state !== 'unknown' || !result.intent || result.intent.request !== request) throw fault('TypeScript owner does not match the original operation.');
     for (const [name, dev, ino] of [[result.intent.source,result.intent.sourceDevice,result.intent.sourceInode],[result.intent.output,result.intent.outputDevice,result.intent.outputInode]]) {
       const stat = fs.lstatSync(name); if (stat.isSymbolicLink() || fs.realpathSync(name) !== name || stat.dev !== dev || stat.ino !== ino) throw fault('Original TypeScript source or output changed.');
+    }
+    if (result.intent.sourceVersion) {
+      const stat = fs.lstatSync(result.intent.source, { bigint: true }), version = result.intent.sourceVersion;
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.dev !== BigInt(result.intent.sourceDevice) || stat.ino !== BigInt(result.intent.sourceInode) || String(stat.size) !== version.size || String(stat.mtimeNs) !== version.mtimeNs || String(stat.ctimeNs) !== version.ctimeNs) throw fault('Original TypeScript source changed.');
     }
     const capability = randomBytes(32).toString('hex'), active = path.join(scope(false), 'active');
     writeExclusive(path.join(active, 'owner.json'), { request, pid: process.pid, capabilityHash: createHash('sha256').update(capability).digest('hex') }); syncDirectory(active);

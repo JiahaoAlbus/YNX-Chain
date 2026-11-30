@@ -15,6 +15,8 @@ test('local compiler identity requires exact decimal device and inode',()=>{
  assert.deepEqual(parseOutputIdentity('7','42'),{dev:7n,ino:42n});
  for(const values of [[undefined,'1'],['1',''],['-1','2'],['01','2'],['1','2x'],['1'.repeat(33),'2']])assert.throws(()=>parseOutputIdentity(...values),/identity is unavailable/);
  for(const values of [[undefined,'1'],['1',''],['-1','2'],['01','2'],['1','2x'],['1'.repeat(33),'2']])assert.throws(()=>parseSourceIdentity(...values),/source identity is unavailable/);
+ assert.deepEqual(parseSourceIdentity('1','2','3','-4','5'),{dev:1n,ino:2n,size:3n,mtimeNs:-4n,ctimeNs:5n});
+ for(const values of [['1','2','3'],['1','2','-3','4','5'],['1','2','3','-0','5']])assert.throws(()=>parseSourceIdentity(...values),/source identity is unavailable/);
 });
 test('unsupported local platforms and missing runtime never fall back to path writes',()=>{
  for(const [env,platform] of [[{YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:'/runtime'},'win32'],[{YNX_WORKSPACE_MODE:'local'},'darwin']])assert.throws(()=>localWriterOptions(env,platform),/unavailable/);
@@ -95,6 +97,11 @@ test('compiler rejects a source replaced before the original task begins',{skip}
  assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino}}),/source.*changed/i);
  assert.deepEqual(await fsp.readdir(output),[]);assert.equal(await fsp.readFile(source,'utf8'),'console.log(999);');assert.equal(await fsp.readFile(original,'utf8'),'console.log(42);');
 }));
+test('compiler rejects an in-place source edit after task preparation',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts');await fsp.writeFile(source,'console.log(42);');
+ const expected=await fsp.lstat(source,{bigint:true});await fsp.writeFile(source,'console.log(43);');await fsp.utimes(source,new Date(),new Date(Date.now()+2000));const current=await fsp.lstat(source,{bigint:true});assert.equal(current.ino,expected.ino);assert.equal(current.size,expected.size);
+ assert.throws(()=>compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:expected.dev,ino:expected.ino,size:expected.size,mtimeNs:expected.mtimeNs,ctimeNs:expected.ctimeNs}}),/source.*changed/i);assert.deepEqual(await fsp.readdir(output),[]);
+}));
 for(const kind of ['in-place','replacement'])test(`compiler retains source data when it changes ${kind} during compilation`,{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),original=source+'-original';await fsp.writeFile(source,'console.log(42);');
  const expected=await fsp.lstat(source,{bigint:true});let changed=false;
@@ -149,10 +156,11 @@ test('real compiler process binds its original task output and refuses a replace
  await fsp.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(bundle,'runtime','typescript'));
  await fsp.symlink(f.helper,path.join(app,'lib','backend','ynx-process-tree'));
  const env={...process.env,YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:app};
- const sourceIdentity=await fsp.lstat(source,{bigint:true});const run=(output,id)=>spawnSync(process.execPath,[script,project,source,output,id.dev.toString(),id.ino.toString(),sourceIdentity.dev.toString(),sourceIdentity.ino.toString()],{encoding:'utf8',env});
+ let sourceIdentity=await fsp.lstat(source,{bigint:true});const run=(output,id)=>spawnSync(process.execPath,[script,project,source,output,id.dev.toString(),id.ino.toString(),sourceIdentity.dev.toString(),sourceIdentity.ino.toString(),sourceIdentity.size.toString(),sourceIdentity.mtimeNs.toString(),sourceIdentity.ctimeNs.toString()],{encoding:'utf8',env});
  const good=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),identity=await fsp.lstat(good,{bigint:true}),success=run(good,identity);assert.equal(success.status,0,success.stderr);assert.equal(spawnSync(process.execPath,[path.join(good,'main.js')],{encoding:'utf8'}).stdout.trim(),'42');
  const replaced=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),captured=await fsp.lstat(replaced,{bigint:true}),old=replaced+'-original';await fsp.rename(replaced,old);await fsp.mkdir(replaced);await fsp.writeFile(path.join(replaced,'user-data'),'keep');
  const refused=run(replaced,captured);assert.notEqual(refused.status,0);assert.match(refused.stderr,/output directory changed/i);assert.deepEqual(await fsp.readdir(old),[]);assert.deepEqual(await fsp.readdir(replaced),['user-data']);
+ const inPlaceOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),inPlaceId=await fsp.lstat(inPlaceOutput,{bigint:true});await fsp.writeFile(source,'console.log(999);');const inPlace=run(inPlaceOutput,inPlaceId);assert.notEqual(inPlace.status,0);assert.match(inPlace.stderr,/source changed/i);assert.deepEqual(await fsp.readdir(inPlaceOutput),[]);await fsp.writeFile(source,'console.log(42);');sourceIdentity=await fsp.lstat(source,{bigint:true});
  const sourceOld=source+'-original',sourceOutput=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),outputId=await fsp.lstat(sourceOutput,{bigint:true});await fsp.rename(source,sourceOld);await fsp.writeFile(source,'console.log(999);');
  const sourceRefused=run(sourceOutput,outputId);assert.notEqual(sourceRefused.status,0);assert.match(sourceRefused.stderr,/source changed/i);assert.deepEqual(await fsp.readdir(sourceOutput),[]);assert.equal(await fsp.readFile(sourceOld,'utf8'),'console.log(42);');
 }));

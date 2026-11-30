@@ -41,6 +41,15 @@ test('read-only lookup distinguishes no record from an original unresolved opera
  assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/previous TypeScript operation/);assert.throws(()=>f.journal.recordObservedExit(randomUUID(),'f'.repeat(64),0,null),/does not match/);
  assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
 }));
+test('source changed in place after preparation cannot be claimed as the original task',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID(),intent=f.journal.prepare(id,f.output,f.source),before=await fs.lstat(f.source,{bigint:true});await fs.writeFile(f.source,'console.log(43);');await fs.utimes(f.source,new Date(),new Date(Date.now()+2000));const after=await fs.lstat(f.source,{bigint:true});assert.equal(after.ino,before.ino);assert.equal(after.size,before.size);
+ assert.ok(intent.sourceVersion);assert.throws(()=>f.journal.claim(id),/source.*changed/i);assert.equal(f.journal.read().state,'unknown');await assert.rejects(fs.access(path.join(f.profile,'ynx-ts-operations-v1','active','owner.json')));
+}));
+test('legacy task records remain readable while malformed source versions stay unknown',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const file=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json'),intent=JSON.parse(await fs.readFile(file,'utf8'));
+ intent.sourceVersion={size:'1'};await fs.writeFile(file,JSON.stringify(intent));assert.equal(f.journal.read().state,'unknown');assert.equal(f.journal.read().intent,undefined);assert.throws(()=>f.journal.claim(id),/does not match/);
+ delete intent.sourceVersion;await fs.writeFile(file,JSON.stringify(intent));const result=f.journal.claim(id);assert.equal(result.intent.request,id);assert.equal(result.intent.sourceVersion,undefined);
+}));
 test('original process exit proof persists across independent readers without clearing output',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);
  assert.throws(()=>f.journal.claim(id),/EEXIST/);assert.throws(()=>f.journal.recordObservedExit(id,'f'.repeat(64),0,null),/not the original process/);
@@ -91,7 +100,7 @@ test('real compiler owner records its child exit after its creating host is kill
   const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
  } finally {if(host.exitCode===null&&host.signalCode===null){const exited=once(host,'exit');host.kill('SIGKILL');await exited;}}
 }));
-for(const kind of ['output','source'])test(`original owner records failed compiler exit when ${kind} changes after claim`, { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
+for(const kind of ['output','source','source-in-place'])test(`original owner records failed compiler exit when ${kind} changes after claim`, { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
  for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
@@ -99,10 +108,10 @@ for(const kind of ['output','source'])test(`original owner records failed compil
  const app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(backend,{recursive:true});const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url);
  const helper=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(helper.status,0,helper.stderr);
  const owner=path.join(src,'ts-operation-owner.cjs'),target=kind==='output'?f.output:f.source,original=target+'-original';
- const script="const fs=require('node:fs'),cp=require('node:child_process'),spawn=cp.spawn;cp.spawn=(...args)=>{fs.renameSync(process.argv[3],process.argv[4]);if(process.argv[5]==='output'){fs.mkdirSync(process.argv[3]);fs.writeFileSync(require('node:path').join(process.argv[3],'user-data'),'keep')}else fs.writeFileSync(process.argv[3],'replacement');return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
+ const script="const fs=require('node:fs'),cp=require('node:child_process'),spawn=cp.spawn;cp.spawn=(...args)=>{if(process.argv[5]!=='source-in-place')fs.renameSync(process.argv[3],process.argv[4]);if(process.argv[5]==='output'){fs.mkdirSync(process.argv[3]);fs.writeFileSync(require('node:path').join(process.argv[3],'user-data'),'keep')}else fs.writeFileSync(process.argv[3],'replacement');return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
  const result=spawnSync(process.execPath,['-e',script,owner,id,target,original,kind],{encoding:'utf8',env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:app},timeout:10000});assert.equal(result.status,0,result.stderr);assert.match(result.stderr,kind==='output'?/output directory changed/i:/source changed/i);
  const state=f.journal.readRequest(id);assert.equal(state.state,'exited');assert.equal(state.end.code,1);assert.equal(state.outputState,kind==='output'?'changed':'same');
- if(kind==='output'){assert.deepEqual(await fs.readdir(original),[]);assert.equal(await fs.readFile(path.join(target,'user-data'),'utf8'),'keep');}else{assert.deepEqual(await fs.readdir(f.output),[]);assert.equal(await fs.readFile(target,'utf8'),'replacement');assert.equal(await fs.readFile(original,'utf8'),'console.log(42);');}
+ if(kind==='output'){assert.deepEqual(await fs.readdir(original),[]);assert.equal(await fs.readFile(path.join(target,'user-data'),'utf8'),'keep');}else{assert.deepEqual(await fs.readdir(f.output),[]);assert.equal(await fs.readFile(target,'utf8'),'replacement');if(kind==='source')assert.equal(await fs.readFile(original,'utf8'),'console.log(42);');}
 }));
 test('a killed original owner leaves UNKNOWN and cannot be claimed or completed again',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
