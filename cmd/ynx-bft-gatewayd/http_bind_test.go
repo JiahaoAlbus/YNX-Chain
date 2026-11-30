@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -30,6 +31,52 @@ func gatewayBindTestBinary(t *testing.T) string {
 		}
 	}
 	return binary
+}
+
+func TestGatewayProcessRefusesInvalidCometURLBeforeBinding(t *testing.T) {
+	binary := gatewayBindTestBinary(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	const expected = "CometBFT RPC URL must use HTTP or HTTPS and include a host"
+	for _, tc := range []struct {
+		name string
+		arg  string
+		env  string
+	}{
+		{name: "unsupported-flag-scheme", arg: "ftp://127.0.0.1/rpc"},
+		{name: "missing-environment-host", env: "http:///rpc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := []string{"--http", listener.Addr().String()}
+			env := []string{}
+			if tc.arg != "" {
+				args = append(args, "--comet-rpc", tc.arg)
+			} else {
+				env = append(env, "YNX_BFT_GATEWAY_COMET_RPC_URL="+tc.env)
+			}
+			process := exec.CommandContext(ctx, binary, args...)
+			process.Dir, process.Env = dir, env
+			raw, err := process.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(raw), expected) ||
+				strings.Contains(string(raw), "listening") || strings.Contains(string(raw), syscall.EADDRINUSE.Error()) {
+				t.Fatalf("expected RPC configuration refusal before binding: %v\n%s", err, raw)
+			}
+
+			info := exec.CommandContext(ctx, binary, append(args, "--build-info")...)
+			info.Dir, info.Env = dir, env
+			raw, err = info.CombinedOutput()
+			if err != nil || !json.Valid(raw) {
+				t.Fatalf("build identity depends on service configuration: %v\n%s", err, raw)
+			}
+		})
+	}
 }
 
 func TestGatewayProcessReportsBoundListener(t *testing.T) {

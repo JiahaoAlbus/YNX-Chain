@@ -70,6 +70,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	upstreamOrigin, err := cometRPCOrigin(*cometRPCURL)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	address := *httpAddr
@@ -82,19 +86,19 @@ func main() {
 	}
 	server := &http.Server{Handler: mutationfreeze.FromEnv(gateway.Handler()), ReadHeaderTimeout: 5 * time.Second}
 
-	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), cometRPCLogOrigin(*cometRPCURL))
+	log.Printf("YNX BFT Gateway listening on http://%s with private CometBFT RPC %s", listener.Addr(), upstreamOrigin)
 	if err := serveGatewayHTTP(ctx, stop, server, listener, 5*time.Second); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func cometRPCLogOrigin(configuredURL string) string {
+func cometRPCOrigin(configuredURL string) (string, error) {
 	upstream, err := url.Parse(strings.TrimSpace(configuredURL))
 	if err != nil || upstream.Hostname() == "" || (upstream.Scheme != "http" && upstream.Scheme != "https") {
-		return "configured endpoint"
+		return "", errors.New("CometBFT RPC URL must use HTTP or HTTPS and include a host")
 	}
 	origin := url.URL{Scheme: upstream.Scheme, Host: upstream.Host}
-	return origin.String()
+	return origin.String(), nil
 }
 
 func serveGatewayHTTP(ctx context.Context, stopWatchingSignals context.CancelFunc, server *http.Server, listener net.Listener, timeout time.Duration) error {
