@@ -157,14 +157,28 @@ function installOn(prototype, timeoutMs = 10000) {
           // An attachment to an existing process is not ownership of that
           // process. Only this start's freshly created shell can be closed.
           if (ownsProcess && Number.isSafeInteger(id) && id >= 0) {
-            try { await closeOwnedTerminal(widget, server, id); } catch (cleanup) { cleanupFailures.push(cleanup); }
+            let closeTimer;
+            try {
+              await Promise.race([closeOwnedTerminal(widget, server, id), new Promise((_, reject) => {
+                closeTimer = setTimeout(() => reject(Error('Original terminal close acknowledgement timed out; its outcome is unconfirmed.')), timeoutMs);
+              })]);
+            } catch (cleanup) { cleanupFailures.push(cleanup); }
+            finally { clearTimeout(closeTimer); }
           }
         } finally {
           clearTimeout(timer);
           try { disposeListener?.dispose(); } catch (cleanup) { cleanupFailures.push(cleanup); }
           // Existing tasks retain their output until a channel actually
           // connects. A failed attachment does not own or retire that task.
-          if (!connectionFailed || ownsProcess) try { await server.onAttachAttempted(id); } catch (cleanup) { cleanupFailures.push(cleanup); }
+          if (!connectionFailed || ownsProcess) {
+            let acknowledgementTimer;
+            try {
+              await Promise.race([Promise.resolve().then(() => server.onAttachAttempted(id)), new Promise((_, reject) => {
+                acknowledgementTimer = setTimeout(() => reject(Error('Terminal attachment acknowledgement timed out; its outcome is unconfirmed.')), timeoutMs);
+              })]);
+            } catch (cleanup) { cleanupFailures.push(cleanup); }
+            finally { clearTimeout(acknowledgementTimer); }
+          }
         }
         if (connectionFailed && cleanupFailures.length) {
           const error = new AggregateError([firstFailure, ...cleanupFailures], 'Terminal connection failed and cleanup was not fully confirmed.', { cause: firstFailure });

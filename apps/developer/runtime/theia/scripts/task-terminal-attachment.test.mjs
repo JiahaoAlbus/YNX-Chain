@@ -41,6 +41,20 @@ test('a mismatched attachment response never closes or releases an unowned proce
  f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
  await assert.rejects(f.widget.start(17),/attachment identity changed/);assert.equal(connects,0);assert.equal(f.widget.attachTerminal,attach);assert.deepEqual(calls,[]);assert.equal(f.records.size,1);
 });
+test('a lost attachment acknowledgement settles startup without replaying the original task',async()=>{
+ const f=fixture({timeout:15});let release,calls=0,closed=0;f.widget.shellTerminalServer.close=async()=>closed++;
+ f.widget.shellTerminalServer.onAttachAttempted=()=>{calls++;return new Promise(resolve=>release=resolve);};
+ const first=f.widget.start(17),settled=await Promise.race([first.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({hung:true}),100))]);
+ if(settled.hung)release();assert.ok(!settled.hung,'startup should settle when the acknowledgement is lost');assert.match(settled.error?.message||'',/acknowledg.*unconfirmed|acknowledg.*timed out/i);
+ await assert.rejects(f.widget.start(17),/acknowledg/i);assert.equal(calls,1);assert.equal(closed,0);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+});
+test('a lost owned-shell close acknowledgement does not hang or create another shell',async()=>{
+ const f=fixture({kind:'user',connect:false,timeout:10});let release,closes=0,creates=0;
+ f.widget.createTerminal=async()=>{creates++;return 17;};f.widget.shellTerminalServer.close=()=>{closes++;return new Promise(resolve=>release=resolve);};
+ const first=f.widget.start(),settled=await Promise.race([first.then(()=>({ok:true}),error=>({error})),new Promise(resolve=>setTimeout(()=>resolve({hung:true}),100))]);
+ if(settled.hung)release();assert.ok(!settled.hung,'startup should settle when the close acknowledgement is lost');assert.match(settled.error?.message||'',/not fully confirmed/i);
+ await assert.rejects(f.widget.start(),/not fully confirmed/i);assert.equal(creates,1);assert.equal(closes,1);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);
+});
 test('closing while an original task attachment is pending never opens its channel',async()=>{
  const f=fixture({connect:false}),calls=[];let release,connects=0;f.widget.attachTerminal=()=>new Promise(resolve=>release=resolve);f.widget.connectTerminalProcess=()=>{connects++;};
  f.widget.shellTerminalServer.close=async id=>calls.push(['close',id]);f.widget.shellTerminalServer.onAttachAttempted=async id=>calls.push(['release',id]);
