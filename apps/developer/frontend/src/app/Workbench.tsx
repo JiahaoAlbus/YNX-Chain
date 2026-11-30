@@ -165,7 +165,7 @@ export function Workbench() {
   const [selectedRuntime, setSelectedRuntime] = useState<string | undefined>(() => localStorage.getItem(`ynx-code-runtime:${project.id}`) || undefined);
   const [saveRecovery, setSaveRecovery] = useState<{ projectId: string; result: CoordinatedRecovery }>();
   const [saveRecoveryBusy, setSaveRecoveryBusy] = useState(false);
-  const [workspaceBaselineCommit, setWorkspaceBaselineCommit] = useState<{ projectId: string; revision: number; appliedKey: string; baselineKey: string; terminal: boolean }>();
+  const [workspaceBaselineCommit, setWorkspaceBaselineCommit] = useState<{ projectId: string; revision: number; appliedKey: string; baselineKey: string; terminal: boolean; resolve?: () => void; reject?: (error: Error) => void }>();
   const saveCoordinator = useMemo(() => createWorkspaceSaveCoordinator(project.id), [project.id]);
   const saveRecoveryGeneration = useRef(0);
   useLayoutEffect(() => { saveRecoveryGeneration.current++; setSaveRecoveryBusy(false); }, [project.id]);
@@ -215,6 +215,7 @@ export function Workbench() {
   workspaceProjectRef.current = project.id;
   const projectSourceRef = useRef(project); projectSourceRef.current = project;
   const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
+  const terminalSyncInFlight = useRef<{ projectId: string; revision: number; promise: Promise<void> } | null>(null);
   const taskGeneration = useRef({ projectId:project.id, value:0 });
   if (taskGeneration.current.projectId !== project.id) { taskGeneration.current.projectId=project.id; taskGeneration.current.value++; }
   useLayoutEffect(() => { setRunning(false); },[project.id]);
@@ -225,9 +226,11 @@ export function Workbench() {
     if (terminalCommitMatches(workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey, pending)) {
       lastSynced.current = workspaceBaselineCommit.baselineKey;
       if (workspaceBaselineCommit.terminal) { setTerminalSyncBlocked(false); setRuntime("Terminal synchronized · local edits retained"); }
+      workspaceBaselineCommit.resolve?.();
     } else if (workspaceBaselineCommit.terminal && workspaceBaselineCommit.projectId === project.id) {
       setRuntime("Workspace changed during synchronization · local edits retained; retry synchronization");
     }
+    if (!terminalCommitMatches(workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey, pending)) workspaceBaselineCommit.reject?.(new Error("Workspace changed during synchronization; original terminal recovery is retained."));
     setWorkspaceBaselineCommit(undefined);
   }, [workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey]);
   useEffect(() => () => { taskGeneration.current.value++; },[]);
@@ -793,9 +796,9 @@ export function Workbench() {
   };
   const refreshWorkspace = useCallback(
     async (revision: number) => {
-      if (packageSequence.current) return;
+      if (packageSequence.current || terminalSyncInFlight.current) return;
       const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
-      if (remote === undefined) return;
+      if (remote === undefined || terminalSyncInFlight.current) return;
       if (!remote || remote.revision !== revision) return;
       if (workspaceKeyRef.current !== lastSynced.current || (pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size)) { setRuntime("Terminal changes saved · local edits retained"); return; }
       const originalKey = workspaceKeyRef.current, originalRevision = projectSourceRef.current.remoteRevision;
@@ -815,12 +818,15 @@ export function Workbench() {
     },
     [project.id],
   );
-  const refreshTerminalWorkspace = useCallback(async (revision: number) => {
-    if (workspaceProjectRef.current !== project.id) return;
-    setTerminalSyncBlocked(true);
-    try {
+  const refreshTerminalWorkspace = useCallback((revision: number): Promise<void> => {
+    if (workspaceProjectRef.current !== project.id) return Promise.reject(new Error("The project changed; original terminal recovery is retained."));
+    const existing = terminalSyncInFlight.current;
+    if (existing) return existing.projectId === project.id && existing.revision === revision ? existing.promise : Promise.reject(new Error("Another terminal synchronization is still pending."));
+    const work = (async () => {
+      setTerminalSyncBlocked(true);
+      try {
       const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
-      if (remote === undefined || baselineProject.current !== project.id) return;
+      if (remote === undefined || baselineProject.current !== project.id) throw new Error("The project changed; original terminal recovery is retained.");
       if (!remote || remote.revision !== revision || !lastSynced.current) throw new Error("Terminal synchronization could not establish the saved common base. Both copies are retained.");
       const current = mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current);
       const local = { name: current.name, folders: current.folders, files: current.files, open: current.open, active: current.active }, localKey = terminalWorkspaceKey(local), originalRevision = current.remoteRevision, baseKey = lastSynced.current, base = JSON.parse(baseKey);
@@ -829,13 +835,18 @@ export function Workbench() {
       const remoteKey = terminalWorkspaceKey(remote), mergedKey = terminalWorkspaceKey(merged);
       // Publish the merged model and its actual server revision together before
       // autosave resumes. Tab navigation is local UI state, not a file conflict.
-      setProject(current => current.id === project.id && current.remoteRevision === originalRevision && lastSynced.current === baseKey && terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) === localKey ? { ...current, ...merged, remoteRevision: remote.revision, revision: current.revision + 1 } : current);
-      setWorkspaceBaselineCommit({ projectId: project.id, revision: remote.revision, appliedKey: mergedKey, baselineKey: remoteKey, terminal: true });
-    } catch (error) {
-      if (workspaceProjectRef.current !== project.id) return;
-      setRuntime(error instanceof Error ? error.message : "Terminal synchronization failed. Both copies are retained.");
-      setWorkspaceAdmitted(false);
-    }
+      await new Promise<void>((resolve, reject) => {
+        setProject(current => current.id === project.id && current.remoteRevision === originalRevision && lastSynced.current === baseKey && terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) === localKey ? { ...current, ...merged, remoteRevision: remote.revision, revision: current.revision + 1 } : current);
+        setWorkspaceBaselineCommit({ projectId: project.id, revision: remote.revision, appliedKey: mergedKey, baselineKey: remoteKey, terminal: true, resolve, reject });
+      });
+      } catch (error) {
+        if (workspaceProjectRef.current === project.id) { setRuntime(error instanceof Error ? error.message : "Terminal synchronization failed. Both copies are retained."); setWorkspaceAdmitted(false); }
+        throw error;
+      }
+    })();
+    const tracked = work.finally(() => { if (terminalSyncInFlight.current?.promise === tracked) terminalSyncInFlight.current = null; });
+    terminalSyncInFlight.current = { projectId: project.id, revision, promise: tracked };
+    return tracked;
   }, [project.id]);
   const applyCollaborativeFiles = useCallback((files: Record<string, string>) => {
     setProject((current) => {

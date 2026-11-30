@@ -23,6 +23,36 @@ export async function readForCurrentProject<T>(projectId: string, currentProject
   const value = await read();
   return currentProjectId() === projectId ? value : undefined;
 }
+export function createTerminalSyncTracker(sync: (revision: number) => void | Promise<void>) {
+  let observed = false, conflict = false, pending = Promise.resolve();
+  return {
+    record(revision: number) {
+      if (!Number.isSafeInteger(revision) || revision < 1) { conflict = true; return; }
+      observed = true;
+      pending = pending.then(() => sync(revision));
+      void pending.catch(() => {});
+    },
+    conflict() { conflict = true; },
+    async finish() {
+      if (!observed || conflict) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
+      await pending;
+      if (conflict) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
+    },
+  };
+}
+export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
+  await stop(id);
+  const remote = await load();
+  if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
+  await sync(remote.revision);
+  forget(id);
+}
+export function forgetSynchronizedTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, key: string, id: string, completed: { current: string | null }): void {
+  const current = storage.getItem(key);
+  if (current === id) { storage.removeItem(key); completed.current = id; return; }
+  if (current === null && completed.current === id) return;
+  throw new Error('Terminal session identity changed; recovery is retained.');
+}
 export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: TerminalWorkspace, remote: TerminalWorkspace): TerminalWorkspace {
   const changedUnder = (folder: string, side: TerminalWorkspace) => {
     const prefix = `${folder}/`;

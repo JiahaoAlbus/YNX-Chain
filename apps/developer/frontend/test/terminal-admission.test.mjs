@@ -1,8 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopAndSynchronizeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('terminal exit requires a successful observed workspace commit', async () => {
+  const missing = createTerminalSyncTracker(async () => {});
+  await assert.rejects(missing.finish(), /unconfirmed/);
+  const failed = createTerminalSyncTracker(async () => { throw Error('merge conflict'); });
+  failed.record(2); await assert.rejects(failed.finish(), /merge conflict/);
+  const conflicted = createTerminalSyncTracker(async () => {});
+  conflicted.record(2); conflicted.conflict(); await assert.rejects(conflicted.finish(), /unconfirmed/);
+  const commit = deferred(), tracker = createTerminalSyncTracker(() => commit.promise); let finished = false;
+  tracker.record(2); const completing = tracker.finish().then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(finished, false);
+  commit.resolve(); await completing; assert.equal(finished, true);
+});
+
+test('terminal stop retains its identity until the exact workspace sync succeeds', async () => {
+  const events = [], commit = deferred();
+  const stopping = stopAndSynchronizeTerminal('session-a', async id => { events.push(`stop:${id}`); }, async () => ({ revision: 2 }), async revision => { events.push(`sync:${revision}`); await commit.promise; }, id => events.push(`forget:${id}`));
+  await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(events, ['stop:session-a', 'sync:2']);
+  commit.resolve(); await stopping; assert.deepEqual(events, ['stop:session-a', 'sync:2', 'forget:session-a']);
+  let forgotten = false;
+  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => {}, async () => null, async () => {}, () => { forgotten = true; }), /unconfirmed/);
+  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => {}, async () => ({ revision: 3 }), async () => { throw Error('merge conflict'); }, () => { forgotten = true; }), /merge conflict/);
+  assert.equal(forgotten, false);
+});
+
+test('duplicate completion is harmless but cannot forget a replacement terminal', () => {
+  let value = 'session-a'; const completed = { current: null }, storage = { getItem: () => value, removeItem: () => { value = null; } };
+  forgetSynchronizedTerminal(storage, 'key', 'session-a', completed);
+  assert.equal(value, null);
+  assert.doesNotThrow(() => forgetSynchronizedTerminal(storage, 'key', 'session-a', completed));
+  value = 'session-b';
+  assert.throws(() => forgetSynchronizedTerminal(storage, 'key', 'session-a', completed), /identity changed/);
+  assert.equal(value, 'session-b');
+});
 
 test('late terminal snapshot cannot be used for a different project', async () => {
   let projectId = 'one'; const pending = deferred();
