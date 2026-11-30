@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,6 +218,9 @@ func TestGatewayFeeListValidatesAndKeepsNewestMatches(t *testing.T) {
 	}{
 		{"invalid-payer", "?payer=invalid", http.StatusBadRequest, 0, 0, nil},
 		{"invalid-limit", "?limit=1001", http.StatusBadRequest, 0, 0, nil},
+		{"malformed-limit-encoding", "?limit=%", http.StatusBadRequest, 0, 0, nil},
+		{"malformed-payer-encoding", "?limit=2&payer=%Q0", http.StatusBadRequest, 0, 0, nil},
+		{"malformed-cursor-encoding", "?limit=2&before=%", http.StatusBadRequest, 0, 0, nil},
 		{"newest-matching", "?payer=" + payer + "&limit=2", http.StatusOK, 1, 3, []string{"second", "fourth"}},
 		{"all-matching", "?payer=" + other + "&limit=2", http.StatusOK, 1, 2, []string{"third", "last"}},
 		{"unfiltered", "?limit=2", http.StatusOK, 1, 5, []string{"fourth", "last"}},
@@ -233,6 +237,15 @@ func TestGatewayFeeListValidatesAndKeepsNewestMatches(t *testing.T) {
 				t.Errorf("HTTP status %d and %d upstream calls, want %d and %d", response.StatusCode, got, tc.codes, tc.calls)
 			}
 			if tc.codes != http.StatusOK {
+				if strings.HasPrefix(tc.name, "malformed-") {
+					var body struct {
+						Error   string
+						Failure bool
+					}
+					if err := json.NewDecoder(response.Body).Decode(&body); err != nil || body.Error != "invalid fee history query" || !body.Failure {
+						t.Fatalf("unexpected query error response: %+v (%v)", body, err)
+					}
+				}
 				return
 			}
 			var body struct {

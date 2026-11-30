@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -12,7 +13,11 @@ import (
 )
 
 func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
-	params := r.URL.Query()
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid fee history query", "failure": true})
+		return
+	}
 	payer := strings.ToLower(strings.TrimSpace(params.Get("payer")))
 	if payer != "" && !consensus.IsNativeAddress(payer) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "payer must be a canonical lowercase account address", "failure": true})
