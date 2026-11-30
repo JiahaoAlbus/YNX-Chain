@@ -318,7 +318,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			return evmStaticResult{EncodedResult: encodeEVMMemoryData(vm.memSlice(offset, intFromBig(size))), StepCount: vm.steps}, nil
+			return evmStaticResult{EncodedResult: vm.encodeMemoryRange(offset, intFromBig(size)), StepCount: vm.steps}, nil
 		case op == 0xfd:
 			return evmStaticResult{}, errors.New("local EVM subset execution reverted")
 		default:
@@ -417,10 +417,22 @@ func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
 	return out
 }
 
-func encodeEVMMemoryData(data []byte) string {
-	encoded := make([]byte, 2+hex.EncodedLen(len(data)))
+func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
+	if size == 0 {
+		return "0x"
+	}
+	encoded := make([]byte, 2+hex.EncodedLen(size))
 	encoded[0], encoded[1] = '0', 'x'
-	hex.Encode(encoded[2:], data)
+	start := intFromBig(offset)
+	written := 2
+	if start < len(vm.memory) {
+		end := start + min(size, len(vm.memory)-start)
+		written += hex.Encode(encoded[written:], vm.memory[start:end])
+	}
+	// Fill unwritten memory directly in the hex output.
+	for i := written; i < len(encoded); i++ {
+		encoded[i] = '0'
+	}
 	return string(encoded)
 }
 
@@ -459,7 +471,7 @@ func (vm *evmSubsetVM) recordLog(topicCount int) error {
 		}
 		topics = append(topics, hexWord(topic))
 	}
-	data := encodeEVMMemoryData(vm.memSlice(offset, intFromBig(size)))
+	data := vm.encodeMemoryRange(offset, intFromBig(size))
 	vm.executionLogs = append(vm.executionLogs, ExecutionLog{
 		Opcode: evmLogOpcodes[topicCount],
 		Topics: topics,
