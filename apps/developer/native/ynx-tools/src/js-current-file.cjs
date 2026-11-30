@@ -4,6 +4,9 @@ const { realpath, lstat, stat } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
+// Runner instances belonging to one live debug host must not replay an
+// unresolved launch when an extension is reactivated in the same process.
+const hostLaunches = new WeakMap();
 async function fileVersion(file) {
   try {
     const [link, target] = await Promise.all([lstat(file, { bigint: true }), stat(file, { bigint: true })]);
@@ -14,7 +17,9 @@ async function fileVersion(file) {
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.
 function createJsCurrentFile(vscode, environment = process.env, context) {
-  let starting = false, disposed = false, pending, unresolved;
+  let shared = hostLaunches.get(vscode.debug);
+  if (!shared) { shared = { starting: false, unresolved: undefined }; hostLaunches.set(vscode.debug, shared); }
+  let disposed = false, pending;
   const jobs = new Map(), listeners = [];
   const tracking = typeof vscode.debug.onDidStartDebugSession === 'function' && typeof vscode.debug.onDidTerminateDebugSession === 'function';
   function releaseListeners() {
@@ -34,7 +39,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
     }), vscode.debug.onDidTerminateDebugSession(session => {
       const job = jobs.get(session?.configuration?.ynxJsRequest);
       if (!job || !job.sessions.delete(session)) return;
-      if (job.settled && !job.sessions.size && unresolved !== job) jobs.delete(job.token);
+      if (job.settled && !job.sessions.size && shared.unresolved !== job) jobs.delete(job.token);
       releaseListeners();
     }));
   }
@@ -45,9 +50,9 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
     releaseListeners();
   } });
   return async function start(noDebug = false) {
-    if (starting || disposed) return false;
-    if (unresolved) throw Error('The original JavaScript debug start is unresolved. Review its original session before starting another.', { cause: unresolved.error });
-    starting = true;
+    if (shared.starting || disposed) return false;
+    if (shared.unresolved) throw Error('The original JavaScript debug start is unresolved. Review its original session before starting another.', { cause: shared.unresolved.error });
+    shared.starting = true;
     const request = new AbortController(); pending = request;
     try {
       const document = vscode.window.activeTextEditor?.document;
@@ -103,7 +108,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         // A rejected launch can have been dispatched even when this host does
         // not expose debug-session events. Lack of tracking is not evidence
         // that the original process did not start.
-        unresolved = job || {}; unresolved.error = error; warn(unresolved);
+        shared.unresolved = job || {}; shared.unresolved.error = error; warn(shared.unresolved);
         throw error;
       } finally {
         if (job) { job.settled = true; releaseListeners(); }
@@ -111,12 +116,12 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       if (started && job?.observed && !job.sessions.size) { jobs.delete(job.token); releaseListeners(); }
       if (disposed) throw Error('JavaScript run owner was retired.');
       if (!started && job) {
-        if (job.observed) { job.error = Error('JavaScript launch was cancelled or failed.'); unresolved = job; warn(job); }
+        if (job.observed) { job.error = Error('JavaScript launch was cancelled or failed.'); shared.unresolved = job; warn(job); }
         else { jobs.delete(job.token); releaseListeners(); }
       }
       if (!started) throw Error('JavaScript launch was cancelled or failed. Check the debug output and retry.');
       return true;
-    } finally { if (pending === request) pending = undefined; starting = false; }
+    } finally { if (pending === request) pending = undefined; shared.starting = false; }
   };
 }
 module.exports = { createJsCurrentFile };

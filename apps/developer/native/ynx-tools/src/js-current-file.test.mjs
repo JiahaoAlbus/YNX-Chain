@@ -135,6 +135,27 @@ test('a lost JavaScript launch result stays unresolved without session event sup
  await assert.rejects(run(),error=>/unresolved/.test(error.message)&&error.cause===failure);
  assert.equal(dispatches,1);assert.equal(warnings.length,1);assert.match(warnings[0],/may still be running/);
 }));
+test('recreating a JavaScript runner on the same debug host cannot replay a pending or lost launch',()=>fixture(async f=>{
+ const failure=Error('original debug reply lost');let enter,reject,dispatches=0;
+ const entered=new Promise(resolve=>enter=resolve),waiting=new Promise((_,fail)=>reject=fail);
+ f.vscode.debug.startDebugging=async()=>{dispatches++;if(dispatches>1)return true;enter();return waiting;};
+ const original=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]}),replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ const first=original(),observed=first.catch(error=>error);await entered;
+ assert.equal(await replacement(),false);assert.equal(dispatches,1);
+ reject(failure);assert.equal(await observed,failure);
+ await assert.rejects(replacement(),error=>/unresolved/.test(error.message)&&error.cause===failure);
+ assert.equal(dispatches,1);
+}));
+test('a replacement runner retains a refused launch with an observed session',()=>fixture(async f=>{
+ let onStart,dispatches=0;
+ f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
+ f.vscode.debug.onDidTerminateDebugSession=()=>({dispose(){}});
+ f.vscode.debug.startDebugging=async(_,configuration)=>{dispatches++;onStart({configuration});return false;};
+ const original=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ await assert.rejects(original(),/cancelled or failed/);
+ const replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ await assert.rejects(replacement(),/unresolved/);assert.equal(dispatches,1);
+}));
 test('JavaScript launch refusal after an observed session remains unresolved',()=>fixture(async f=>{
  let onStart,onEnd,session;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);
  f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
