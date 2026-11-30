@@ -9,6 +9,35 @@ const {Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/comm
 const ownedPath=fileURLToPath(new URL('../../ynx-workbench/lib/terminal-output-unicode.js',import.meta.url)),owned=new Module(ownedPath);owned.paths=require.resolve.paths('@theia/terminal/lib/node/buffering-stream');owned._compile(readFileSync(ownedPath,'utf8'),ownedPath);const adapter=owned.exports;
 function encoded(value){const writer=new Uint8ArrayWriteBuffer();writer.writeString(value);return new Uint8ArrayReadBuffer(writer.getCurrentContents()).readString();}
 adapter.install();
+test('terminal RPC preserves a supplementary character split across delayed output events',{timeout:10000},async()=>{
+ const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let resolve;const completed=new Promise(done=>resolve=done);
+ stream.onData(chunk=>{chunks.push(encoded(chunk));if(chunks.join('').endsWith('🙂tail'))resolve();});
+ stream.push('ready \ud83d');await new Promise(done=>setTimeout(done,15));stream.push('\ude42tail');
+ await Promise.race([completed,new Promise((_,reject)=>setTimeout(()=>reject(Error('Unicode output was not restored')),100))]);
+ assert.equal(chunks.join(''),'ready 🙂tail');stream.dispose();
+});
+test('a held terminal surrogate is flushed on exit or followed by ordinary output',async()=>{
+ for(const next of [undefined,'x']) {
+  const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];stream.onData(chunk=>chunks.push(encoded(chunk)));
+  stream.push('ok\ud83d');await new Promise(done=>setTimeout(done,15));assert.equal(chunks.join(''),'ok');
+  if(next===undefined)stream.flush();else{stream.push(next);await new Promise(done=>setTimeout(done,15));}
+  assert.equal(chunks.join(''),`ok�${next||''}`);stream.dispose();
+ }
+});
+test('a synchronous terminal output listener can complete a held surrogate',async()=>{
+ const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let resolve;const completed=new Promise(done=>resolve=done);
+ stream.onData(chunk=>{chunks.push(encoded(chunk));if(chunks.length===1)stream.push('\ude42');else resolve();});
+ stream.push('a\ud83d');await Promise.race([completed,new Promise((_,reject)=>setTimeout(()=>reject(Error('Terminal output was not resumed')),100))]);
+ assert.equal(chunks.join(''),'a🙂');stream.dispose();
+});
+test('the actual terminal channel preserves delayed surrogate halves before process exit',{timeout:10000},async()=>{
+ require('reflect-metadata');const {EventEmitter}=require('node:events'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution'),{TerminalProcess}=require('@theia/process/lib/node');
+ const output=new EventEmitter();output.dispose=()=>{};const process=Object.create(TerminalProcess.prototype);process.createOutputStream=()=>output;process.write=()=>{};let processClosed,channelClosed;
+ Object.defineProperty(process,'onClose',{value:fn=>{processClosed=fn;return{dispose(){}};}});const routes=new Map(),sent=[];const contribution=new TerminalBackendContribution();contribution.processManager={get:()=>process};contribution.configure({registerChannelHandler:(path,handler)=>routes.set(path,handler)});
+ routes.get('/services/terminals/:id')({id:'17'},{onMessage(){},onClose(fn){channelClosed=fn;},getWriteBuffer(){let value;return{writeString(chunk){value=encoded(chunk);return this;},commit(){sent.push(value);}};},close(){channelClosed?.();}});
+ output.emit('data','start \ud83d');await new Promise(done=>setTimeout(done,40));assert.equal(sent.join(''),'start ');
+ output.emit('data','\ude42 end');processClosed();assert.equal(sent.join(''),'start 🙂 end');
+});
 test('actual terminal RPC encoding preserves supplementary characters at timed and close-flush boundaries',{timeout:10000},async()=>{
  for(const flush of [false,true]){const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let finish;const completed=new Promise(resolve=>{finish=resolve;});stream.onData(chunk=>{chunks.push(encoded(chunk));if(chunks.join('').length>=10)finish();});stream.push('aaa🙂bc🙂d');
   if(flush)stream.flush();await completed;

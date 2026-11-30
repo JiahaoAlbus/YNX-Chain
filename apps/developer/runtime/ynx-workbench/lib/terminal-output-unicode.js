@@ -12,14 +12,31 @@ function endOfChunk(value, start, size) {
 function installOn(prototype) {
   if (installed.has(prototype)) return;
   if (typeof prototype.emitBufferedChunk !== 'function' || typeof prototype.flush !== 'function') throw Error('Review the retained terminal output buffering contract.');
+  const push = prototype.push;
+  if (typeof push !== 'function') throw Error('Review the retained terminal output buffering contract.');
   installed.add(prototype);
+  const heldHigh = value => typeof value === 'string' && value.length === 1 && /[\uD800-\uDBFF]/.test(value);
+  prototype.push = function (chunk) {
+    const waiting = heldHigh(this.buffer) && this.timeout === undefined;
+    const result = push.call(this, chunk);
+    // A lone high surrogate is held without a timer until more output or an
+    // explicit flush. The upstream push appends to a nonempty buffer without
+    // starting a new timer, so resume it when the next event arrives.
+    if (waiting && typeof chunk === 'string' && chunk.length && this.buffer !== undefined && this.timeout === undefined)
+      this.timeout = setTimeout(() => this.emitBufferedChunk(), this.emitInterval);
+    return result;
+  };
   prototype.emitBufferedChunk = function () {
     const value = this.buffer;
     if (value === undefined) return;
-    const end = endOfChunk(value, 0, this.maxChunkSize);
+    let end = endOfChunk(value, 0, this.maxChunkSize);
+    // A UTF-16 pair may straddle separate asynchronous output events, not
+    // merely chunks from one buffered value. Hold only the unresolved final
+    // high surrogate; a close flush still emits any genuinely lone surrogate.
+    if (end === value.length && /[\uD800-\uDBFF]/.test(value[end - 1] || '')) end--;
     this.buffer = end < value.length ? value.slice(end) : undefined;
-    this.timeout = this.buffer === undefined ? undefined : setTimeout(() => this.emitBufferedChunk(), this.emitInterval);
-    this.onDataEmitter.fire(value.slice(0, end));
+    this.timeout = this.buffer === undefined || heldHigh(this.buffer) ? undefined : setTimeout(() => this.emitBufferedChunk(), this.emitInterval);
+    if (end) this.onDataEmitter.fire(value.slice(0, end));
   };
   prototype.flush = function () {
     if (this.buffer === undefined) return;
