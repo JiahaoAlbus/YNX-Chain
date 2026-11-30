@@ -54,6 +54,30 @@ test('multi-file replacement refuses stale regex context in real Monaco models',
  const dependencies={isFile:()=>false,isLine:row=>!!row.fileUri,uri:value=>URI.parse(value),range:()=>new Range(1,2,1,3),edit:()=>({}),findCurrentMatch:(document,range,query,options)=>matchesCurrentSearch(document,range,query,options,'')};
  await replaceBatch(widget,undefined,dependencies);assert.equal(applies,0);assert.match(errors[0],/match changed/i);assert.deepEqual(h.values(),['ab','cb']);
 });
+test('multi-file replacement handles trimmed multiline previews and mixed line endings in real models',async t=>{
+ const {replaceBatch,matchesCurrentSearch,resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['prefix A\r\nB\r\nsuffix','prefix A\nB\nsuffix']),errors=[];
+ const rows=h.resources.map((uri,index)=>({fileUri:uri.toString(),line:1,character:8,length:index===0?6:4,lineText:index===0?'prefix A\r\nB':'prefix A\nB'}));
+ const documents=new Map(h.resources.map(uri=>[uri.toString(),{textEditorModel:h.models.get(uri.toString()),dirty:false}]));
+ const workspace={textModelService:{async createModelReference(uri){return {object:documents.get(uri.toString()),dispose(){}};}},async applyBulkEdit(edits){await applyTextTransaction(h.workspace,edits,h.dependencies);return {isApplied:true};},async saveAll(){}};
+ const root={folderUri:'project',children:[]};for(const row of rows){const file={parent:root,children:[row]};row.parent=file;root.children.push(file);}
+ const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'A\nB\n',searchOptions:{useRegExp:false,multiline:true},_replaceTerm:'X',confirmReplaceAll:async()=>true,findEndCharacterPosition:row=>({line:1,character:row.length-2}),ynxSearchWorkspace:workspace,ynxSearchMessages:{error:message=>errors.push(message)},removeNode(){}};
+ const dependencies={isFile:()=>false,isLine:row=>!!row.fileUri,uri:value=>URI.parse(value),range:(row,end)=>new Range(row.line,row.character,end.line+1,end.character+1),edit:(target,text,version)=>({resource:URI.parse(target.resource),textEdit:{range:target.range,text},versionId:version}),findCurrentMatch:(document,range,query,options)=>matchesCurrentSearch(document,range,query,options,''),resolveMultilineMatch:(document,row,query,options)=>resolveMultilineMatch(document,row,query,options,'')};
+ await replaceBatch(widget,undefined,dependencies);assert.deepEqual(errors,[]);assert.deepEqual(h.values(),['prefix Xsuffix','prefix Xsuffix']);
+ await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['prefix A\r\nB\r\nsuffix','prefix A\nB\nsuffix']);
+});
+test('multiline match resolution refuses changed previews, positions, lengths and regex context',t=>{
+ const {resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['before A\nB\nafter','before C\nB\nafter']);
+ const document=index=>({textEditorModel:h.models.get(h.resources[index].toString())});
+ const row={line:1,character:8,length:4,lineText:'before A\nB'},options={multiline:true,useRegExp:false};
+ const resolve=(doc,match=row,query='A\nB\n',opts=options)=>resolveMultilineMatch(doc,match,query,opts,'');
+ assert.deepEqual(resolve(document(0)),new Range(1,8,3,1));
+ assert.equal(resolve(document(1)),undefined);
+ assert.equal(resolve(document(0),{...row,lineText:'before Z\nB'}),undefined);
+ assert.equal(resolve(document(0),{...row,length:3}),undefined);
+ assert.equal(resolve(document(0),{...row,character:7}),undefined);
+ assert.deepEqual(resolve(document(0),row,'(?<=before )A\nB\n',{multiline:true,useRegExp:true}),new Range(1,8,3,1));
+ assert.equal(resolve(document(0),row,'(?<=other )A\nB\n',{multiline:true,useRegExp:true}),undefined);
+});
 test('real retained Monaco models and workspace undo stacks restore every text edit, EOL and UTF-16 span from any caller',async t=>{
  const h=fixture(t),before=h.values();const changes=h.edits();changes[0].textEdit.eol=0;
  assert.deepEqual(await applyTextTransaction(h.workspace,changes,h.dependencies),{totalEdits:4,totalFiles:4});

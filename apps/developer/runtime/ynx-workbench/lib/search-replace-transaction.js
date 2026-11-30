@@ -61,6 +61,20 @@ function matchesCurrentSearch(document, range, query, options, defaultWordSepara
   const match = model.findNextMatch(query, { lineNumber: range.startLineNumber, column: range.startColumn }, !!options.useRegExp, !!options.matchCase, separators, false);
   return !!match?.range && ['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'].every(key => match.range[key] === range[key]);
 }
+function resolveMultilineMatch(document, row, query, options, defaultWordSeparators) {
+  const model = document?.textEditorModel;
+  if (typeof query !== 'string' || typeof model?.findNextMatch !== 'function' || typeof model?.getValueInRange !== 'function' ||
+      !Number.isSafeInteger(row.line) || row.line < 1 || !Number.isSafeInteger(row.character) || row.character < 1 ||
+      !Number.isSafeInteger(row.length) || row.length < 0) return undefined;
+  const separators = options.matchWholeWord ? document.editorPreferences?.['editor.wordSeparators'] ?? defaultWordSeparators : null;
+  if (options.matchWholeWord && typeof separators !== 'string') return undefined;
+  const range = model.findNextMatch(query, { lineNumber: row.line, column: row.character }, !!options.useRegExp, !!options.matchCase, separators, false)?.range;
+  if (!range || range.startLineNumber !== row.line || range.startColumn !== row.character) return undefined;
+  const actual = model.getValueInRange(range), normalized = actual.replace(/\r\n/g, '\n');
+  const preview = expectedMatch(row).replace(/\r\n/g, '\n');
+  if (row.length !== actual.length && row.length !== normalized.length || !normalized.startsWith(preview)) return undefined;
+  return range;
+}
 async function replaceBatch(widget, node, dependencies) {
   if (widget.ynxReplacing) return;
   const nodes = node ? [node] : Array.from(widget.resultTree.values());
@@ -78,7 +92,7 @@ async function replaceBatch(widget, node, dependencies) {
           current.length !== rows.length || current.some((row, index) => row !== rows[index]) || !rows.every(row => isCurrentSearchRow(widget, row)))
         throw Error('Search or replacement changed. Review the results again.');
     };
-    const targets = rows.map(row => ({ resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: dependencies.range(row, widget.findEndCharacterPosition(row)) }));
+    const targets = rows.map(row => ({ row, resource: row.fileUri, expected: expectedMatch(row), length: row.length, range: searchOptions?.multiline ? undefined : dependencies.range(row, widget.findEndCharacterPosition(row)) }));
     if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
     assertSearchCurrent();
     const models = new Map(), documents = new Map(), versions = new Map();
@@ -89,6 +103,11 @@ async function replaceBatch(widget, node, dependencies) {
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);
+      if (searchOptions?.multiline) {
+        target.range = dependencies.resolveMultilineMatch?.(documents.get(target.resource), target.row, query, searchOptions);
+        if (!target.range) throw Error('A search match changed. Refresh the search before replacing.');
+        continue;
+      }
       const actual = model.getValueInRange(target.range);
       // Equal match text is not enough for lookarounds, zero-width matches or
       // word boundaries: the surrounding search context may have changed.
@@ -167,10 +186,11 @@ function install() {
       range: (row, end) => new Range(row.line, row.character, end.line + 1, end.character + 1),
       edit: (target, text, version) => new ResourceTextEdit(URI.parse(target.resource), { range: target.range, text }, version),
       findCurrentMatch: (document, range, query, options) => matchesCurrentSearch(document, range, query, options, defaultWordSeparators),
+      resolveMultilineMatch: (document, row, query, options) => resolveMultilineMatch(document, row, query, options, defaultWordSeparators),
       open: resource => this.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
       backup: () => this.ynxSearchDraftRecovery.flush(),
     });
   };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, matchesCurrentSearch, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, matchesCurrentSearch, resolveMultilineMatch, replaceBatch, assertNoPendingSearchReplacements, install };
