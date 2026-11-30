@@ -148,8 +148,13 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 		relPath, _ := filepath.Rel(root, path)
 		relPath = filepath.ToSlash(relPath)
 		selectorMetadata, _ := hardhatSelectorMetadata(root, relPath)
-		abiEvents := hardhatABIEvents(artifact.ABI, selectorMetadata)
-		abiFunctions := hardhatABIFunctions(artifact.ABI, selectorMetadata)
+		var abiEvents []ContractEventABI
+		var abiFunctions []ContractFunctionABI
+		var entries []hardhatABIEntry
+		if json.Unmarshal(artifact.ABI, &entries) == nil {
+			abiEvents = projectHardhatABIEvents(entries, selectorMetadata)
+			abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata)
+		}
 		selectors := make([]string, 0, len(abiFunctions))
 		matches := 0
 		for _, function := range abiFunctions {
@@ -184,6 +189,10 @@ func hardhatABIEvents(raw json.RawMessage, selectorMetadata selectorArtifactMeta
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil
 	}
+	return projectHardhatABIEvents(entries, selectorMetadata)
+}
+
+func projectHardhatABIEvents(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata) []ContractEventABI {
 	topics := map[string]selectorEventMetadata{}
 	for _, event := range selectorMetadata.Events {
 		topics[event.Signature] = event
@@ -224,6 +233,10 @@ func hardhatABIFunctions(raw json.RawMessage, selectorMetadata selectorArtifactM
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil
 	}
+	return projectHardhatABIFunctions(entries, selectorMetadata)
+}
+
+func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata) []ContractFunctionABI {
 	selectors := map[string]selectorFunctionMetadata{}
 	for _, function := range selectorMetadata.Functions {
 		selectors[function.Signature] = function
