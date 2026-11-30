@@ -150,9 +150,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, get canAcknowledge() {
     let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
-    return Boolean(current && !closed && !scopeInvalid && attached && exitSeen && ended && !ended.recoveryError && !retirementUncertain && !inputPending && !ackRequested);
+    return Boolean(current && !closed && !scopeInvalid && attached && exitSeen && ended && !ended.recoveryError && !retirementUncertain && !inputUncertain && !inputPending && !ackRequested);
   }, acknowledge() {
-    if (closed || !ensureCurrent() || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
+    if (closed || !ensureCurrent() || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputUncertain || inputPending || ackRequested) return false;
     ackRequested = true;
     const result = new Promise(resolve => { ackResolve = resolve; });
     ackTimer = setTimeout(() => settleAck(false), options.ackTimeoutMs ?? 5000); ackTimer.unref?.();

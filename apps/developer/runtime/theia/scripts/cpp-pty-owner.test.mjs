@@ -69,6 +69,14 @@ test('an unobserved input receipt cannot retire a completed original task',{time
  try {const session=client(socket,token,request);await waitFor(()=>session.frames.some(frame=>frame.op==='attached'));session.send({op:'input',sequence:1,data:'first'});await waitFor(()=>session.frames.some(frame=>frame.op==='input-accepted'));onExit({exitCode:0});await waitFor(()=>session.frames.some(frame=>frame.op==='exit'));session.send({op:'ack'});await waitFor(()=>session.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));assert.equal(retired,0);session.socket.destroy();}
  finally{if(!owner.exited)onExit({exitCode:0});await owner.shutdown();}
 });
+test('a disconnected unconfirmed input cannot retire the original task after reconnect',{timeout:5000},async t=>{
+ const dir=await mkdtemp('/private/tmp/ynxpty-unknown-retire-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onExit,retired=0;const writes=[];
+ const terminal={pid:12345,onData(){},onExit(fn){onExit=fn;},write(value){writes.push(value);},resize(){},kill(){}};
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture',args:[],cwd:dir,env:{},request,token,socket,onStarted(){},onExit(){},onAcknowledge(){retired++;}});await owner.start();
+ try {const first=client(socket,token,request);await waitFor(()=>first.frames.some(frame=>frame.op==='attached'));first.send({op:'input',sequence:1,data:'original'});await waitFor(()=>first.frames.some(frame=>frame.op==='input-accepted'));first.socket.destroy();await waitFor(()=>!owner.attached);onExit({exitCode:0});
+  const next=client(socket,token,request);await waitFor(()=>next.frames.some(frame=>frame.op==='exit')&&next.frames.some(frame=>frame.op==='error'&&frame.controlUnknown));next.send({op:'ack'});await waitFor(()=>next.frames.some(frame=>frame.op==='acknowledged')||next.frames.filter(frame=>frame.op==='error'&&frame.controlUnknown).length===2);assert.equal(retired,0);assert.deepEqual(writes,['original']);assert.equal(next.frames.some(frame=>frame.op==='acknowledged'),false);next.socket.destroy();
+ }finally{if(!owner.exited)onExit({exitCode:0});await owner.shutdown();}
+});
 test('reconnecting to a wrapped terminal retains the complete bounded suffix',{timeout:5000},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-suffix-');t.after(()=>rm(dir,{recursive:true,force:true}));const request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(dir,'task.sock');let onData,onExit;
  const terminal={pid:12345,onData(fn){onData=fn;},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};

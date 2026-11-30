@@ -53,6 +53,7 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
         else if (frame?.op === 'cancel' && !exited) cancel();
         else if (frame?.op === 'ack' && exited && !exited.recoveryError && !acknowledged) {
           if (retirementFailure) { send({ op:'error',message:retirementFailure,retirementUnknown:true }); continue; }
+          if (controlFailure) { send({ op:'error',message:controlFailure,controlUnknown:true }); continue; }
           if (inputPending) { send({ op:'error',message:'Original input receipt is not confirmed.',controlUnknown:true }); continue; }
           try {
             if (typeof onAcknowledge !== 'function') throw Error('Durable terminal retirement is unavailable.');
