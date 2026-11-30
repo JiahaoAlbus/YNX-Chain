@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -363,6 +364,49 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 			}
 		})
 	}
+	t.Run("native-contract-detail", func(t *testing.T) {
+		alias, err := accountaddress.Encode(artifact.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing, err := accountaddress.Encode("0x" + strings.Repeat("0", 40))
+		if err != nil {
+			t.Fatal(err)
+		}
+		badChecksum := alias[:len(alias)-1] + "q"
+		if badChecksum == alias {
+			badChecksum = alias[:len(alias)-1] + "p"
+		}
+		var canonical json.RawMessage
+		doJSON(t, http.MethodGet, server.URL+"/contracts/"+artifact.Address, nil, http.StatusOK, &canonical)
+		var contract chain.ContractArtifact
+		if err := json.Unmarshal(canonical, &contract); err != nil || contract.Address != artifact.Address || contract.CompilerArtifact == nil {
+			t.Fatalf("unexpected canonical contract: %s (%v)", canonical, err)
+		}
+		for _, tc := range []struct {
+			name, address string
+			status        int
+		}{
+			{"copied-hex", " " + strings.ToUpper(artifact.Address) + " ", http.StatusOK},
+			{"lowercase", alias, http.StatusOK},
+			{"uppercase-padded", " " + strings.ToUpper(alias) + " ", http.StatusOK},
+			{"mixed-case", "Y" + alias[1:], http.StatusNotFound},
+			{"wrong-checksum", badChecksum, http.StatusNotFound},
+			{"absent", missing, http.StatusNotFound},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var got json.RawMessage
+				doJSON(t, http.MethodGet, server.URL+"/contracts/"+url.PathEscape(tc.address), nil, tc.status, &got)
+				want := string(canonical)
+				if tc.status == http.StatusNotFound {
+					want = `{"error":"contract not found"}`
+				}
+				if string(got) != want {
+					t.Fatalf("unexpected contract detail: %s, want %s", got, want)
+				}
+			})
+		}
+	})
 	t.Run("native-target", func(t *testing.T) {
 		alias, err := accountaddress.Encode(artifact.Address)
 		if err != nil {

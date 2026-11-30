@@ -1564,6 +1564,15 @@ func (s *Server) handleIDEVerify(w http.ResponseWriter, r *http.Request) {
 
 var ideSignatureSpacing = regexp.MustCompile(`[ \t\r\n]*([(),\[\]])[ \t\r\n]*`)
 
+func normalizeIDEReadTarget(target string) (string, error) {
+	target = strings.TrimSpace(target)
+	address := strings.ToLower(target)
+	if strings.HasPrefix(address, accountaddress.HRP+"1") {
+		return accountaddress.Decode(target)
+	}
+	return address, nil
+}
+
 func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Address  string          `json:"address"`
@@ -1596,18 +1605,12 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	target := strings.TrimSpace(req.Address)
-	address := strings.ToLower(target)
-	if strings.HasPrefix(address, accountaddress.HRP+"1") {
-		normalized, err := accountaddress.Decode(target)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "contract not found")
-			return
-		}
-		address = normalized
+	address, err := normalizeIDEReadTarget(req.Address)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "contract not found")
+		return
 	}
 	var result chain.ContractCallResult
-	var err error
 	if req.Caller == nil {
 		result, err = s.devnet.CallContract(address, function)
 	} else {
@@ -1650,7 +1653,11 @@ func (s *Server) handleIDEVerifier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, evidence)
 }
 func (s *Server) handleContractLookup(w http.ResponseWriter, r *http.Request) {
-	address := strings.ToLower(strings.TrimSpace(r.PathValue("address")))
+	address, err := normalizeIDEReadTarget(r.PathValue("address"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "contract not found")
+		return
+	}
 	artifact, ok := s.devnet.Contract(address)
 	if !ok {
 		writeError(w, http.StatusNotFound, "contract not found")
