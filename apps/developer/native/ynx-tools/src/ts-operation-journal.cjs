@@ -92,10 +92,13 @@ function createTsOperationJournal(env = process.env) {
   }
   function readRequest(request) {
     if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
-    const result = read();
+    return readRequestAt(request, scope(false));
+  }
+  function readRequestAt(request, directory) {
+    if (!directory) return { state: 'no_record' };
+    const result = readAt(path.join(directory, 'active'));
     // A damaged active record cannot be attributed to another request.
     if (result.state !== 'no_record' && (!result.intent || result.intent.request === request)) return result;
-    const directory = scope(false); if (!directory) return { state: 'no_record' };
     const completed = path.join(directory, 'completed');
     try { privateDirectory(completed); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
     const holder = path.join(completed, request);
@@ -106,6 +109,15 @@ function createTsOperationJournal(env = process.env) {
     return archived;
     // No match is not proof that the original operation never started.
     return { state: 'no_record' };
+  }
+  // This separate read-only path cannot admit, archive, or retire a task.
+  // Absence of the workspace also cannot establish the output's identity.
+  function inspectUnavailableRequest(request) {
+    if (!UUID.test(request || '')) throw fault('Invalid TypeScript operation identity.');
+    try { fs.realpathSync(root); throw fault('Original TypeScript workspace is available; use the normal inspection.'); }
+    catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
+    const result = readRequestAt(request, scope(false, true));
+    return result.intent ? { ...result, outputState: 'unknown', outputError: 'WORKSPACE_UNAVAILABLE' } : result;
   }
   function prepare(request, output, source) {
     if (!UUID.test(request || '') || typeof output !== 'string' || !inside(root, output) || path.dirname(output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(output)) || fs.realpathSync(output) !== output) throw fault('Invalid TypeScript operation identity.');
@@ -182,6 +194,6 @@ function createTsOperationJournal(env = process.env) {
     syncDirectory(completed);
     fs.renameSync(active, path.join(holder, 'original')); syncDirectory(directory); syncDirectory(holder); syncDirectory(completed);
   }
-  return { read, readRequest, prepare, claim, recordObservedExit, archiveExited };
+  return { read, readRequest, inspectUnavailableRequest, prepare, claim, recordObservedExit, archiveExited };
 }
 module.exports = { createTsOperationJournal };

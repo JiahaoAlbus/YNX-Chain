@@ -16,14 +16,20 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
     };
     current();
     if (request === undefined) {
-      const active = journalFactory(env).read();
+      let active;try { active = journalFactory(env).read(); }
+      catch(error) { if (!['ENOENT','EACCES'].includes(error.code)) throw error; }
       const value = typeof active?.intent?.request === 'string' && UUID.test(active.intent.request) ? active.intent.request : undefined;
       request = await api.window.showInputBox({ title: t('Inspect original TypeScript operation'), prompt: t('Enter the original operation ID.'), value });
     }
     if (request === undefined) return;
     current();
     if (typeof request !== 'string' || !UUID.test(request)) throw Error(t('Enter the original operation ID.'));
-    const result = journalFactory(env).readRequest(request);
+    const journal = journalFactory(env); let result;
+    try { result = journal.readRequest(request); }
+    catch(error) {
+      if (!['ENOENT','EACCES'].includes(error.code) || typeof journal.inspectUnavailableRequest !== 'function') throw error;
+      result = journal.inspectUnavailableRequest(request);
+    }
     const output = result.outputState === 'unknown' && typeof result.outputError === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(result.outputError)
       ? `${result.outputState} (${result.outputError})` : result.outputState || 'unknown';
     let message;

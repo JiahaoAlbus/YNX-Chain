@@ -39,6 +39,23 @@ test('project changes and unsupported Windows never query a task record',async()
  const pendingProfile=recovery.inspect();env.YNX_LOCAL_PROFILE='/other-profile';answer(randomUUID());await assert.rejects(pendingProfile,/original trusted local project/);assert.equal(reads,0);env.YNX_LOCAL_PROFILE='/profile';
  await assert.rejects(createTsOperationRecovery(api,env,{...options,platform:'win32'}).inspect(randomUUID()),/not available yet/);assert.equal(reads,0);
 });
+test('the recovery command can read an original exit while the workspace is temporarily unavailable',{skip},async()=>{
+ const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-unavailable-inspect-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID(),moved=workspace+'-held';let renamed=false;
+ try {
+  await fs.mkdir(workspace,{mode:0o700});await fs.mkdir(profile,{mode:0o700});await fs.writeFile(path.join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+  const source=path.join(workspace,'main.ts'),output=await fs.mkdtemp(path.join(workspace,'.ynx-ts-run-'));await fs.writeFile(source,'let value=42;');await fs.writeFile(path.join(output,'evidence'),'retained');
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createTsOperationJournal(env),request=randomUUID();journal.prepare(request,output,source);const owner=journal.claim(request);
+  await fs.rename(workspace,moved);renamed=true;journal.recordObservedExit(request,owner.capability,7,null);
+  const folder={uri:{scheme:'file',fsPath:workspace}},messages=[],api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(value){messages.push(value);}}};
+  const result=await createTsOperationRecovery(api,env,{platform:'darwin'}).inspect(request);
+  assert.equal(result.state,'exited');assert.equal(result.end.code,7);assert.equal(result.outputState,'unknown');assert.equal(result.outputError,'WORKSPACE_UNAVAILABLE');
+  assert.match(messages.at(-1),/exited \(7\).*unknown \(WORKSPACE_UNAVAILABLE\)/);assert.equal(await fs.readFile(path.join(moved,path.basename(output),'evidence'),'utf8'),'retained');
+  assert.equal((await createTsOperationRecovery(api,env,{platform:'darwin'}).inspect(randomUUID())).state,'no_record');assert.match(messages.at(-1),/does not establish/);
+  const bindingFile=path.join(profile,'ynx-local-project.json'),binding=await fs.readFile(bindingFile,'utf8');
+  try {await fs.writeFile(bindingFile,JSON.stringify({...JSON.parse(binding),projectId:randomUUID()}));await assert.rejects(createTsOperationRecovery(api,env,{platform:'darwin'}).inspect(request),/binding changed/);} finally {await fs.writeFile(bindingFile,binding);}
+  assert.throws(()=>journal.archiveExited(request),/ENOENT/);await fs.rename(moved,workspace);renamed=false;assert.equal(journal.readRequest(request).outputState,'same');
+ } finally {if(renamed)await fs.rename(moved,workspace);await fs.rm(base,{recursive:true,force:true});}
+});
 test('recovery reports a proven exit separately from an inaccessible output',async()=>{
  const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message;
  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(value){message=value;}}};
