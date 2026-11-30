@@ -26,4 +26,5 @@ test('C/C++ source runs with the locked runtime dependency on macOS', { skip: pr
   assert.equal(result.code, 0, result.output);
   const count = result.output.match(/^# tests (\d+)$/m);
   assert.ok(count && Number(count[1]) >= 50, result.output || 'C/C++ source tests did not run.');
+  assert.match(result.output, /^ok \d+ - generated C\+\+ debug never launches after its prepared terminal has ended$/m, 'C/C++ prelaunch terminal regression did not run successfully.');
 });
