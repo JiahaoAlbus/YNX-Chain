@@ -2519,10 +2519,12 @@ type solidityDeclarations struct {
 	multipleNonContracts bool
 	hasPragma            bool
 	hasRequestedName     bool
+	requestedAbstract    bool
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
+	var abstractContract bool
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
@@ -2545,11 +2547,11 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			continue
 		case source[0] == '"' || source[0] == '\'':
 			source = skipSolidityPreflightString(source)
-			previous = ""
+			previous, abstractContract = "", false
 			continue
 		case !solidityIdentifierByte(source[0]):
 			source = source[1:]
-			previous = ""
+			previous, abstractContract = "", false
 			continue
 		}
 
@@ -2566,7 +2568,10 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 				} else {
 					declarations.multipleContracts = true
 				}
-				declarations.hasRequestedName = declarations.hasRequestedName || word == requestedName
+				if word == requestedName {
+					declarations.hasRequestedName = true
+					declarations.requestedAbstract = abstractContract
+				}
 				if !checkTarget && (requestedName == "" || declarations.hasRequestedName) {
 					return declarations
 				}
@@ -2586,6 +2591,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		if declarations.firstContract != "" && declarations.hasPragma && targetResolved {
 			return declarations
 		}
+		abstractContract = previous == "abstract" && word == "contract"
 		previous, source = word, source[end:]
 	}
 }
@@ -2623,6 +2629,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source must contain a Solidity contract declaration"}
 	case !checkTarget && name != "" && !declarations.hasRequestedName:
 		result.Errors = []string{"source does not declare the requested contract " + name}
+	case !checkTarget && declarations.requestedAbstract:
+		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
 	}
 	if len(result.Errors) != 0 {
 		result.Compiler = chain.SolidityCompilerConfig()

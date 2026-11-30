@@ -587,6 +587,60 @@ func TestIDEDevnetEthCallNativeTarget(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetDeployRejectsAbstractTarget(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const source = `pragma solidity ^0.8.24;
+abstract /* base class */ contract Base {
+    function marker() external pure returns (uint256) { return 7; }
+}
+contract Concrete is Base {
+    function value() external pure returns (uint256) { return 9; }
+}`
+	const deployer = "ynx_test_abstract_target"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("abstract-target", func(t *testing.T) {
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "Base", "source": source,
+		}, http.StatusOK, &result)
+		if !result.OK || result.Name != "Base" || len(result.Warnings) != 0 {
+			t.Fatalf("unexpected source analysis: %+v", result)
+		}
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"name": "Base", "source": source, "deployer": deployer,
+		}, http.StatusBadRequest, &result)
+		if result.OK || result.Name != "Base" ||
+			!reflect.DeepEqual(result.Errors, []string{"abstract contract Base cannot be deployed"}) {
+			t.Fatalf("unexpected abstract deployment response: %+v", result)
+		}
+	})
+
+	t.Run("concrete-subclass", func(t *testing.T) {
+		// The original fixture credit must still cover the concrete deployment.
+		var result struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"name": "Concrete", "source": source, "deployer": deployer,
+		}, http.StatusCreated, &result)
+		if result.Contract.Name != "Concrete" {
+			t.Fatalf("unexpected deployed contract: %q", result.Contract.Name)
+		}
+		var preview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": result.Contract.Address, "function": "value",
+		}, http.StatusOK, &preview)
+		if preview.ReturnValue != "9" {
+			t.Fatalf("unexpected concrete subclass preview: %+v", preview)
+		}
+	})
+}
+
 func TestIDEDevnetDeployRequiresDeclaredContract(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
