@@ -683,6 +683,16 @@ test('late Python creation cleanup UNKNOWN is retained and is not retried or rep
   assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(f.calls.filter(x=>x.id===COMMANDS.abandon).length,1);assert.equal(f.calls.some(x=>x.id==='createTerminal'||x.id===COMMANDS.finish),false);
  }finally{f.dispose();}
 });
+test('Python session retirement restores thread handlers even when an observer cannot be disposed',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),failure=Error('observer cleanup failed'),disposed=[];
+ const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){return {dispose(){disposed.push(name);if(name==='exited')throw failure;}};}};
+ f.lifecycle.installThreadLifecycle(session);assert.notEqual(session.handleThread,handle);
+ assert.throws(()=>f.lifecycle.releaseThreadLifecycle(session),error=>error===failure);
+ assert.deepEqual(disposed,['exited','terminated']);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);
+ f.lifecycle.installThreadLifecycle(session);assert.notEqual(session.handleThread,handle);
+ session.connection=undefined;assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);assert.equal(session.handleThread,handle);
+});
 test('Python coalesced thread refresh propagates synchronous failure to every waiter and permits retry',async()=>{
  const f=fixture(),session=f.sessions.get('one'),failure=Error('original thread refresh failure');let calls=0;
  session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{calls++;if(calls===1)throw failure;return Promise.resolve('retried');};

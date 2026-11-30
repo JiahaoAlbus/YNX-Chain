@@ -106,15 +106,18 @@ class PythonTerminalLifecycle {
   releaseThreadLifecycle(session) {
     const record = this.threadLifecycles.get(session); if (!record) return;
     this.threadLifecycles.delete(session); record.ended = true; record.cancel();
-    for (const disposable of record.disposables) disposable.dispose();
-    if (session.handleThread === record.wrapper) {
+    const failures = [];
+    for (const disposable of record.disposables) try { disposable.dispose(); } catch (error) { failures.push(error); }
+    try { if (session.handleThread === record.wrapper) {
       if (record.descriptor) Object.defineProperty(session, 'handleThread', record.descriptor);
       else delete session.handleThread;
-    }
-    if (session.scheduleUpdateThreads === record.schedule) {
+    } } catch (error) { failures.push(error); }
+    try { if (session.scheduleUpdateThreads === record.schedule) {
       if (record.scheduleDescriptor) Object.defineProperty(session, 'scheduleUpdateThreads', record.scheduleDescriptor);
       else delete session.scheduleUpdateThreads;
-    }
+    } } catch (error) { failures.push(error); }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, 'Python thread lifecycle cleanup failed.', { cause: failures[0] });
   }
   async bind(capability, id) {
     const entry = this.entries.get(capability), widget = entry?.widget;
