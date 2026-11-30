@@ -948,6 +948,7 @@ jobs:
           git diff --name-only "$BEFORE" "$AFTER" -- \
             package.json package-lock.json hardhat.config.ts \
             scripts/contracts scripts/verify/contract-tooling-check.sh \
+            scripts/verify/check_migrated_contract_fixture.py \
             scripts/verify/contract-tooling-check.mjs > "$RUNNER_TEMP/contract-tooling-changes.txt"
           if [[ -s "$RUNNER_TEMP/contract-tooling-changes.txt" ]]; then
             printf 'changed=true\n' >> "$GITHUB_OUTPUT"

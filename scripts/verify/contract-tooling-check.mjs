@@ -112,12 +112,13 @@ assert(incrementSelector?.selector === "0x7cf5dab0" && incrementSelector.bytecod
 const countChangedEvent = counterSelectorMetadata.events?.find((event) => event.signature === "CountChanged(address,uint256)");
 assert(countChangedEvent?.topic === "0x0c6d57b2fe49e083a8ee35f4b7f612ae3ccd7a11b796295c7ee4fa376d166fef", "sample write-counter CountChanged event topic mismatch");
 
-const buildInfoFiles = fs.readdirSync(path.join(root, "artifacts/build-info")).filter((file) => file.endsWith(".json") && !file.endsWith(".output.json"));
-assert(buildInfoFiles.length > 0, "Hardhat build-info file missing after build");
-const buildInfo = JSON.parse(read(`artifacts/build-info/${buildInfoFiles[0]}`));
-assert(buildInfo.solcVersion === "0.8.24", "Hardhat build-info solc version mismatch");
-assert(buildInfo.input?.settings?.optimizer?.enabled === true, "Hardhat build-info optimizer must be enabled");
-assert(buildInfo.input?.settings?.optimizer?.runs === 200, "Hardhat build-info optimizer runs mismatch");
+const sampleBuildId = sampleArtifact.buildInfoId;
+assert(typeof sampleBuildId === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(sampleBuildId), "sample ERC20 buildInfoId is missing or invalid");
+const sampleBuild = JSON.parse(read(`artifacts/build-info/${sampleBuildId}.json`));
+assert(sampleBuild.id === sampleBuildId, "sample ERC20 build-info ID mismatch");
+assert(sampleBuild.solcVersion === "0.8.24", "sample ERC20 build-info solc version mismatch");
+assert(sampleBuild.input?.settings?.optimizer?.enabled === true, "sample ERC20 build-info optimizer must be enabled");
+assert(sampleBuild.input?.settings?.optimizer?.runs === 200, "sample ERC20 build-info optimizer runs mismatch");
 
 const foundry = read("foundry.toml");
 assert(foundry.includes("ynx_testnet = \"${YNX_EVM_RPC_URL}\""), "Foundry config must use YNX_EVM_RPC_URL");
