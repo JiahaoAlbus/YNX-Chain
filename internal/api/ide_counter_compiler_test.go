@@ -358,6 +358,44 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			}
 		}
 	})
+	t.Run("uint256-abi-result", func(t *testing.T) {
+		const deployer = "ynx_ide_uint256_fixture"
+		const source = `pragma solidity ^0.8.24;
+contract WideResult {
+    function carry() public pure returns (uint256) { return 18446744073709551616; }
+    function aliasValue() public pure returns (uint) { return 18446744073709551616; }
+    function max() public pure returns (uint256) { return 115792089237316195423570985008687907853269984665640564039457584007913129639935; }
+    function small() public pure returns (uint256) { return 7; }
+    function smallUint64() public pure returns (uint64) { return 7; }
+    function outsideAnalyzer() public pure returns (uint256) { return 2 ** 128; }
+}`
+		if _, err := devnet.Faucet(deployer, 100); err != nil {
+			t.Fatal(err)
+		}
+		var deployed struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"deployer": deployer, "name": "WideResult", "source": source,
+		}, http.StatusCreated, &deployed)
+		for _, tc := range []struct{ name, value, word string }{
+			{"carry", "18446744073709551616", strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16)},
+			{"aliasValue", "18446744073709551616", strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16)},
+			{"max", "115792089237316195423570985008687907853269984665640564039457584007913129639935", strings.Repeat("f", 64)},
+			{"small", "7", strings.Repeat("0", 63) + "7"},
+			{"smallUint64", "7", strings.Repeat("0", 63) + "7"},
+			{"outsideAnalyzer", "2 ** 128", strings.Repeat("0", 64)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var result chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+					"address": deployed.Contract.Address, "function": tc.name,
+				}, http.StatusOK, &result)
+				if result.ReturnValue != tc.value || result.EncodedResult != "0x"+tc.word ||
+					result.ExecutionStatus != "source_analyzer_literal_return" {
+					t.Fatalf("unexpected local ABI result: value=%q encoded=%q mode=%q", result.ReturnValue, result.EncodedResult, result.ExecutionStatus)
+				}
+			})
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

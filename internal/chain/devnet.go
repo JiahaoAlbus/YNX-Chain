@@ -4795,21 +4795,33 @@ func extractSimpleReturnValue(body string) string {
 }
 
 func encodeContractReturn(value string, outputs []string) string {
+	const zeroWord = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	if len(outputs) == 0 {
 		return "0x"
 	}
 	switch outputs[0] {
-	case "uint256", "uint", "uint64", "uint32", "uint8":
+	case "uint256", "uint":
+		// An unsigned 256-bit word has at most 78 significant decimal digits.
+		value = strings.TrimLeft(value, "0")
+		if len(value) == 0 || len(value) > 78 || value[0] < '1' || value[0] > '9' {
+			return zeroWord
+		}
+		word, ok := new(big.Int).SetString(value, 10)
+		if !ok || word.BitLen() > 256 {
+			return zeroWord
+		}
+		return fmt.Sprintf("0x%064x", word)
+	case "uint64", "uint32", "uint8":
 		parsed, err := strconv.ParseUint(value, 10, 64)
 		if err != nil {
-			return "0x" + strings.Repeat("0", 64)
+			return zeroWord
 		}
 		return fmt.Sprintf("0x%064x", parsed)
 	case "bool":
 		if strings.EqualFold(value, "true") {
 			return "0x" + strings.Repeat("0", 63) + "1"
 		}
-		return "0x" + strings.Repeat("0", 64)
+		return zeroWord
 	default:
 		return evmHexData(value)
 	}
