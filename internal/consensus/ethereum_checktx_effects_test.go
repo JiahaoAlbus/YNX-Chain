@@ -101,6 +101,15 @@ func TestClassicEthereumCheckTxPreservesAdmissionAndLedgerEffects(t *testing.T) 
 				t.Fatal("recheck changed committed receipt storage")
 			}
 			if tc.wantCode != abci.CodeTypeOK {
+				state := app.committedExecutionStateView()
+				_, _, err := app.applyTransaction(state, tc.raw, 4, time.Unix(10, 0))
+				if err == nil || transactionCode(err) != tc.wantCode || err.Error() != tc.wantLog {
+					t.Fatalf("full execution rejection differs: %v", err)
+				}
+				if receipts[0].TxHash != receiptHash || receipts[0].Logs[0].Topics[0] != "preserve" ||
+					receipts[1].TxHash != "spare capacity" || state.traceLots["lot"].LastInbound != "previous" {
+					t.Fatal("rejected full execution changed history or trace")
+				}
 				return
 			}
 			if string(got.Data) != tc.hash || got.Info != tc.envelope ||
