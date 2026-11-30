@@ -181,8 +181,8 @@ jobs:
           mkdir -m 700 "$candidate"
           git show -s --format='commit %H%ntree %T' HEAD > "$candidate/source.txt"
           go env -json GOOS GOARCH CGO_ENABLED > "$candidate/target.json"
-          go build -mod=readonly -p 1 -o "$candidate/ynx-comet" ./cmd/ynx-comet
-          go build -mod=readonly -p 1 -o "$candidate/ynx-consensus-tx" ./cmd/ynx-consensus-tx
+          go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-comet" ./cmd/ynx-comet
+          go build -buildvcs=true -mod=readonly -p 1 -o "$candidate/ynx-consensus-tx" ./cmd/ynx-consensus-tx
           export YNX_COMET_STARTUP_TEST_BINARY="$candidate/ynx-comet"
           export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$candidate/ynx-consensus-tx"
           (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx > SHA256SUMS)

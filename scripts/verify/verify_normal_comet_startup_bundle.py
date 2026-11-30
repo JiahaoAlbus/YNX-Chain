@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Check the exact Chain single-validator integration archive without extracting it."""
+"""Check the archive and read its Go build metadata without running the binaries."""
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import tarfile
+import tempfile
 
 
 BINARIES = ("ynx-comet", "ynx-consensus-tx")
@@ -20,14 +23,16 @@ LIMITS = {
 }
 
 
-def sha256_stream(stream):
+def sha256_stream(stream, destination=None):
     digest = hashlib.sha256()
     for block in iter(lambda: stream.read(1 << 20), b""):
         digest.update(block)
+        if destination is not None:
+            destination.write(block)
     return digest.hexdigest()
 
 
-def inspect_bundle(path):
+def inspect_bundle(path, directory):
     digests, identity = {}, {}
     with path.open("rb") as source:
         archive_digest = sha256_stream(source)
@@ -45,6 +50,9 @@ def inspect_bundle(path):
                     if name in IDENTITY_FILES:
                         identity[name] = payload.read()
                         digests[name] = hashlib.sha256(identity[name]).hexdigest()
+                    elif name in BINARIES:
+                        with (directory / name).open("xb") as candidate:
+                            digests[name] = sha256_stream(payload, candidate)
                     else:
                         digests[name] = sha256_stream(payload)
     if digests.keys() != LIMITS.keys():
@@ -79,6 +87,31 @@ def inspect_bundle(path):
     }
 
 
+def verify_binary_builds(directory, commit, target):
+    build_versions = {}
+    for name in BINARIES:
+        try:
+            result = subprocess.run(
+                ["go", "version", "-m", "-json", name],
+                cwd=directory, env={**os.environ, "GOTOOLCHAIN": "local"},
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+        except subprocess.SubprocessError as error:
+            raise ValueError(f"could not read embedded Go metadata from {name}: {error}") from error
+        info = json.loads(result.stdout)
+        if info.get("Path") != f"github.com/JiahaoAlbus/YNX-Chain/cmd/{name}" or not info.get("GoVersion"):
+            raise ValueError(f"wrong Go package or missing toolchain metadata in {name}")
+        settings = {setting["Key"]: setting.get("Value", "") for setting in info.get("Settings", [])}
+        for key, expected in {"vcs": "git", "vcs.revision": commit, "vcs.modified": "false", **target}.items():
+            actual = settings.get(key)
+            if actual != expected:
+                raise ValueError(f"{name} embedded {key} mismatch: expected {expected}, found {actual or 'missing'}")
+        build_versions[name] = info["GoVersion"]
+    if len(set(build_versions.values())) != 1:
+        raise ValueError("bundle binaries use different Go toolchains")
+    return build_versions[BINARIES[0]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
@@ -89,18 +122,21 @@ def main():
     parser.add_argument("--archive-sha256", help="independently recorded archive SHA-256")
     args = parser.parse_args()
     try:
-        bundle = inspect_bundle(args.bundle)
-        expected = {
-            "commit": (bundle["commit"], args.commit),
-            "tree": (bundle["tree"], args.tree),
-            "GOOS": (bundle["target"]["GOOS"], args.goos),
-            "GOARCH": (bundle["target"]["GOARCH"], args.goarch),
-        }
-        if args.archive_sha256 is not None:
-            expected["archive SHA-256"] = (bundle["archiveSHA256"], args.archive_sha256)
-        for field, (actual, wanted) in expected.items():
-            if actual != wanted:
-                raise ValueError(f"{field} mismatch: expected {wanted}, archive has {actual}")
+        with tempfile.TemporaryDirectory(prefix="ynx-comet-buildinfo-") as scratch:
+            directory = Path(scratch)
+            bundle = inspect_bundle(args.bundle, directory)
+            expected = {
+                "commit": (bundle["commit"], args.commit),
+                "tree": (bundle["tree"], args.tree),
+                "GOOS": (bundle["target"]["GOOS"], args.goos),
+                "GOARCH": (bundle["target"]["GOARCH"], args.goarch),
+            }
+            if args.archive_sha256 is not None:
+                expected["archive SHA-256"] = (bundle["archiveSHA256"], args.archive_sha256)
+            for field, (actual, wanted) in expected.items():
+                if actual != wanted:
+                    raise ValueError(f"{field} mismatch: expected {wanted}, archive has {actual}")
+            bundle["goVersion"] = verify_binary_builds(directory, args.commit, bundle["target"])
     except (OSError, EOFError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(bundle, sort_keys=True))
