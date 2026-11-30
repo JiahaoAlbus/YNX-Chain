@@ -28,6 +28,7 @@ type operatorStartupTimings struct {
 	mu      sync.Mutex
 	out     io.Writer
 	started time.Time
+	now     func() time.Time
 	failed  bool
 }
 
@@ -38,7 +39,7 @@ func newOperatorStartupTimings(enabled bool, out io.Writer) *operatorStartupTimi
 	if !enabled {
 		return nil
 	}
-	return &operatorStartupTimings{out: out, started: time.Now()}
+	return &operatorStartupTimings{out: out, started: time.Now(), now: time.Now}
 }
 func (s *operatorStartupTimings) emit(stage, event, outcome string, elapsed time.Duration) {
 	if s == nil {
@@ -49,7 +50,7 @@ func (s *operatorStartupTimings) emit(stage, event, outcome string, elapsed time
 	if s.failed || s.out == nil {
 		return
 	}
-	v := operatorStartupTimingEvent{Version: operatorStartupTimingVersion, Clock: "monotonic_elapsed_wall_ns", Stage: stage, Event: event, Outcome: outcome, ElapsedNS: elapsed.Nanoseconds(), StartupElapsedNS: time.Since(s.started).Nanoseconds()}
+	v := operatorStartupTimingEvent{Version: operatorStartupTimingVersion, Clock: "monotonic_elapsed_wall_ns", Stage: stage, Event: event, Outcome: outcome, ElapsedNS: elapsed.Nanoseconds(), StartupElapsedNS: s.now().Sub(s.started).Nanoseconds()}
 	// A broken diagnostic sink cannot change lifecycle, the original error,
 	// credentials, or an uncertain operation. Disable it without retrying.
 	if json.NewEncoder(s.out).Encode(v) != nil {
@@ -60,14 +61,16 @@ func (s *operatorStartupTimings) begin(stage string) func(error) {
 	if s == nil {
 		return func(error) {}
 	}
-	start := time.Now()
 	s.emit(stage, "begin", "RUNNING", 0)
+	// Measure the wrapped call after the synchronous begin record is written.
+	// StartupElapsedNS still includes that write in the total wall time.
+	start := s.now()
 	return func(err error) {
 		outcome := "SUCCEEDED"
 		if err != nil {
 			outcome = "REFUSED_OR_UNKNOWN"
 		}
-		s.emit(stage, "end", outcome, time.Since(start))
+		s.emit(stage, "end", outcome, s.now().Sub(start))
 	}
 }
 func timedOperatorStartupValue[T any](s *operatorStartupTimings, stage string, call func() (T, error)) (value T, err error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/cometbft/cometbft/libs/log"
 	"github.com/spf13/pflag"
@@ -14,6 +15,48 @@ import (
 type startupBrokenSink struct{ calls int }
 
 func (w *startupBrokenSink) Write([]byte) (int, error) { w.calls++; return 0, io.ErrClosedPipe }
+
+type startupTimingDelayedSink struct {
+	bytes.Buffer
+	onFirstWrite func()
+}
+
+func (w *startupTimingDelayedSink) Write(p []byte) (int, error) {
+	if w.Len() == 0 {
+		w.onFirstWrite()
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestOperatorStartupTimingExcludesDiagnosticWrite(t *testing.T) {
+	const sinkDelay, stageElapsed = 250 * time.Millisecond, 7 * time.Millisecond
+	started := time.Unix(1, 0)
+	now := started
+	sink := &startupTimingDelayedSink{onFirstWrite: func() { now = now.Add(sinkDelay) }}
+	timing := newOperatorStartupTimings(true, sink)
+	timing.started, timing.now = started, func() time.Time { return now }
+	if err := timedOperatorStartupCall(timing, "startup.nodeStart", func() error {
+		now = now.Add(stageElapsed)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(sink)
+	var begin, end operatorStartupTimingEvent
+	if err := decoder.Decode(&begin); err != nil {
+		t.Fatal(err)
+	}
+	if err := decoder.Decode(&end); err != nil {
+		t.Fatal(err)
+	}
+	if begin.Event != "begin" || begin.ElapsedNS != 0 || begin.StartupElapsedNS != 0 ||
+		end.Event != "end" || end.Outcome != "SUCCEEDED" || end.StartupElapsedNS != (sinkDelay+stageElapsed).Nanoseconds() {
+		t.Fatalf("unexpected startup timing events: begin=%+v end=%+v", begin, end)
+	}
+	if end.ElapsedNS != stageElapsed.Nanoseconds() {
+		t.Fatalf("stage took %s, want %s without the begin record write", time.Duration(end.ElapsedNS), stageElapsed)
+	}
+}
 
 func TestOperatorStartupTimingDefaultAndOriginalError(t *testing.T) {
 	var output bytes.Buffer
