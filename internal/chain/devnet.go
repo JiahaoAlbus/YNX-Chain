@@ -5382,14 +5382,28 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	const lowWordOffset = 32 - 8
 	wordBytes := payload[:32]
 	if outputs[0] == "bool" {
+		if len(outputs) == 1 {
+			if len(payload) != 32 || wordBytes[31] > 1 || [31]byte(wordBytes[:31]) != [31]byte{} {
+				return encoded
+			}
+			return strconv.FormatBool(wordBytes[31] == 1)
+		}
 		return strconv.FormatBool(bytes.Count(wordBytes, []byte{0}) != len(wordBytes))
 	}
 	width, signed := integerABIType(outputs[0])
 	if width == 0 {
 		return encoded
 	}
-	if !signed && bytes.Count(wordBytes[:lowWordOffset], []byte{0}) == lowWordOffset {
-		return strconv.FormatUint(binary.BigEndian.Uint64(wordBytes[lowWordOffset:]), 10)
+	if !signed {
+		if len(outputs) == 1 {
+			padding := 32 - width/8
+			if len(payload) != 32 || bytes.Count(wordBytes[:padding], []byte{0}) != padding {
+				return encoded
+			}
+		}
+		if bytes.Count(wordBytes[:lowWordOffset], []byte{0}) == lowWordOffset {
+			return strconv.FormatUint(binary.BigEndian.Uint64(wordBytes[lowWordOffset:]), 10)
+		}
 	}
 	negative := false
 	if signed {

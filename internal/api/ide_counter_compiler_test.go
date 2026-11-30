@@ -485,6 +485,42 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadScalarReturn(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-scalar-return.json", "PreviewScalarReturn")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	word := func(value uint64) string { return fmt.Sprintf("%064x", value) }
+	for _, tc := range []struct{ name, signature, input, raw, display string }{
+		{"bool-false", "flagWord(uint256)", word(0), word(0), "false"},
+		{"bool-true", "flagWord(uint256)", word(1), word(1), "true"},
+		{"bool-noncanonical", "flagWord(uint256)", word(2), word(2), "0x" + word(2)},
+		{"uint8-max", "narrowWord(uint256)", word(255), word(255), "255"},
+		{"uint8-overflow", "narrowWord(uint256)", word(256), word(256), "0x" + word(256)},
+		{"uint256-trailing-word", "extendedWord()", "", word(7) + word(9), "0x" + word(7) + word(9)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := methods[tc.signature]
+			if len(selector) != 8 {
+				t.Fatalf("missing compiler selector for %s", tc.signature)
+			}
+			calldata := "0x" + selector + tc.input
+			raw := "0x" + tc.raw
+			assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+				"to": artifact.Address, "data": calldata,
+			}, "latest"}, raw)
+			var got chain.ContractCallResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+				"address": artifact.Address, "function": calldata,
+			}, http.StatusOK, &got)
+			if got.EncodedResult != raw || got.ReturnValue != tc.display ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("preview returned %+v, want display %q with raw bytes %q", got, tc.display, raw)
+			}
+		})
+	}
+}
+
 func TestIDEDevnetReadTransientStorage(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-transient-read.json", "PreviewTransientRead")
 	server := httptest.NewServer(NewServer(d))

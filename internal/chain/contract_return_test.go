@@ -2999,6 +2999,12 @@ func TestContractUnsignedABIReturnWidths(t *testing.T) {
 			if got := encodeContractReturn(aboveMax, outputs); got != zeroWord {
 				t.Errorf("encode out-of-range %s: %q, want %q", aboveMax, got, zeroWord)
 			}
+			if width < 256 {
+				overflowWord := fmt.Sprintf("0x%064x", max)
+				if got := decodeContractReturn(overflowWord, outputs); got != overflowWord {
+					t.Errorf("decode out-of-range %s: %q, want raw word %q", aboveMax, got, overflowWord)
+				}
+			}
 		})
 	}
 	for _, name := range []string{"uint0", "uint016", "uint+16", "uint7", "uint264", "uint16[]"} {
