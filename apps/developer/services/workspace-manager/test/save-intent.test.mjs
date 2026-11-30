@@ -51,3 +51,15 @@ test('corrupt original revision evidence cannot retire the pending record', () =
     assert.equal(store.pendingSaveIntent('owner-a', 'project-a').idempotencyKey, intent.idempotencyKey);
   } finally { store.close(); }
 });
+
+test('a corrupt pending record is retained and blocks further writes', () => {
+  const store = createWorkspaceStore({ filename: ':memory:' });
+  try {
+    store.prepareSaveIntent('owner-a', 'project-a', intent);
+    const db = store.nativeJournalDatabase();
+    db.prepare('UPDATE workspace_save_intents SET request_hash=? WHERE owner_id=? AND project_id=?').run('0'.repeat(64), 'owner-a', 'project-a');
+    assert.throws(() => store.pendingSaveIntent('owner-a', 'project-a'), { code: 'workspace_save_unknown' });
+    assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: 'other-save-0002', payload: workspace }), { code: 'workspace_save_unknown' });
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workspace_save_intents WHERE state=?').get('pending').n, 1);
+  } finally { store.close(); }
+});

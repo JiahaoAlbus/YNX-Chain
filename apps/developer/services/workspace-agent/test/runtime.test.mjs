@@ -62,6 +62,25 @@ function languageTask(activePath, source) {
     approval: "execute-once",
   };
 }
+test('authenticated workspace save intent retains original identity until its exact confirmation', async (t) => {
+  const { url } = await fixture(t), owner = await session(url), other = await session(url);
+  const path = `${url}/runtime/workspaces/intent-fixture`, workspace = { name: 'Fixture', files: { 'a.ts': 'original' }, folders: [], open: ['a.ts'], active: 'a.ts' };
+  const request = (cookie, method, body, query = '') => fetch(path + query, { method, headers: { cookie, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const prepare = { protocolVersion: 'ynx-code/v1', action: 'prepare-save-intent', expectedRevision: 0, idempotencyKey: 'original-save-001', workspace };
+  assert.equal((await request(owner, 'POST', prepare)).status, 200);
+  assert.equal((await request(owner, 'POST', { ...prepare, unexpected: true })).status, 400);
+  const original = await (await request(owner, 'GET', undefined, '?view=save-intent')).json();
+  assert.equal(original.pending.intent.idempotencyKey, prepare.idempotencyKey);
+  assert.deepEqual(original.pending.intent.workspace, workspace);
+  assert.equal((await (await request(other, 'GET', undefined, '?view=save-intent')).json()).pending, null);
+  const confirm = { protocolVersion: 'ynx-code/v1', action: 'confirm-save-intent', idempotencyKey: prepare.idempotencyKey };
+  assert.equal((await request(owner, 'POST', confirm)).status, 409);
+  const body = { protocolVersion: 'ynx-code/v1', expectedRevision: 0, idempotencyKey: 'different-save-002', workspace };
+  assert.equal((await request(owner, 'PUT', body)).status, 409);
+  assert.equal((await request(owner, 'PUT', { ...body, idempotencyKey: prepare.idempotencyKey })).status, 200);
+  assert.equal((await request(owner, 'POST', confirm)).status, 200);
+  assert.equal((await (await request(owner, 'GET', undefined, '?view=save-intent')).json()).pending, null);
+});
 test("health creates an isolated guest session and reports sandbox truth", async (t) => {
   const { url } = await fixture(t, { release: "0.2.0-testnet-preview-deadbeefcafe-candidate" }),
     response = await fetch(`${url}/runtime/health`),

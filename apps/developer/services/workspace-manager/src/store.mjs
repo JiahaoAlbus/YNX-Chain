@@ -326,7 +326,14 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   function pendingSaveIntent(ownerId, projectId) {
     validateId(ownerId, "owner"); validateId(projectId, "project");
     const row = db.prepare("SELECT idempotency_key,expected_revision,request_hash,payload FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND state='pending'").get(ownerId, projectId);
-    return row ? { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace: JSON.parse(row.payload), attempted: true } : null;
+    if (!row) return null;
+    let workspace;
+    try {
+      validateIdempotencyKey(row.idempotency_key); validateRevision(Number(row.expected_revision));
+      workspace = JSON.parse(row.payload); validatePayload(workspace);
+      if (sha(`${row.expected_revision}:${row.payload}`) !== row.request_hash) throw Error("intent hash mismatch");
+    } catch { throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409); }
+    return { idempotencyKey: row.idempotency_key, expectedRevision: Number(row.expected_revision), requestHash: row.request_hash, workspace, attempted: true };
   }
 
   function assertPendingSave(ownerId, projectId, originalKey, originalHash) {
