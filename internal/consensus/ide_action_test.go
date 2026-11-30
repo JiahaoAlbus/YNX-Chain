@@ -95,6 +95,27 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 		t.Fatal("IDE receipt or global log changed after restart")
 	}
 
+	// Compare the full ABCI response to the original linear lookup before
+	// and after restarting, including misses and whitespace normalization.
+	for _, instance := range []*Application{app, restarted} {
+		for _, id := range []string{deployHash, " " + callHash + "\t", strings.ToUpper(callHash), "", "missing"} {
+			want, err := queryPayRecord(&abcitypes.ResponseQuery{Height: height + 1}, id,
+				instance.committed.EVMReceipts, func(value BFTEVMReceipt) string { return value.TxHash }, "EVM receipt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := instance.Query(ctx, &abcitypes.RequestQuery{Path: "/evm/receipts/" + id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantBytes, wantErr := want.Marshal()
+			gotBytes, gotErr := got.Marshal()
+			if wantErr != nil || gotErr != nil || !bytes.Equal(gotBytes, wantBytes) {
+				t.Fatalf("EVM receipt query for %q got %v, want %v", id, got, want)
+			}
+		}
+	}
+
 	// Each consumer must be sufficient on its own to index receipt hashes.
 	logsOnly := restarted.committed
 	logsOnly.IDEIdempotency = nil

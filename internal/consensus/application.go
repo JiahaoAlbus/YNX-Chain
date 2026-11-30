@@ -813,7 +813,18 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		response.Value, _ = json.Marshal(map[string]any{"address": parts[0], "encodedResult": encoded, "opcodeStepCount": steps, "runtimeMode": chain.BoundedContractRuntimeMode})
 		return response, nil
 	case strings.HasPrefix(req.Path, "/evm/receipts/"):
-		return queryPayRecord(response, strings.TrimPrefix(req.Path, "/evm/receipts/"), a.committed.EVMReceipts, func(v BFTEVMReceipt) string { return v.TxHash }, "EVM receipt")
+		id := strings.TrimSpace(strings.TrimPrefix(req.Path, "/evm/receipts/"))
+		index, ok := bftEVMReceiptIndex(a.committed.EVMReceipts, id)
+		if !ok {
+			response.Code, response.Log = 1, "EVM receipt not found"
+			return response, nil
+		}
+		payload, err := json.Marshal(a.committed.EVMReceipts[index])
+		if err != nil {
+			return nil, err
+		}
+		response.Key, response.Value = []byte(id), payload
+		return response, nil
 	case req.Path == "/evm/logs":
 		response.Value, _ = json.Marshal(a.committed.EVMLogs)
 		return response, nil
