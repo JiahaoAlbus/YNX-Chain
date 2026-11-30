@@ -91,6 +91,9 @@ function createTaskRestoration(options = {}) {
         const id = execution ? execution.id : key === '$onDidEndTask' ? values[0] : values[1];
         const raw = key === '$onDidEndTaskProcess' ? record.rawProcessEnds.get(id) : undefined;
         if (key === '$onDidEndTaskProcess') record.rawProcessEnds.delete(id);
+        if (key === '$onDidEndTaskProcess' && record.known.has(id) && raw?.identity &&
+            (raw.identity !== record.identities.get(id) || raw.code !== values[0]))
+          throw Error('Original task process identity is unresolved. Reload the window before retrying.');
         if (key === '$onDidEndTaskProcess' && !record.known.has(id) && record.ended.has(id) && record.observedGoEnds.has(id)) {
           const observed=record.observedGoEnds.get(id);
           if (!record.earlyTaskEnds.has(id) && raw && raw.identity === observed.identity && raw.code === observed.code &&
@@ -109,6 +112,11 @@ function createTaskRestoration(options = {}) {
         if (key === '$onDidEndTask') {
           const taskExit=record.rawTaskEnds.get(id);record.rawTaskEnds.delete(id);
           const knownProcess=record.knownGoProcessEnds.get(id);
+          if (record.known.has(id) && knownProcess && taskExit &&
+              (taskExit.identity && taskExit.identity !== knownProcess.identity || taskExit.code !== knownProcess.values[0] ||
+               Number.isSafeInteger(taskExit.processId) && taskExit.processId !== knownProcess.processId ||
+               Number.isSafeInteger(taskExit.terminalId) && taskExit.terminalId !== knownProcess.terminalId))
+            throw Error('Original task process identity is unresolved. Reload the window before retrying.');
           if (record.known.has(id) && matchingExit(knownProcess,taskExit)) completedGo=knownProcess;
           const observed=record.observedGoEnds.get(id);
           // A duplicate can be ignored only when every piece of the original
