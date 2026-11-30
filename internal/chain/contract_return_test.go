@@ -1149,6 +1149,58 @@ func TestIDECompiledReturnDataSize(t *testing.T) {
 	})
 }
 
+func TestIDECompiledSelfCodeSize(t *testing.T) {
+	const artifactPath = "ide-self-code-size.json"
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 3)
+	bytecode, ok := hardhatDeployedBytecode(artifactPath)
+	if !ok || len(bytecode) < 4 {
+		t.Fatal("missing fixture runtime bytecode")
+	}
+	for _, signature := range []string{"size()", "operandSize(uint256)", "otherSize()"} {
+		if len(methods[signature]) != 8 {
+			t.Fatalf("missing compiler selector for %s", signature)
+		}
+	}
+	size := (len(bytecode) - 2) / 2
+	paddedAddress := strings.Repeat("0", 24) + address[2:]
+	for _, tc := range []struct{ name, method string }{
+		{"named", "size"},
+		{"selector", "0x" + methods["size()"]},
+		{"self-operand", "0x" + methods["operandSize(uint256)"] + paddedAddress},
+		{"masked-self-operand", "0x" + methods["operandSize(uint256)"] + strings.Repeat("f", 24) + address[2:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.method)
+			if err != nil || got.ReturnValue != strconv.Itoa(size) || got.EncodedResult != fmt.Sprintf("0x%064x", size) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled read returned %+v (%v), want length %d", got, err, size)
+			}
+		})
+	}
+	t.Run("external-context-unavailable", func(t *testing.T) {
+		for _, method := range []string{"otherSize", "0x" + methods["otherSize()"]} {
+			got, err := devnet.CallContract(address, method)
+			if err == nil || err.Error() != "external contract code is unavailable in local IDE preview" || got.EncodedResult != "" {
+				t.Errorf("compiled read %s returned %+v (%v), want unavailable external context", method, got, err)
+			}
+		}
+	})
+	t.Run("opcode-scope", func(t *testing.T) {
+		const calldata = "0x12345678"
+		const code = "0x60013b5f5260205ff3"
+		if _, err := runStaticEVMSubset(code, calldata, nil, true); !errors.Is(err, errEVMStaticAddressUnavailable) {
+			t.Errorf("IDE call without address context returned %v", err)
+		}
+		const unsupported = "unsupported opcode 0x3b in local EVM subset"
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("bounded static call returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledCodeSize(t *testing.T) {
 	const artifactPath = "ide-codesize.json"
 	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 2)

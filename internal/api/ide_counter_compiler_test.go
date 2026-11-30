@@ -499,6 +499,37 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadSelfCodeSize(t *testing.T) {
+	const filename = "ide-self-code-size.json"
+	payload, err := os.ReadFile("../chain/testdata/" + filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture ideReadFixture
+	if err := json.Unmarshal(payload, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	size := (len(fixture.DeployedBytecode) - 2) / 2
+	d, artifact, methods := registerIDEReadFixture(t, filename, "PreviewSelfCodeSize")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	t.Run("ide-preview", func(t *testing.T) {
+		var get chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "size",
+		}, http.StatusOK, &get)
+		if get.ReturnValue != fmt.Sprint(size) || get.EncodedResult != fmt.Sprintf("0x%064x", size) {
+			t.Fatalf("unexpected preview: %+v", get)
+		}
+	})
+	t.Run("rpc", func(t *testing.T) {
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + methods["size()"],
+		}, "latest"}, fmt.Sprintf("0x%064x", size))
+	})
+}
+
 func TestIDEDevnetReadScalarReturn(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-scalar-return.json", "PreviewScalarReturn")
 	server := httptest.NewServer(NewServer(d))

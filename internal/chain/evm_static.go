@@ -50,6 +50,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMIDEActiveMemoryLimit = errors.New("MSIZE exceeds local IDE memory limit")
 var errEVMReturnDataBounds = errors.New("RETURNDATACOPY range exceeds empty return data")
+var errEVMIDEExternalCodeUnavailable = errors.New("external contract code is unavailable in local IDE preview")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
@@ -528,13 +529,9 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			// The digest is already an owned, unsigned 256-bit word.
 			vm.stack = append(vm.stack, new(big.Int).SetBytes(legacyKeccak256(input)))
 		case op == 0x30 && vm.allowIDEOpcodes: // ADDRESS
-			var address [20]byte
-			digits, ok := strings.CutPrefix(vm.contractAddress, "0x")
-			if !ok || len(digits) != hex.EncodedLen(len(address)) {
-				return evmStaticResult{}, errEVMStaticAddressUnavailable
-			}
-			if _, err := hex.Decode(address[:], []byte(digits)); err != nil {
-				return evmStaticResult{}, errEVMStaticAddressUnavailable
+			address, err := vm.ideContractAddress()
+			if err != nil {
+				return evmStaticResult{}, err
 			}
 			vm.stack = append(vm.stack, new(big.Int).SetBytes(address[:]))
 		case op == 0x33: // CALLER
@@ -595,6 +592,23 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			clear(target[copied:])
 		case op == 0x38 && vm.allowIDEOpcodes: // CODESIZE
 			vm.stack = append(vm.stack, big.NewInt(int64(len(code))))
+		case op == 0x3b && vm.allowIDEOpcodes: // EXTCODESIZE
+			target, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			address, err := vm.ideContractAddress()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			var word [32]byte
+			target.FillBytes(word[:])
+			// The address is the low 160 bits. The interpreter only has
+			// deployed bytecode for the contract in this frame.
+			if [20]byte(word[len(word)-len(address):]) != address {
+				return evmStaticResult{}, errEVMIDEExternalCodeUnavailable
+			}
+			vm.pushIDEUint64(uint64(len(code)))
 		case op == 0x3d && vm.allowIDEOpcodes: // RETURNDATASIZE
 			// The buffer starts empty, and this interpreter has no child calls.
 			vm.pushIDEUint64(0)
@@ -797,6 +811,18 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 		}
 	}
 	return evmStaticResult{}, errors.New("local EVM subset reached end of bytecode without RETURN")
+}
+
+func (vm *evmSubsetVM) ideContractAddress() ([20]byte, error) {
+	var address [20]byte
+	digits, ok := strings.CutPrefix(vm.contractAddress, "0x")
+	if !ok || len(digits) != hex.EncodedLen(len(address)) {
+		return address, errEVMStaticAddressUnavailable
+	}
+	if _, err := hex.Decode(address[:], []byte(digits)); err != nil {
+		return address, errEVMStaticAddressUnavailable
+	}
+	return address, nil
 }
 
 func (vm *evmSubsetVM) ideRevertError() error {

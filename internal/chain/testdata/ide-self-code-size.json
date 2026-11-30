@@ -1,0 +1,58 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer disabled",
+  "deployedBytecode": "0x608060405234801561000f575f80fd5b506004361061003f575f3560e01c80630bdc3798146100435780633c341d9014610061578063949d225d14610091575b5f80fd5b61004b6100af565b604051610058919061010e565b60405180910390f35b61007b60048036038101906100769190610155565b6100ce565b604051610088919061010e565b60405180910390f35b6100996100d8565b6040516100a6919061010e565b60405180910390f35b5f600273ffffffffffffffffffffffffffffffffffffffff163b905090565b5f813b9050919050565b5f3073ffffffffffffffffffffffffffffffffffffffff163b905090565b5f819050919050565b610108816100f6565b82525050565b5f6020820190506101215f8301846100ff565b92915050565b5f80fd5b610134816100f6565b811461013e575f80fd5b50565b5f8135905061014f8161012b565b92915050565b5f6020828403121561016a57610169610127565b5b5f61017784828501610141565b9150509291505056fea2646970667358221220436d2fedce7b29c5ac139296a2610213cb6718b5335c32b190d2b658be4d0ae864736f6c63430008180033",
+  "bytecode": "0x608060405234801561000f575f80fd5b506101b68061001d5f395ff3fe608060405234801561000f575f80fd5b506004361061003f575f3560e01c80630bdc3798146100435780633c341d9014610061578063949d225d14610091575b5f80fd5b61004b6100af565b604051610058919061010e565b60405180910390f35b61007b60048036038101906100769190610155565b6100ce565b604051610088919061010e565b60405180910390f35b6100996100d8565b6040516100a6919061010e565b60405180910390f35b5f600273ffffffffffffffffffffffffffffffffffffffff163b905090565b5f813b9050919050565b5f3073ffffffffffffffffffffffffffffffffffffffff163b905090565b5f819050919050565b610108816100f6565b82525050565b5f6020820190506101215f8301846100ff565b92915050565b5f80fd5b610134816100f6565b811461013e575f80fd5b50565b5f8135905061014f8161012b565b92915050565b5f6020828403121561016a57610169610127565b5b5f61017784828501610141565b9150509291505056fea2646970667358221220436d2fedce7b29c5ac139296a2610213cb6718b5335c32b190d2b658be4d0ae864736f6c63430008180033",
+  "methodIdentifiers": {
+    "operandSize(uint256)": "3c341d90",
+    "otherSize()": "0bdc3798",
+    "size()": "949d225d"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "target",
+          "type": "uint256"
+        }
+      ],
+      "name": "operandSize",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "result",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "otherSize",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "size",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ],
+  "source": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\n\ncontract PreviewSelfCodeSize {\n    function size() external view returns (uint256) {\n        return address(this).code.length;\n    }\n\n    function operandSize(uint256 target) external view returns (uint256 result) {\n        assembly { result := extcodesize(target) }\n    }\n\n    function otherSize() external view returns (uint256) {\n        return address(2).code.length;\n    }\n}\n"
+}
