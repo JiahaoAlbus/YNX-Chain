@@ -4,6 +4,9 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import {mkdtemp,realpath,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const require=createRequire(import.meta.url),{createTsTaskWitness,createEvmTaskWitness,install}=require('../../ynx-workbench/lib/ts-task-witness');
 const root='/private/tmp/ynx-ts-witness-project',env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root};
 const config=request=>({type:'ynx-typescript',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxTsRequest:request});
@@ -32,6 +35,17 @@ test('EVM witness requires its own admitted manager-owned task and original exit
  server.fireTaskCreatedEvent({taskId:9},task);server.fireTaskExitedEvent({taskId:9},other);assert.equal(witness.query(request).status,'running');
  server.fireTaskExitedEvent({taskId:9},task);assert.deepEqual(witness.query(request),{request,status:'ended',taskId:9});
  assert.equal(createEvmTaskWitness(env).query(request).status,'unknown');await assert.rejects(server.run(input),/identity is unavailable/);
+});
+test('EVM product task survives the real Theia extension task converter',async()=>{
+ const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');
+ const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
+ const workspace=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-converter-'))),folder={uri:types.URI.file(workspace)},subscriptions=[];
+ const witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let admitted;
+ const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
+  tasks:{onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task);const {scope,source,...common}=dto;admitted=witness.admit({...common,_scope:scope,_source:source});return {task,terminate(){}};}}};
+ const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
+ try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();assert.equal(admitted.type,'ynx-evm');assert.equal(admitted._source,'YNX');assert.equal(admitted._scope,folder.uri.toString());assert.equal(witness.query(admitted.ynxEvmRequest).status,'unknown');}
+ finally{app.cancel();await rm(workspace,{recursive:true,force:true});}
 });
 test('real Theia task server witnesses its original child start and exit',async()=>{
  const {TaskServerImpl}=require('@theia/task/lib/node/task-server'),{TaskManager}=require('@theia/task/lib/node/task-manager'),{ProcessTask}=require('@theia/task/lib/node/process/process-task');
