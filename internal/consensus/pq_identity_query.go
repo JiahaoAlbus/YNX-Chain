@@ -58,11 +58,7 @@ func queryPQIdentity(response *abci.ResponseQuery, req *abci.RequestQuery, s Com
 		return false
 	}
 	fail := func(err error) { response.Code, response.Log, response.Value = 1, err.Error(), nil }
-	if req.Prove || len(req.Data) != 0 || req.Height < 0 || req.Height != 0 && req.Height != s.Height {
-		fail(errors.New("identity query supports only exact current state without proof/data"))
-		return true
-	}
-	v, err := committedPQWalletIdentity(s, m, b, response.Height)
+	v, err := requestedPQWalletIdentity(req, s, m, b, response.Height)
 	if err != nil {
 		fail(err)
 		return true
@@ -74,6 +70,13 @@ func queryPQIdentity(response *abci.ResponseQuery, req *abci.RequestQuery, s Com
 	}
 	response.Value = raw
 	return true
+}
+
+func requestedPQWalletIdentity(req *abci.RequestQuery, s CommittedState, m chain.ConsensusMigrationState, b *ConsensusBootstrap, queryHeight int64) (PQWalletIdentityView, error) {
+	if req.Prove || len(req.Data) != 0 || req.Height < 0 || req.Height != 0 && req.Height != s.Height {
+		return PQWalletIdentityView{}, errors.New("identity query supports only exact current state without proof/data")
+	}
+	return committedPQWalletIdentity(s, m, b, queryHeight)
 }
 
 func committedPQWalletIdentity(s CommittedState, m chain.ConsensusMigrationState, b *ConsensusBootstrap, queryHeight int64) (PQWalletIdentityView, error) {

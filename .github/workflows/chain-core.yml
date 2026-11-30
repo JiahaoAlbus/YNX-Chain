@@ -172,6 +172,27 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts/verify -p test_pq_selected_frame_safe_ci.py -v
           python3 -B scripts/verify/pq-selected-frame-safe-check.py
+      - name: Verify original Genesis and committed identity queries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          events="$RUNNER_TEMP/ynx-genesis-identity-query.jsonl"
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestPQWalletConsensusGenesis(ExactOriginalOwnedAndCold|RejectsForeignOrNoncurrentQueries)|TestPQWalletIdentity(OriginalPinsCurrentStateAndPendingIsolation|RefusesUnpinnedOrRelabeledState))$' ./internal/consensus | tee "$events"
+          python3 -B - "$events" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/verify')
+          from chain_query_detach_check import validate
+          validate(Path(sys.argv[1]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/consensus', {
+              'TestPQWalletConsensusGenesisExactOriginalOwnedAndCold': (),
+              'TestPQWalletConsensusGenesisRejectsForeignOrNoncurrentQueries': (
+                  'uninitialized', 'zero-height', 'foreign-chain', 'foreign-migration', 'missing-bootstrap',
+                  'missing-raw', 'changed-raw', 'changed-pin', 'changed-id', 'wrong-envelope-height',
+              ),
+              'TestPQWalletIdentityOriginalPinsCurrentStateAndPendingIsolation': (),
+              'TestPQWalletIdentityRefusesUnpinnedOrRelabeledState': (),
+          })
+          PY
       - name: Verify normal Comet single-node commit and cold restart
         run: |
           set -euo pipefail

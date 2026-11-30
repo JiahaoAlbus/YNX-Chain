@@ -18,14 +18,10 @@ func queryPQConsensusGenesis(response *abci.ResponseQuery, req *abci.RequestQuer
 	if req.Path != PQWalletConsensusGenesisPath {
 		return false
 	}
-	// Reuse the original current/initialized/bootstrap/migration checks without
-	// revalidating or reencoding the full original migration on each read.
-	identityRequest := *req
-	identityRequest.Path = PQWalletIdentityPath
-	identityResponse := &abci.ResponseQuery{Height: response.Height}
-	queryPQIdentity(identityResponse, &identityRequest, state, migration, bootstrap)
-	if identityResponse.Code != 0 {
-		response.Code, response.Log, response.Value = identityResponse.Code, identityResponse.Log, nil
+	// Genesis uses the same current/initialized/bootstrap/migration checks
+	// as the identity route. Only the identity route encodes that view as JSON.
+	if _, err := requestedPQWalletIdentity(req, state, migration, bootstrap, response.Height); err != nil {
+		response.Code, response.Log, response.Value = 1, err.Error(), nil
 		return true
 	}
 	if len(bootstrap.rawGenesis) == 0 || len(bootstrap.rawGenesis) > MaxCometGenesisBytes {
