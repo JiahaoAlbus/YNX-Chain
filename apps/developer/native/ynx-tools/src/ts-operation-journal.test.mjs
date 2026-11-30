@@ -91,6 +91,18 @@ test('real compiler owner records its child exit after its creating host is kill
   const result=spawnSync(process.execPath,[path.join(f.output,'hello.js')],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');
  } finally {if(host.exitCode===null&&host.signalCode===null){const exited=once(host,'exit');host.kill('SIGKILL');await exited;}}
 }));
+test('original owner records failed compiler exit when output changes after claim', { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);
+ const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ await fs.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(runtime,'typescript'),'dir');
+ const app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(backend,{recursive:true});const helperSource=new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url);
+ const helper=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(helperSource),'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(helper.status,0,helper.stderr);
+ const owner=path.join(src,'ts-operation-owner.cjs'),original=f.output+'-original';
+ const script="const fs=require('node:fs'),cp=require('node:child_process'),spawn=cp.spawn;cp.spawn=(...args)=>{fs.renameSync(process.argv[3],process.argv[4]);fs.mkdirSync(process.argv[3]);fs.writeFileSync(require('node:path').join(process.argv[3],'user-data'),'keep');return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
+ const result=spawnSync(process.execPath,['-e',script,owner,id,f.output,original],{encoding:'utf8',env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:app},timeout:10000});assert.equal(result.status,0,result.stderr);assert.match(result.stderr,/output directory changed/i);
+ const state=f.journal.readRequest(id);assert.equal(state.state,'exited');assert.equal(state.end.code,1);assert.equal(state.outputState,'changed');assert.deepEqual(await fs.readdir(original),[]);assert.equal(await fs.readFile(path.join(f.output,'user-data'),'utf8'),'keep');
+}));
 test('a killed original owner leaves UNKNOWN and cannot be claimed or completed again',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);
  const script="require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2])).claim(process.argv[3]);process.stdout.write('claimed');setInterval(()=>{},1000)";
