@@ -56,6 +56,15 @@ test('JavaScript launch and terminal cleanup failures both retain their original
  await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error instanceof AggregateError&&error.cause===primary&&error.errors[0]===primary&&error.errors[1]===cleanup);
  manager.onDidDestroyDebugSessionEmitter.fire(value);await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);contribution.onStop();
 });
+test('lost JavaScript shell close acknowledgement settles without another close or launch',async()=>{
+ const {manager,contribution}=fixture(),value=session(),primary=Error('original launch failed');let closes=0,created=0,release;contribution.cleanupTimeoutMs=10;
+ const terminal={terminalId:7,start:async()=>{throw primary;},shellTerminalServer:{close(){closes++;return new Promise(resolve=>release=resolve);}}};
+ value.terminalServer={async newTerminal(){created++;return terminal;}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request);
+ const outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')release();assert.notEqual(outcome,'hung');assert.ok(outcome instanceof AggregateError);assert.equal(outcome.cause,primary);assert.match(outcome.errors[1].message,/close.*timed out/i);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);assert.equal(created,1);contribution.onStop();
+});
 test('an unknown shell cleanup blocks the next launch even before command input',async()=>{
  const {manager,contribution}=fixture(),value=session(),primary=Error('terminal start failed'),cleanup=Error('original close outcome unknown');let created=0,closes=0;
  const terminal={terminalId:7,start:async()=>{throw primary;},shellTerminalServer:{async close(){closes++;throw cleanup;}}};

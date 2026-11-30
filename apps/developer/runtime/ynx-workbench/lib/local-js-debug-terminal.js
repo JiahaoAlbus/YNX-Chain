@@ -24,7 +24,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; }
+  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -133,7 +133,10 @@ class LocalJsDebugTerminalContribution {
     // Closing the backend shell preserves the widget and its output evidence.
     if (this.closedTerminals.has(terminal)) return this.closedTerminals.get(terminal);
     if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0) {
-      const closed = closeOwnedTerminal(terminal, terminal.shellTerminalServer, terminal.terminalId);
+      let timer;
+      const closed = Promise.race([closeOwnedTerminal(terminal, terminal.shellTerminalServer, terminal.terminalId), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('Original JavaScript terminal close timed out; its outcome is unconfirmed.')), this.cleanupTimeoutMs);
+      })]).finally(() => clearTimeout(timer));
       this.closedTerminals.set(terminal, closed);
       await closed;
     }
