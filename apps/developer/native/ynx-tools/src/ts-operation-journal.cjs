@@ -6,6 +6,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 const validExit = (code, signal) => (Number.isInteger(code) && code >= 0 && code <= 255 && signal === null) || (code === null && typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal));
 const validLog = value => value && typeof value === 'object' && !Array.isArray(value) && (value.status === 'unavailable' && Object.keys(value).sort().join(',') === 'status' || ['complete', 'truncated'].includes(value.status) && Object.keys(value).sort().join(',') === 'bytes,sha256,status' && Number.isSafeInteger(value.bytes) && value.bytes >= 0 && value.bytes <= 8 * 1024 * 1024 && (value.status !== 'truncated' || value.bytes === 8 * 1024 * 1024) && /^[a-f0-9]{64}$/.test(value.sha256 || ''));
 const fault = message => Error(`${message} Original TypeScript task data was retained.`);
+const recordChanged = () => Object.assign(fault('TypeScript task record changed.'), { code: 'YNX_TS_RECORD_CHANGED' });
 const versionNumber = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,31})$/.test(value);
 const validSourceVersion = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === 'ctimeNs,mtimeNs,size' && versionNumber(value.size) && !value.size.startsWith('-') && versionNumber(value.mtimeNs) && versionNumber(value.ctimeNs);
 const inside = (root, child) => { const relative = path.relative(root, child); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
@@ -26,9 +27,9 @@ function createTsOperationJournal(env = process.env) {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
       const same = opened => opened.isFile() && opened.uid === process.getuid() && !(opened.mode & 0o077) && opened.nlink === allowedLinks && opened.size <= 16384 && ['dev','ino','mode','size','mtimeMs','ctimeMs'].every(key => opened[key] === stat[key]);
-      if (!same(fs.fstatSync(fd))) throw fault('TypeScript task record changed.');
+      if (!same(fs.fstatSync(fd))) throw recordChanged();
       const bytes = fs.readFileSync(fd, 'utf8');
-      if (!same(fs.fstatSync(fd))) throw fault('TypeScript task record changed.');
+      if (!same(fs.fstatSync(fd))) throw recordChanged();
       return JSON.parse(bytes);
     }
     finally { fs.closeSync(fd); }
@@ -83,8 +84,8 @@ function createTsOperationJournal(env = process.env) {
     const output = { outputState, ...(outputError ? { outputError } : {}) };
     let end, owner;
     try { end = privateFile(path.join(active, 'end.json')); }
-    catch (error) { if (error.code === 'ENOENT') return { state: 'unknown', intent, ...output }; if (error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
-    try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
+    catch (error) { if (['ENOENT','YNX_TS_RECORD_CHANGED'].includes(error.code) || error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
+    try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (['ENOENT','YNX_TS_RECORD_CHANGED'].includes(error.code) || error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
     if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal) || end.log !== undefined && !validLog(end.log) || end.liveOutputOmitted !== undefined && end.liveOutputOmitted !== true) return { state: 'unknown', intent, ...output };
     return { state: 'exited', intent, end, ...output };
   }

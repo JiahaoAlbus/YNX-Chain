@@ -61,6 +61,16 @@ test('original process exit proof persists across independent readers without cl
  f.journal.recordObservedExit(id,owner.capability,code,signal);const recovered=read();assert.equal(recovered.state,'exited');assert.equal(recovered.intent.request,id);assert.equal(recovered.end.code,7);await fs.access(f.output);
  assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal));
 }));
+test('a completion record changing during read remains UNKNOWN until a stable reread',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);
+ const target=path.join(f.profile,'ynx-ts-operations-v1','active','end.json'),native=require('node:fs'),open=native.openSync,read=native.readFileSync;let descriptor,raced=false;
+ try{
+  native.openSync=function(file,...args){const fd=open.call(this,file,...args);if(file===target)descriptor=fd;return fd;};
+  native.readFileSync=function(file,...args){const bytes=read.call(this,file,...args);if(file===descriptor&&!raced){raced=true;native.appendFileSync(target,' ');}return bytes;};
+  const result=f.journal.readRequest(id);assert.equal(raced,true);assert.equal(result.state,'unknown');assert.equal(result.intent.request,id);
+ }finally{native.openSync=open;native.readFileSync=read;}
+ assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);await fs.access(f.source);
+}));
 test('the original child exit remains recoverable while its output is inaccessible',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id),child=spawn(process.execPath,['-e','process.exitCode=7'],{stdio:'ignore'}),[code,signal]=await once(child,'exit');
  await fs.chmod(f.workspace,0o000);
@@ -146,6 +156,20 @@ test('the original compiler finishes and retains output when its client stops re
   const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(proof.intent,{...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'app')},proof.end.log);assert.equal(log.status,'available');assert.equal(Buffer.byteLength(log.text),1024*1024);
   assert.equal(proof.end.liveOutputOmitted,true);const completion=await Promise.race([exited,new Promise(resolve=>setTimeout(()=>resolve(undefined),1000))]);assert.ok(completion,'the original task supervisor must also exit without waiting for its stalled client');assert.equal(completion[0],0);
  }finally{owner.stdout.destroy();owner.stderr.destroy();if(owner.exitCode===null&&owner.signalCode===null){await Promise.race([exited,new Promise(resolve=>setTimeout(resolve,1000))]);if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}}
+}));
+test('failed durable exit leaves UNKNOWN and releases a stalled supervisor',{skip:posixOnly,timeout:10000},()=>fixture(async f=>{
+ const id=randomUUID(),src=path.join(f.base,'extension','src');await fs.mkdir(src,{recursive:true});f.journal.prepare(id,f.output,f.source);
+ for(const name of ['ts-operation-owner.cjs','ts-operation-log.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ await fs.copyFile(new URL('./ts-operation-journal.cjs',import.meta.url),path.join(src,'journal-real.cjs'));
+ await fs.writeFile(path.join(src,'ts-operation-journal.cjs'),"const original=require('./journal-real.cjs');exports.createTsOperationJournal=(env)=>{const journal=original.createTsOperationJournal(env);return {...journal,recordObservedExit(){throw Error('TEST_ONLY durable write failed');}}};");
+ await fs.writeFile(path.join(src,'ts-compile.cjs'),"process.stdout.write(Buffer.alloc(1024*1024,65));");
+ const owner=spawn(process.execPath,[path.join(src,'ts-operation-owner.cjs'),id],{env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:path.join(f.base,'missing-app')},stdio:['ignore','pipe','pipe']}),exited=once(owner,'exit');
+ let diagnostic='';owner.stderr.setEncoding('utf8');owner.stderr.on('data',chunk=>{diagnostic+=chunk;});
+ try{
+  const completion=await Promise.race([exited,new Promise(resolve=>setTimeout(()=>resolve(undefined),2000))]);assert.ok(completion,'the supervisor must not remain alive after durable exit recording failed');assert.equal(completion[0],1);
+  assert.match(diagnostic,/TEST_ONLY durable write failed/);
+  const proof=f.journal.readRequest(id);assert.equal(proof.state,'unknown');assert.equal(proof.intent.request,id);await fs.access(path.join(f.profile,'ynx-ts-operations-v1','active','owner.json'));await fs.access(f.output);await fs.access(f.source);
+ }finally{owner.stdout.destroy();owner.stderr.destroy();if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}
 }));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);

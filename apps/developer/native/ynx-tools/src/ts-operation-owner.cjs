@@ -42,17 +42,23 @@ async function main(request, env = process.env) {
   }
   return new Promise((resolve, reject) => {
     let spawnError;
+    const fail = error => {
+      if (stalledOutputs.size === 0) { reject(error); return; }
+      const failure = Error(error?.message || 'Original TypeScript task failed.', { cause: error });
+      failure.stalledClient = true;
+      reject(failure);
+    };
     child.once('error', error => { spawnError = error; });
     child.once('close', async (code, signal) => {
       let logReceipt = { status: 'unavailable' }; try { logReceipt = await log.finish(); } catch {}
-      if (spawnError) { reject(spawnError); return; }
+      if (spawnError) { fail(spawnError); return; }
       try {
         journal.recordObservedExit(request, capability, code, signal, logReceipt, liveOutputOmitted || stalledOutputs.size > 0);
         // A client that remains connected without reading must not retain the
         // completed supervisor. The verified log and exit record are durable.
         resolve({ code, signal, stalledClient: stalledOutputs.size > 0 });
       }
-      catch (error) { reject(error); }
+      catch (error) { fail(error); }
     });
   });
 }
@@ -62,5 +68,14 @@ if (require.main === module) main(process.argv[2]).then(result => {
   // synced. Do not wait forever for an unresponsive client's pipe to flush.
   if (result.stalledClient) process.exit(exitCode);
   process.exitCode = exitCode;
-}, error => { console.error(error.message); process.exitCode = 1; });
+}, error => {
+  if (error.stalledClient) {
+    // Give an available error stream time to report the actual failure while
+    // bounding shutdown when that stream is also blocked or disconnected.
+    const timer = setTimeout(() => process.exit(1), 250);
+    try { process.stderr.write(`${error.message}\n`, () => { clearTimeout(timer); process.exit(1); }); } catch { clearTimeout(timer); process.exit(1); }
+    return;
+  }
+  console.error(error.message); process.exitCode = 1;
+});
 module.exports = { main };
