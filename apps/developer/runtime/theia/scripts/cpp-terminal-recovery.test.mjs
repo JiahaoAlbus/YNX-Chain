@@ -12,6 +12,16 @@ const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-termina
 const {createPtyOwner}=require('../../ynx-workbench/lib/cpp-pty-owner.cjs');
 function emitter(){const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const deadline=Date.now()+10000;for(;;){const value=check();if(value)return value;if(Date.now()>deadline)throw Error('Timed out waiting for recovered terminal');await new Promise(resolve=>setTimeout(resolve,20));}}
+test('closed recovered views reject late input, resize and acknowledgement',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-closed-control-'),socketPath=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),server=createServer();
+ await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ for(const ended of [false,true]){
+  const socket=new EventEmitter(),frames=[];socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=value=>{frames.push(JSON.parse(value));return true;};socket.end=()=>{};socket.destroy=()=>{socket.destroyed=true;};
+  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal(){return{show(){}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request,token},{connect:()=>socket});
+  view.pty.open();socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n');if(ended)socket.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');
+  view.pty.close();const prior=frames.length;view.pty.handleInput('late');view.pty.setDimensions({columns:90,rows:30});socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n');assert.equal(view.acknowledge(),false);assert.equal(frames.length,prior);
+ }
+});
 test('closing a recovered terminal twice detaches and notifies exactly once',{timeout:5000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-close-once-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let attached=false,closes=0;const frames=[],clients=new Set();
  const server=createServer(client=>{clients.add(client);client.on('close',()=>clients.delete(client));let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);frames.push(frame);if(frame.op==='attach'){attached=true;client.write(JSON.stringify({op:'attached',first:0,next:0})+'\n');}}});});

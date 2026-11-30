@@ -58,8 +58,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     } catch { unavailable(); reconnect(); return; }
     socket = (options.connect || net.createConnection)(path); socket.setEncoding('utf8'); buffer = ''; attached = false; exitSeen = false;
     socket.on('error', () => {});
-    socket.on('connect', () => send({ op: 'attach', request: control.request, token: control.token, cursor }));
+    socket.on('connect', () => { if (!closed) send({ op: 'attach', request: control.request, token: control.token, cursor }); });
     socket.on('data', chunk => {
+      if (closed) return;
       buffer += chunk;
       for (let at; (at = buffer.indexOf('\n')) >= 0;) {
         if (Buffer.byteLength(buffer.slice(0, at)) > 256 * 1024) { socket.destroy(); return; }
@@ -99,6 +100,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { if (closed) return; if (!opened) { opened = true; connect(); } if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
+      if (closed) return;
       if (typeof data !== 'string' || !data.length) return;
       if (inputOverflow) return;
       if ((attached || socket && !socket.destroyed) && !ended && !inputUncertain) {
@@ -116,7 +118,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
       } else if (!ended && inputUncertain) write('\r\n[Original task control is unknown; input was not sent.]\r\n');
       else if (!ended) { inputOverflow = true; pendingHigh = ''; write('\r\n[Original terminal input was not sent; reopen this recovery view before entering more.]\r\n'); unavailable(); }
     },
-    setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
+    setDimensions(value) { if (!closed && !inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
       if (closed) return;
       if (ackRequested && !acknowledged) settleAck(false);
@@ -128,7 +130,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, acknowledge() {
-    if (!attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
+    if (closed || !attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
     ackRequested = true;
     const result = new Promise(resolve => { ackResolve = resolve; });
     ackTimer = setTimeout(() => settleAck(false), options.ackTimeoutMs ?? 5000); ackTimer.unref?.();
