@@ -119,13 +119,13 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(u256(new(big.Int).Add(a, b)))
+			vm.push(new(big.Int).Add(a, b))
 		case op == 0x03: // SUB
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(u256(new(big.Int).Sub(a, b)))
+			vm.push(new(big.Int).Sub(a, b))
 		case op == 0x10: // LT
 			a, b, err := vm.pop2()
 			if err != nil {
@@ -177,7 +177,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 				vm.push(big.NewInt(0))
 				continue
 			}
-			vm.push(u256(new(big.Int).Lsh(value, uint(shift.Uint64()))))
+			vm.push(new(big.Int).Lsh(value, uint(shift.Uint64())))
 		case op == 0x1c: // SHR
 			shift, value, err := vm.pop2()
 			if err != nil {
@@ -424,11 +424,10 @@ func (vm *evmSubsetVM) recordLog(topicCount int) error {
 }
 
 func u256(value *big.Int) *big.Int {
-	out := new(big.Int).Mod(value, uint256Mod)
-	if out.Sign() < 0 {
-		out.Add(out, uint256Mod)
+	if value.Sign() >= 0 && value.BitLen() <= 256 {
+		return new(big.Int).Set(value)
 	}
-	return out
+	return new(big.Int).Mod(value, uint256Mod)
 }
 
 func s256(value *big.Int) *big.Int {

@@ -81,6 +81,40 @@ func TestEVMStoragePreservesHistoricalKeyPriority(t *testing.T) {
 	}
 }
 
+func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
+	word := func(n string) string { return strings.Repeat("0", 64-len(n)) + n }
+	max := strings.Repeat("f", 64)
+	topBit := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct {
+		name, opcode, top, next, want string
+	}{
+		{"add", "01", word("1"), word("2"), word("3")},
+		{"add-wrap", "01", max, word("1"), word("0")},
+		{"subtract-wrap", "03", word("0"), word("1"), max},
+		{"shift-to-top-bit", "1b", word("ff"), word("1"), topBit},
+		{"shift-wrap", "1b", word("ff"), word("2"), word("0")},
+		{"shift-out-of-range", "1b", word("100"), word("1"), word("0")},
+		{"signed-less-than", "12", max, word("0"), word("1")},
+		{"signed-greater-than", "13", word("0"), max, word("1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Push two words, execute the opcode, then return one 32-byte word.
+			code := "0x7f" + tc.next + "7f" + tc.top + tc.opcode + "60005260206000f3"
+			result, steps, err := CallBoundedContract(code, "0x00000000", nil)
+			if err != nil || result != "0x"+tc.want || steps != 8 {
+				t.Fatalf("got %q after %d steps (%v), want %q after 8 steps", result, steps, err, "0x"+tc.want)
+			}
+		})
+	}
+	input := big.NewInt(5)
+	var vm evmSubsetVM
+	vm.push(input)
+	input.SetInt64(9)
+	if vm.stack[0].Int64() != 5 {
+		t.Fatal("operand stack aliases the supplied word")
+	}
+}
+
 func boundedCounterWriteFixture(t testing.TB) (string, string) {
 	t.Helper()
 	raw, err := os.ReadFile("../../artifacts/contracts/devtools/SampleEVMWriteCounter.sol/SampleEVMWriteCounter.json")
