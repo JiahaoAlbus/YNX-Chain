@@ -4,6 +4,7 @@ import { createRequire, Module } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
+const {localProjectContext}=require('../../ynx-workbench/lib/local-project-context');
 const URI = require('@theia/core/lib/common/uri').default;
 const { Emitter } = require('@theia/core/lib/common/event');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
@@ -218,6 +219,18 @@ for(const mutation of ['replacement','in-place'])test(`a project ${mutation} whi
  const startup=f.contribution.onStart();await settle();if(mutation==='in-place')current.workspace='/private/tmp/replacement-project';else current={mode:'local',workspace:'/private/tmp/replacement-project'};f.change([new URI('file:///private/tmp/replacement-project')]);ready();await startup;
  assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);assert.equal(f.commands.isEnabled('ynx.workbench.returnToProject'),false);
  choose('Retry');await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),'file:///private/tmp/replacement-project');
+});
+test('the actual backend context keeps project identity and retains legacy compatibility',()=>{
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:boundPath,YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'};
+ assert.equal(localProjectContext(env,'darwin').projectId,env.YNX_LOCAL_PROJECT_ID);assert.equal(localProjectContext(env,'darwin').workspaceUri,bound.toString());
+ delete env.YNX_LOCAL_PROJECT_ID;assert.equal(Object.hasOwn(localProjectContext(env,'darwin'),'projectId'),false);assert.deepEqual(localProjectContext({YNX_WORKSPACE_MODE:'hosted'},'darwin'),{mode:'hosted'});
+ assert.match(readFileSync(new URL('../../ynx-workbench/lib/backend-module.js',import.meta.url),'utf8'),/require\('\.\/local-project-context'\)\.localProjectContext\(process\.env,process\.platform\)/);
+});
+test('a backend project identity change at the same path cannot bind the old project',async t=>{
+ let ready,choose,errors=0;const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:boundPath,YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'},gate=new Promise(resolve=>ready=resolve);
+ const f=fixture(t,{ready:gate,getContext:async()=>localProjectContext(env,'darwin')});f.messages.error=(_message,action)=>{errors++;return new Promise(resolve=>choose=()=>resolve(action));};
+ const startup=f.contribution.onStart();await settle();env.YNX_LOCAL_PROJECT_ID='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';ready();await startup;
+ assert.equal(errors,1);assert.equal(f.listeners,0);assert.equal(f.contribution.boundRoot,undefined);choose();await settle();await settle();assert.equal(f.listeners,1);assert.equal(f.contribution.boundRoot.toString(),bound.toString());
 });
 test('a stalled post-readiness project recheck can be cancelled when the window stops',async t=>{
  let calls=0,release,errors=0;const f=fixture(t,{contextTimeoutMs:10000,getContext(){if(++calls===1)return Promise.resolve({mode:'local',workspace:boundPath});return new Promise(resolve=>release=resolve);}});
