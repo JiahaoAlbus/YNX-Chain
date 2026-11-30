@@ -380,6 +380,22 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			}
 		})
 	}
+	t.Run("sha3-padding-capacity-boundary", func(t *testing.T) {
+		for _, size := range []int{0, 1, 4, 63, 64, 65, 137, 256} {
+			for _, start := range []int{0, 30, 32, 33} {
+				wantBytes := make([]byte, size)
+				if start < 32 {
+					copy(wantBytes, bytes.Repeat([]byte{0xab}, 32-start))
+				}
+				want := "0x" + hex.EncodeToString(legacyKeccak256(wantBytes))
+				code := fmt.Sprintf("0x%s61%04x60%02x2060005260205ff3", memory, size, start)
+				got, steps, err := CallBoundedContract(code, "0x00000000", nil)
+				if err != nil || got != want || steps != 11 {
+					t.Fatalf("SHA3 at %d length %d returned %q after %d steps (%v), want %q after 11 steps", start, size, got, steps, err, want)
+				}
+			}
+		}
+	})
 	t.Run("consecutive-sha3-words", func(t *testing.T) {
 		full := legacyKeccak256(bytes.Repeat([]byte{0xab}, 32))
 		padded := legacyKeccak256([]byte{0xab, 0xab, 0, 0})

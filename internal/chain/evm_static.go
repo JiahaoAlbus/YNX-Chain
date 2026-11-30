@@ -205,8 +205,10 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			var scratch [64]byte
+			input := vm.memSlice(offset, intFromBig(size), scratch[:])
 			// The digest is already an owned, unsigned 256-bit word.
-			vm.stack = append(vm.stack, new(big.Int).SetBytes(legacyKeccak256(vm.memSlice(offset, intFromBig(size)))))
+			vm.stack = append(vm.stack, new(big.Int).SetBytes(legacyKeccak256(input)))
 		case op == 0x33: // CALLER
 			if vm.caller == nil {
 				return evmStaticResult{}, errors.New("static caller context unavailable")
@@ -405,13 +407,18 @@ func loadEVMWord(data []byte, offset *big.Int) *big.Int {
 	return new(big.Int).SetBytes(word[:])
 }
 
-// memSlice is read-only and must be consumed before the next memory write.
-func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
+// memSlice borrows memory or the caller's zeroed scratch space for this read.
+func (vm *evmSubsetVM) memSlice(offset *big.Int, size int, scratch []byte) []byte {
 	start := intFromBig(offset)
 	if start <= len(vm.memory) && size <= len(vm.memory)-start {
 		return vm.memory[start : start+size : start+size]
 	}
-	out := make([]byte, size)
+	var out []byte
+	if size <= len(scratch) {
+		out = scratch[:size:size]
+	} else {
+		out = make([]byte, size)
+	}
 	if start >= len(vm.memory) {
 		return out
 	}
