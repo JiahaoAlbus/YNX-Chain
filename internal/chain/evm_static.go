@@ -53,7 +53,6 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 	}
 	vm := evmSubsetVM{
 		storage:  storage,
-		memory:   make([]byte, 0, 256),
 		stack:    make([]*big.Int, 0, 8),
 		caller:   caller,
 		readOnly: true,
@@ -77,7 +76,6 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 	}
 	vm := evmSubsetVM{
 		storage:  storage,
-		memory:   make([]byte, 0, 256),
 		stack:    make([]*big.Int, 0, 8),
 		caller:   evmAddressInt(caller),
 		readOnly: false,
@@ -430,7 +428,12 @@ func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
 	end := start + 32
 	if end > cap(vm.memory) {
-		grown := make([]byte, end)
+		capacity := end
+		if vm.memory == nil {
+			// Reserve the small working area on the first write.
+			capacity = max(256, end)
+		}
+		grown := make([]byte, end, capacity)
 		copy(grown, vm.memory)
 		vm.memory = grown
 	} else if end > len(vm.memory) {

@@ -376,6 +376,30 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			}
 		})
 	}
+	t.Run("memory-before-first-write", func(t *testing.T) {
+		zeros := strings.Repeat("00", 32)
+		zeroDigest := hex.EncodeToString(legacyKeccak256(make([]byte, 32)))
+		for _, tc := range []struct{ name, code, want string }{
+			{"return-untouched", "60205ff3", zeros},
+			{"return-empty-untouched", "5f5ff3", ""},
+			{"load-untouched", "5f515f5260205ff3", zeros},
+			{"hash-untouched", "60205f205f5260205ff3", zeroDigest},
+			{"first-write-past-reserve", "7f" + wordBytes + "610100526101205ff3", strings.Repeat("00", 256) + wordBytes},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, _, err := CallBoundedContract("0x"+tc.code, "0x00000000", nil)
+				if err != nil || got != "0x"+tc.want {
+					t.Fatalf("got %q (%v), want %q", got, err, "0x"+tc.want)
+				}
+			})
+		}
+		caller := "0x" + strings.Repeat("1", 40)
+		result, err := ExecuteBoundedContract("0x60205fa000", "0x00000000", caller, nil)
+		if err != nil || result.EncodedResult != "0x" || result.StepCount != 4 ||
+			len(result.Logs) != 1 || result.Logs[0].Data != "0x"+zeros {
+			t.Fatalf("unexpected log from untouched memory: %+v (%v)", result, err)
+		}
+	})
 	t.Run("log-remains-detached", func(t *testing.T) {
 		// Log the word, overwrite it in memory, and then return the new value.
 		code := "0x" + memory + "60206000a0600060005260206000f3"
