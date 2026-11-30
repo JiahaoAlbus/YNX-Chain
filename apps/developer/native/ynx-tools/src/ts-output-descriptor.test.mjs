@@ -99,6 +99,31 @@ test('native descriptor output loads an extensionless CommonJS JSON resource',{s
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
 }));
+test('native descriptor output supports require.resolve for project JSON resources',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),resource=path.join(project,'settings.json');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(source,'declare const require: any; const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync(require.resolve("./settings"), "utf8")).value);\n');await fsp.writeFile(resource,'{"value":42}');
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
+}));
+test('native descriptor output preserves resolved JavaScript bytes and Node cache identity',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),asset=path.join(project,'asset.js'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('module.exports = 42;\r\n')]);
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(asset,bytes);
+ await fsp.writeFile(source,`declare const require: any; const fs = require("node:fs"), value = require("./asset.js"), resolved = require.resolve("./asset.js"); console.log(value, fs.readFileSync(resolved).toString("hex") === ${JSON.stringify(bytes.toString('hex'))}, require.cache[resolved]?.exports === value);\n`);
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');assert.deepEqual(await fsp.readFile(asset),bytes);
+}));
+test('a resolved JavaScript resource changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),asset=path.join(project,'asset.js'),wrapper=path.join(f.base,'change-js-data');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(source,'declare const require: any; console.log(require.resolve("./asset.js"));\n');await fsp.writeFile(asset,'module.exports = 42;\n');
+ const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf 'module.exports = 999;' > ${quote(asset)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.equal(await fsp.readFile(asset,'utf8'),'module.exports = 999;');
+}));
+test('a require.resolve resource changed during descriptor output cannot report success',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),resource=path.join(project,'settings.json'),wrapper=path.join(f.base,'change-resolve');
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(source,'declare const require: any; const fs = require("node:fs"); console.log(fs.readFileSync(require.resolve("./settings.json"), "utf8"));\n');await fsp.writeFile(resource,'{"value":42}');
+ const identity=await fsp.lstat(source,{bigint:true}),quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";await fsp.writeFile(wrapper,`#!/bin/sh\nif [ "$1" = "--ts-output-write-fd" ]; then printf '{"value":999}' > ${quote(resource)}; fi\nexec ${quote(f.helper)} "$@"\n`,{mode:0o700});
+ assert.throws(()=>compile(ts,project,source,output,{helper:wrapper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),/project input.*changed/i);assert.equal(await fsp.readFile(resource,'utf8'),'{"value":999}');
+}));
 test('native descriptor output runs a JavaScript dependency and its JSON resource',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),dependency=path.join(project,'service.js'),resource=path.join(project,'settings.json');
  await fsp.writeFile(source,'declare function require(id: string): any; console.log(require("./service").value);\n');await fsp.writeFile(dependency,'exports.value = require("./settings.json").value;\n');await fsp.writeFile(resource,'{"value":42}');

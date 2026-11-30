@@ -119,6 +119,103 @@ test('a shadowed require does not copy an unrelated project JSON resource',async
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./settings.json');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+for(const extension of ['.json',''])test(`CommonJS require.resolve loads a project JSON resource ${extension?'with':'without'} an extension`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-require-resolve-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');
+  await fs.writeFile(file,`declare const require: any; const fs = require("node:fs"); const resource = require.resolve("./settings${extension}"); console.log(JSON.parse(fs.readFileSync(resource, "utf8")).value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript dependency can use require.resolve on a project JSON resource',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-require-resolve-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").value);\n');await fs.writeFile(path.join(root,'service.js'),'const fs = require("node:fs"); exports.value = JSON.parse(fs.readFileSync(require.resolve("./settings.json"), "utf8")).value;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('require.resolve exposes an unexecuted JavaScript resource without changing its contents',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-js-data-')));
+ try{
+  const file=path.join(root,'main.ts'),asset=path.join(root,'asset.js'),text='module.exports = "untouched";\n';await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(asset,text);
+  await fs.writeFile(file,`declare const require: any; const fs = require("node:fs"); const value = require("./asset.js"), resolved = require.resolve("./asset.js"); console.log(value, fs.readFileSync(resolved, "utf8") === ${JSON.stringify(text)}, require.cache[resolved]?.exports === value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'untouched true true');assert.equal(await fs.readFile(asset,'utf8'),text);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript dependency resolves an unmodified JavaScript resource as data',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-resolve-js-data-')));
+ try{
+  const file=path.join(root,'main.ts'),asset=path.join(root,'asset.js'),text='module.exports = "untouched";\n';await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(asset,text);
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./service").same);\n');
+  await fs.writeFile(path.join(root,'service.js'),`const fs = require("node:fs"); exports.same = fs.readFileSync(require.resolve("./asset.js"), "utf8") === ${JSON.stringify(text)};\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'true');assert.equal(await fs.readFile(asset,'utf8'),text);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('require.resolve preserves the exact bytes of a JavaScript resource with a BOM',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-js-bom-')));
+ try{
+  const file=path.join(root,'main.ts'),asset=path.join(root,'asset.js'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('module.exports = 42;\r\n')]);await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(asset,bytes);
+  await fs.writeFile(file,`declare const require: any; const fs = require("node:fs"); console.log(fs.readFileSync(require.resolve("./asset.js")).toString("hex") === ${JSON.stringify(bytes.toString('hex'))});\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'true');assert.deepEqual(await fs.readFile(asset),bytes);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript file used as data is not silently rewritten for relocated package metadata',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-rewrite-conflict-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts'),service=path.join(src,'service.js');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,'declare const require: any; import { value } from "#helper"; require("./service"); console.log(value, require.resolve("./service"));\n');
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');const original='exports.pkg = require("../package.json");\n';await fs.writeFile(service,original);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));assert.throws(()=>compile(ts,root,file,output),/Resolved JavaScript resource needs rewriting/);assert.equal(await fs.readFile(service,'utf8'),original);assert.deepEqual(await fs.readdir(output),[]);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+for(const specifier of ['../package.json','../package'])test(`require.resolve preserves original relocated package data for ${specifier}`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-package-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'1.2.3',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(file,`declare const require: any; import { value } from "#helper"; const fs = require("node:fs"); const metadata = JSON.parse(fs.readFileSync(require.resolve(${JSON.stringify(specifier)}), "utf8")); console.log(value, metadata.version, metadata.imports["#helper"]);\n`);
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 1.2.3 ./dist/helper.js');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a custom require.resolve is not treated as Node resource resolution',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-shadow-resolve-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"private":true}');
+  await fs.writeFile(file,'export {}; function use(require: {resolve(id: string): string}) { return require.resolve("./settings.json"); } console.log(use({resolve: id => id}));\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./settings.json');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript require.resolve parameter does not hide or impersonate the Node resolver',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-shadow-resolve-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');await fs.writeFile(path.join(root,'private.json'),'{"secret":true}');
+  await fs.writeFile(file,'declare function require(id: string): any; const service = require("./service"); console.log(service.value, service.echo({resolve: (id: string) => id}));\n');
+  await fs.writeFile(path.join(root,'service.js'),'const fs = require("node:fs"); exports.value = JSON.parse(fs.readFileSync(require.resolve("./settings.json"), "utf8")).value; exports.echo = require => require.resolve("./private.json");\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 ./private.json');await assert.rejects(fs.access(path.join(output,'private.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('require.resolve with custom search paths is not copied as a default local reference',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-options-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"private":true}');
+  await fs.writeFile(file,'declare const require: any; if (false) require.resolve("./settings.json", {paths:["elsewhere"]}); console.log("ok");\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'ok');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('extensionless CommonJS require loads a project JSON resource',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-extensionless-')));
  try{
