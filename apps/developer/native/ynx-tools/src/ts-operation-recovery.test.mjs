@@ -39,6 +39,13 @@ test('project changes and unsupported Windows never query a task record',async()
  const pendingProfile=recovery.inspect();env.YNX_LOCAL_PROFILE='/other-profile';answer(randomUUID());await assert.rejects(pendingProfile,/original trusted local project/);assert.equal(reads,0);env.YNX_LOCAL_PROFILE='/profile';
  await assert.rejects(createTsOperationRecovery(api,env,{...options,platform:'win32'}).inspect(randomUUID()),/not available yet/);assert.equal(reads,0);
 });
+test('recovery reports a proven exit separately from an inaccessible output',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(value){message=value;}}};
+ const record={state:'exited',intent:{request},end:{code:7,signal:null},outputState:'unknown',outputError:'EACCES'};
+ const result=await createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>record})}).inspect(request);
+ assert.equal(result,record);assert.match(message,/exited \(7\)/);assert.match(message,/unknown \(EACCES\)/);assert.match(message,/No output was removed/);
+});
 test('a damaged unattributable record is not presented as the requested operation',{skip},async()=>{
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-unattributed-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
  try {

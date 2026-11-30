@@ -61,6 +61,18 @@ test('original process exit proof persists across independent readers without cl
  f.journal.recordObservedExit(id,owner.capability,code,signal);const recovered=read();assert.equal(recovered.state,'exited');assert.equal(recovered.intent.request,id);assert.equal(recovered.end.code,7);await fs.access(f.output);
  assert.throws(()=>f.journal.recordObservedExit(id,owner.capability,code,signal));
 }));
+test('the original child exit remains recoverable while its output is inaccessible',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source);const owner=f.journal.claim(id),child=spawn(process.execPath,['-e','process.exitCode=7'],{stdio:'ignore'}),[code,signal]=await once(child,'exit');
+ await fs.chmod(f.workspace,0o000);
+ try {
+  f.journal.recordObservedExit(id,owner.capability,code,signal);
+  const result=f.journal.readRequest(id);assert.equal(result.state,'exited');assert.equal(result.end.code,7);assert.equal(result.outputState,'unknown');assert.equal(result.outputError,'EACCES');
+  const script="const j=require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.readRequest(process.argv[3])))";
+  const reader=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{encoding:'utf8'});assert.equal(reader.status,0,reader.stderr);const recovered=JSON.parse(reader.stdout);assert.equal(recovered.end.code,7);assert.equal(recovered.outputState,'unknown');assert.equal(recovered.outputError,'EACCES');
+  assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
+ } finally {await fs.chmod(f.workspace,0o700);}
+ const recovered=f.journal.readRequest(id);assert.equal(recovered.state,'exited');assert.equal(recovered.outputState,'same');await fs.access(f.output);
+}));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
  const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);

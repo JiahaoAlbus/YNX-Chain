@@ -65,15 +65,19 @@ function createTsOperationJournal(env = process.env) {
     try { intent = privateFile(path.join(active, 'intent.json')); }
     catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown' }; throw error; }
     if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode) || intent.sourceVersion !== undefined && !validSourceVersion(intent.sourceVersion)) return { state: 'unknown' };
-    let outputState = 'changed';
+    let outputState = 'changed', outputError;
     try { const stat = fs.lstatSync(intent.output); if (stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid() && fs.realpathSync(intent.output) === intent.output && stat.dev === intent.outputDevice && stat.ino === intent.outputInode) outputState = 'same'; }
-    catch (error) { if (error.code === 'ENOENT') outputState = 'missing'; else throw error; }
+    catch (error) {
+      if (error.code === 'ENOENT') outputState = 'missing';
+      else { outputState = 'unknown'; outputError = typeof error.code === 'string' ? error.code : 'UNKNOWN'; }
+    }
+    const output = { outputState, ...(outputError ? { outputError } : {}) };
     let end, owner;
     try { end = privateFile(path.join(active, 'end.json')); }
-    catch (error) { if (error.code === 'ENOENT') return { state: 'unknown', intent, outputState }; if (error instanceof SyntaxError) return { state: 'unknown', intent, outputState }; throw error; }
-    try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown', intent, outputState }; throw error; }
-    if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, outputState };
-    return { state: 'exited', intent, end, outputState };
+    catch (error) { if (error.code === 'ENOENT') return { state: 'unknown', intent, ...output }; if (error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
+    try { owner = privateFile(path.join(active, 'owner.json')); } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown', intent, ...output }; throw error; }
+    if (!matches(end) || end.request !== intent.request || end.outcome !== 'exited' || owner.request !== intent.request || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !/^[a-f0-9]{64}$/.test(owner.capabilityHash || '') || end.ownerPid !== owner.pid || end.ownerHash !== owner.capabilityHash || !validExit(end.code, end.signal)) return { state: 'unknown', intent, ...output };
+    return { state: 'exited', intent, end, ...output };
   }
   function read() {
     const directory = scope(false); return directory ? readAt(path.join(directory, 'active')) : { state: 'no_record' };
