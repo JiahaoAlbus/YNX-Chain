@@ -452,6 +452,24 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		value, _ := json.Marshal(logs)
 		return &abcitypes.ResponseQuery{Code: abcitypes.CodeTypeOK, Height: height, Value: value}, nil
 	}
+	if rawID, ok := strings.CutPrefix(req.Path, "/evm/receipts/"); ok {
+		id := strings.TrimSpace(rawID)
+		a.mu.RLock()
+		height := a.committed.Height
+		index, found := bftEVMReceiptIndex(a.committed.EVMReceipts, id)
+		if !found {
+			a.mu.RUnlock()
+			return &abcitypes.ResponseQuery{Code: 1, Height: height, Log: "EVM receipt not found"}, nil
+		}
+		// Sealing detaches the receipt's logs, topics, and storage writes.
+		receipt := a.committed.EVMReceipts[index]
+		a.mu.RUnlock()
+		payload, err := json.Marshal(receipt)
+		if err != nil {
+			return nil, err
+		}
+		return &abcitypes.ResponseQuery{Height: height, Key: []byte(id), Value: payload}, nil
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	response := &abcitypes.ResponseQuery{Code: abcitypes.CodeTypeOK, Height: a.committed.Height}
@@ -811,19 +829,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		contract := a.committed.Contracts[index]
 		response.Value, _ = json.Marshal(map[string]any{"address": contract.Address, "name": contract.Name, "sourceHash": contract.SourceHash, "deployedBytecodeHash": contract.DeployedBytecodeHash, "runtimeMode": contract.RuntimeMode, "artifactStatus": "bounded_pinned_artifact_committed", "verificationStatus": "source_and_deployed_bytecode_identity_committed", "blockHeight": contract.BlockHeight, "transactionHash": contract.TxHash, "auditHash": contract.AuditHash, "remotePublicProofStatus": "not_claimed"})
-		return response, nil
-	case strings.HasPrefix(req.Path, "/evm/receipts/"):
-		id := strings.TrimSpace(strings.TrimPrefix(req.Path, "/evm/receipts/"))
-		index, ok := bftEVMReceiptIndex(a.committed.EVMReceipts, id)
-		if !ok {
-			response.Code, response.Log = 1, "EVM receipt not found"
-			return response, nil
-		}
-		payload, err := json.Marshal(a.committed.EVMReceipts[index])
-		if err != nil {
-			return nil, err
-		}
-		response.Key, response.Value = []byte(id), payload
 		return response, nil
 	default:
 		response.Code = 1
