@@ -308,7 +308,7 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
     if (record.cleanup) return record.cleanup;
     clearTimeout(record.timer); record.observation?.dispose();
     const task = request({ op: 'cancel', launchId: id }).then(result => {
-      if (result.kind !== 'cancelled') throw Error('Original JavaScript cancellation is unconfirmed');
+      if (result.kind !== 'cancelled' || result.retirementConfirmed !== true) throw Error('Original JavaScript cancellation is unconfirmed');
       if (launches.get(id) === record) launches.delete(id);
     });
     record.cleanup = task; pendingCleanup.add(task);
