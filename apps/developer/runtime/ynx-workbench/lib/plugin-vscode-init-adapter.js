@@ -305,9 +305,14 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
   });
   function release(id) {
     const record = launches.get(id); if (!record) return;
-    clearTimeout(record.timer); record.observation?.dispose(); launches.delete(id);
-    const task = request({ op: 'cancel', launchId: id }); pendingCleanup.add(task);
-    task.then(() => pendingCleanup.delete(task), error => { pendingCleanup.delete(task); cleanupErrors.push(error); }); return task;
+    if (record.cleanup) return record.cleanup;
+    clearTimeout(record.timer); record.observation?.dispose();
+    const task = request({ op: 'cancel', launchId: id }).then(result => {
+      if (result.kind !== 'cancelled') throw Error('Original JavaScript cancellation is unconfirmed');
+      if (launches.get(id) === record) launches.delete(id);
+    });
+    record.cleanup = task; pendingCleanup.add(task);
+    task.then(() => pendingCleanup.delete(task), error => { record.cleanupError = error; pendingCleanup.delete(task); cleanupErrors.push(error); }); return task;
   }
   let singleTargetNotice = false;
   const childChoice = configuration => ({ explicit: Object.prototype.hasOwnProperty.call(configuration || {}, 'autoAttachChildProcesses'), value: configuration?.autoAttachChildProcesses });
@@ -347,7 +352,8 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
   }
   async function configure(configuration, choice) {
     if (!configuration || configuration.request !== 'launch' || configuration.__pendingTargetId) return configuration;
-    if (configuration.__ynxJsLaunch) { if (!launches.has(configuration.__ynxJsLaunch)) throw Error('Unknown local JavaScript launch correlation'); return configuration; }
+    if (configuration.__ynxJsLaunch) { const existing=launches.get(configuration.__ynxJsLaunch);if (!existing) throw Error('Unknown local JavaScript launch correlation');if(existing.cleanup)throw Error('The original JavaScript session cleanup is unconfirmed.');return configuration; }
+    if ([...launches.values()].some(record => record.cleanup)) throw Error('The original JavaScript session cleanup is unconfirmed. Check it before starting another.');
     const runtime = configuration.runtimeExecutable;
     if (runtime && runtime !== 'node' && runtime !== environment.YNX_JS_DEBUG_NODE) throw Error('Select the bundled Node runtime for supervised local JavaScript debugging. Custom runtime configuration was retained.');
     if (configuration.runtimeArgs && (!Array.isArray(configuration.runtimeArgs) || configuration.runtimeArgs.some(value => typeof value !== 'string'))) throw Error('Invalid JavaScript runtime arguments');

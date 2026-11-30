@@ -161,7 +161,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   const sourceMapping=workspaceProof.paths.length===2?{localRoot:context.workspace,remoteRoot:workspaceProof.paths[1]}:undefined;
   const pty = await loadSealedDebugPty();
   const credential = randomBytes(32).toString('hex'), path = join(context.ipcTemporary,'js-debug.sock');
-  const launches = new Map(), leased = new Set(), connections = new Set();let stopped=false, preparing=0, faulted=false;
+  const launches = new Map(), retired = new Set(), leased = new Set(), connections = new Set();let stopped=false, preparing=0, faulted=false;
   async function allocatePort() {
     const reservation=createServer();await new Promise((ok,bad)=>{reservation.once('error',bad);reservation.listen(0,'127.0.0.1',ok);});
     const port=reservation.address().port;await new Promise(ok=>reservation.close(ok));if(leased.has(port))return allocatePort();leased.add(port);return port;
@@ -176,7 +176,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         }
       entry.data?.dispose();entry.exit?.dispose();
       entry.outputFlow?.dispose();
-      launches.delete(entry.id);if(!failure)leased.delete(entry.port);
+      if(!failure){launches.delete(entry.id);leased.delete(entry.port);retired.add(entry.id);if(retired.size>256)retired.delete(retired.values().next().value);}
       for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
       if(failure){faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message);}
@@ -207,7 +207,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
             reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
-          if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);reply({kind:'cancelled'});return;}
+          if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled'});return;}
           if(message.op==='prepare'){
             if(message.program!==undefined){
               if(typeof message.program!=='string'||!message.program||message.program.includes('\0')||message.cwd!==undefined&&typeof message.cwd!=='string')throw Error('Invalid JavaScript entry source');
