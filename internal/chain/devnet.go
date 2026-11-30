@@ -4784,14 +4784,34 @@ func parseContractReturnTypes(raw string) []string {
 	return outputs
 }
 
-var simpleReturnPattern = regexp.MustCompile(`(?s)return\s+([^;]+)\s*;`)
+// Match comments and quoted text as whole tokens, so their contents cannot
+// become return keywords or statement delimiters.
+var simpleReturnTokens = regexp.MustCompile(`(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|` +
+	`"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)|[[:alnum:]_$]+|;`)
 
 func extractSimpleReturnValue(body string, outputs []string) string {
-	match := simpleReturnPattern.FindStringSubmatch(body)
-	if len(match) != 2 {
-		return ""
+	var value string
+	valueStart := -1
+scan:
+	for offset := 0; offset < len(body); {
+		match := simpleReturnTokens.FindStringIndex(body[offset:])
+		if match == nil {
+			break
+		}
+		start, end := offset+match[0], offset+match[1]
+		switch body[start:end] {
+		case "return":
+			if valueStart < 0 {
+				valueStart = end
+			}
+		case ";":
+			if valueStart >= 0 {
+				value = strings.TrimSpace(body[valueStart:start])
+				break scan
+			}
+		}
+		offset = end
 	}
-	value := strings.TrimSpace(match[1])
 	if len(outputs) == 1 && strings.HasPrefix(value, `hex"`) {
 		if width := fixedBytesABIWidth(outputs[0]); width != 0 {
 			if _, ok := fixedBytesABILiteralWord(value, width); ok {

@@ -440,6 +440,54 @@ contract FixedBytesResult {
 			})
 		}
 	})
+	t.Run("return-statement-token", func(t *testing.T) {
+		const deployer = "ynx_ide_return_token_fixture"
+		const source = `pragma solidity ^0.8.24;
+contract ReturnTokens {
+    function lineComment() public pure returns (uint256) {
+        // return 91;
+        return 7;
+    }
+    function blockComment() public pure returns (uint256) {
+        /* return 92; */
+        return 7;
+    }
+    function quotedText() public pure returns (uint256) {
+        string memory example = "return 93;";
+        return 7;
+    }
+    function literalText() public pure returns (string memory) {
+        return "left; right";
+    }
+    function commentOnly() public pure {
+        // return 95;
+    }
+}`
+		if _, err := devnet.Faucet(deployer, 100); err != nil {
+			t.Fatal(err)
+		}
+		var deployed struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"deployer": deployer, "name": "ReturnTokens", "source": source,
+		}, http.StatusCreated, &deployed)
+		for _, tc := range []struct{ name, value string }{
+			{"lineComment", "7"}, {"blockComment", "7"}, {"quotedText", "7"},
+			{"literalText", "left; right"}, {"commentOnly", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var result chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+					"address": deployed.Contract.Address, "function": tc.name,
+				}, http.StatusOK, &result)
+				if result.ReturnValue != tc.value || result.ExecutionStatus != "source_analyzer_literal_return" {
+					t.Fatalf("analyzed return for %s = %q, want %q (mode %q)", tc.name, result.ReturnValue, tc.value, result.ExecutionStatus)
+				}
+				if tc.value == "7" && result.EncodedResult != "0x"+strings.Repeat("0", 63)+"7" {
+					t.Fatalf("unexpected ABI result for %s: %q", tc.name, result.EncodedResult)
+				}
+			})
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
