@@ -198,9 +198,9 @@ function createCppTaskIntent(env) {
     initializeTerminalInputJournal(request);
     archive('terminals', request + '.json', { version: 1, projectId, workspace, request, ipc, socketName, token, inputJournalVersion: 3 });
   }
-  function terminalAcknowledged(request) {
-    if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
-    assertTerminalInputSettled(request);
+  function terminalAcknowledged(request, token) {
+    if (!UUID.test(request || '') || !/^[a-f0-9]{64}$/.test(token || '')) throw retained('Invalid original C/C++ terminal.');
+    assertTerminalInputSettled(request, true, token);
     archive('terminal-closed', request + '.json', { version: 1, projectId, workspace, request, outcome: 'acknowledged' });
   }
   function terminalInputOwner(request) {
@@ -260,7 +260,7 @@ function createCppTaskIntent(env) {
     try { const stat = fs.fstatSync(fd, { bigint: true }); fs.writeFileSync(fd, JSON.stringify({ ...value, device: String(stat.dev), inode: String(stat.ino) })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(inputs); ids.add(id);
   }
-  function assertTerminalInputSettled(request) {
+  function assertTerminalInputSettled(request, requirePublication = false, token) {
     if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
     const dir = directory(), root = join(dir, 'terminal-input'), inputs = join(root, request); let names, marker;
     try { privateDirectory(join(dir, 'terminal-input-journals')); marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json')); privateDirectory(root); privateDirectory(inputs); names = fs.readdirSync(inputs); }
@@ -280,6 +280,7 @@ function createCppTaskIntent(env) {
       catch (error) { if (error.code === 'ENOENT') throw retained('Original terminal input outcome is unknown.'); throw error; }
       if (!matches(confirmed, request) || confirmed.inputId !== id) throw retained('Original terminal input confirmation changed.');
     }
+    if (requirePublication && (!published || !/^[a-f0-9]{64}$/.test(token || '') || published.token !== token)) throw retained('Original terminal publication is unavailable.');
   }
   function listTerminals() {
     const dir = directory(), terminals = join(dir, 'terminals'); let names;

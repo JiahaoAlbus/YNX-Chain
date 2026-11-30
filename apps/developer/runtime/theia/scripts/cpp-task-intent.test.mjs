@@ -18,6 +18,10 @@ async function fixture(t) {
  t.after(()=>rm(base,{recursive:true,force:true}));
  return { YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile };
 }
+async function fixtureTerminalPublication(env,request,inputJournalVersion=3) {
+ const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminals');await mkdir(root,{mode:0o700,recursive:true});
+ await writeFile(join(root,request+'.json'),JSON.stringify({version:1,projectId:env.YNX_LOCAL_PROJECT_ID,workspace:env.YNX_LOCAL_WORKSPACE,request,inputJournalVersion,token:'a'.repeat(64)}),{mode:0o600});
+}
 test('durable intent survives a cold process and blocks a new request until its exact end',async t=>{
  const env=await fixture(t), request=randomUUID(), journal=createCppTaskIntent(env);journal.assertClear();journal.prepare(request);
  const child=spawnSync(process.execPath,['-e',`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.assertClear();process.exit(2)}catch(e){process.stdout.write(e.message)}` ,JSON.stringify(env)],{encoding:'utf8'});
@@ -33,32 +37,32 @@ test('durable intent survives a cold process and blocks a new request until its 
 });
 test('terminal input intent survives a cold process until the original receipt is recorded',async t=>{
  const env=await fixture(t),request=randomUUID(),input=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,input,false);
- const verify=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.terminalAcknowledged(process.argv[2]);process.exit(2)}catch(e){process.stdout.write(e.message)}`;
+ const verify=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));try{j.terminalAcknowledged(process.argv[2],'a'.repeat(64));process.exit(2)}catch(e){process.stdout.write(e.message)}`;
  const pending=spawnSync(process.execPath,['-e',verify,JSON.stringify(env),request],{encoding:'utf8'});assert.equal(pending.status,0);assert.match(pending.stdout,/input outcome is unknown/i);
- journal.terminalInputRecord(request,input,true);journal.terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+ journal.terminalInputRecord(request,input,true);await fixtureTerminalPublication(env,request);journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
 test('a killed original input owner cannot turn its pending input into retirement',async t=>{
  const env=await fixture(t),request=randomUUID(),input=randomUUID(),source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1]));j.prepare(process.argv[2]);j.claimSupervisor(process.argv[2]);j.initializeTerminalInputJournal(process.argv[2]);j.terminalInputRecord(process.argv[2],process.argv[3],false);process.stdout.write('recorded\\n');setInterval(()=>{},1000);`;
  const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,input],{stdio:['ignore','pipe','pipe']}),exited=new Promise(resolve=>owner.once('exit',resolve));
  try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('input owner did not publish its intent')),5000);owner.stdout.once('data',data=>{clearTimeout(timer);String(data).includes('recorded')?resolve():reject(Error('unexpected input owner output'));});owner.once('error',error=>{clearTimeout(timer);reject(error);});});owner.kill('SIGKILL');await exited;
-  const reopened=createCppTaskIntent(env);assert.throws(()=>reopened.terminalAcknowledged(request),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
+  const reopened=createCppTaskIntent(env);assert.throws(()=>reopened.terminalAcknowledged(request,'a'.repeat(64)),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
  }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
 });
 test('real PTY input intent survives its owning process being killed before acknowledgement',{skip:process.platform!=='darwin',timeout:15000},async t=>{
  const env=await fixture(t),request=randomUUID(),token=randomBytes(32).toString('hex'),socket=join(env.YNX_LOCAL_PROFILE,'pty.sock'),ownerModule=require.resolve('../../ynx-workbench/lib/cpp-pty-owner.cjs'),ptyModule=require.resolve('node-pty');
- const source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1])),r=process.argv[2],s=process.argv[3],token=process.argv[4];j.prepare(r);j.claimSupervisor(r);const owner=require(${JSON.stringify(ownerModule)}).createPtyOwner({pty:require(${JSON.stringify(ptyModule)}),command:process.execPath,args:['-e',"process.stdin.once('data',()=>setTimeout(()=>process.exit(0),300));setTimeout(()=>process.exit(0),5000).unref();"],cwd:process.env.HOME,env:process.env,request:r,token,socket:s,onListening:()=>j.initializeTerminalInputJournal(r),onStarted:pid=>j.recordSupervisedTarget(r,pid),onExit:value=>j.finish(r,value),onInput:id=>j.terminalInputRecord(r,id,false),onInputObserved:id=>j.terminalInputRecord(r,id,true),onAcknowledge:()=>j.terminalAcknowledged(r)});owner.start().then(()=>process.send({ready:true})).catch(e=>{console.error(e);process.exit(1)});`;
+ const source=`const j=require(${JSON.stringify(modulePath)}).createCppTaskIntent(JSON.parse(process.argv[1])),r=process.argv[2],s=process.argv[3],token=process.argv[4];j.prepare(r);j.claimSupervisor(r);const owner=require(${JSON.stringify(ownerModule)}).createPtyOwner({pty:require(${JSON.stringify(ptyModule)}),command:process.execPath,args:['-e',"process.stdin.once('data',()=>setTimeout(()=>process.exit(0),300));setTimeout(()=>process.exit(0),5000).unref();"],cwd:process.env.HOME,env:process.env,request:r,token,socket:s,onListening:()=>j.initializeTerminalInputJournal(r),onStarted:pid=>j.recordSupervisedTarget(r,pid),onExit:value=>j.finish(r,value),onInput:id=>j.terminalInputRecord(r,id,false),onInputObserved:id=>j.terminalInputRecord(r,id,true),onAcknowledge:()=>j.terminalAcknowledged(r,token)});owner.start().then(()=>process.send({ready:true})).catch(e=>{console.error(e);process.exit(1)});`;
  const owner=spawn(process.execPath,['-e',source,JSON.stringify(env),request,socket,token],{stdio:['ignore','ignore','pipe','ipc']}),exited=new Promise(resolve=>owner.once('exit',resolve));let connection;
  try {
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('original PTY owner did not start')),7000);owner.once('message',()=>{clearTimeout(timer);resolve();});owner.once('error',error=>{clearTimeout(timer);reject(error);});owner.once('exit',()=>{clearTimeout(timer);reject(Error('original PTY owner exited before startup'));});});
   connection=createConnection(socket);let buffer='';const accepted=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('original PTY did not accept the input')),5000);connection.setEncoding('utf8');connection.on('error',reject);connection.on('data',chunk=>{buffer+=chunk;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attached')connection.write(JSON.stringify({op:'input',sequence:1,data:'owned test input\n'})+'\n');if(frame.op==='input-accepted'){clearTimeout(timer);resolve();}}});connection.once('connect',()=>connection.write(JSON.stringify({op:'attach',request,token,cursor:0})+'\n'));});
   await accepted;owner.kill('SIGKILL');await exited;connection.destroy();
-  const reopened=createCppTaskIntent(env),root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1');assert.equal((await readdir(join(root,'terminal-input',request))).length,1);assert.throws(()=>reopened.terminalAcknowledged(request),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
+  const reopened=createCppTaskIntent(env),root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1');assert.equal((await readdir(join(root,'terminal-input',request))).length,1);assert.throws(()=>reopened.terminalAcknowledged(request,'a'.repeat(64)),/input outcome is unknown/i);assert.throws(()=>reopened.assertClear(),/unresolved/i);
  }finally{connection?.destroy();if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGKILL');await exited;}}
 });
 for(const missing of ['marker','input directory'])test('missing '+missing+' never proves a terminal input journal empty',async t=>{
  const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
  const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),path=missing==='marker'?join(root,'terminal-input-journals',request+'.json'):join(root,'terminal-input',request);
- await rm(path,{recursive:true});assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/input journal is unavailable/i);assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/i);
+ await rm(path,{recursive:true});assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64)),/input journal is unavailable/i);assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/i);
 });
 test('terminal input capacity is checked before a new original input is recorded',async t=>{
  const source=(await readFile(modulePath,'utf8')).replace('const MAX_TERMINAL_INPUT_RECORDS = 65536;','const MAX_TERMINAL_INPUT_RECORDS = 2;');
@@ -68,34 +72,40 @@ test('terminal input capacity is checked before a new original input is recorded
  assert.throws(()=>journal.terminalInputRecord(request,ids[0],false),/identity was reused/i);
  assert.throws(()=>journal.terminalInputRecord(request,ids[2],false),/input was not sent/i);
  assert.deepEqual(new Set(await readdir(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request))),new Set(ids.slice(0,2).map(id=>id+'.json')));
- journal.terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+ await fixtureTerminalPublication(env,request);journal.terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
 test('a partially written terminal input confirmation remains unknown',async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,id+'.json');await writeFile(path,(await readFile(path,'utf8'))+'\nconf');
- assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/confirmation is incomplete/i);assert.throws(()=>journal.assertClear(),/unresolved/i);
+ assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64)),/confirmation is incomplete/i);assert.throws(()=>journal.assertClear(),/unresolved/i);
 });
 for(const afterConfirmation of [false,true])test('replaced terminal input record cannot be '+(afterConfirmation?'retired':'confirmed'),async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);if(afterConfirmation)journal.terminalInputRecord(request,id,true);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,id+'.json'),original=join(env.YNX_LOCAL_PROFILE,'original-input'),bytes=await readFile(path);await rename(path,original);await writeFile(path,bytes,{mode:0o600});
  if(!afterConfirmation)assert.throws(()=>journal.terminalInputRecord(request,id,true),/file identity changed/i);
- assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/file identity changed/i);assert.deepEqual(await readFile(path),bytes);assert.deepEqual(await readFile(original),bytes);
+ assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64)),/file identity changed/i);assert.deepEqual(await readFile(path),bytes);assert.deepEqual(await readFile(original),bytes);
 });
 test('version two terminal input records remain readable after upgrade',async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);journal.terminalInputRecord(request,id,true);
  const marker=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input-journals',request+'.json'),value=JSON.parse(await readFile(marker,'utf8'));value.inputJournalVersion=2;await writeFile(marker,JSON.stringify(value));
- createCppTaskIntent(env).terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+ await fixtureTerminalPublication(env,request,2);createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
 test('a published terminal cannot downgrade its input journal version',async t=>{
  const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
  const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),marker=join(root,'terminal-input-journals',request+'.json'),value=JSON.parse(await readFile(marker,'utf8'));await mkdir(join(root,'terminals'),{mode:0o700});await writeFile(join(root,'terminals',request+'.json'),JSON.stringify({version:1,projectId:env.YNX_LOCAL_PROJECT_ID,workspace:env.YNX_LOCAL_WORKSPACE,request,inputJournalVersion:3}),{mode:0o600});
- value.inputJournalVersion=2;await writeFile(marker,JSON.stringify(value));assert.throws(()=>journal.terminalAcknowledged(request),/journal version changed/i);
+ value.inputJournalVersion=2;await writeFile(marker,JSON.stringify(value));assert.throws(()=>journal.terminalAcknowledged(request,'a'.repeat(64)),/journal version changed/i);
+});
+test('missing or invalid original terminal publication cannot authorize retirement',async t=>{
+ const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
+ assert.throws(()=>journal.assertTerminalInputSettled(request,true,'a'.repeat(64)),/publication is unavailable/i);assert.throws(()=>journal.terminalAcknowledged(request,'a'.repeat(64)),/publication is unavailable/i);
+ await fixtureTerminalPublication(env,request);assert.throws(()=>journal.terminalAcknowledged(request,'b'.repeat(64)),/publication is unavailable/i);const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminals',request+'.json'),record=JSON.parse(await readFile(path,'utf8'));record.token='invalid';await writeFile(path,JSON.stringify(record));
+ assert.throws(()=>journal.terminalAcknowledged(request,'a'.repeat(64)),/publication is unavailable/i);await assert.rejects(readFile(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-closed',request+'.json')),{code:'ENOENT'});assert.equal(JSON.parse(await readFile(path,'utf8')).token,'invalid');
 });
 test('version one terminal input records remain readable after upgrade',async t=>{
  const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
  const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),marker=join(root,'terminal-input-journals',request+'.json'),record=await readFile(join(root,'terminal-input',request,id+'.json'),'utf8'),value=JSON.parse(await readFile(marker,'utf8'));value.inputJournalVersion=1;await writeFile(marker,JSON.stringify(value));
  const confirmations=join(root,'terminal-input-confirmed',request);await mkdir(confirmations,{recursive:true,mode:0o700});await writeFile(join(confirmations,id+'.json'),record,{mode:0o600});
- createCppTaskIntent(env).terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+ await fixtureTerminalPublication(env,request,1);createCppTaskIntent(env).terminalAcknowledged(request,'a'.repeat(64));assert.equal(journal.finish(request),true);
 });
 test('a partial or damaged record remains blocked and is never inferred complete',async t=>{
  const env=await fixture(t),journal=createCppTaskIntent(env),request=randomUUID();journal.prepare(request);
