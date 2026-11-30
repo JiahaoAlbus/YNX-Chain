@@ -83,7 +83,7 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 		StepCount:     result.StepCount,
 		StorageWrites: vm.storageWrites,
 		Logs:          vm.executionLogs,
-		LogCount:      vm.logCount,
+		LogCount:      len(vm.executionLogs),
 		Storage:       vm.storage,
 	}, nil
 }
@@ -100,7 +100,6 @@ type evmSubsetVM struct {
 	readOnly      bool
 	storageWrites []StorageWrite
 	executionLogs []ExecutionLog
-	logCount      int
 }
 
 const maxEVMSubsetSteps = 2048
@@ -432,6 +431,8 @@ func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	value.FillBytes(vm.memory[start:end])
 }
 
+var evmLogOpcodes = [...]string{"LOG0", "LOG1", "LOG2", "LOG3", "LOG4"}
+
 func (vm *evmSubsetVM) recordLog(topicCount int) error {
 	offset, size, err := vm.pop2()
 	if err != nil {
@@ -447,11 +448,10 @@ func (vm *evmSubsetVM) recordLog(topicCount int) error {
 	}
 	data := encodeEVMMemoryData(vm.memSlice(offset, intFromBig(size)))
 	vm.executionLogs = append(vm.executionLogs, ExecutionLog{
-		Opcode: fmt.Sprintf("LOG%d", topicCount),
+		Opcode: evmLogOpcodes[topicCount],
 		Topics: topics,
 		Data:   data,
 	})
-	vm.logCount++
 	return nil
 }
 

@@ -277,6 +277,27 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			t.Fatalf("padded and empty log data differs: %+v (%v)", result, err)
 		}
 	})
+	t.Run("log-opcode-and-topic-order", func(t *testing.T) {
+		caller := "0x" + strings.Repeat("1", 40)
+		for count := range 5 {
+			// Topics are popped in order after the offset and size.
+			const topicPushes = "6004600360026001"
+			code := "0x" + topicPushes[len(topicPushes)-4*count:] + "60006000" + fmt.Sprintf("%02x", 0xa0+count) + "00"
+			transition, err := runStatefulEVMSubset(code, "0x00000000", caller, nil)
+			if err != nil || transition.LogCount != 1 || len(transition.Logs) != 1 {
+				t.Fatalf("LOG%d: %+v (%v)", count, transition, err)
+			}
+			log := transition.Logs[0]
+			if log.Opcode != fmt.Sprintf("LOG%d", count) || log.Data != "0x" || len(log.Topics) != count {
+				t.Fatalf("LOG%d: %+v", count, log)
+			}
+			for i, topic := range log.Topics {
+				if topic != fmt.Sprintf("0x%064x", i+1) {
+					t.Fatalf("LOG%d topic %d: %s", count, i, topic)
+				}
+			}
+		}
+	})
 }
 
 func boundedCounterWriteFixture(t testing.TB) (string, string) {
