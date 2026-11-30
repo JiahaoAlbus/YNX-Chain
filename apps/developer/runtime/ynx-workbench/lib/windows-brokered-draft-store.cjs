@@ -1,5 +1,6 @@
 'use strict';
 const { createHash, randomUUID } = require('node:crypto');
+const { TextDecoder } = require('node:util');
 const { DraftRecoveryStore, MAX_DRAFT, MAX_ARCHIVE, MAX_ENTRIES } = require('./draft-store');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fault = (code, message) => Object.assign(Error(message), { code });
@@ -51,7 +52,7 @@ class WindowsBrokeredDraftStore extends DraftRecoveryStore {
       if (hash(bytes) !== expected.find(row => row.name === name).sha256) throw fault('RECOVERY_BUSY', 'Draft backups changed while opening. Try recovery again.');
       try {
         if (bytes.length > MAX_ARCHIVE) throw Error('Oversized archive');
-        const envelope = JSON.parse(bytes.toString('utf8')), data = envelope.data;
+        const envelope = JSON.parse(new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(bytes)), data = envelope.data;
         if (!data || data.schema !== 1 || data.workspaceHash !== scope.workspaceHash || !Number.isSafeInteger(data.generation) || data.generation < 1 ||
             !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES || envelope.sha256 !== hash(JSON.stringify(data))) throw Error('Invalid archive');
         const identities = new Set();

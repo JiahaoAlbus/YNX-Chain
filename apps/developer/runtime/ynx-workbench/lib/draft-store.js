@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const { resolve, dirname, join, relative, isAbsolute } = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { createHash, randomUUID } = require('node:crypto');
+const { TextDecoder } = require('node:util');
 const MAX_DRAFT = 2 * 1024 * 1024, MAX_ARCHIVE = 16 * 1024 * 1024, MAX_ENTRIES = 64;
 // Instances in this backend process that address the same original profile
 // must share the entire read-modify-write sequence, not just their own queue.
@@ -93,7 +94,8 @@ class DraftRecoveryStore {
       const buffer=Buffer.alloc(before.size+1);let used=0;
       while(used<buffer.length){const {bytesRead}=await handle.read(buffer,used,buffer.length-used,null);if(!bytesRead)break;used+=bytesRead;}
       if(used!==before.size || !same(await handle.stat()))throw fault('RECOVERY_DAMAGED','Draft archive changed during reading.');
-      return buffer.subarray(0,used).toString('utf8');
+      try { return new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(buffer.subarray(0,used)); }
+      catch (error) { throw Object.assign(fault('RECOVERY_DAMAGED', 'Draft archive encoding is damaged. Existing backups were kept.'), { cause:error }); }
     }finally{await handle.close();}
   }
   async workspaceBinding(scope) {

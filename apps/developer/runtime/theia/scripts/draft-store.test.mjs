@@ -177,6 +177,14 @@ test('corrupt latest slot restores older data read-only and preserves damaged by
   await assert.rejects(reopened.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'replacement' }), { code: 'RECOVERY_DAMAGED' });
   assert.equal(await readFile(path, 'utf8'), damaged);
 });
+test('invalid UTF-8 in a draft archive remains damaged and cannot be overwritten',async()=>{
+ const f=await fixture();try{
+  await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'older 草稿'});await f.store.upsert({uri:f.uri,baseHash:f.baseHash,text:'newer 草稿'});
+  const file=join(f.archive,'b.json'),original=await readFile(file),damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);await writeFile(file,damaged);
+  const reopened=new DraftRecoveryStore({workspace:f.workspace,profile:f.profile}),state=await reopened.list();assert.equal(state.status,'read-only');assert.equal(state.entries[0].text,'older 草稿');
+  await assert.rejects(reopened.upsert({uri:f.uri,baseHash:f.baseHash,text:'replacement'}),{code:'RECOVERY_DAMAGED'});assert.deepEqual(await readFile(file),damaged);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
 test('conflicting valid snapshots with the same generation remain read-only and retain both originals', async () => {
   const f = await fixture(); await f.store.upsert({ uri: f.uri, baseHash: f.baseHash, text: 'first original' });
   const first = join(f.archive, 'a.json'), second = join(f.archive, 'b.json'), firstBytes = await readFile(first, 'utf8');

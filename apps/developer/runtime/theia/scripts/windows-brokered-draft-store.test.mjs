@@ -57,6 +57,12 @@ test('original pending or damaged snapshots are retained and block writes',async
  await assert.rejects(f.store().upsert({uri:'untitled:Untitled-1',text:'second',baseHash:null}),{code:'RECOVERY_DAMAGED'});
  assert.deepEqual(f.records.get('.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),original);assert.equal(f.commits,1);
 });
+test('invalid UTF-8 in a brokered draft snapshot is retained read-only',async()=>{
+ const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'older 草稿',baseHash:null};await store.upsert(entry);await store.upsert({...entry,text:'newer 草稿'});
+ const original=f.records.get('b.json'),damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);f.records.set('b.json',damaged);
+ const reopened=f.store(),state=await reopened.list();assert.equal(state.status,'read-only');assert.equal(state.entries[0].text,'older 草稿');
+ await assert.rejects(reopened.upsert({...entry,text:'replacement'}),{code:'RECOVERY_DAMAGED'});assert.deepEqual(f.records.get('b.json'),damaged);assert.equal(f.commits,2);
+});
 test('a transient snapshot read failure does not present an older draft as recovered',async()=>{
  const f=fixture(),store=f.store(),entry={uri:'untitled:one',text:'older',baseHash:null};
  await store.upsert(entry);await store.upsert({...entry,text:'newer'});
