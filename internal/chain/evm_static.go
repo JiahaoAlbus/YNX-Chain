@@ -114,7 +114,7 @@ type evmSubsetVM struct {
 }
 
 const maxEVMSubsetSteps = 2048
-const maxIDEByteStoreMemory = 1 << 20
+const maxIDEMemory = 1 << 20
 
 var uint256Mod = new(big.Int).Lsh(big.NewInt(1), 256)
 
@@ -351,6 +351,31 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			vm.stack = append(vm.stack, loadEVMWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
 			vm.push(big.NewInt(int64(len(calldata))))
+		case op == 0x37 && vm.allowIDEOpcodes: // CALLDATACOPY
+			destination, source, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			size, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			if size.Sign() == 0 {
+				continue
+			}
+			if !destination.IsUint64() || destination.Uint64() >= maxIDEMemory ||
+				!size.IsUint64() || size.Uint64() > maxIDEMemory-destination.Uint64() {
+				return evmStaticResult{}, errors.New("CALLDATACOPY range exceeds local IDE memory limit")
+			}
+			start := int(destination.Uint64())
+			end := start + int(size.Uint64())
+			vm.growMemory(end)
+			target := vm.memory[start:end]
+			copied := 0
+			if source.IsUint64() && source.Uint64() < uint64(len(calldata)) {
+				copied = copy(target, calldata[int(source.Uint64()):])
+			}
+			clear(target[copied:])
 		case op == 0x50: // POP
 			if _, err := vm.pop(); err != nil {
 				return evmStaticResult{}, err
@@ -372,7 +397,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			if !offset.IsUint64() || offset.Uint64() >= maxIDEByteStoreMemory {
+			if !offset.IsUint64() || offset.Uint64() >= maxIDEMemory {
 				return evmStaticResult{}, errors.New("MSTORE8 offset exceeds local IDE memory limit")
 			}
 			start := int(offset.Uint64())

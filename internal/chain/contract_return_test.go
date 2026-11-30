@@ -164,6 +164,74 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledBytesEcho(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-bytes-echo.json", 1)
+	selector := methods["echo(bytes)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for echo(bytes)")
+	}
+	for _, tc := range []struct{ name, data string }{
+		{"empty", ""},
+		{"binary", "\x00\xff\x80"},
+		{"one-word", strings.Repeat("\xa5", 32)},
+		{"two-words", strings.Repeat("\xa5", 32) + "\xff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := hex.EncodeToString([]byte(tc.data))
+			want := fmt.Sprintf("0x%064x%064x%s", 32, len(tc.data), raw)
+			want += strings.Repeat("00", (32-len(tc.data)%32)%32)
+			got, err := devnet.CallContract(address, "0x"+selector+want[2:])
+			if err != nil || got.ReturnValue != "0x"+raw || got.EncodedResult != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled echo returned %+v (%v), want %s", got, err, want)
+			}
+		})
+	}
+	t.Run("truncated-input", func(t *testing.T) {
+		calldata := fmt.Sprintf("0x%s%064x%064x", selector, 32, 1)
+		if _, err := devnet.CallContract(address, calldata); err == nil || !strings.Contains(err.Error(), "execution reverted") {
+			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
+		}
+	})
+}
+
+func TestIDEStaticCalldataCopy(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	// Fill memory with ff, then copy one available byte and two zero bytes.
+	const code = "0x5f195f526003600360013760055ff3"
+	for _, tc := range []struct{ name, code, want string }{
+		{"partial-source", code, "0xff780000ff"},
+		{"outside-source", "0x5f195f5260036801000000000000000060013760055ff3", "0xff000000ff"},
+		{"zero-length", "0x5f5f621000003760015ff3", "0x00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStaticEVMSubset(tc.code, calldata, nil, true)
+			if err != nil || got.EncodedResult != tc.want {
+				t.Fatalf("CALLDATACOPY returned %+v (%v), want %s", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := runStaticEVMSubset("0x5f5f37", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Errorf("IDE short stack returned %v", err)
+	}
+	if _, err := runStaticEVMSubset("0x60025f620fffff37", calldata, nil, true); err == nil ||
+		err.Error() != "CALLDATACOPY range exceeds local IDE memory limit" {
+		t.Errorf("IDE copy crossing the memory limit returned %v", err)
+	}
+	const isolatedCopy = "0x60015f5f37"
+	const unsupported = "unsupported opcode 0x37 in local EVM subset"
+	if _, _, err := CallBoundedContract(isolatedCopy, calldata, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	if _, _, err := CallBoundedContractAs(isolatedCopy, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(isolatedCopy, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful call returned %v", err)
+	}
+}
+
 func TestIDECompiledMemoryByte(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-memory-byte.json", 1)
 	selector := methods["buffer(uint8)"]
