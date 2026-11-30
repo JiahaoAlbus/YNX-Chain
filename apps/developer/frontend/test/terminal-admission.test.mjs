@@ -54,3 +54,25 @@ test("stop merges disjoint unsaved edits and refuses same-file or project-name c
   assert.throws(() => mergeStoppedTerminalWorkspace(base, { ...local, name: "ours" }, { ...remote, name: "theirs" }), /names conflict/);
   assert.equal(local.files.a, "unsaved"); assert.equal(remote.files.b, "terminal");
 });
+
+test('terminal merge rejects file-directory collisions and deletion versus new descendants', () => {
+  const base = { name: 'project', files: {}, folders: [], open: [], active: '' };
+  const local = { ...base, files: { src: 'local file' } };
+  const remote = { ...base, folders: ['src'], files: { 'src/remote.ts': 'remote file' } };
+  assert.throws(() => mergeStoppedTerminalWorkspace(base, local, remote), /conflict/i);
+  assert.throws(() => mergeStoppedTerminalWorkspace(base, local, { ...base, files: { 'src/remote.ts': 'remote file' } }), /conflict/i);
+  const ancestor = { ...base, folders: ['src'], files: { 'src/old.ts': 'old' } };
+  const deleted = { ...base };
+  const added = { ...ancestor, files: { ...ancestor.files, 'src/new.ts': 'new' } };
+  assert.throws(() => mergeStoppedTerminalWorkspace(ancestor, deleted, added), /conflict/i);
+  assert.throws(() => mergeStoppedTerminalWorkspace(ancestor, added, deleted), /conflict/i);
+  assert.equal(added.files['src/new.ts'], 'new');
+});
+
+test('terminal merge preserves an own __proto__ filename without prototype substitution', () => {
+  const local = JSON.parse('{"__proto__":"local content"}');
+  const merged = mergeTerminalFiles({}, local, {});
+  assert.equal(Object.hasOwn(merged, '__proto__'), true);
+  assert.equal(merged['__proto__'], 'local content');
+  assert.equal(Object.getPrototypeOf(merged), Object.prototype);
+});

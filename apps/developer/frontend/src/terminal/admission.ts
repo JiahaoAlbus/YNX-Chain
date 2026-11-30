@@ -2,23 +2,40 @@
 // unambiguous common base; conflicting file edits require user reconciliation.
 export function mergeTerminalFiles(base: Record<string, string>, local: Record<string, string>, remote: Record<string, string>) {
   const files: Record<string, string> = {}, conflicts: string[] = [];
+  const own = (value: Record<string, string>, path: string) => Object.hasOwn(value, path) ? value[path] : undefined;
   for (const path of new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)])) {
-    const before = base[path], ours = local[path], theirs = remote[path];
+    const before = own(base, path), ours = own(local, path), theirs = own(remote, path);
     if (ours !== before && theirs !== before && ours !== theirs) { conflicts.push(path); continue; }
     const value = ours === before ? theirs : ours;
-    if (value !== undefined) files[path] = value;
+    if (value !== undefined) Object.defineProperty(files, path, { value, enumerable: true, writable: true, configurable: true });
   }
   if (conflicts.length) throw new Error(`Local and terminal edits conflict: ${conflicts.join(", ")}. Both copies are retained; reconcile them before installing packages.`);
   return files;
 }
 type TerminalWorkspace = { name: string; files: Record<string, string>; folders: string[]; open: string[]; active: string };
 export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: TerminalWorkspace, remote: TerminalWorkspace): TerminalWorkspace {
+  const changedUnder = (folder: string, side: TerminalWorkspace) => {
+    const prefix = `${folder}/`;
+    return Object.keys(side.files).some(path => path.startsWith(prefix) && (!Object.hasOwn(base.files, path) || side.files[path] !== base.files[path])) ||
+      side.folders.some(path => path.startsWith(prefix) && !base.folders.includes(path));
+  };
+  for (const folder of base.folders) {
+    if ((!local.folders.includes(folder) && changedUnder(folder, remote)) || (!remote.folders.includes(folder) && changedUnder(folder, local))) {
+      throw new Error(`Local and terminal directory changes conflict: ${folder}. Both copies are retained.`);
+    }
+  }
   const files = mergeTerminalFiles(base.files, local.files, remote.files);
   if (local.name !== base.name && remote.name !== base.name && local.name !== remote.name) throw new Error("Local and terminal project names conflict. Both copies are retained.");
   const folders = [...new Set([...base.folders, ...local.folders, ...remote.folders])].filter(path => {
     const before = base.folders.includes(path), ours = local.folders.includes(path);
     return ours === before ? remote.folders.includes(path) : ours;
   }).sort();
+  const filePaths = Object.keys(files);
+  for (const file of filePaths) {
+    if (folders.some(folder => folder === file || folder.startsWith(`${file}/`)) || filePaths.some(other => other.startsWith(`${file}/`))) {
+      throw new Error(`Local and terminal file paths conflict: ${file}. Both copies are retained.`);
+    }
+  }
   const open = local.open.filter(path => Object.hasOwn(files, path));
   const active = Object.hasOwn(files, local.active) ? local.active : open[0] || Object.keys(files)[0] || "";
   if (active && !open.includes(active)) open.push(active);
