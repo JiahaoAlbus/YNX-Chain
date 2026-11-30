@@ -71,6 +71,27 @@ test('Windows picker busy or missing acknowledgement is not reported as success'
  const unknown=await f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);
  assert.match(unknown.message,/unconfirmed/);assert.equal(f.webListeners.size,0);
 });
+test('Windows picker listener setup failure does not dispatch and can recover',async t=>{
+ const f=fixture(t,{windows:true,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();
+ const webview=f.contribution.target.chrome.webview,add=webview.addEventListener;webview.addEventListener=()=>{throw Error('webview disconnected');};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'),/webview disconnected/);assert.equal(f.posted.length,0);
+ webview.addEventListener=add;assert.deepEqual(await f.commands.executeCommand('ynx.workbench.openFolder'),{status:'accepted'});assert.equal(f.posted.length,1);
+});
+test('closing the workbench leaves an outstanding picker request unconfirmed',async t=>{
+ const f=fixture(t,{windows:true,autoAck:false,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();
+ const pending=f.commands.executeCommand('ynx.workbench.openFolder').then(()=>null,error=>error);await settle();assert.equal(f.posted.length,1);
+ f.contribution.onStop();assert.match((await pending).message,/unconfirmed/);assert.equal(f.webListeners.size,0);
+ assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);
+});
+test('a disconnected WebView during listener cleanup does not lose the host receipt',async t=>{
+ const f=fixture(t,{windows:true,getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project',workspaceUri:'file:///C:/project'})});
+ f.change([new URI('file:///C:/project')]);await f.contribution.onStart();
+ const webview=f.contribution.target.chrome.webview,remove=webview.removeEventListener;webview.removeEventListener=()=>{throw Error('disconnected');};
+ assert.deepEqual(await f.commands.executeCommand('ynx.workbench.openFolder'),{status:'accepted'});webview.removeEventListener=remove;
+ assert.deepEqual(await f.commands.executeCommand('ynx.workbench.openFolder'),{status:'accepted'});assert.equal(f.posted.length,2);
+});
 test('Windows browser without a bound local Windows project cannot request the picker',async t=>{
  for(const getContext of [async()=>({mode:'hosted'}),async()=>({mode:'core'}),async()=>({mode:'local',platform:'darwin',workspace:boundPath})]){
   const f=fixture(t,{windows:true,getContext});await f.contribution.onStart();assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'),false);await assert.rejects(f.commands.executeCommand('ynx.workbench.openFolder'));assert.deepEqual(f.posted,[]);
