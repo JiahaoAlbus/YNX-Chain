@@ -27,6 +27,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const task=execution?.task;
    if(!task || typeof task!=='object') {unknown=true;continue;}
    const definition=task.definition;
+   if(!definition || typeof definition!=='object' || Array.isArray(definition)) {unknown=true;continue;}
    if(definition?.type!=='ynx-go' && task?.source!=='YNX Go')continue;
    const uri=task.scope?.uri;
    if(uri?.scheme==='file' && typeof uri.fsPath==='string' && uri.fsPath!==root)continue;

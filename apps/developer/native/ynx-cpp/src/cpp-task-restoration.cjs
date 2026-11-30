@@ -17,6 +17,7 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
   const unavailable = () => Error(messages.unavailable);
   function observe(execution) {
     const task=execution?.task, definition=task?.definition, scope=task?.scope, uri=scope?.uri;
+    if (!execution || typeof execution !== 'object' || !task || typeof task !== 'object' || !definition || typeof definition !== 'object' || Array.isArray(definition)) throw unavailable();
     const marked=!!definition && Object.hasOwn(definition,'__ynxExecutionRequest'), request=definition?.__ynxExecutionRequest;
     // TaskExecution and Task objects can remain the same while their exposed
     // ownership or project fields change during an asynchronous barrier.

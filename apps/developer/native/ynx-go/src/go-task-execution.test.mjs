@@ -130,7 +130,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
 
 test('Go project commands preserve unknown restoration when the execution snapshot is missing',async()=>{
  const f=await requestFixture();try{
-  for(const missing of [undefined,null,{},[null],[{}]]){
+  for(const missing of [undefined,null,{},[null],[{}],[{task:{}}],[{task:{definition:[]}}]]){
    f.api.tasks.taskExecutions=missing;assert.equal(f.workflow.status().running,true);await assert.rejects(f.workflow.configure(),/task.*terminal/i);assert.deepEqual(f.executions,[]);assert.equal(f.counts().picks,0);
   }
   f.api.tasks.taskExecutions=[];await f.workflow.configure();assert.equal(f.workflow.status().running,false);assert.equal(f.counts().picks,1);

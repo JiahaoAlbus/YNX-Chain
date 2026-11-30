@@ -31,6 +31,11 @@ test('fails closed on changed session, missing snapshot or unresolved project id
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async()=>{throw Error('no path');}});await guard.verify();f.replace();await assert.rejects(guard.verify(),/session changed/);
  const g=fixture(),other=createCppRestorationGuard(g.vscode,'/project',new Set(),{realpath:async()=>{throw Error('no path');}});g.set([marked('old','/gone')]);await assert.rejects(other.verify(),/restoration is unavailable/);g.set(undefined);await assert.rejects(other.verify(),/restoration is unavailable/);
 });
+test('malformed restored task handles cannot be treated as an empty snapshot',async()=>{
+ for(const invalid of [null,{}, {task:null}, {task:{}}, {task:{definition:null}}, {task:{definition:[]}}]){
+  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});f.set([invalid]);await assert.rejects(guard.verify(),/restoration is unavailable/);assert.throws(()=>guard.assertCurrent(),/changed|unavailable/);f.set([]);await guard.verify();guard.assertCurrent();
+ }
+});
 test('rechecks when the visible task set changes while a foreign project is resolved',async()=>{
  const f=fixture();let release,entered;const wait=new Promise(resolve=>release=resolve),enteredPromise=new Promise(resolve=>entered=resolve);const guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>{entered();await wait;return path;}});
  f.set([marked('foreign','/other')]);const pending=guard.verify();await enteredPromise;f.set([marked('old','/project')]);release();await assert.rejects(pending,/previous C\/C\+\+ task/);
@@ -64,6 +69,10 @@ test('normal registered C++ run and configure share ownership before source save
 test('normal registered C++ run checks restored task before saving a project',async t=>{
  const f=await admissionFixture(t);let saves=0;f.document.save=async()=>{saves++;return true;};f.vscode.tasks.taskExecutions=[marked('prior',f.root)];
  await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/previous C\/C\+\+ task/);assert.equal(f.state.active.size,0);
+});
+test('normal C++ run neither saves nor dispatches for a malformed restored task handle',async t=>{
+ const f=await admissionFixture(t);let saves=0;f.document.save=async()=>{saves++;return true;};
+ for(const task of [{},{task:{}},{task:{definition:[]}}]){f.vscode.tasks.taskExecutions=[task];f.errors.length=0;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/restoration is unavailable/);assert.equal(f.state.active.size,0);}
 });
 test('switching projects during path resolution prevents the original source save',async t=>{
  const realpath=require('node:fs/promises').realpath;let hold,entered,first=true;
