@@ -146,6 +146,23 @@ test('ending a session while terminal start is unresolved does not close an unco
  const pending=value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}});await started;manager.onDidDestroyDebugSessionEmitter.fire(value);
  await assert.rejects(pending,/start.*timed out/i);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,0);assert.equal(commands,0);contribution.onStop();
 });
+test('a lost terminal open reply settles without command input or another launch',async()=>{
+ const {manager,contribution}=fixture(),value=session();let release,created=0,commands=0,closes=0,opens=0;
+ contribution.openTimeoutMs=10;const terminal={terminalId:456,async start(){},async executeCommand(){commands++;},shellTerminalServer:{async close(){closes++;}}};
+ value.terminalServer={async newTerminal(){created++;return terminal;},open(){opens++;return new Promise(resolve=>release=resolve);}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}},pending=value.runInTerminal(request),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')release();assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/open.*timed out/i);
+ await assert.rejects(value.runInTerminal(request),/unresolved/i);release();await new Promise(resolve=>setImmediate(resolve));manager.onDidDestroyDebugSessionEmitter.fire(value);
+ assert.equal(created,1);assert.equal(opens,1);assert.equal(commands,0);assert.equal(closes,1);contribution.onStop();
+});
+test('a timed out terminal open retains an unconfirmed shell close without replay',async()=>{
+ const {manager,contribution}=fixture(),value=session(),failure=Error('original close unavailable');let release,created=0,closes=0,commands=0;
+ contribution.openTimeoutMs=10;const terminal={terminalId:456,async start(){},async executeCommand(){commands++;},shellTerminalServer:{async close(){closes++;throw failure;}}};
+ value.terminalServer={async newTerminal(){created++;return terminal;},open(){return new Promise(resolve=>release=resolve);}};manager.onDidCreateDebugSessionEmitter.fire(value);
+ const request={arguments:{kind:'integrated',args:[],env:{}}};await assert.rejects(value.runInTerminal(request),error=>error instanceof AggregateError&&/open.*timed out/i.test(error.cause.message)&&error.errors[1]===failure);
+ await assert.rejects(value.runInTerminal(request),/unresolved/i);release();await new Promise(resolve=>setImmediate(resolve));manager.onDidDestroyDebugSessionEmitter.fire(value);
+ assert.equal(created,1);assert.equal(closes,1);assert.equal(commands,0);contribution.onStop();
+});
 test('destroy while the debug terminal is opening never executes its original command',async()=>{
  const {manager,contribution}=fixture(),value=session();let release,entered,executed=0,closes=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
