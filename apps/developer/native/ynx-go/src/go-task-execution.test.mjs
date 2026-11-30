@@ -1222,6 +1222,21 @@ test('Go recovery: visible owned task blocks duplicate work until its real end a
   f.end();assert.equal(f.workflow.status().running,false);await f.workflow.test();assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}
 });
+test('Go recovered cancellation never terminates a task whose request changes before dispatch',async()=>{
+ const f=await recoveredTaskFixture();try{
+  const execution=f.ext.taskExecutions[0],definition=execution.task.definition,original=definition.runId;let current=original,queued=false;
+  Object.defineProperty(definition,'runId',{configurable:true,get(){if(!queued){queued=true;queueMicrotask(()=>{current='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';});}return current;}});
+  await assert.rejects(f.workflow.cancel(),/identity|terminal/i);assert.equal(f.terminations(),0);
+  Object.defineProperty(definition,'runId',{configurable:true,writable:true,value:original});assert.equal(await f.workflow.cancel(),true);assert.equal(f.terminations(),1);f.end();
+ }finally{await f.close();}
+});
+test('a prior Go cancellation receipt cannot confirm a reused task handle for a different request',async()=>{
+ const f=await recoveredTaskFixture();try{
+  const execution=f.ext.taskExecutions[0],definition=execution.task.definition,process=execution.task.execution,old=definition.runId,oldLine=process.commandLine,next='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  assert.equal(await f.workflow.cancel(),true);assert.equal(f.terminations(),1);definition.runId=next;process.commandLine=join(f.environment.YNX_LOCAL_WORKSPACE,'.ynx-go/build/program-'+next);
+  await assert.rejects(f.workflow.cancel(),/identity/i);assert.equal(f.terminations(),1);definition.runId=old;process.commandLine=oldLine;f.end();
+ }finally{await f.close();}
+});
 test('Go recovery: a legacy void cancellation is not reported as acknowledged',async()=>{
  const f=await recoveredTaskFixture({legacy:true});try{
   await assert.rejects(f.workflow.cancel(),/acknowledgement is unavailable/);await assert.rejects(f.workflow.cancel(),/acknowledgement is unavailable/);

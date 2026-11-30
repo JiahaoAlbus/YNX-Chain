@@ -50,16 +50,26 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(unknown)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   if(owned.length)throw Error(t('A Go operation is already running. Cancel it before running again.'));
  }
- function cancelRecoveredTasks() {
+ function cancelRecoveredTasks(binding,signal) {
   const {owned,unknown}=recoveredTasks();
   if(unknown)throw Error(t('Go task did not return a live execution. Check its task terminal before retrying.'));
   if(!owned.length)return false;
   // Request termination only for exact visible handles, once. The framework
   // still owns them until its end event removes them from taskExecutions.
   return Promise.all(owned.map(execution=>{
-   let stop=recoveredStops.get(execution);
-   if(!stop){stop=Promise.resolve().then(()=>{const result=execution.terminate();if(!result || typeof result.then!=='function')throw Error(t('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));return result;});recoveredStops.set(execution,stop);}
-   return stop;
+   const identity=()=>{const task=execution.task,definition=task?.definition,scope=task?.scope,uri=scope?.uri,process=task?.execution;return [task,definition,definition?.type,definition?.runId,definition?.stage,definition?.target,task?.source,scope,uri,uri?.scheme,uri?.fsPath,process,process?.command,process?.commandLine,process?.options,process?.options?.cwd,execution.terminate];};
+   const original=identity(),same=other=>original.every((value,index)=>Object.is(value,other[index]));
+   let record=recoveredStops.get(execution);
+   if(record && !same(record.identity))throw Error(t('The original Go task identity changed. Check its task terminal before retrying.'));
+   if(!record){
+    record={identity:original};let dispatched=false;
+    record.promise=Promise.resolve().then(()=>{
+     signal.throwIfAborted();binding.assertCurrent();const current=recoveredTasks(),now=identity();
+     if(current.unknown || !current.owned.includes(execution) || !same(now))throw Error(t('The original Go task identity changed. Check its task terminal before retrying.'));
+     dispatched=true;const result=original.at(-1).call(execution);if(!result || typeof result.then!=='function')throw Error(t('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));return result;
+    }).catch(error=>{if(!dispatched && recoveredStops.get(execution)===record)recoveredStops.delete(execution);throw error;});recoveredStops.set(execution,record);
+   }
+   return record.promise;
   })).then(()=>true);
  }
  function cancelRestored() {
@@ -70,7 +80,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    await binding.verify();owner.cancelController.signal.throwIfAborted();
    // Recheck the current session after the filesystem/project check as well.
    await verifyRestoration(owner,owner.cancelController.signal);binding.assertCurrent();
-   return cancelRecoveredTasks();
+   return cancelRecoveredTasks(binding,owner.cancelController.signal);
   })().finally(()=>{if(recoveryCancellation===owner)recoveryCancellation=undefined;});
   return owner.promise;
  }
