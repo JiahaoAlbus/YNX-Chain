@@ -509,6 +509,22 @@ test('a missing backend witness never retires a receiptless TypeScript task', ()
  f.api.commands={async executeCommand(_name,request){return restarted.query(request);}};f.api.tasks.executeTask=async value=>{task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);f.emit('end',{execution:{task}});
  await new Promise(resolve=>setTimeout(resolve,100));await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(task.execution.args[3]);
 }));
+test('process end rechecks the original backend witness after a lost TypeScript receipt', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),{pathToFileURL}=require('node:url'),{createTsTaskWitness,install}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let original,serverTask,queries=0,dispatches=0;
+ const prototype={async run(config){serverTask={id:73,options:{config}};server.fireTaskCreatedEvent({taskId:73},serverTask);throw lost;},fireTaskCreatedEvent(){},fireTaskExitedEvent(){}};install(prototype,witness);const server=Object.create(prototype);server.taskManager={get:id=>id===73?serverTask:undefined};
+ f.api.commands={async executeCommand(_name,request){queries++;return witness.query(request);}};f.api.tasks.executeTask=async task=>{dispatches++;original={task};return server.run({...task.definition,_source:task.source,_scope:pathToFileURL(root).toString()});};
+ await assert.rejects(f.runner.start(),error=>error===lost);await waitUntil(()=>queries===1);server.fireTaskExitedEvent({taskId:73},serverTask);
+ f.emit('process',{execution:{task:original.task},exitCode:0});await waitUntil(()=>queries>=2);await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;
+ assert.equal(await f.runner.start(),false);assert.equal(dispatches,1);await fs.access(original.task.execution.args[3]);
+}));
+test('a process-end token without backend proof never retires the original TypeScript task', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),{createTsTaskWitness}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let original,queries=0,dispatches=0;
+ f.api.commands={async executeCommand(_name,request){queries++;return witness.query(request);}};f.api.tasks.executeTask=async task=>{dispatches++;original={task};throw lost;};
+ await assert.rejects(f.runner.start(),error=>error===lost);await waitUntil(()=>queries===1);
+ f.emit('process',{execution:{task:{...original.task,definition:{...original.task.definition,ynxTsRequest:'foreign'}}},exitCode:0});await new Promise(resolve=>setImmediate(resolve));assert.equal(queries,1);
+ f.emit('process',{execution:{task:original.task},exitCode:0});await waitUntil(()=>queries>=2);await new Promise(resolve=>setImmediate(resolve));
+ await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);await fs.access(original.task.execution.args[3]);
+}));
 test('retrying after a transient witness query failure only rechecks the original task', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),{pathToFileURL}=require('node:url'),{createTsTaskWitness,install}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('receipt lost');let original,serverTask,queries=0,dispatches=0;
  const prototype={async run(config){serverTask={id:72,options:{config}};server.fireTaskCreatedEvent({taskId:72},serverTask);throw lost;},fireTaskCreatedEvent(){},fireTaskExitedEvent(){}};install(prototype,witness);const server=Object.create(prototype);server.taskManager={get:id=>id===72?serverTask:undefined};

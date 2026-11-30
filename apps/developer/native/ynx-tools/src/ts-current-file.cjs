@@ -102,7 +102,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if(job.awaitingExecution) {
         if(job.earlyEvents.length<64) job.earlyEvents.push({event,kind}); else job.eventOverflow=true;
       }
-      else if(kind==='end') reconcileOriginal(job);
+      else if(kind==='end' || kind==='process') reconcileOriginal(job);
       return;
     }
     if(job.ownedExecution!==execution) return;
@@ -111,7 +111,8 @@ function createTsCurrentFile(api, context, environment = process.env) {
     if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
   }
   const ended = api.tasks.onDidEndTaskProcess(event => {
-    taskEvent(pending,event,'process');
+    const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event?.execution?.task?.definition?.ynxTsRequest === value.token);
+    if(job) taskEvent(job,event,'process');
   });
   const taskEnded = api.tasks.onDidEndTask(event => {
     const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event?.execution?.task?.definition?.ynxTsRequest === value.token);
