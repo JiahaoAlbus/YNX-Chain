@@ -135,6 +135,7 @@ func validateConsensusPQContracts(s CommittedState, m chain.ConsensusMigrationSt
 	progress := map[string]*pqBFTContractProgress{}
 	usage := map[string][2]int64{}
 	firstUse := map[string]uint64{}
+	deployments := migrationDeploymentIndex{runtime: m.Runtime}
 	for i, entry := range s.PQHistory {
 		if !isPQContractHistory(entry.Transaction) {
 			continue
@@ -166,7 +167,7 @@ func validateConsensusPQContracts(s CommittedState, m chain.ConsensusMigrationSt
 		}
 		if s.LegacyContracts != nil {
 			if original, ok := s.LegacyContracts.Contracts[tx.To]; ok {
-				contract, err := migrationContract(m, tx.To, original)
+				contract, err := migrationContract(m, tx.To, original, &deployments)
 				if err != nil {
 					return err
 				}

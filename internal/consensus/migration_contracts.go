@@ -35,6 +35,45 @@ func cloneLegacyContracts(value *LegacyContracts) *LegacyContracts {
 	return &copy
 }
 
+type migrationDeploymentEvidence struct {
+	owner             string
+	count             int
+	conflictingOwners bool
+}
+
+// Build the index only when a contract reaches the deployment check, so
+// missing compiler material and invalid contract identity can still fail first.
+type migrationDeploymentIndex struct {
+	runtime   *chain.ConsensusRuntimeState
+	byAddress map[string]migrationDeploymentEvidence
+}
+
+func (index *migrationDeploymentIndex) lookup(address string) migrationDeploymentEvidence {
+	if index.byAddress == nil {
+		index.byAddress = make(map[string]migrationDeploymentEvidence, len(index.runtime.Contracts))
+		for _, block := range index.runtime.Blocks {
+			for i := range block.Transactions {
+				tx := &block.Transactions[i]
+				if tx.Type != "contract_deploy" {
+					continue
+				}
+				if _, tracked := index.runtime.Contracts[tx.To]; !tracked {
+					continue
+				}
+				evidence := index.byAddress[tx.To]
+				if evidence.count == 0 {
+					evidence.owner = tx.From
+				} else if evidence.owner != tx.From {
+					evidence.conflictingOwners = true
+				}
+				evidence.count++
+				index.byAddress[tx.To] = evidence
+			}
+		}
+	}
+	return index.byAddress[address]
+}
+
 func migrationContracts(m chain.ConsensusMigrationState) ([]BFTContract, error) {
 	if m.Runtime == nil || len(m.Runtime.Contracts) == 0 {
 		return nil, nil
@@ -45,8 +84,9 @@ func migrationContracts(m chain.ConsensusMigrationState) ([]BFTContract, error) 
 		addresses = append(addresses, address)
 	}
 	sort.Strings(addresses)
+	deployments := migrationDeploymentIndex{runtime: m.Runtime}
 	for _, address := range addresses {
-		value, err := migrationContract(m, address, m.Runtime.Contracts[address])
+		value, err := migrationContract(m, address, m.Runtime.Contracts[address], &deployments)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +95,7 @@ func migrationContracts(m chain.ConsensusMigrationState) ([]BFTContract, error) 
 	return values, nil
 }
 
-func migrationContract(m chain.ConsensusMigrationState, address string, original chain.ContractArtifact) (BFTContract, error) {
+func migrationContract(m chain.ConsensusMigrationState, address string, original chain.ContractArtifact, deployments *migrationDeploymentIndex) (BFTContract, error) {
 	bytecode, err := chain.ValidateConsensusContractMaterial(original, m.ContractMaterials[original.Name])
 	if err != nil {
 		return BFTContract{}, fmt.Errorf("contract %s: %w", address, err)
@@ -63,18 +103,11 @@ func migrationContract(m chain.ConsensusMigrationState, address string, original
 	if address != original.Address || !IsNativeAddress(address) || !IsNativeAddress(original.Deployer) || m.Runtime.Accounts[original.Deployer] == nil || original.DeployedAt.IsZero() {
 		return BFTContract{}, fmt.Errorf("contract %s has unmapped original identity", address)
 	}
-	deployments := 0
-	for _, block := range m.Runtime.Blocks {
-		for _, tx := range block.Transactions {
-			if tx.Type == "contract_deploy" && tx.To == address {
-				if tx.From != original.Deployer {
-					return BFTContract{}, fmt.Errorf("contract %s deployment owner differs from source", address)
-				}
-				deployments++
-			}
-		}
+	evidence := deployments.lookup(address)
+	if evidence.conflictingOwners || (evidence.count > 0 && evidence.owner != original.Deployer) {
+		return BFTContract{}, fmt.Errorf("contract %s deployment owner differs from source", address)
 	}
-	if deployments != 1 {
+	if evidence.count != 1 {
 		return BFTContract{}, fmt.Errorf("contract %s requires exactly one original deployment", address)
 	}
 	for key, value := range original.RuntimeStorage {
@@ -92,8 +125,9 @@ func migrationContractBlockers(m chain.ConsensusMigrationState) []MigrationModul
 		return nil
 	}
 	var result []MigrationModuleBlocker
+	deployments := migrationDeploymentIndex{runtime: m.Runtime}
 	for address, original := range m.Runtime.Contracts {
-		if _, err := migrationContract(m, address, original); err != nil {
+		if _, err := migrationContract(m, address, original, &deployments); err != nil {
 			result = append(result, MigrationModuleBlocker{Module: "contracts/" + address, Records: 1, Reason: err.Error()})
 		}
 	}
