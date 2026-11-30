@@ -299,21 +299,23 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     return { command, flags: args.slice(0, index), debugpy, args: tail, cwd, env: environment(env, request.options?.env) };
   }
   const server = createServer(socket => {
-    sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false;
+    sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false, stopRequested = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
     const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
     const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
     async function start(request) {
       if (admissionUnavailable() || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
       opening = true; seen.add(request.requestId); clearTimeout(handshake);
+      const cancelled = () => Object.assign(Error('Debug session was cancelled before spawn'), { code: 'YNX_DEBUG_CANCELLED_BEFORE_SPAWN' });
+      if (stopRequested) throw cancelled();
       preparing++;
       let data, allocation;
       try {
-        data = await descriptor(request); if (socket.destroyed || admissionUnavailable()) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
-        if (socket.destroyed || admissionUnavailable()) {
+        data = await descriptor(request); if (stopRequested) throw cancelled(); if (socket.destroyed || admissionUnavailable()) throw Error('Debug session was cancelled during preparation'); allocation = await allocateDebugEndpoints(leased);
+        if (socket.destroyed || admissionUnavailable() || stopRequested) {
           try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { faulted = true; reportCleanup(error); throw error; }
           allocation.ports.forEach(port => leased.delete(port));
-          throw Error('Debug session was cancelled during endpoint allocation');
+          if (stopRequested) throw cancelled(); throw Error('Debug session was cancelled during endpoint allocation');
         }
       }
       catch (error) { preparing--; if (error?.code === 'YNX_DEBUG_ENDPOINT_RELEASE_UNKNOWN') { faulted = true; reportCleanup(error); } throw error; }
@@ -352,7 +354,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       try {
         await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release');
         for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof);
-        if (socket.destroyed || admissionUnavailable(session)) throw Error('Debug session was cancelled before spawn');
+        if (stopRequested) throw cancelled(); if (socket.destroyed || admissionUnavailable(session)) throw Error('Debug session was cancelled before spawn');
         child = spawn('/usr/bin/sandbox-exec', ['-p', policy, data.command, ...data.flags, bootstrap, JSON.stringify({ debugpy: data.debugpy, ports: allocation.ports, args: data.args })], { env: data.env, cwd: data.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
         childDone = new Promise(ok => child.once('close', ok));
         child.once('error', fail);
@@ -367,6 +369,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         child.once('close', (code, signal) => { if (!explicitStop) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
         session.receive = async message => {
           if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
+          if (stopRequested) return;
           if (terminated) throw Error('Debug session has ended');
           if (message.op === 'dap') {
             const dap = message.message;
@@ -398,7 +401,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
             const terminalEnv = environment(data.env, request.env);
             await launchVerifiedDebugTerminal({
               verify: async () => { for (const proof of [...pathIdentities, ...(bootstrapProof ? [bootstrapProof] : [])]) await assertWorkspacePathIdentity(proof); },
-              active: () => !terminated && !stopped && !socket.destroyed,
+              active: () => !terminated && !stopped && !stopRequested && !socket.destroyed,
               // Register the exact terminal and its exit observer before
               // yielding so stop() can see and retire the spawned process.
               spawn: () => {
@@ -421,13 +424,14 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       }
     }
     const enqueue = createDebugRpcQueue(async message => {
-      if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); await preparations.track(start(message)); }
+      if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); try { await preparations.track(start(message)); } catch (error) { if (stopRequested && error?.code === 'YNX_DEBUG_CANCELLED_BEFORE_SPAWN') { send({ kind: 'stop-result' }); socket.end(); return; } throw error; } }
       else await session.receive(message);
     }, () => failed || stopped || socket.destroyed || socket.writableEnded, fail);
     socket.on('data', chunk => {
       buffer += chunk.toString('utf8'); if (Buffer.byteLength(buffer) > MAX_FRAME) { fail(Error('Debug RPC exceeded size bound')); return; }
       for (let index; (index = buffer.indexOf('\n')) >= 0;) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+        try { if (JSON.parse(line)?.op === 'stop') stopRequested = true; } catch {}
         enqueue(line);
       }
     });

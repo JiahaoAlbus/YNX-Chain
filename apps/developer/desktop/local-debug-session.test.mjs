@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, cp, writeFile, readFile, realpath, rm } from 'node:fs/p
 import { join, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createLocalIpcSession } from './local-workbench-ipc.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -116,6 +117,11 @@ test('explicit Python debug stop reports cleanup failure before closing its tran
 test('explicit Python debug stop returns its original result before closing', async () => fixture(async f => {
   const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});rpc.close();await until(()=>f.supervisor.activeSessions()===0);
+}));
+test('stop received during Python preparation prevents adapter spawn',{skip:!process.env.YNX_DEBUG_TEST_START_BARRIER,timeout:25000},async()=>fixture(async f=>{
+  const barrier=process.env.YNX_DEBUG_TEST_START_BARRIER,rpc=new Rpc(connect(f.supervisor.path));rpc.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});
+  await until(()=>existsSync(join(barrier,'digest-entered')));rpc.send({op:'stop'});await new Promise(resolve=>setTimeout(resolve,100));await writeFile(join(barrier,'digest-continue'),'go');
+  assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});assert.equal(rpc.messages.some(message=>message.kind==='ready'),false);assert.equal(existsSync(join(barrier,'adapter-spawned')),false);assert.equal(f.supervisor.activeSessions(),0);rpc.close();
 }));
 test('Python debug admission waits for the original in-flight stop', async () => fixture(async f => {
   const original=await admitted(f);original.send({op:'stop'});await until(()=>f.supervisor.sessionStates()[0]?.stopping===true);
