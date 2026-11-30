@@ -3,7 +3,7 @@ const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal
 const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
-  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; this.startTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.openTimeoutMs = 10000; }
+  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; this.startTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.openTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; }
   initialize() {
     if (this.initialized || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => {
@@ -93,22 +93,31 @@ class CppDebugTerminalContribution {
     try { Promise.resolve(record.session?.logger?.error?.(original)).catch(() => {}); } catch {}
     try { Promise.resolve(this.messages?.error('C/C++ debug cleanup failed: ' + String(original?.message ?? original).slice(0, 1000))).catch(() => {}); } catch {}
   }
+  boundedCleanup(operation, message, onTimeout = () => {}) {
+    let timer;
+    return Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => { onTimeout(); reject(Error(message)); }, this.cleanupTimeoutMs);
+    })]).finally(() => clearTimeout(timer));
+  }
   async stopSession(record) {
     if (record.destroyed || !record.session) return;
     if (record.stopPromise) return record.stopPromise;
     const session = record.session;
     if (typeof session.id !== 'string' || !session.id) throw Error('C/C++ debug session identity is missing');
-    record.stopPromise = Promise.resolve().then(async () => {
+    let expired = false;
+    const operation = Promise.resolve().then(async () => {
       let termination;
       // Match the retained Theia manager's stop callback, awaiting its exact
       // backend cleanup rather than accidentally terminating a current session.
       await session.stop(false, () => {
+        if (expired) return;
         termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
         termination.catch(() => {});
       });
-      if (!termination && !record.destroyed) termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
+      if (!termination && !record.destroyed && !expired) termination = Promise.resolve().then(() => this.sessions.debug.terminateDebugSession(session.id));
       await termination;
     });
+    record.stopPromise = this.boundedCleanup(operation, 'C/C++ debug stop timed out; its outcome is unconfirmed.', () => { expired = true; });
     // A failed response can follow a dispatched disconnect or termination.
     // Keep that original outcome until the session is observed destroyed.
     await record.stopPromise;
@@ -133,7 +142,7 @@ class CppDebugTerminalContribution {
         if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
           throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
-          { record.terminalClosePromise ||= closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, record.terminal.terminalId); await record.terminalClosePromise; record.terminalClosed = true; }
+          { record.terminalClosePromise ||= this.boundedCleanup(closeOwnedTerminal(record.terminal, record.terminal.shellTerminalServer, record.terminal.terminalId), 'C/C++ terminal close timed out; its outcome is unconfirmed.'); await record.terminalClosePromise; record.terminalClosed = true; }
         else if (!record.terminalClosed) { record.terminalClosePromise ||= Promise.resolve().then(() => record.terminal?.dispose()); await record.terminalClosePromise; record.terminalClosed = true; }
       } catch (error) { closeFailed = true; closeError = error; }
       if (stopFailed && closeFailed) throw new AggregateError([stopError, closeError], 'C/C++ debug cleanup was not confirmed.', { cause: stopError });

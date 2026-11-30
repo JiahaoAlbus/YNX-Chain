@@ -192,6 +192,19 @@ test('an unacknowledged backend termination is not dispatched again',async()=>{
  await assert.rejects(h.contribution.release(id),error=>error===failure);assert.equal(calls,1);assert.equal(h.contribution.records.has(id),true);
  h.destroyed.fire(session);await h.contribution.release(id,true);assert.equal(h.contribution.records.has(id),false);
 });
+test('a stalled C++ debug stop settles without late backend dispatch or retry',async()=>{
+ const h=setup();h.contribution.cleanupTimeoutMs=10;let release,lateCallback,stops=0,terminations=0;h.contribution.sessions.debug={async terminateDebugSession(){terminations++;}};
+ await h.contribution.prepare(id,'/project');const session={id:'stalled-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},stop(_restart,callback){stops++;lateCallback=callback;return new Promise(resolve=>release=resolve);}};h.created.fire(session);
+ const pending=h.contribution.release(id),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release();await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/stop.*timed out/i);assert.equal(h.counts().close,1);
+ await assert.rejects(h.contribution.release(id),/stop.*timed out/i);lateCallback();release();await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);assert.equal(terminations,0);assert.equal(h.contribution.records.has(id),true);
+});
+test('a stalled C++ terminal close is retained without a second close',async()=>{
+ const h=setup();h.contribution.cleanupTimeoutMs=10;let release,closes=0;await h.contribution.prepare(id,'/project');h.terminal.shellTerminalServer.close=()=>{closes++;return new Promise(resolve=>release=resolve);};
+ const pending=h.contribution.release(id),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release();await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/close.*timed out/i);
+ await assert.rejects(h.contribution.release(id),/close.*timed out/i);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(closes,1);assert.equal(h.contribution.records.has(id),true);
+});
 test('an unacknowledged PTY close is not dispatched again',async()=>{
  const h=setup(),failure=Error('original PTY close unknown');let calls=0;await h.contribution.prepare(id,'/project');
  h.terminal.shellTerminalServer.close=async()=>{calls++;throw failure;};
