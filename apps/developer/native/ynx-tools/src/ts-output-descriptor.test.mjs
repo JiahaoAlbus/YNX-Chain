@@ -105,6 +105,13 @@ test('native descriptor output supports require.resolve for project JSON resourc
  const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');assert.equal(await fsp.readFile(resource,'utf8'),'{"value":42}');
 }));
+test('native descriptor output preserves resolved JSON bytes and cache identity',{skip},()=>fixture(async f=>{
+ const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),resource=path.join(project,'settings.json'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+ await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS',resolveJsonModule:true,esModuleInterop:true}}));await fsp.writeFile(resource,bytes);
+ await fsp.writeFile(source,`import value from './settings.json'; declare const require: any; const resolved=require.resolve('./settings.json'); console.log(value.value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved]?.exports===value);\n`);
+ const identity=await fsp.lstat(source,{bigint:true}),program=compile(ts,project,source,output,{helper:f.helper,expectedSourceIdentity:{dev:identity.dev,ino:identity.ino}}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');assert.deepEqual(await fsp.readFile(resource),bytes);
+}));
 test('native descriptor output preserves resolved JavaScript bytes and Node cache identity',{skip},()=>fixture(async f=>{
  const project=path.join(f.base,'project');await fsp.mkdir(project);const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),source=path.join(project,'main.ts'),asset=path.join(project,'asset.js'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('module.exports = 42;\r\n')]);
  await fsp.writeFile(path.join(project,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));await fsp.writeFile(asset,bytes);

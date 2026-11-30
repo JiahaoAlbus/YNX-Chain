@@ -101,16 +101,16 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   function readProjectBytes(name) {
     const logical=path.resolve(name),resolved=fs.realpathSync(logical);
-    if(!inside(logical,root) || !inside(resolved,root))throw Error('Original JavaScript resource is outside the project.');
-    const before=fs.lstatSync(resolved,{bigint:true});if(!before.isFile() || before.isSymbolicLink())throw Error('Original JavaScript resource changed before reading.');
+    if(!inside(logical,root) || !inside(resolved,root))throw Error('Original runtime resource is outside the project.');
+    const before=fs.lstatSync(resolved,{bigint:true});if(!before.isFile() || before.isSymbolicLink())throw Error('Original runtime resource changed before reading.');
     const fd=fs.openSync(resolved,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
     try {
       const version=fs.fstatSync(fd,{bigint:true}),prior=projectInputs.get(logical)||projectBinaryInputs.get(logical);
-      if(!sameSource(version,before) || prior && (prior.path!==resolved || !sameSource(prior.version,version)))throw Error('Original JavaScript resource changed before reading.');
+      if(!sameSource(version,before) || prior && (prior.path!==resolved || !sameSource(prior.version,version)))throw Error('Original runtime resource changed before reading.');
       const length=Number(version.size),max=require('node:buffer').constants.MAX_LENGTH;
-      if(!Number.isSafeInteger(length) || length<0 || length>=max)throw Error('Original JavaScript resource is too large to read safely.');
+      if(!Number.isSafeInteger(length) || length<0 || length>=max)throw Error('Original runtime resource is too large to read safely.');
       const buffer=Buffer.allocUnsafe(length+1);let used=0;while(used<buffer.length){const count=fs.readSync(fd,buffer,used,buffer.length-used,used);if(!count)break;used+=count;}
-      if(used!==length || !sameSource(fs.fstatSync(fd,{bigint:true}),version) || fs.realpathSync(logical)!==resolved || !sameSource(fs.lstatSync(resolved,{bigint:true}),version))throw Error('Original JavaScript resource changed while reading.');
+      if(used!==length || !sameSource(fs.fstatSync(fd,{bigint:true}),version) || fs.realpathSync(logical)!==resolved || !sameSource(fs.lstatSync(resolved,{bigint:true}),version))throw Error('Original runtime resource changed while reading.');
       projectBinaryInputs.set(logical,{path:resolved,version});return buffer.subarray(0,used);
     } finally { fs.closeSync(fd); }
   }
@@ -201,7 +201,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
-  const packageDataAliases=new Map(), resolvedJsData=new Map(), runtimeJsonInputs=new Map(), extensionlessJsonInputs=new Map(), runtimeReferences=[], importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
+  const packageDataAliases=new Map(), resolvedJsData=new Map(), resolvedJsonData=new Map(), runtimeJsonInputs=new Map(), extensionlessJsonInputs=new Map(), runtimeReferences=[], importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
   function registerPackageData(name) {
     const original=path.resolve(name);
     if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
@@ -250,18 +250,20 @@ function compile(ts, root, file, output, writerOptions = {}) {
     let relative=path.relative(path.dirname(from),name).split(path.sep).join('/');if(!relative.startsWith('./')&&!relative.startsWith('../'))relative='./'+relative;
     runtimeReferences.push({from,name:relative,require:false,...extra});
   }
-  function resolveJsData(name,from) {
+  function resolveNodeData(name,from) {
     if(!name.startsWith('./') && !name.startsWith('../'))return;
     const base=path.resolve(path.dirname(from),name);
     for(const candidate of [base,base+'.js',base+'.json']) {
       if(!inside(candidate,root))return;
-      if(host.fileExists(candidate))return /\.(?:js|cjs|mjs)$/i.test(candidate)?candidate:undefined;
+      if(host.fileExists(candidate))return /\.(?:js|cjs|mjs|json)$/i.test(candidate)?candidate:undefined;
     }
   }
+  function resolveJsData(name,from) {const file=resolveNodeData(name,from);return file && /\.(?:js|cjs|mjs)$/i.test(file)?file:undefined;}
   function registerJsData(original) {
     if(resolvedJsData.has(original))return;
     resolvedJsData.set(original,readProjectBytes(original));
   }
+  function registerJsonData(original) {if(!resolvedJsonData.has(original))resolvedJsonData.set(original,readProjectBytes(original));}
   for (const source of program.getSourceFiles()) {
     if (ts.isJsonSourceFile(source)) { registerPackageData(source.fileName);continue; }
     if (!inside(path.resolve(source.fileName),root) || source.isDeclarationFile) continue;
@@ -270,6 +272,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const scan = node => {
       const isReference=moduleReference(node),resolveOnly=isReference && ts.isCallExpression(node.parent) && isNodeResolveCall(node.parent);
       const jsData=resolveOnly?resolveJsData(node.text,source.fileName):undefined;if(jsData)registerJsData(jsData);
+      const jsonData=resolveOnly?resolveNodeData(node.text,source.fileName):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData);
       if(isReference && !jsData && (node.text.startsWith('./') || node.text.startsWith('../')))runtimeReferences.push({from:source.fileName,name:node.text,require:ts.isCallExpression(node.parent) && isNodeRequireCall(node.parent)});
       if(moduleReference(node) && ts.isCallExpression(node.parent) && isNodeRequireCall(node.parent) &&
           (node.text.startsWith('./') || node.text.startsWith('../')) && !node.text.endsWith('/') && !node.text.endsWith('.json')) {
@@ -285,6 +288,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
           if(node.text.startsWith('#'))queueResolvedRuntime(resolved,source.fileName);
           registerPackageData(resolved);
           const original=path.resolve(resolved);
+          if(resolveOnly && inside(original,root) && original.endsWith('.json'))registerJsonData(original);
           if(ts.isCallExpression(node.parent) && isNodeRequireCall(node.parent) && inside(original,root) && original.endsWith('.json') && path.basename(original)!=='package.json' && !importedJsonSources.has(original)) {
             const text=host.readFile(original);if(typeof text!=='string')throw Error('Original JSON resource is unavailable.');runtimeJsonInputs.set(original,text);
           }
@@ -360,17 +364,20 @@ function compile(ts, root, file, output, writerOptions = {}) {
               const parent=node.parent,call=ts.isCallExpression(parent)&&parent.arguments[0]===node;
               const ownedRequire=call&&isNodeRequireCall(parent,checker);
               const jsData=call&&isNodeResolveCall(parent,checker)?resolveJsData(node.text,candidate):undefined;
+              const jsonData=call&&isNodeResolveCall(parent,checker)?resolveNodeData(node.text,candidate):undefined;if(jsonData?.endsWith('.json'))registerJsonData(jsonData);
               if(jsData)registerJsData(jsData);
               else if(ownedRequire || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent))runtimeReferences.push({from:candidate,name:node.text,require:ownedRequire,fromJs:true,span:{start:node.getStart(js),end:node.end}});
             }
             if(ts.isStringLiteral(node) && node.text.startsWith('#')) {
               const parent=node.parent,call=ts.isCallExpression(parent)&&parent.arguments[0]===node;
               const ownedRequire=call&&isNodeRequireCall(parent,checker);
-              if(ownedRequire || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) {
+              const ownedResolve=call&&isNodeResolveCall(parent,checker);
+              if(ownedRequire || ownedResolve || call&&parent.expression.kind===ts.SyntaxKind.ImportKeyword || ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) {
                 // JS ASTs bound outside the main program lack an inferred
                 // Node format; select the actual call's import/require mode.
-                const mode=ownedRequire?ts.ModuleKind.CommonJS:ts.ModuleKind.ESNext;
+                const mode=ownedRequire||ownedResolve?ts.ModuleKind.CommonJS:ts.ModuleKind.ESNext;
                 const resolved=ts.resolveModuleName(node.text,candidate,projectResolutionOptions,compilerHost,undefined,undefined,mode).resolvedModule?.resolvedFileName;
+                if(ownedResolve && resolved && inside(path.resolve(resolved),root) && resolved.endsWith('.json'))registerJsonData(path.resolve(resolved));
                 queueResolvedRuntime(resolved,candidate,{fromJs:true,span:{start:node.getStart(js),end:node.end}});
               }
             }
@@ -571,6 +578,16 @@ function compile(ts, root, file, output, writerOptions = {}) {
       continue;
     }
     outputs.set(manifest, JSON.stringify({ ...scope, type: emittedType }));
+  }
+  for(const [original,bytes] of resolvedJsonData) {
+    const alias=packageDataAliases.get(original),target=path.join(output,path.relative(root,alias||original));
+    if(path.basename(original)==='package.json' && !alias && outputs.has(target)) {
+      const raw=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,'')),scope=JSON.parse(outputs.get(target).replace(/^\uFEFF/,''));
+      const type=value=>value.type==='module'?'module':'commonjs';
+      if(type(raw)!==type(scope) || ['name',...packageResolutionKeys].some(key=>JSON.stringify(raw[key])!==JSON.stringify(scope[key])))
+        throw Error('Resolved package metadata needs rewriting. Use the configured project runtime/build task.');
+    }
+    outputs.set(target,bytes);
   }
   if (outputFd !== undefined) {
     function invoke(mode, name, text) {

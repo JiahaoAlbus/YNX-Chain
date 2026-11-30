@@ -128,6 +128,76 @@ for(const extension of ['.json',''])test(`CommonJS require.resolve loads a proje
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+for(const extension of ['.json',''])test(`require.resolve preserves JSON bytes and cache identity ${extension?'with':'without'} an extension`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-json-bytes-')));
+ try{
+  const file=path.join(root,'main.ts'),resource=path.join(root,'settings.json'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(resource,bytes);
+  await fs.writeFile(file,`declare const require: any; const fs = require("node:fs"), value = require("./settings${extension}"), resolved = require.resolve("./settings${extension}"); console.log(value.value, fs.readFileSync(resolved).toString("hex") === ${JSON.stringify(bytes.toString('hex'))}, require.cache[resolved]?.exports === value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');assert.deepEqual(await fs.readFile(resource),bytes);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('resolved JSON retains its original bytes when TypeScript also imports it',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-imported-json-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'commonjs',resolveJsonModule:true,esModuleInterop:true}}));
+  await fs.writeFile(path.join(root,'settings.json'),bytes);
+  await fs.writeFile(file,`import value from "./settings.json"; declare const require: any; const resolved = require.resolve("./settings.json"); console.log(value.value, require("node:fs").readFileSync(resolved).toString("hex") === ${JSON.stringify(bytes.toString('hex'))}, require.cache[resolved]?.exports === value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a JavaScript dependency resolves and reads original JSON bytes',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-resolve-json-bytes-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+  await fs.writeFile(path.join(root,'settings.json'),bytes);
+  await fs.writeFile(path.join(root,'helper.js'),`const value=require('./settings.json'), resolved=require.resolve('./settings.json'); module.exports=[value.value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved].exports===value];\n`);
+  await fs.writeFile(file,`declare const require: any; console.log(...require('./helper.js'));\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('package aliases preserve resolved JSON bytes and CommonJS cache identity',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolve-alias-json-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#config':'./settings.json'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',resolveJsonModule:true}}));
+  await fs.writeFile(path.join(root,'settings.json'),bytes);
+  await fs.writeFile(file,`declare const require: any; const value=require('#config'), resolved=require.resolve('#config'); console.log(value.value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved]?.exports===value);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('JavaScript dependencies preserve resolved package-alias JSON bytes',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-resolve-alias-json-')));
+ try{
+  const file=path.join(root,'main.ts'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "value": 42 }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',imports:{'#config':'./settings.json'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',resolveJsonModule:true}}));
+  await fs.writeFile(path.join(root,'settings.json'),bytes);
+  await fs.writeFile(path.join(root,'helper.js'),`const value=require('#config'), resolved=require.resolve('#config'); module.exports=[value.value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved]?.exports===value];\n`);
+  await fs.writeFile(file,`declare const require: any; console.log(...require('./helper.js'));\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('resolved package data preserves raw bytes alongside relocated runtime metadata',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-resolved-package-bytes-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  const bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('{ "type": "commonjs", "imports": { "#helper": "./dist/helper.js" } }\r\n')]);
+  await fs.writeFile(path.join(root,'package.json'),bytes);
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value=42;\n');
+  await fs.writeFile(file,`declare const require: any; import {value} from '#helper'; const pkg=require('../package.json'), resolved=require.resolve('../package.json'); console.log(value,require('node:fs').readFileSync(resolved).toString('hex')===${JSON.stringify(bytes.toString('hex'))},require.cache[resolved]?.exports===pkg,pkg.imports['#helper']);\n`);
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 true true ./dist/helper.js');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('a JavaScript dependency can use require.resolve on a project JSON resource',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-js-require-resolve-')));
  try{
