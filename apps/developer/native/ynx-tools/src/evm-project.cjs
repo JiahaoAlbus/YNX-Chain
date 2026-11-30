@@ -1,10 +1,11 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 // Consume mature project tools through the existing task/terminal lifecycle.
 // No package installation, endpoint, credential or transaction is supplied here.
 function createEvmProject(api, context, environment, t = value => value) {
-  let active, pending, generation = 0, disposed = false;
+  let active, pending, unresolved, generation = 0, disposed = false;
   const ended = new WeakSet();
   const stopping = new WeakSet();
   function stopExecution(task) {
@@ -47,7 +48,7 @@ function createEvmProject(api, context, environment, t = value => value) {
   }
   async function run(action) {
     if (!['build', 'test'].includes(action)) throw Error(t('Choose Build or Test for this EVM project.'));
-    if (pending || active) throw Error(t('An EVM task is already running. Stop it before starting another.'));
+    if (pending || active || unresolved) throw Error(t('An EVM task is already running. Stop it before starting another.'));
     const request = { epoch: ++generation, saved: [] }, epoch = request.epoch;
     pending = request;
     let toolOperation = false;
@@ -120,12 +121,21 @@ function createEvmProject(api, context, environment, t = value => value) {
       const ready = await scope();
       if (ready.root !== project.root || ready.identity !== project.identity || ready.folder !== project.folder) throw Error(t('The EVM project changed. Run the command again.'));
       current();
-      const task = new api.Task({ type: 'ynx-evm', action, tool: selected.kind }, project.folder,
+      request.token = randomUUID();
+      const task = new api.Task({ type: 'ynx-evm', action, tool: selected.kind, ynxEvmRequest: request.token }, project.folder,
         `${selected.label}: ${action}`, 'YNX', execution, []);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Dedicated, clear: true, showReuseMessage: false };
-      toolOperation = true;
-      const started = await api.tasks.executeTask(task);
-      toolOperation = false;
+      // A rejected or missing receipt does not prove the task was not
+      // dispatched. Only its own end event can resolve that uncertainty.
+      request.dispatched = true;
+      let started;
+      try {
+        started = await api.tasks.executeTask(task);
+        if (!started || typeof started !== 'object' || typeof started.terminate !== 'function') throw Error('Original EVM task receipt is unavailable.');
+      } catch (error) {
+        if (!request.ended) unresolved = request;
+        throw error;
+      }
       // Cancellation may win while executeTask is resolving. Terminate only
       // the execution created here, never another project's task/process.
       if (disposed || epoch !== generation) { stopExecution(started); return; }
@@ -140,7 +150,14 @@ function createEvmProject(api, context, environment, t = value => value) {
     } finally { if (pending === request) pending = undefined; }
   }
   function cancel() { generation++; pending?.cancelSave?.(); stopExecution(active); }
-  context.subscriptions.push(api.tasks.onDidEndTask(event => { ended.add(event.execution); if (event.execution === active) active = undefined; }),
+  context.subscriptions.push(api.tasks.onDidEndTask(event => {
+    const execution = event?.execution;
+    if (!execution || typeof execution !== 'object') return;
+    ended.add(execution);
+    const request = [pending, unresolved].find(value => value?.dispatched && value.token === execution.task?.definition?.ynxEvmRequest);
+    if (request) { request.ended = true; if (unresolved === request) unresolved = undefined; }
+    if (execution === active) active = undefined;
+  }),
     { dispose() { disposed = true; cancel(); } });
   return { build: () => run('build'), test: () => run('test'), cancel };
 }

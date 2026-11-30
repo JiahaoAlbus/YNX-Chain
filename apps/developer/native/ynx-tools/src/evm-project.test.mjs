@@ -112,3 +112,24 @@ test('EVM cancellation before queued project saving prevents the save RPC',()=>f
  await writeFile(join(f.root,'foundry.toml'),'');let saves=0;f.document.save=async()=>{saves++;return true;};const pending=f.app.build();f.app.cancel();
  await assert.rejects(pending,/cancelled/);assert.equal(saves,0);assert.equal(f.calls.length,0);
 }));
+
+test('EVM lost launch receipt keeps the original task pending until its matching end',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;const failure=Error('task receipt lost');let original;
+ f.api.tasks.executeTask=async task=>{original=await execute(task);throw failure;};
+ await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;
+ await assert.rejects(f.app.build(),/already running/);f.end({task:{definition:{ynxEvmRequest:'unrelated'}}});
+ await assert.rejects(f.app.build(),/already running/);f.end(original);await f.app.build();assert.equal(f.calls.length,2);
+}));
+
+test('EVM original end before a lost launch receipt permits a new task',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;const failure=Error('task receipt lost');
+ f.api.tasks.executeTask=async task=>{const original=await execute(task);f.end(original);throw failure;};
+ await assert.rejects(f.app.build(),error=>error===failure);f.api.tasks.executeTask=execute;await f.app.build();assert.equal(f.calls.length,2);
+}));
+
+test('EVM missing launch receipt remains pending across cancellation',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let original;
+ f.api.tasks.executeTask=async task=>{original=await execute(task);return undefined;};
+ await assert.rejects(f.app.build(),/receipt is unavailable/);f.api.tasks.executeTask=execute;f.app.cancel();
+ await assert.rejects(f.app.test(),/already running/);assert.equal(original.terminated,0);f.end(original);await f.app.test();assert.equal(f.calls.length,2);
+}));
