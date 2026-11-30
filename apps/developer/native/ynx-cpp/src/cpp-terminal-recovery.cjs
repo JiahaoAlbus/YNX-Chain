@@ -8,13 +8,19 @@ const { StringDecoder } = require('node:string_decoder');
 function createRecoveredTerminal(vscode, journal, control, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8');
   let socket, cursor = 0, attached = false, replayFirst = 0, replayEnd = 0, exitSeen = false, ended, closed = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, retirementUncertain = false, buffer = '', retry, attempts = 0, warned = false, dimensions, pendingHigh = '', inputReceipts = false, legacyInputSent = false, inputSequence = 0, inputPending, inputTimer, replayTimer, inputBytes = 0;
+  let ackResolve, ackTimer;
+  const settleAck = confirmed => {
+    clearTimeout(ackTimer); ackTimer = undefined;
+    if (!confirmed && !retirementUncertain) { retirementUncertain = true; if (!closed) write('\r\n[Original task acknowledgement is unknown; review its original status before retrying.]\r\n'); }
+    if (ackResolve) { const resolve = ackResolve; ackResolve = undefined; resolve(confirmed); }
+  };
   const inputQueue = [];
   const write = text => output.fire(text);
   function send(value) {
     try { if (!socket || socket.destroyed) throw Error('Original terminal connection is unavailable.'); socket.write(JSON.stringify(value) + '\n'); return true; }
     catch {
       if (value.op === 'input' || value.op === 'input-observed' || value.op === 'resize') markInputUnknown();
-      if (value.op === 'ack') { retirementUncertain = true; if (!closed) write('\r\n[Original task acknowledgement is unknown; its record is retained.]\r\n'); }
+      if (value.op === 'ack') settleAck(false);
       socket?.destroy(); return false;
     }
   }
@@ -74,13 +80,14 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         }
         else if (frame?.op === 'input-accepted' && attached && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence) { inputPending.phase = 'confirmation'; if (send({ op: 'input-observed', sequence: frame.sequence })) armInputTimeout(); else markInputUnknown(); }
         else if (frame?.op === 'input-confirmed' && attached && inputPending?.phase === 'confirmation' && frame.sequence === inputPending.sequence) { clearTimeout(inputTimer); inputTimer = undefined; inputBytes -= inputPending.bytes; inputPending = undefined; sendNextInput(); }
-        else if (frame?.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
+        else if (frame?.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; settleAck(true); write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
         else if (frame?.op === 'error' && attached) { if(frame.controlUnknown===true)markInputUnknown();if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
         else { socket.destroy(); return; }
       }
       if (Buffer.byteLength(buffer) > 256 * 1024) socket.destroy();
     });
     socket.on('close', () => {
+      if (ackRequested && !acknowledged) settleAck(false);
       clearTimeout(replayTimer); replayTimer = undefined;
       if (inputPending || legacyInputSent) markInputUnknown();
       else if (inputQueue.length || pendingHigh) { inputQueue.length = 0; inputBytes = 0; inputOverflow = true; if (!closed) write('\r\n[Queued terminal input was not sent; reopen this recovery view before entering more.]\r\n'); }
@@ -111,6 +118,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     },
     setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
+      if (ackRequested && !acknowledged) settleAck(false);
       closed = true; pendingHigh = ''; clearTimeout(retry); clearTimeout(inputTimer); clearTimeout(replayTimer);
       if (attached && !ackRequested) send({ op: 'detach' }); socket?.end();
       options.onClose?.();
@@ -118,6 +126,12 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
-  return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, acknowledge() { if (!attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false; ackRequested = true; return send({ op: 'ack' }); } };
+  return { terminal, pty, get ended() { return !!ended && !ended.recoveryError; }, acknowledge() {
+    if (!attached || !exitSeen || !ended || ended.recoveryError || retirementUncertain || inputPending || ackRequested) return false;
+    ackRequested = true;
+    const result = new Promise(resolve => { ackResolve = resolve; });
+    ackTimer = setTimeout(() => settleAck(false), options.ackTimeoutMs ?? 5000); ackTimer.unref?.();
+    send({ op: 'ack' }); return result;
+  } };
 }
 module.exports = { createRecoveredTerminal };

@@ -76,7 +76,7 @@ test('a completed original terminal reconnects before explicit acknowledgement',
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
- await waitFor(()=>view.ended);await new Promise(resolve=>setTimeout(resolve,700));assert.equal(connections,2);assert.equal(view.acknowledge(),true);await waitFor(()=>acks===1);assert.match(text,/task ended/);
+ await waitFor(()=>view.ended);await new Promise(resolve=>setTimeout(resolve,700));assert.equal(connections,2);assert.equal(await view.acknowledge(),true);await waitFor(()=>acks===1);assert.match(text,/task ended/);
 });
 test('an exit before the advertised replay is complete cannot retire the original task', {timeout:5000}, async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-incomplete-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,acks=0,text='';
@@ -131,6 +131,13 @@ test('a changed exit on reconnect cannot acknowledge the original terminal', {ti
  t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
  await waitFor(()=>text.includes('exit changed'));assert.equal(view.acknowledge(),false);assert.equal(acks,0);
 });
+test('recovered terminal acknowledgement waits for the original owner receipt', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ack-wait-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let original,acks=0;
+ const server=createServer(client=>{let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:frame.cursor})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n');else if(frame.op==='ack'){acks++;original=client;}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>view.ended);let settled=false;const outcome=Promise.resolve(view.acknowledge()).then(value=>(settled=true,value));await waitFor(()=>acks===1);assert.equal(settled,false);original.write(JSON.stringify({op:'acknowledged'})+'\n');assert.equal(await outcome,true);
+});
 test('a lost explicit acknowledgement is not replayed after disconnect', {timeout:5000}, async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-ack-lost-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let connections=0,acks=0;
  const server=createServer(client=>{connections++;client.setEncoding('utf8');client.on('data',data=>{for(const line of data.trim().split('\n')){const frame=JSON.parse(line);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:frame.cursor})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n');else if(frame.op==='ack'){acks++;client.destroy();}}});});
@@ -138,14 +145,22 @@ test('a lost explicit acknowledgement is not replayed after disconnect', {timeou
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){return{show(){pty.open();}};}}};
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
- await waitFor(()=>view.ended);assert.equal(view.acknowledge(),true);await waitFor(()=>acks===1);await new Promise(resolve=>setTimeout(resolve,600));assert.equal(connections,1);assert.equal(view.acknowledge(),false);
+ await waitFor(()=>view.ended);assert.equal(await view.acknowledge(),false);await waitFor(()=>acks===1);await new Promise(resolve=>setTimeout(resolve,600));assert.equal(connections,1);assert.equal(view.acknowledge(),false);
+});
+test('a stalled original acknowledgement remains unknown and a late receipt is observed without replay', {timeout:5000}, async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ack-timeout-'),socket=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex');let original,acks=0,text='';
+ const server=createServer(client=>{let buffer='';client.setEncoding('utf8');client.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='attach')client.write(JSON.stringify({op:'attached',first:0,next:frame.cursor})+'\n'+JSON.stringify({op:'exit',code:0,signal:null})+'\n');else if(frame.op==='ack'){acks++;original=client;}}});});
+ await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject));const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};
+ const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token},{ackTimeoutMs:20});t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});
+ await waitFor(()=>view.ended);assert.equal(await view.acknowledge(),false);assert.equal(acks,1);assert.match(text,/acknowledgement is unknown/i);assert.equal(view.acknowledge(),false);
+ original.write(JSON.stringify({op:'acknowledged'})+'\n');await waitFor(()=>text.includes('terminal acknowledged'));assert.equal(acks,1);assert.equal(view.acknowledge(),false);
 });
 test('synchronous recovered control and acknowledgement write failures retain the original task', {timeout:5000}, async t=>{
  for(const operation of ['input','input-observed','resize','ack']) {
   const base=await mkdtemp('/private/tmp/ynxpty-write-failure-'),socketPath=join(base,'original.sock'),request=randomUUID(),token=randomBytes(32).toString('hex'),server=createServer();await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));
   const socket=new EventEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=value=>{if(JSON.parse(value).op===operation)throw Error('original socket write failed');return true;};socket.destroy=()=>{if(!socket.destroyed){socket.destroyed=true;socket.emit('close');}};socket.end=()=>socket.destroy();let text='';
   const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request,token},{connect:()=>socket});
-  try{socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:operation==='input-observed'})+'\n');if(operation==='ack'){socket.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');assert.equal(view.ended,true);let accepted;assert.doesNotThrow(()=>{accepted=view.acknowledge();});assert.equal(accepted,false);assert.equal(view.acknowledge(),false);}else if(operation==='resize'){assert.doesNotThrow(()=>view.pty.setDimensions({columns:80,rows:24}));assert.match(text,/unknown/i);}else{assert.doesNotThrow(()=>view.pty.handleInput('original'));if(operation==='input-observed')assert.doesNotThrow(()=>socket.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n'));assert.match(text,/unknown/i);}assert.equal(socket.destroyed,true);}
+  try{socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:operation==='input-observed'})+'\n');if(operation==='ack'){socket.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');assert.equal(view.ended,true);let accepted;assert.doesNotThrow(()=>{accepted=view.acknowledge();});assert.equal(await accepted,false);assert.equal(view.acknowledge(),false);}else if(operation==='resize'){assert.doesNotThrow(()=>view.pty.setDimensions({columns:80,rows:24}));assert.match(text,/unknown/i);}else{assert.doesNotThrow(()=>view.pty.handleInput('original'));if(operation==='input-observed')assert.doesNotThrow(()=>socket.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n'));assert.match(text,/unknown/i);}assert.equal(socket.destroyed,true);}
   finally{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});}
  }
 });
@@ -188,7 +203,7 @@ test('real original PTY receives recovered multi-chunk input once in order',{ski
  const program=`const c=require('node:crypto'),h=c.createHash('sha256');let n=0;process.stdin.setRawMode(true);process.stdout.write('RAW_READY\\n');process.stdin.on('data',b=>{n+=b.length;h.update(b);if(n>=${length}){process.stdout.write('HASH:'+h.digest('hex')+'\\n');process.exit(n===${length}?0:2)}});`;
  const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e',program],cwd:base,env:process.env,request,token,socket});await owner.start();
  const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>output+=value);return{show(){pty.open();}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
- try {await waitFor(()=>output.includes('RAW_READY'));view.pty.handleInput(text);await waitFor(()=>view.ended);assert.match(output,new RegExp('HASH:'+expected));await waitFor(()=>view.acknowledge());}
+ try {await waitFor(()=>output.includes('RAW_READY'));view.pty.handleInput(text);await waitFor(()=>view.ended);assert.match(output,new RegExp('HASH:'+expected));assert.equal(await view.acknowledge(),true);}
  finally {view.pty.close();await owner.shutdown();}
 });
 test('recovered view reports an unknown original control and stops sending more input', {timeout:5000}, async t=>{
@@ -222,6 +237,6 @@ test('recovered terminal reconnects, accepts input, and retains output until exp
   const control=journal.listTerminals()[0],first=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY'));first.pty.handleInput('go\n');await waitFor(()=>output.includes('WORK'));
   first.pty.close();await waitFor(()=>!owner.attached);assert.equal(journal.listTerminals().length,1);
   output='';const second=createRecoveredTerminal(vscode,journal,control);await waitFor(()=>output.includes('READY')&&output.includes('WORK'));second.pty.handleInput('\uD83D');second.pty.handleInput('\uDE00\n');await waitFor(()=>output.includes('UNICODE_OK'));second.pty.handleInput('done\n');await waitFor(()=>second.ended);
-  assert.match(output,/FINISHED/);assert.equal(journal.listTerminals().length,1);assert.equal(second.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);second.pty.close();journal.assertClear();
+  assert.match(output,/FINISHED/);assert.equal(journal.listTerminals().length,1);assert.equal(await second.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);second.pty.close();journal.assertClear();
  }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });

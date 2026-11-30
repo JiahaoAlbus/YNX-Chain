@@ -227,7 +227,7 @@ test('a real PTY task survives a liveness listener failure and reconnects to the
   const control=f.journal.listTerminals().find(value=>value.request===request),vscode={EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>output+=value);return{show(){pty.open({columns:80,rows:24});}};}}};
   view=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs').createRecoveredTerminal(vscode,createCppTaskIntent(f.env),control);
   await waitFor(()=>output.includes('ORIGINAL_READY'));process.kill(targetPid,0);view.pty.handleInput('resume\n');await waitFor(()=>view.ended);assert.match(output,/ORIGINAL_RESUMED/);assert.equal(await readFile(calls,'utf8'),'x');
-  assert.equal(view.acknowledge(),true);await waitFor(()=>f.journal.listTerminals().length===0);view.pty.close();const ended=await run.done;assert.equal(ended.code,0,ended.err);f.journal.assertClear();success=true;
+  assert.equal(await view.acknowledge(),true);await waitFor(()=>f.journal.listTerminals().length===0);view.pty.close();const ended=await run.done;assert.equal(ended.code,0,ended.err);f.journal.assertClear();success=true;
  }finally{liveness.close();if(!success){f.retain();view?.pty.close();}}
 });
 test('Windows process tasks use the original owner proxy without leaking its capability to command arguments',async t=>{
@@ -482,7 +482,7 @@ test('a restarted client reconnects to the original real PTY after Theia backend
   const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>{output+=value;});return{show(){pty.open({columns:80,rows:24});}};}}};
   view=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs').createRecoveredTerminal(vscode,createCppTaskIntent(f.env),control);
   await waitFor(()=>output.includes('PTY_READY'));view.pty.handleInput('resume\n');await waitFor(()=>view.ended);assert.match(output,/PTY_RESUMED/);assert.equal(await readFile(calls,'utf8'),'x');
-  const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.deepEqual(history.exit,{code:0,signal:null});assert.equal(view.acknowledge(),true);
+  const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.deepEqual(history.exit,{code:0,signal:null});assert.equal(await view.acknowledge(),true);
   await waitFor(()=>f.journal.listTerminals().length===0);view.pty.close();await waitFor(async()=>{try{await access(join(ipc,control.socketName));return false;}catch(error){if(error.code==='ENOENT')return true;throw error;}});createCppTaskIntent(f.env).assertClear();success=true;
  }finally{
   if(backend.exitCode===null&&backend.signalCode===null){backend.kill('SIGKILL');await backendEnded;}

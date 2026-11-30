@@ -29,6 +29,7 @@ const TEXT = {
   restoreChanged: ['C/C++ task state changed. Check the original task terminal before retrying.', 'C/C++ 任务状态已改变。请先检查原任务终端，再重试。'],
   noRecovered: ['No original C/C++ terminal is available to reconnect.', '没有可重新连接的原 C/C++ 终端。'],
   noAcknowledgement: ['No completed recovered C/C++ terminal can be acknowledged.', '没有可确认的已结束 C/C++ 恢复终端。'],
+  unconfirmedAcknowledgement: ['The original task acknowledgement is unconfirmed. Review its original status before retrying.', '原任务的确认结果尚未确定，请先核对原任务状态再重试。'],
   chooseAcknowledgement: ['Select the recovered task to acknowledge', '选择要确认的已恢复任务'],
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
@@ -549,7 +550,7 @@ function registerCppRun(vscode, context, env) {
     const choices = [...recovered.entries()].filter(([, view]) => view.ended).map(([request, view]) => ({ label: request, view }));
     if (!choices.length) { void vscode.window.showInformationMessage(t('noAcknowledgement')); return; }
     const selected = await vscode.window.showQuickPick(choices, { title: t('chooseAcknowledgement') });
-    if (selected) await selected.view.acknowledge();
+    if (selected && !await selected.view.acknowledge()) throw Error(t('unconfirmedAcknowledgement'));
   });
   void restoreOriginalTerminals(true).catch(error => vscode.window.showErrorMessage(error.message));
   command('ynx.cpp.configureBuildTasks', async () => {
