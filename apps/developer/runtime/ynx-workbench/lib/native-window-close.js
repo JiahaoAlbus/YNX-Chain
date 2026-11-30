@@ -102,7 +102,7 @@ class NativeWindowClose {
             finally { if (!entry.expired && !this.stopped) entry.arm(); }
           }
           current();
-          if (!safe) return false;
+          if (!safe) throw Error('Window shutdown was vetoed.');
           verifyDebugState = await this.persistDebugState?.(current); current();
           const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
           if (this.initialized) { await storeCloseLayout(this.layout, application); current(); }
@@ -110,15 +110,16 @@ class NativeWindowClose {
           await this.storage?.flush?.(); current(); verifyDebug(); this.checkCloseSafety?.();
           await this.stopDebugSessions(current); current(); verifyDebug(); this.checkCloseSafety?.();
           committed = true;
-          return true;
-        } catch { return false; }
+        } catch { /* Keep the window open when any close step fails. */ }
         finally {
-          verifyDebugState?.dispose?.();
+          try { verifyDebugState?.dispose?.(); }
+          catch { committed = false; }
           // DefaultWindowService consumes its veto permission on approval.
           // Persistence is part of this same close transaction: if it fails,
           // continued editing must receive the ordinary dirty-file veto again.
           if (!committed && typeof entry.previousAllowVetoes === 'boolean') this.windows.allowVetoes = entry.previousAllowVetoes;
         }
+        return committed;
         })();
         entry.arm();
         entry.reply = Promise.race([entry.operation, deadline]); this.pendingClose = entry;

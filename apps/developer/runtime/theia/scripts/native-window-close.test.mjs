@@ -8,6 +8,16 @@ const module = {exports:{}};
 const closeRequire = id => id === './bounded-project-context' ? require('../ynx-workbench/lib/bounded-project-context') : require(id);
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require:closeRequire,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('a debug listener disposal failure rejects close and restores the dirty-editor veto',async()=>{
+ const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
+ const windows={allowVetoes:true,async isSafeToShutDown(){this.allowVetoes=false;return true;}};
+ const persist=async()=>{const verify=()=>{};verify.dispose=()=>{throw Error('debug listener disposal failed');};return verify;};
+ const close=new NativeWindowClose(windows,target,undefined,undefined,persist);close.onStart({});
+ try {
+  const result=await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa').then(value=>({value}),error=>({error}));
+  assert.equal(result.value,false);assert.equal(windows.allowVetoes,true);assert.equal(messages.at(-1)?.accepted,false);
+ } finally {close.onStop();}
+});
 test('native close preserves prior layout when actual Theia serialization fails',async()=>{
  const source=await readFile(require.resolve('@theia/core/lib/browser/shell/shell-layout-restorer'),'utf8');
  const part=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from))).trim();
