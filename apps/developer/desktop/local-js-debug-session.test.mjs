@@ -7,7 +7,9 @@ const fullCandidateRuntime=process.env.YNX_JS_TEST_RUNTIME;
 // Exercise the current supervisor while retaining the sealed native PTY and
 // workspace-identity dependencies. Never hot-swap a stored component or App.
 const {registerHooks}=await import('node:module');const {pathToFileURL}=await import('node:url');
-const supervisorUrl=fullCandidateRuntime?pathToFileURL(join(desktop,'local-js-debug-session.mjs')).href:new URL('./local-js-debug-session.mjs',import.meta.url).href;
+// A retained signed runtime can exercise the current source as an explicitly
+// labelled compatibility fixture; it is not a same-version packaged build.
+const supervisorUrl=fullCandidateRuntime&&process.env.YNX_JS_TEST_CURRENT_SUPERVISOR!=='1'?pathToFileURL(join(desktop,'local-js-debug-session.mjs')).href:new URL('./local-js-debug-session.mjs',import.meta.url).href;
 const supervisorDependencies=registerHooks({resolve(specifier,context,next){if(context.parentURL===supervisorUrl&&['./local-debug-session.mjs','./workspace-path-identity.mjs'].includes(specifier))return next(pathToFileURL(join(desktop,specifier)).href,context);return next(specifier,context);}});
 const {createJsDebugSessionSupervisor,trustedJsNodeAncestor}=await import(supervisorUrl);supervisorDependencies.deregister();
 const {localProjectContext,localWorkbenchPathIdentities,localWorkbenchSandboxPolicy,localWorkbenchEnvironment}=await import(join(desktop,'local-workbench.mjs'));const {createLocalIpcSession}=await import(join(desktop,'local-workbench-ipc.mjs'));
