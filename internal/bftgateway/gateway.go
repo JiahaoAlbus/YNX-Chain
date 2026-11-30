@@ -656,9 +656,8 @@ func (g *Gateway) walletStatus(ctx context.Context) (Status, error) {
 	if advancedTo == 0 || ctx.Err() != nil {
 		return status, err
 	}
-	// Status uses only GET. If a single commit landed between the original
-	// reads, collect one complete replacement observation on the same request
-	// context. Never join fields from two observations or retry a submission.
+	// When the chain advances between reads, collect one complete replacement
+	// observation within the same request budget.
 	replacement, _, retryErr := g.walletStatusObservation(ctx)
 	if retryErr != nil {
 		return Status{}, errors.Join(err, retryErr)
@@ -669,8 +668,8 @@ func (g *Gateway) walletStatus(ctx context.Context) (Status, error) {
 	return replacement, nil
 }
 
-// The second return value is set only for a well-formed, single-height forward
-// advance. Invalid or backward observations never trigger a new sample.
+// The second return value is the minimum replacement height from a
+// well-formed forward advance. Other mismatches fail the observation.
 func (g *Gateway) walletStatusObservation(ctx context.Context) (Status, uint64, error) {
 	raw, err := g.identityRPCResult(ctx, "/status", nil, 64<<10)
 	if err != nil {
@@ -711,7 +710,7 @@ func (g *Gateway) walletStatusObservation(ctx context.Context) (Status, uint64, 
 	}
 	if uint64(infoHeight) != status.Height {
 		advancedTo := uint64(0)
-		if uint64(infoHeight) > status.Height && uint64(infoHeight)-status.Height == 1 {
+		if uint64(infoHeight) > status.Height {
 			advancedTo = uint64(infoHeight)
 		}
 		return Status{}, advancedTo, errors.New("CometBFT and ABCI Info observations disagree")
@@ -725,7 +724,7 @@ func (g *Gateway) walletStatusObservation(ctx context.Context) (Status, uint64, 
 	}
 	if height != view.StateHeight || view.StateHeight != infoHeight || view.StateAppHash != fmt.Sprintf("%x", info.Response.LastBlockAppHash) {
 		advancedTo := uint64(0)
-		if height == view.StateHeight && height > infoHeight && height-infoHeight == 1 {
+		if height == view.StateHeight && height > infoHeight {
 			advancedTo = uint64(height)
 		}
 		return Status{}, advancedTo, errors.New("CometBFT and ABCI persistence observations disagree")

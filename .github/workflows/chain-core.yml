@@ -189,7 +189,7 @@ jobs:
           export YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$candidate/ynx-bft-gatewayd"
           (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx ynx-bft-gatewayd > SHA256SUMS)
           wallet_events="$RUNNER_TEMP/ynx-wallet-account-read-events.jsonl"
-          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar)$' ./internal/bftgateway | tee "$wallet_events"
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestEVMAccountReadRejectsSnapshotHeightMismatch|TestWalletCommittedAccountObservation|TestPQIdentityStrictRPCJSONGrammar|TestGatewayStatusResamplesObservedForwardCommits)$' ./internal/bftgateway | tee "$wallet_events"
           go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
           events="$candidate/ynx-comet-process-recovery.jsonl"
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^(TestBootstrapCometProcessCommitsAndColdRestarts|TestBootstrapCometProcessReadBoundAbsentWholeOwner)$' ./cmd/ynx-comet > "$events"; then
@@ -209,6 +209,10 @@ jobs:
           validate(Path(sys.argv[2]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {
               'TestEVMAccountReadRejectsSnapshotHeightMismatch': (),
               'TestPQIdentityStrictRPCJSONGrammar': (),
+              'TestGatewayStatusResamplesObservedForwardCommits': (
+                  'info-one-commit', 'persistence-one-commit', 'info-two-commits',
+                  'persistence-two-commits', 'repeated-advance-stops',
+              ),
               'TestWalletCommittedAccountObservation': (
                   'exact-snapshot', 'bound-absence', 'unexpected-proof', 'unbound-absence', 'absence-at-other-height',
                   'absence-with-values', 'absence-with-success-code', 'absent-pin', 'one-validator', 'height-changed', 'wrong-genesis',

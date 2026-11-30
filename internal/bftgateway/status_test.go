@@ -53,6 +53,8 @@ type walletStatusFixture struct {
 	server           *httptest.Server
 	lastCacheControl string
 	advanceAt        string
+	advanceBy        int
+	advanceSamples   int
 }
 
 func newWalletStatusFixture(t *testing.T) *walletStatusFixture {
@@ -81,23 +83,25 @@ func (f *walletStatusFixture) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET required", 405)
 		return
 	}
-	if r.URL.Path == f.advanceAt {
-		f.advanceAt = ""
-		current, err := f.f.app.Info(r.Context(), &abci.RequestInfo{})
-		if err != nil {
-			f.t.Error(err)
-			http.Error(w, "application Info unavailable", 500)
-			return
-		}
-		if _, err := f.f.app.FinalizeBlock(r.Context(), &abci.RequestFinalizeBlock{Height: current.LastBlockHeight + 1, Time: f.f.commit.Header.Time, NextValidatorsHash: f.f.set.Hash()}); err != nil {
-			f.t.Error(err)
-			http.Error(w, "application finalize unavailable", 500)
-			return
-		}
-		if _, err := f.f.app.Commit(r.Context(), &abci.RequestCommit{}); err != nil {
-			f.t.Error(err)
-			http.Error(w, "application commit unavailable", 500)
-			return
+	if r.URL.Path == f.advanceAt && f.advanceSamples > 0 {
+		f.advanceSamples--
+		for range f.advanceBy {
+			current, err := f.f.app.Info(r.Context(), &abci.RequestInfo{})
+			if err != nil {
+				f.t.Error(err)
+				http.Error(w, "application Info unavailable", 500)
+				return
+			}
+			if _, err := f.f.app.FinalizeBlock(r.Context(), &abci.RequestFinalizeBlock{Height: current.LastBlockHeight + 1, Time: f.f.commit.Header.Time, NextValidatorsHash: f.f.set.Hash()}); err != nil {
+				f.t.Error(err)
+				http.Error(w, "application finalize unavailable", 500)
+				return
+			}
+			if _, err := f.f.app.Commit(r.Context(), &abci.RequestCommit{}); err != nil {
+				f.t.Error(err)
+				http.Error(w, "application commit unavailable", 500)
+				return
+			}
 		}
 	}
 	info, err := f.f.app.Info(r.Context(), &abci.RequestInfo{})
@@ -363,38 +367,55 @@ func TestGatewayStatusRejectsUnknownOrInconsistentObservations(t *testing.T) {
 	}
 }
 
-func TestGatewayStatusResamplesOneObservedForwardCommit(t *testing.T) {
-	for _, stage := range []string{"/abci_info", "/abci_query"} {
-		t.Run(stage, func(t *testing.T) {
+func TestGatewayStatusResamplesObservedForwardCommits(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage      string
+		advance, samples int
+	}{
+		{"info-one-commit", "/abci_info", 1, 1},
+		{"persistence-one-commit", "/abci_query", 1, 1},
+		{"info-two-commits", "/abci_info", 2, 1},
+		{"persistence-two-commits", "/abci_query", 2, 1},
+		{"repeated-advance-stops", "/abci_info", 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newWalletStatusFixture(t)
 			before, err := f.f.app.Info(context.Background(), &abci.RequestInfo{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.mu.Lock()
-			f.advanceAt = stage
+			f.advanceAt, f.advanceBy, f.advanceSamples = tc.stage, tc.advance, tc.samples
 			f.mu.Unlock()
 			code, raw := f.read(t, "/status")
-			if code != http.StatusOK || !originalWalletStatusHealthy(raw, f.build) {
-				t.Fatalf("one forward commit made the Wallet status unavailable: %d %s", code, raw)
-			}
-			var observed struct {
-				Height int64                                `json:"height"`
-				View   consensus.ApplicationPersistenceView `json:"persistenceObservation"`
-			}
 			after, err := f.f.app.Info(context.Background(), &abci.RequestInfo{})
-			if err != nil || json.Unmarshal(raw, &observed) != nil || after.LastBlockHeight != before.LastBlockHeight+1 ||
-				observed.Height != after.LastBlockHeight || observed.View.StateHeight != after.LastBlockHeight ||
-				observed.View.StateAppHash != hex.EncodeToString(after.LastBlockAppHash) {
-				t.Fatal("status did not return the newly matched persistent height and hash", observed, err)
+			if err != nil || after.LastBlockHeight != before.LastBlockHeight+int64(tc.advance*tc.samples) {
+				t.Fatal("test did not observe the intended local commits", after, err)
+			}
+			want := "/status,/validators,/abci_info,"
+			if tc.stage == "/abci_query" {
+				want += "/abci_query,"
+			}
+			want += "/status,/validators,/abci_info"
+			if tc.samples == 2 {
+				if code != http.StatusBadGateway || originalWalletStatusHealthy(raw, f.build) {
+					t.Fatalf("repeated advancement yielded a healthy snapshot: %d %s", code, raw)
+				}
+			} else {
+				var observed struct {
+					Height int64                                `json:"height"`
+					View   consensus.ApplicationPersistenceView `json:"persistenceObservation"`
+				}
+				if code != http.StatusOK || !originalWalletStatusHealthy(raw, f.build) ||
+					json.Unmarshal(raw, &observed) != nil || observed.Height != after.LastBlockHeight ||
+					observed.View.StateHeight != after.LastBlockHeight ||
+					observed.View.StateAppHash != hex.EncodeToString(after.LastBlockAppHash) {
+					t.Fatalf("status did not return the complete replacement snapshot: %d %s", code, raw)
+				}
+				want += ",/abci_query"
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			want := "/status,/validators,/abci_info,"
-			if stage == "/abci_query" {
-				want += "/abci_query,"
-			}
-			want += "/status,/validators,/abci_info,/abci_query"
 			if strings.Join(f.reads, ",") != want {
 				t.Fatal("non-bounded or unexpected status resampling", f.reads)
 			}
