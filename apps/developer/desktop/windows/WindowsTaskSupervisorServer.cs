@@ -57,7 +57,7 @@ internal sealed class WindowsTaskSupervisorServer
             {
                 if (!frame.GetProperty("cursor").TryGetInt64(out var cursor)) throw new ArgumentException("Invalid output cursor.");
                 var state = owner.Inspect(request, cursor);
-                response = new { op = "snapshot", request, first = state.First, next = state.Next, gap = cursor < state.First, ended = state.Ended, code = state.ExitCode, unknown = state.Unknown, outputUnavailable = state.OutputUnavailable, draining = state.Draining,
+                response = new { op = "snapshot", request, first = state.First, next = state.Next, gap = cursor < state.First, ended = state.Ended, code = state.ExitCode, unknown = state.Unknown, outputUnavailable = state.OutputUnavailable, draining = state.Draining, firstFailure = state.FirstFailure,
                     output = state.Output.Select(chunk => new { offset = chunk.Offset, data = Convert.ToBase64String(chunk.Bytes) }).ToArray() };
             }
             else if (op == "ack") { owner.Acknowledge(request); response = new { op = "acknowledged", request }; }

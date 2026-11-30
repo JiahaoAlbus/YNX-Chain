@@ -24,7 +24,7 @@ internal sealed class WindowsTaskSupervisor
     Operation? operation;
     string? preparedRequest;
     internal sealed record Chunk(long Offset, byte[] Bytes);
-    internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable, bool Draining);
+    internal sealed record Snapshot(string Request, long First, long Next, IReadOnlyList<Chunk> Output, bool Ended, uint? ExitCode, bool Unknown, bool OutputUnavailable, bool Draining, string? FirstFailure = null);
     // Byte-bounded replay prevents one allocation per output frame from
     // growing without bound when a terminal emits many very small frames.
     internal sealed class ReplayBuffer
@@ -243,19 +243,20 @@ internal sealed class WindowsTaskSupervisor
             if (state.Request != request || cursor < 0 || cursor > state.Output.Next) throw new IOException("Original task identity or output cursor changed.");
             var bytes = state.Output.Read(cursor);
             var output = bytes.Length == 0 ? Array.Empty<Chunk>() : new[] { new Chunk(Math.Max(cursor, state.Output.First), bytes) };
-            return new Snapshot(request, state.Output.First, state.Output.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended);
+            return new Snapshot(request, state.Output.First, state.Output.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended, journal.FirstFailure(request));
         }
     }
     Snapshot ColdSnapshot(string request, long cursor, bool ended, uint? code, bool unknown)
     {
+        var firstFailure = journal.FirstFailure(request);
         WindowsTaskTranscript.Capture? capture;
         try { capture = journal.ReadTranscript(request); }
-        catch (IOException) { return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, true, true, false); }
-        if (capture == null) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown, true, false);
+        catch (IOException) { return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, true, true, false, firstFailure); }
+        if (capture == null) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown, true, false, firstFailure);
         var incomplete = !capture.Complete || !capture.Sealed; var unavailable = incomplete || capture.Truncated;
-        if (cursor > capture.Bytes.Length) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown || incomplete, true, false);
+        if (cursor > capture.Bytes.Length) return new Snapshot(request, cursor, cursor, Array.Empty<Chunk>(), ended, code, unknown || incomplete, true, false, firstFailure);
         var output = cursor == capture.Bytes.Length ? Array.Empty<Chunk>() : new[] { new Chunk(cursor, capture.Bytes[(int)cursor..]) };
-        return new Snapshot(request, 0, capture.Bytes.Length, output, ended, code, unknown || incomplete, unavailable, false);
+        return new Snapshot(request, 0, capture.Bytes.Length, output, ended, code, unknown || incomplete, unavailable, false, firstFailure);
     }
     public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
     { lock (gate) return (journal.ActiveRequest(), journal.Unreviewed()); }

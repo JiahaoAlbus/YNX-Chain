@@ -10,6 +10,12 @@ function fixture(onFrame) {
  toHost.setEncoding('utf8');toHost.on('data',chunk=>{buffer+=chunk;for(let at;(at=buffer.indexOf('\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);onFrame(frame,toClient);}});
  return {channel:createTaskRelayClient(stream),toClient};
 }
+test('task relay preserves a bounded original failure and rejects invalid failure data',async t=>{
+ for(const value of ['original failure',null,7,'x'.repeat(2049)])await t.test(typeof value==='string'&&value.length>2048?'oversized':String(value),async()=>{
+  const request='12345678-1234-1234-1234-123456789abc',response={op:'snapshot',request,first:0,next:0,gap:false,ended:false,unknown:true,outputUnavailable:true,draining:false,output:[],firstFailure:value};
+  const {channel}=fixture((_frame,out)=>out.write(JSON.stringify(response)+'\n'));try{const call=channel.call({op:'inspect',request,cursor:0});if(value===7||typeof value==='string'&&value.length>2048)await assert.rejects(call);else assert.equal((await call).firstFailure,value);}finally{channel.close();}
+ });
+});
 test('task relay serializes calls and preserves the original request',async()=>{
  const seen=[],request='12345678-1234-1234-1234-123456789abc';
  const {channel}=fixture((frame,out)=>{seen.push(frame);setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});

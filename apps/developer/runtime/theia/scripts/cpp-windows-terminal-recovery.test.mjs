@@ -3,6 +3,18 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
+test('Windows recovery shows the original first failure without terminal control bytes',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:true,firstFailure:'original\u001b[31m failure\nretained'};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});try{await waitFor(()=>viewUi.text().includes('failure'));assert.match(viewUi.text(),/original.*failure.*retained/);assert.equal(viewUi.text().includes('\u001b'),false);assert.equal(calls.some(frame=>frame.op==='input'||frame.op==='ack'),false);}finally{view.pty.close();}
+});
+test('a confirmed first failure is shown once across repeated Windows recovery polls',async()=>{
+ const request=randomUUID();let inspections=0;const channel={async call(){inspections++;return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false,firstFailure:'original failure'};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});try{await waitFor(()=>inspections>=3);assert.equal(viewUi.text().split('original failure').length-1,1);}finally{view.pty.close();}
+});
+test('a changed Windows first failure does not advance the original output cursor',async()=>{
+ const request=randomUUID(),calls=[];let polls=0;const channel={async call(frame){calls.push(frame);if(frame.op!=='inspect')return{op:'control-accepted',request};polls++;const data=polls===1?'QQ==':'Qg==';return{op:'snapshot',request,first:0,next:polls,output:[{offset:polls-1,data}],ended:false,unknown:false,outputUnavailable:false,firstFailure:polls===1?'first':'changed'};}};
+ const viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10});try{await waitFor(()=>polls>=3);assert.deepEqual(calls.filter(frame=>frame.op==='inspect').slice(0,3).map(frame=>frame.cursor),[0,1,1]);assert.doesNotMatch(viewUi.text(),/changed/);assert.match(viewUi.text(),/recovery is unavailable/i);}finally{view.pty.close();}
+});
 test('closing a recovered Windows terminal twice notifies its owner once',async()=>{
  const request=randomUUID();let closes=0;const channel={async call(){return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:true};}};
  const view=createWindowsRecoveredTerminal(ui().vscode,channel,request,{onClose:()=>closes++});view.pty.close();view.pty.close();assert.equal(closes,1);

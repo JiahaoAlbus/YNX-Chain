@@ -553,7 +553,7 @@ var failedJournal = new FixtureJournal(); var failedRequest = Guid.NewGuid().ToS
 var failedOwner = new WindowsTaskSupervisor(failedJournal, Environment.CurrentDirectory, () => new ProcessStartInfo(Path.Combine(Environment.CurrentDirectory, "ynx-missing-worker-for-test")) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true });
 failedOwner.Prepare(failedRequest); var failedFrame = JsonSerializer.Serialize(new { op = "start", request = failedRequest, command = Environment.ProcessPath, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string, string>(), cols = 80, rows = 24 });
 try { await failedOwner.StartAsync(failedRequest, failedFrame); throw new Exception("Missing worker started."); } catch (System.ComponentModel.Win32Exception) { }
-Check(failedOwner.Inspect(failedRequest, 0).Unknown && failedJournal.FirstFailure != null && failedJournal.ActiveRequest() == failedRequest, "Original worker failure was not retained.");
+Check(failedOwner.Inspect(failedRequest, 0).Unknown && failedOwner.Inspect(failedRequest, 0).FirstFailure == failedJournal.FirstFailure && failedJournal.FirstFailure != null && failedJournal.ActiveRequest() == failedRequest, "Original worker failure was not retained.");
 
 var testNode = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_NODE");
 var testWorker = Environment.GetEnvironmentVariable("YNX_CONPTY_TEST_WORKER");
@@ -622,7 +622,7 @@ if (!string.IsNullOrEmpty(testNode) && !string.IsNullOrEmpty(testWorker) && !str
     });
     uncertainOwner.Prepare(uncertainRequest); var uncertainFrame = JsonSerializer.Serialize(new { op = "start", request = uncertainRequest, command = testNode, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = testEnvironment, cols = 80, rows = 24 }); await uncertainOwner.StartAsync(uncertainRequest, uncertainFrame);
     var uncertainLimit = DateTime.UtcNow + TimeSpan.FromSeconds(10); while (!uncertainOwner.Inspect(uncertainRequest, 0).Ended) { if (DateTime.UtcNow > uncertainLimit) throw new Exception("Original exit did not reconcile the earlier unknown."); await Task.Delay(20); }
-    Check(!uncertainOwner.Inspect(uncertainRequest, 0).Unknown && uncertainJournal.FirstFailure == "first control error" && uncertainJournal.Finishes == 1, "Original exit or first cause was lost."); uncertainOwner.Acknowledge(uncertainRequest);
+    Check(!uncertainOwner.Inspect(uncertainRequest, 0).Unknown && uncertainOwner.Inspect(uncertainRequest, 0).FirstFailure == "first control error" && uncertainJournal.FirstFailure == "first control error" && uncertainJournal.Finishes == 1, "Original exit or first cause was lost."); uncertainOwner.Acknowledge(uncertainRequest);
     var journal = new FixtureJournal();
     var supervisor = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => {
         var options = new ProcessStartInfo(testNode) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -764,6 +764,7 @@ sealed class FixtureJournal : IWindowsTaskJournal
     public bool RetirementPending(string request) => retiring.Contains(request);
     public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
     public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
+    string? IWindowsTaskJournal.FirstFailure(string request) => FirstFailure;
     public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }
 }
 

@@ -5,7 +5,7 @@ const { StringDecoder } = require('node:string_decoder');
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
-  let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
+  let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '', firstFailureSeen;
   const write = value => { if (!closed) output.fire(value); };
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
   async function inspect(frame) {
@@ -46,6 +46,8 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       await rpc({ op: 'inspect', request, cursor }, false, state => {
       if (closed) return;
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean' || state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) throw Error('Invalid original task state.');
+      if (state.firstFailure != null && (typeof state.firstFailure !== 'string' || state.firstFailure.length > 2048)) throw Error('Invalid original task first failure.');
+      if (firstFailureSeen !== undefined && state.firstFailure !== firstFailureSeen) throw Error('Original task first failure changed.');
       if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) throw Error('Invalid original task exit.');
       // Validate the whole response before committing cursor or visible text.
       // Otherwise a truncated response can consume output that a later read
@@ -61,6 +63,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) losePartialInput();
       if (ready) warnings.clear();
+      if (state.firstFailure != null && firstFailureSeen === undefined) { firstFailureSeen = state.firstFailure; warning('Original task first failure: ' + state.firstFailure.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')); }
       if (state.outputUnavailable) warning(state.unknown ? 'Original task outcome is unknown and some output is unavailable.' : 'Some original task output is unavailable.');
       if (cursor < state.first) { write(decoder.end()); write('\r\n[Earlier original task output is unavailable.]\r\n'); cursor = state.first; }
       for (const bytes of pieces) { cursor += bytes.length; write(decoder.write(bytes)); }

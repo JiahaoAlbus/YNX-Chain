@@ -28,6 +28,7 @@ internal interface IWindowsTaskJournal
     string? ActiveRequest();
     uint? UnreviewedExit(string request);
     IReadOnlyDictionary<string, uint> Unreviewed();
+    string? FirstFailure(string request);
     void BeginRetirement(string request);
     bool RetirementPending(string request);
     void Acknowledge(string request);
@@ -246,6 +247,8 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     public uint? UnreviewedExit(string request) { using var stream = Open(); return Replay(stream).Unreviewed.TryGetValue(request, out var code) ? code : null; }
     [SupportedOSPlatform("windows")]
     public IReadOnlyDictionary<string, uint> Unreviewed() { using var stream = Open(); return new Dictionary<string, uint>(Replay(stream).Unreviewed); }
+    [SupportedOSPlatform("windows")]
+    public string? FirstFailure(string request) { using var stream = Open(); return Replay(stream).Failures.TryGetValue(request, out var failure) ? failure : null; }
     [SupportedOSPlatform("windows")]
     public void BeginRetirement(string request) => Transition(request, "retire");
     [SupportedOSPlatform("windows")]
