@@ -46,9 +46,12 @@ func TestStaticEVMCallerRequiresOriginalContext(t *testing.T) {
 		{caller, caller},
 		{" " + strings.ToUpper(leadingZero) + " ", leadingZero},
 		{"0x" + strings.Repeat("0", 40), "0x" + strings.Repeat("0", 40)},
-		{" Legacy-Builder ", evmAddressForLog("legacy-builder")},
-		{"0x" + strings.Repeat("g", 40), evmAddressForLog("0x" + strings.Repeat("g", 40))},
+		{" Legacy-Builder ", "0x" + hashParts("evm-address", "legacy-builder")[:40]},
+		{"0x" + strings.Repeat("f", 39) + "g", "0x" + hashParts("evm-address", "0x"+strings.Repeat("f", 39)+"g")[:40]},
 	} {
+		if address := evmAddressForLog(tc.input); address != tc.address {
+			t.Fatalf("log caller %q: got %s, want %s", tc.input, address, tc.address)
+		}
 		stateful, err := ExecuteBoundedContract(code, "0x00000000", tc.input, nil)
 		if err != nil || stateful.EncodedResult != "0x"+strings.Repeat("0", 24)+tc.address[2:] || stateful.StepCount != 6 {
 			t.Fatalf("stateful caller %q: got %+v (%v), want %s", tc.input, stateful, err, tc.address)
