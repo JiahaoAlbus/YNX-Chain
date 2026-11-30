@@ -7,10 +7,28 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import vm from 'node:vm';
 const require=createRequire(import.meta.url);
 const {LocalWorkbenchStorageStore,MAX_VALUE}=require('../../ynx-workbench/lib/local-workbench-storage-store');
 const {LocalWorkbenchStorage}=require('../../ynx-workbench/lib/local-workbench-storage');
 async function fixture(task){const root=await realpath(await mkdtemp('/private/tmp/ynx-local-ui-store-'));try{const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});const projectId='12345678-1234-1234-1234-123456789abc';await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,THEIA_CONFIG_DIR:profile,YNX_LOCAL_PROJECT_ID:projectId};await task({root,workspace,profile,env,store:new LocalWorkbenchStorageStore(env)});}finally{await rm(root,{recursive:true,force:true});}}
+test('failed native layout serialization preserves the real project archive and a retry persists both perspectives',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['original.cpp']});await store.setData('perspective-layouts',{prior:'retained'});
+ const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),messages=[];
+ const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}},storage=new LocalWorkbenchStorage({},store,{error:assert.fail},target);
+ const source=await readFile(require.resolve('@theia/core/lib/browser/shell/shell-layout-restorer'),'utf8');
+ const part=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))).trim();
+ const methods=vm.runInNewContext('({'+part('    storeLayout(app) {','    storePerspectiveLayouts(app) {')+','+part('    storePerspectiveLayouts(app) {','    async restoreLayout(app) {')+'})',{exports:{PERSPECTIVE_LAYOUTS_STORAGE_KEY:'perspective-layouts'}});
+ let broken=true;const layout={...methods,shouldStoreLayout:true,storageKey:'layout',storageService:storage,logger:{info(){},warn(){},error(){}},
+  perspectiveService:{defaultPerspectiveId:'default',getActivePerspectiveId:()=> 'default',getSavedPerspectiveIds:()=>['default','other'],getSavedLayout:()=>({tab:'other.cpp'})},
+  deflate(value){if(broken && value.tab==='other.cpp')throw Error('original widget state unavailable');return JSON.stringify(value);}};
+ const nativeModule={exports:{}};vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js',import.meta.url),'utf8'),{module:nativeModule,require,setTimeout,clearTimeout});
+ const close=new nativeModule.exports.NativeWindowClose({isSafeToShutDown:async()=>true},target,layout,storage);
+ try{close.onStart({shell:{getLayoutData:()=>({tab:'active.cpp'})}});close.onDidInitializeLayout();assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);
+  assert.deepEqual(await readFile(archive),before);broken=false;assert.equal(await target.__ynxLocalWorkbenchClose('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),true);
+  const restored=await new LocalWorkbenchStorageStore(env).getData('perspective-layouts');assert.equal(restored.found,true);assert.equal(JSON.parse(restored.value.layouts.default).tab,'active.cpp');assert.equal(JSON.parse(restored.value.layouts.other).tab,'other.cpp');
+ }finally{close.onStop();}
+}));
 test('live project layout refuses a replacement workspace at the original path',async()=>fixture(async({store,workspace,profile})=>{
  await store.setData('layout',{tabs:['original.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),original=workspace+'-original';await rename(workspace,original);await mkdir(workspace,{mode:0o700});
  await assert.rejects(store.getData('layout'),/directory.*changed/i);await assert.rejects(store.setData('layout',{tabs:['replacement.cpp']}),/directory.*changed/i);assert.deepEqual(await readFile(archive),before);
