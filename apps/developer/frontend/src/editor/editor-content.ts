@@ -9,6 +9,15 @@ export function savedWorkspaceIsCurrent(savedProjectId: string, savedKey: string
   return savedProjectId === currentProjectId && savedKey === currentKey;
 }
 
+export async function settleProjectSave<T>(projectId: string, currentProjectId: () => string, request: () => Promise<T>, success: (value: T) => void, failure: (error: unknown) => void): Promise<void> {
+  try {
+    const value = await request();
+    if (currentProjectId() === projectId) success(value);
+  } catch (error) {
+    if (currentProjectId() === projectId) failure(error);
+  }
+}
+
 export type PendingEditorContent = { projectId: string; files: Map<string, string> };
 export function stageEditorContent(pending: PendingEditorContent, projectId: string, path: string, content: string): void {
   if (pending.projectId !== projectId) { pending.projectId = projectId; pending.files.clear(); }

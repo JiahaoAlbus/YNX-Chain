@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, applyEditorContent, mergePendingEditorContent, savedWorkspaceIsCurrent, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, applyEditorContent, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
 
 test('queued edits update their original file even after the active tab changes', () => {
   const project = { id: 'one', active: 'b.ts', revision: 4, files: { 'a.ts': 'a', 'b.ts': 'b' } };
@@ -17,6 +17,22 @@ test('a save acknowledgement applies only to the same project and snapshot', () 
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'one', 'snapshot'), true);
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'two', 'snapshot'), false);
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'one', 'edited'), false);
+});
+
+test('autosave completion and failure cannot update a different project', async () => {
+  let current = 'one', resolve, reject; const seen = [];
+  const request = () => new Promise((yes, no) => { resolve = yes; reject = no; });
+  const done = settleProjectSave('one', () => current, request, value => seen.push(value), error => seen.push(error));
+  current = 'two'; resolve({ revision: 5 }); await done;
+  assert.deepEqual(seen, []);
+  current = 'one';
+  const failed = settleProjectSave('one', () => current, request, value => seen.push(value), error => seen.push(error));
+  current = 'two'; reject(new Error('old project failed')); await failed;
+  assert.deepEqual(seen, []);
+  current = 'one';
+  const success = settleProjectSave('one', () => current, request, value => seen.push(value), error => seen.push(error));
+  resolve({ revision: 6 }); await success;
+  assert.deepEqual(seen, [{ revision: 6 }]);
 });
 
 test('a close snapshot includes uncommitted editor events without carrying them across projects', () => {
