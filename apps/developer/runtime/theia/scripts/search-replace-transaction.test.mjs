@@ -2,17 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const { replaceBatch } = require('../../ynx-workbench/lib/search-replace-transaction');
 const { ReferenceCollection } = require('@theia/core/lib/common/reference');
 const { Emitter } = require('@theia/core/lib/common/event');
-function fixture() {
-  const rows=['a','b'].map(fileUri=>({fileUri,lineText:'old',character:1,length:3}));
+function fixture(resources=['a','b']) {
+  const rows=resources.map(fileUri=>({fileUri,lineText:'old',character:1,length:3}));
   const gate={};gate.started=new Promise(resolve=>gate.entered=resolve);gate.wait=new Promise(resolve=>gate.release=resolve);
   let reads=0,applies=0,saves=0,disposals=0,removed=0;const errors=[];
   const models=new Map(rows.map(row=>[row.fileUri,{getVersionId:()=>1,getValueInRange:()=> 'old'}]));
-  const documents=new Map(rows.map(row=>{const events=new Emitter();const document={textEditorModel:models.get(row.fileUri),dirty:false,onDirtyChanged:events.event,dispose(){disposals++;events.dispose();},setDirty(value){this.dirty=value;events.fire();}};return [row.fileUri,document];}));
+  const documents=new Map(rows.map(row=>{const events=new Emitter();const document={textEditorModel:models.get(row.fileUri),dirty:false,version:1,getText:()=> 'new',onContentChanged:events.event,onDirtyChanged:events.event,dispose(){disposals++;events.dispose();},setDirty(value){this.dirty=value;events.fire();}};return [row.fileUri,document];}));
   const collection=new ReferenceCollection(async uri=>documents.get(uri));for(const row of rows)row.parent={children:[row]};
   const widget={resultTree:new Map(rows.map(row=>[row.fileUri,row])),searchTerm:'old',_replaceTerm:'new',
     confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:3}),removeNode(){removed++;},
@@ -77,6 +81,48 @@ test('a silently unsuccessful model save keeps search results and unsaved replac
  assert.equal(f.collection.get('b'),f.documents.get('b'),'the unsaved model must not be disposed');
  const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');assert.throws(()=>assertNoPendingSearchReplacements(),/unsaved/i);
  f.documents.get('b').setDirty(false);assert.equal(f.collection.get('b'),undefined);assert.doesNotThrow(()=>assertNoPendingSearchReplacements());
+});
+test('review action opens the retained original model and requests its draft backup',async()=>{
+ const f=fixture(),opened=[];let backups=0,done;const completed=new Promise(resolve=>done=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{f.documents.get('a').dirty=false;};
+ f.widget.ynxSearchMessages.error=(message,action)=>{f.errors.push(message);return Promise.resolve(action);};
+ f.deps.open=async resource=>{opened.push(resource);return {editor:{document:f.documents.get(resource)}};};
+ f.deps.backup=async()=>{backups++;done();};
+ try{const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await completed;
+  assert.deepEqual(opened,['b']);assert.equal(backups,1);assert.equal(f.collection.get('b'),f.documents.get('b'));assert.equal(f.counts().removed,0);
+ }finally{f.documents.get('b').setDirty(false);}
+});
+test('reviewed unsaved replacement reaches the original draft store and survives store reopen',async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-search-draft-'))),workspace=join(root,'workspace'),profile=join(root,'profile');
+ await mkdir(workspace);await mkdir(profile);const a=join(workspace,'a.txt'),b=join(workspace,'b.txt');await writeFile(a,'old');await writeFile(b,'old');
+ const uris=[pathToFileURL(a).href,pathToFileURL(b).href],f=fixture(uris),rpcModule={exports:{}},recoveryModule={exports:{}};
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js',import.meta.url),'utf8'),{module:rpcModule,require});
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module:recoveryModule,require:name=>name==='./draft-recovery-rpc'?rpcModule.exports:require(name),setTimeout,clearTimeout,Date});
+ const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store'),options={workspace,profile,processLease:async(_directory,task)=>task()},store=new DraftRecoveryStore(options),created=new Emitter(),editors={all:[],onCreated:created.event};
+ const recovery=new recoveryModule.exports.DraftRecoveryContribution(editors,rpcModule.exports.createDraftApi(store),{warn(){}},{reachedState:async()=>{}});recovery.onStart();await recovery.whenRestored();
+ let finish,fail;const backedUp=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{f.documents.get(uris[0]).dirty=false;};f.widget.ynxSearchMessages.error=(_message,action)=>Promise.resolve(action);
+ f.deps.open=async resource=>{const widget={editor:{document:f.documents.get(resource)},getResourceUri:()=>({toString:()=>resource}),onDispose:()=>({dispose(){}})};editors.all.push(widget);created.fire(widget);return widget;};
+ f.deps.backup=async()=>{try{await recovery.flush();finish();}catch(error){fail(error);throw error;}};
+ try{const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await backedUp;
+  const reopened=await new DraftRecoveryStore(options).list();assert.equal(reopened.status,'ready');assert.ok(reopened.entries.some(entry=>entry.uri===uris[1] && entry.text==='new'));assert.equal(f.documents.get(uris[1]).dirty,true);
+ }finally{for(const record of recovery.tracked.values()){clearTimeout(record.timer);record.content?.dispose();record.dirty?.dispose();}f.documents.get(uris[1]).setDirty(false);await recovery.serial;created.dispose();await rm(root,{recursive:true,force:true});}
+});
+test('dismissing the recovery action never opens or writes another file',async()=>{
+ const f=fixture();let opened=0,backups=0;
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{f.documents.get('a').dirty=false;};f.widget.ynxSearchMessages.error=()=>Promise.resolve(undefined);
+ f.deps.open=async()=>{opened++;};f.deps.backup=async()=>{backups++;};
+ try{const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await new Promise(resolve=>setImmediate(resolve));assert.equal(opened,0);assert.equal(backups,0);assert.equal(f.collection.get('b'),f.documents.get('b'));}
+ finally{f.documents.get('b').setDirty(false);}
+});
+test('review still backs up opened models when another original cannot be opened',async()=>{
+ const f=fixture(),opened=[];let backups=0,done;const completed=new Promise(resolve=>done=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};f.widget.ynxSearchMessages.error=(message,action)=>{f.errors.push(message);return Promise.resolve(action);};
+ f.deps.open=async resource=>{opened.push(resource);if(resource==='b')throw Error('editor unavailable');return {editor:{document:f.documents.get(resource)}};};
+ f.deps.backup=async()=>{backups++;done();};
+ try{const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await completed;await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(opened,['b','a']);assert.equal(backups,1);assert.ok(f.errors.some(message=>/could not be confirmed/i.test(message)));assert.equal(f.collection.get('b'),f.documents.get('b'));
+ }finally{f.documents.get('a').setDirty(false);f.documents.get('b').setDirty(false);}
 });
 test('a failed bulk edit that leaves a dirty model retains it for user recovery',async()=>{
  const f=fixture(),{assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');

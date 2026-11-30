@@ -8,12 +8,28 @@ function releaseCleanModel(record) {
   retainedModels.delete(record.document);
   try { record.listener?.dispose(); } catch {}
 }
-function retainDirtyModel(reference) {
+function retainDirtyModel(reference, resource) {
   const document = reference.object, prior = retainedModels.get(document);
-  if (prior) { try { reference.dispose(); } catch {} return; }
-  const record = { document, reference }; retainedModels.set(document, record);
+  if (prior) { try { reference.dispose(); } catch {} return prior; }
+  const record = { document, reference, resource }; retainedModels.set(document, record);
   try { if (typeof document.onDirtyChanged === 'function') record.listener = document.onDirtyChanged(() => releaseCleanModel(record)); } catch {}
   releaseCleanModel(record);
+  return retainedModels.get(document);
+}
+async function reviewRetainedModels(records, dependencies) {
+  let opened = false; const failures = [];
+  for (const record of records) {
+    if (retainedModels.get(record.document) !== record || record.document.dirty === false) continue;
+    if (!record.opening) record.opening = Promise.resolve().then(async () => {
+      if (retainedModels.get(record.document) !== record || record.document.dirty === false) return false;
+      const editor = await dependencies.open(record.resource);
+      if (editor?.editor?.document !== record.document) throw Error('The original unsaved model could not be opened. Search results and edits were retained.');
+      return true;
+    });
+    try { opened = await record.opening || opened; } catch (error) { failures.push(error); }
+  }
+  if (opened && dependencies.backup) try { await dependencies.backup(); } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, 'Some unsaved files or their draft backups could not be confirmed. Search results and edits were retained.');
 }
 function assertNoPendingSearchReplacements() {
   for (const record of [...retainedModels.values()]) releaseCleanModel(record);
@@ -40,7 +56,7 @@ async function replaceBatch(widget, node, dependencies) {
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;
-  const references = []; let dispatched = false;
+  const references = [], retained = []; let dispatched = false, failed = false, failure;
   try {
     const targets = rows.map(row => ({ resource: row.fileUri, expected: expectedMatch(row), range: dependencies.range(row, widget.findEndCharacterPosition(row)) }));
     if (!await widget.confirmReplaceAll(rows.length, new Set(targets.map(row => row.resource)).size, replacement)) return;
@@ -49,7 +65,7 @@ async function replaceBatch(widget, node, dependencies) {
     for (const target of targets) {
       if (!models.has(target.resource)) {
         const ref = await widget.ynxSearchWorkspace.textModelService.createModelReference(dependencies.uri(target.resource));
-        references.push(ref); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
+        references.push({ ref, resource: target.resource }); documents.set(target.resource, ref.object); models.set(target.resource, ref.object.textEditorModel);
         versions.set(target.resource, ref.object.textEditorModel.getVersionId());
       }
       const model = models.get(target.resource);
@@ -74,20 +90,30 @@ async function replaceBatch(widget, node, dependencies) {
     // may have populated while the save was pending.
     for (const row of rows) if (row.parent?.children?.includes(row)) widget.removeNode(row);
   } catch (error) {
-    try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'The workspace replacement could not be completed.')).catch(() => {}); } catch {}
+    failed = true; failure = error;
   } finally {
     try {
-      for (const ref of references.reverse()) {
-        if (dispatched && ref.object.dirty !== false) retainDirtyModel(ref);
+      for (const { ref, resource } of references.reverse()) {
+        if (dispatched && ref.object.dirty !== false) { const record = retainDirtyModel(ref, resource); if (record) retained.push(record); }
         else try { ref.dispose(); } catch {}
       }
     } finally { activeReplacements.delete(operation); widget.ynxReplacing = false; }
+  }
+  if (failed) {
+    const action = 'Review unsaved files';
+    try {
+      Promise.resolve(widget.ynxSearchMessages.error(failure?.message || 'The workspace replacement could not be completed.', ...(retained.length && dependencies.open ? [action] : [])))
+        .then(choice => choice === action && retained.length && dependencies.open ? reviewRetainedModels(retained, dependencies) : undefined)
+        .catch(error => { try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'Could not review the original unsaved files. Search results and edits were retained.')).catch(() => {}); } catch {} });
+    } catch {}
   }
 }
 function install() {
   const { inject } = require('@theia/core/shared/inversify');
   const { MonacoWorkspace } = require('@theia/monaco/lib/browser/monaco-workspace');
   const { MessageService } = require('@theia/core/lib/common/message-service');
+  const TheiaURI = require('@theia/core/lib/common/uri').default;
+  const { DraftRecoveryContribution } = require('./draft-recovery');
   const { SearchInWorkspaceResultTreeWidget: Widget, SearchInWorkspaceFileNode, SearchInWorkspaceResultLineNode } = require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget');
   const { ResourceTextEdit } = require('@theia/monaco-editor-core/esm/vs/editor/browser/services/bulkEditService');
   const { URI } = require('@theia/monaco-editor-core/esm/vs/base/common/uri');
@@ -96,6 +122,7 @@ function install() {
   if (Widget.prototype[marker]) return;
   inject(MonacoWorkspace)(Widget.prototype, 'ynxSearchWorkspace');
   inject(MessageService)(Widget.prototype, 'ynxSearchMessages');
+  inject(DraftRecoveryContribution)(Widget.prototype, 'ynxSearchDraftRecovery');
   const original = Widget.prototype.replace;
   Widget.prototype.replace = function (node) {
     return replaceBatch(this, node, {
@@ -103,6 +130,8 @@ function install() {
       uri: value => URI.parse(value),
       range: (row, end) => new Range(row.line, row.character, end.line + 1, end.character + 1),
       edit: (target, text, version) => new ResourceTextEdit(URI.parse(target.resource), { range: target.range, text }, version),
+      open: resource => this.editorManager.open(new TheiaURI(resource), { mode: 'reveal', preview: false }),
+      backup: () => this.ynxSearchDraftRecovery.flush(),
     });
   };
   Object.defineProperty(Widget.prototype, marker, { value: true });
