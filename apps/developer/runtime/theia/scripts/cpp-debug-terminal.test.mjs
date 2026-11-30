@@ -9,6 +9,12 @@ const { createCppTerminalDevice, createCppTerminalControl, createCppTerminalTerm
 const id = '12345678-1234-4234-8234-123456789012';
 const projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 function event() { const listeners = new Set(); return { subscribe(fn) { listeners.add(fn); return { dispose() { listeners.delete(fn); } }; }, fire(v) { for (const fn of [...listeners]) fn(v); } }; }
+function projectRpc(target){
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{ForwardingChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');let left,right;
+ const writer=other=>{const buffer=new Uint8ArrayWriteBuffer();buffer.onCommit(bytes=>other().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return buffer;};
+ left=new ForwardingChannel('backend',()=>{},()=>writer(()=>right));right=new ForwardingChannel('frontend',()=>{},()=>writer(()=>left));
+ const backend=new RpcProxyFactory(target),frontend=new RpcProxyFactory();backend.listen(left);frontend.listen(right);return frontend.createProxy();
+}
 function setup(autoInitialize = true) {
   const created = event(), destroyed = event(), closed = event(), disposed = event(); let close = 0, opens = 0;
   const terminal = { terminalId: -1, dispose() { disposed.fire(); }, onTerminalDidClose: fn => closed.subscribe(fn), onDidDispose: fn => disposed.subscribe(fn), async start() { this.terminalId = 2; }, shellTerminalServer: { async close() { close++; closed.fire(); } } };
@@ -71,7 +77,6 @@ test('a fresh backend cannot invent an earlier C++ exit observation',async()=>{
 });
 test('the actual Theia process manager resolves the genuine C++ holder PTY', {skip:process.platform!=='darwin',timeout:10000},async()=>{
  require('reflect-metadata');const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
- const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{ForwardingChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
  const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-live-device-')),logger={debug(){},warn(){},error(){}},manager=new ProcessManager(logger),ring=new MultiRingBuffer({size:4096});
  const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger);
  const exited=new Promise(resolve=>terminal.terminal.onExit(resolve));let stopped=false;
@@ -85,11 +90,9 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
    while(!data.includes('YNX_CPP_DEVICE_INPUT')&&Date.now()<end){try{const result=await input.read(bytes,0,bytes.length,null);data+=bytes.subarray(0,result.bytesRead).toString();}catch(error){if(error.code!=='EAGAIN')throw error;}if(!data.includes('YNX_CPP_DEVICE_INPUT'))await new Promise(resolve=>setTimeout(resolve,10));}
    assert.match(data,/YNX_CPP_DEVICE_INPUT/);
   }finally{await input.close();}
-  const h=setup();let left,right;
-  const writer=other=>{const buffer=new Uint8ArrayWriteBuffer();buffer.onCommit(bytes=>other().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return buffer;};
-  left=new ForwardingChannel('backend',()=>{},()=>writer(()=>right));right=new ForwardingChannel('frontend',()=>{},()=>writer(()=>left));
+  const h=setup();
   const {createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context'),backendApi=createLocalProjectApi(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROJECT_ID:projectId},'darwin');
-  const backend=new RpcProxyFactory(backendApi),frontend=new RpcProxyFactory();backend.listen(left);frontend.listen(right);const proxy=frontend.createProxy();
+  const proxy=projectRpc(backendApi);
   h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);h.terminal.start=async function(){this.terminalId=terminal.id;};
   assert.equal((await h.contribution.prepare(id,workspace)).device,result.device);await h.contribution.release(id,true);await exited;stopped=true;
   assert.equal(h.counts().close,0);await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);assert.deepEqual(await proxy.terminateCppTerminal(terminal.id,id,workspace),{exited:true,request:id});
@@ -100,7 +103,8 @@ test('an earlier user terminal close is completed only after the real original P
  const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-user-close-')),logger={debug(){},warn(){},error(){}},manager=new ProcessManager(logger),ring=new MultiRingBuffer({size:4096});
  const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger),exited=new Promise(resolve=>terminal.terminal.onExit(resolve));let stopped=false,closes=0,kills=0;
  try{const api=createLocalProjectApi(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROJECT_ID:projectId},'darwin'),h=setup();
-  h.context.getContext=api.getContext;h.context.getCppTerminalDevice=api.getCppTerminalDevice;h.context.armCppTerminalExit=api.armCppTerminalExit;h.context.observeCppTerminalExit=api.observeCppTerminalExit;h.context.terminateCppTerminal=(...args)=>{kills++;return api.terminateCppTerminal(...args);};
+  const proxy=projectRpc({...api,terminateCppTerminal:(...args)=>{kills++;return api.terminateCppTerminal(...args);}});
+  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);
   h.terminal.start=async function(){this.terminalId=terminal.id;};h.terminal.shellTerminalServer.close=async value=>{assert.equal(value,terminal.id);closes++;terminal.kill();};
   await h.contribution.prepare(id,workspace);await h.terminal.shellTerminalServer.close(terminal.id);h.closed.fire();await h.contribution.release(id,true);await exited;stopped=true;
   assert.equal(closes,1);assert.equal(kills,0);assert.equal(h.contribution.records.has(id),false);
