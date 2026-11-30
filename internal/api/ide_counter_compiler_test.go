@@ -667,6 +667,28 @@ contract InheritedRead is First, Second {
 			}
 		}
 	})
+	t.Run("short-quoted-hex-literals", func(t *testing.T) {
+		const source = `pragma solidity ^0.8.24;
+contract ShortHex {
+    function shortValue() public pure returns (bytes4) { return hex"1A2B"; }
+    function separated() public pure returns (bytes4) { return hex"12_34_AB"; }
+    function empty() public pure returns (bytes4) { return hex""; }
+}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+			"name": "ShortHex", "source": source,
+		}, http.StatusOK, &result)
+		want := []string{`hex"1A2B"`, `hex"12_34_AB"`, `hex""`}
+		if !result.OK || len(result.Functions) != len(want) {
+			t.Fatalf("unexpected preflight result: %+v", result.Functions)
+		}
+		for i, literal := range want {
+			if result.Functions[i].ReturnValue != literal ||
+				!reflect.DeepEqual(result.Functions[i].Outputs, []string{"bytes4"}) {
+				t.Errorf("preflight did not retain the fixed-byte literal %q: %+v", literal, result.Functions[i])
+			}
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"

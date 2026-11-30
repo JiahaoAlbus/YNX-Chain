@@ -86,14 +86,22 @@ func TestContractFixedBytesABIReturn(t *testing.T) {
 
 func TestContractQuotedHexABIReturn(t *testing.T) {
 	outputs := []string{"bytes4"}
-	want := "0x1a2b3c4d" + strings.Repeat("00", 28)
-	for _, value := range []string{`hex"1A2B3C4D"`, "hex'1a2b3c4d'"} {
-		if got := encodeContractReturn(value, outputs); got != want {
-			t.Errorf("encode %s: %q, want %q", value, got, want)
+	for _, tc := range []struct{ literal, digits string }{
+		{`hex"1A2B3C4D"`, "1a2b3c4d"}, {"hex'1a2b3c4d'", "1a2b3c4d"},
+		{`hex"1A2B"`, "1a2b"}, {"hex'12_34_AB'", "1234ab"}, {`hex""`, ""},
+		{`hex"12_34_AB_CD"`, "1234abcd"},
+	} {
+		want := "0x" + tc.digits + strings.Repeat("0", 64-len(tc.digits))
+		if got := encodeContractReturn(tc.literal, outputs); got != want {
+			t.Errorf("encode %s: %q, want %q", tc.literal, got, want)
 		}
 	}
 	// A persisted result with a missing delimiter has no original source to reparse.
-	for _, value := range []string{`hex"1A2B3C4D`, `hex"1a2b3c4d'`, `hex"1a2b3c4z"`, `hex"1a2b3c4d" + hex"00"`} {
+	for _, value := range []string{
+		`hex"1A2B3C4D`, `hex"1a2b3c4d'`, `hex"1a2b3c4z"`, `hex"1a2b3c4d" + hex"00"`,
+		`hex"1234ABCDFF"`, `hex"1_234"`, `hex"12__34"`, `hex"1234_"`, `hex"_1234"`, `hex"123"`,
+		"0x1234",
+	} {
 		if got, fallback := encodeContractReturn(value, outputs), evmHexData(value); got != fallback {
 			t.Errorf("encode unsupported %s: %q, want original fallback %q", value, got, fallback)
 		}

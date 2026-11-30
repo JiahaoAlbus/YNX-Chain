@@ -4954,23 +4954,39 @@ scan:
 }
 
 func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {
-	digits, numeric := strings.CutPrefix(value, "0x")
-	if !numeric {
-		quoted, isHex := strings.CutPrefix(value, "hex")
-		if !isHex || len(quoted) < 2 {
+	if digits, numeric := strings.CutPrefix(value, "0x"); numeric {
+		if len(digits) != 2*width {
 			return word, false
 		}
-		delimiter := quoted[0]
-		if (delimiter != '"' && delimiter != '\'') || quoted[len(quoted)-1] != delimiter {
-			return word, false
-		}
-		digits = quoted[1 : len(quoted)-1]
+		_, err := hex.Decode(word[:], []byte(digits))
+		return word, err == nil
 	}
-	if len(digits) != 2*width {
+	quoted, isHex := strings.CutPrefix(value, "hex")
+	if !isHex || len(quoted) < 2 {
 		return word, false
 	}
-	_, err := hex.Decode(word[:], []byte(digits))
-	return word, err == nil
+	delimiter := quoted[0]
+	if (delimiter != '"' && delimiter != '\'') || quoted[len(quoted)-1] != delimiter {
+		return word, false
+	}
+	digits := quoted[1 : len(quoted)-1]
+	// Solidity allows a separator between complete byte pairs.
+	for index := 0; digits != ""; index++ {
+		if index == width || len(digits) < 2 {
+			return word, false
+		}
+		if _, err := hex.Decode(word[index:index+1], []byte(digits[:2])); err != nil {
+			return word, false
+		}
+		digits = digits[2:]
+		if rest, separated := strings.CutPrefix(digits, "_"); separated {
+			if rest == "" {
+				return word, false
+			}
+			digits = rest
+		}
+	}
+	return word, true
 }
 
 func encodeContractReturn(value string, outputs []string) string {
