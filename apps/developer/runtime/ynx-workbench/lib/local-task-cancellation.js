@@ -10,30 +10,48 @@ function install(prototype, options = {}) {
   const mode = options.mode ?? process.env.YNX_WORKSPACE_MODE;
   if (platform !== 'darwin' || mode !== 'local' || installed.has(prototype)) return;
   installed.add(prototype);
-  const pending = new WeakMap();
+  const pending = new WeakMap(), ended = new WeakSet(), lateCloseEligible = new WeakSet(), fireTaskExited = prototype.fireTaskExited;
+  if (typeof fireTaskExited === 'function') prototype.fireTaskExited = function (...args) {
+    // ProcessTask emits this only after its original process close callback.
+    ended.add(this); return fireTaskExited.apply(this, args);
+  };
   prototype.kill = function () {
+    // A close-only wait never dispatched a helper; a later original task exit
+    // can resolve that specific UNKNOWN without retrying any side effect.
+    if (ended.has(this) && lateCloseEligible.has(this)) { pending.delete(this); return Promise.resolve(); }
     if (pending.has(this)) return pending.get(this);
-    const taskProcess = this.process;
-    if (taskProcess.killed) return Promise.resolve();
-    const pid = taskProcess.pid;
+    if (ended.has(this)) return Promise.resolve();
+    const task = this, taskProcess = this.process;
+    const wasKilled = taskProcess.killed;
+    const pid = wasKilled ? undefined : taskProcess.pid;
     const app = options.applicationPath ?? process.env.THEIA_APP_PROJECT_PATH;
-    if (!Number.isSafeInteger(pid) || pid <= 1 || !app)
+    if (!wasKilled && (!Number.isSafeInteger(pid) || pid <= 1 || !app))
       return Promise.reject(Error('Task cancellation has no live owned process or runtime path.'));
     let failedBeforeSpawn = false;
     const operation = new Promise((resolve, reject) => {
-      let closed = false, helperDone = false, settled = false, timer;
-      let subscription;
-      try { subscription = taskProcess.onClose(() => { closed = true; finish(); }); }
-      catch (error) { failedBeforeSpawn = true; reject(error); return; }
+      let closed = false, helperDone = false, settled = false, ready = false, closeWaitTimedOut = false, timer;
+      const subscriptions = [];
       function finish(error) {
-        if (settled || (!error && (!closed || !helperDone))) return;
+        if (!ready || settled || (!error && (!closed || !helperDone))) return;
         settled = true; clearTimeout(timer);
-        try { subscription.dispose(); } catch (cleanup) { error = error ? new AggregateError([error, cleanup], 'Task cancellation and listener cleanup failed.', { cause: error }) : cleanup; }
+        let cleanupFailed = false;
+        for (const subscription of subscriptions) try { subscription.dispose(); } catch (cleanup) { cleanupFailed = true; error = error ? new AggregateError([error, cleanup], 'Task cancellation and listener cleanup failed.', { cause: error }) : cleanup; }
+        if (closeWaitTimedOut && !cleanupFailed) lateCloseEligible.add(task);
         if (error) reject(error); else resolve();
       }
+      try {
+        subscriptions.push(taskProcess.onClose(() => { if (settled) return; ended.add(this); closed = true; finish(); }));
+        if (typeof this.onExit === 'function') subscriptions.push(this.onExit(() => { if (settled) return; ended.add(this); closed = true; finish(); }));
+      } catch (error) { failedBeforeSpawn = true; ready = true; finish(error); return; }
+      ready = true;
       // No await between checking the live task and starting the helper. Never
       // reuse a persisted PID; the helper captures/checks UID and birth identity.
-      if (taskProcess.killed) { closed = true; helperDone = true; finish(); return; }
+      if (wasKilled || closed || ended.has(this) || taskProcess.killed) {
+        helperDone = true;
+        if (ended.has(this)) closed = true;
+        if (!closed) timer = setTimeout(() => { closeWaitTimedOut = true; finish(Error('Task process exit was not confirmed after cancellation.')); }, options.timeoutMs ?? 6000);
+        finish(); return;
+      }
       timer = setTimeout(() => finish(Error('Task process exit was not confirmed after cancellation.')), options.timeoutMs ?? 6000);
       try {
         execFile(join(app, 'lib/backend/ynx-process-tree'), [String(pid), '--force'],

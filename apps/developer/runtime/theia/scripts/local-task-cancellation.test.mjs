@@ -84,8 +84,9 @@ test('nonlocal and other platforms retain Theia behavior; closed tasks never inv
   for (const options of [{ platform: 'linux', mode: 'local' }, { platform: 'darwin', mode: 'hosted' }]) {
     const prototype = { kill: originalKill }; install(prototype, options); assert.equal(prototype.kill, originalKill);
   }
-  const prototype = { kill: originalKill }; install(prototype, { platform: 'darwin', mode: 'local' });
-  await prototype.kill.call({ process: { killed: true, get pid() { throw Error('closed PID read'); } } });
+  const prototype = { kill: originalKill, fireTaskExited() {} }; install(prototype, { platform: 'darwin', mode: 'local' });
+  const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('closed PID read');},onClose(){throw Error('closed task subscribed again');}};
+  task.fireTaskExited({});await task.kill();
 });
 
 test('a cancellation with an unconfirmed exit never dispatches the original helper twice', async () => {
@@ -96,6 +97,51 @@ test('a cancellation with an unconfirmed exit never dispatches the original help
   const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(){return{dispose(){}};}};task.logger={error(){}};
   const first=task.kill();await assert.rejects(first,pattern);const second=task.kill();assert.equal(second,first);await assert.rejects(second,pattern);assert.equal(readFileSync(calls,'utf8'),'x');
  }
+});
+test('a killed flag without the original close event is not a cancellation receipt',async()=>{
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:30});let close;
+ const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('an exited PID must not be read');},onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};
+ const pending=task.kill();let settled=false;void pending.then(()=>{settled=true;},()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ await assert.rejects(pending,/exit was not confirmed/);assert.equal(task.kill(),pending);close();await assert.rejects(pending,/exit was not confirmed/);task.fireTaskExited({});await task.kill();
+});
+test('a real Theia process error sets killed without proving close',async()=>{
+ const {Process}=require('@theia/process/lib/node/process'),processInstance=new Process({register:()=>17},{error(){},debug(){}},'test',{command:'test',options:{cwd:root}});
+ processInstance.emitOnError(Error('test process error'));assert.equal(processInstance.killed,true);Object.defineProperty(processInstance,'pid',{get(){throw Error('an errored PID must not be read');}});
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:30});const task=Object.create(prototype);task.process=processInstance;task.logger={error(){}};
+ const original=task.kill();await assert.rejects(original,/exit was not confirmed/);assert.equal(task.kill(),original);
+});
+test('a killed process resolves cancellation only when its original close is observed',async()=>{
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:1000});let close;
+ const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('an exited PID must not be read');},onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};
+ let settled=false;const pending=task.kill().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);close();await pending;assert.equal(settled,true);
+});
+test('a close-only listener cleanup failure remains unresolved after a later task event',async()=>{
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:1000});const cleanup=Error('listener cleanup failed');
+ const task=Object.create(prototype);task.process={killed:true,get pid(){throw Error('an exited PID must not be read');},onClose(callback){queueMicrotask(callback);return{dispose(){throw cleanup;}};}};task.logger={error(){}};
+ const pending=task.kill();await assert.rejects(pending,error=>error===cleanup);task.fireTaskExited({});assert.equal(task.kill(),pending);await assert.rejects(pending,error=>error===cleanup);
+});
+test('an original close delivered synchronously during subscription does not dispatch the helper',async()=>{
+ const app=join(root,'synchronous-original-close'),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\n`,{mode:0o755});
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1000});const task=Object.create(prototype);
+ task.process={pid:process.pid,killed:false,onClose(callback){callback();return{dispose(){}};}};task.logger={error(){}};await task.kill();assert.throws(()=>readFileSync(calls),{code:'ENOENT'});
+});
+test('a process that exits after admission waits for close without dispatching the helper',async()=>{
+ const app=join(root,'exit-before-helper'),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x >> '${calls}'\n`,{mode:0o755});
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:1000});let reads=0,close;
+ const task=Object.create(prototype);task.process={pid:process.pid,get killed(){return ++reads>1;},onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};
+ let settled=false;const pending=task.kill().then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);assert.throws(()=>readFileSync(calls),{code:'ENOENT'});close();await pending;assert.equal(settled,true);
+});
+test('an original task exit does not bypass an already dispatched helper with an unknown outcome',async()=>{
+ const app=join(root,'original-exit-helper-still-pending'),backend=join(app,'lib/backend'),ready=join(app,'ready'),release=join(app,'release');mkdirSync(backend,{recursive:true});
+ writeFileSync(join(backend,'ynx-process-tree'),`#!/bin/sh\nprintf x > '${ready}'\nwhile [ ! -f '${release}' ]; do /bin/sleep 0.05; done\nexit 1\n`,{mode:0o755});
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:app,timeoutMs:4000,helperTimeoutMs:3000});let close;
+ const task=Object.create(prototype);task.process={pid:process.pid,killed:false,onClose(callback){close=callback;return{dispose(){}};}};task.logger={error(){}};const pending=task.kill();
+ try{for(let i=0;i<200;i++){try{readFileSync(ready);break;}catch{await sleep(10);}}assert.equal(readFileSync(ready,'utf8'),'x');close();task.fireTaskExited({});assert.equal(task.kill(),pending);writeFileSync(release,'go');await assert.rejects(pending,/cleanup failed/);assert.equal(task.kill(),pending);}
+ finally{writeFileSync(release,'go');await pending.catch(()=>{});}
+});
+test('a previously observed original task exit does not read or cancel a stale PID',async()=>{
+ const prototype={fireTaskExited(){}};install(prototype,{platform:'darwin',mode:'local',applicationPath:root,timeoutMs:1000});const task=Object.create(prototype);
+ task.process={killed:true,get pid(){throw Error('a retired PID must not be read');},onClose(){throw Error('no new listener is necessary');}};task.fireTaskExited({});await task.kill();
 });
 for(const kind of ['throw','reject'])test(`a diagnostic ${kind} cannot revive an unconfirmed original task cancellation`,async()=>{
  const app=join(root,`diagnostic-${kind}`),backend=join(app,'lib/backend'),calls=join(app,'calls');mkdirSync(backend,{recursive:true});
