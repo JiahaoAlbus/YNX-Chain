@@ -187,12 +187,20 @@ function createTaskRestoration(options = {}) {
       };
       record.refresh = async () => {
         try {
+          // After the first barrier, an ID already retired before this query
+          // might have been reused. The initial hydration still has its own
+          // stale-snapshot ambiguity and is not proof of identity here.
+          const endedBeforeQuery=record.initialBarrierComplete ? new Set(record.ended) : new Set();
           const snapshot=await Promise.race([Promise.resolve().then(()=>query.call(host)),retired]);current();
           if(!Array.isArray(snapshot))throw Error('Task restoration did not return a running-task snapshot.');
           const pending=record.liveTail.then(async()=>{
             current();const additions=[],adding=new Set();
             for(const value of snapshot){
-              if(record.ended.has(value.id)) { if(record.identities.has(value.id))confirmIdentity(value);continue; }
+              if(record.ended.has(value.id)) {
+                if(record.identities.has(value.id))confirmIdentity(value);
+                if(endedBeforeQuery.has(value.id))throw Error('Original task identity is unresolved. Reload the window before retrying.');
+                continue;
+              }
               confirmIdentity(value);
               if(!record.known.has(value.id)&&!adding.has(value.id)){additions.push(value);adding.add(value.id);}
             }
@@ -272,6 +280,7 @@ function createTaskRestoration(options = {}) {
     for (const record of current) if (record.failed) throw record.error;
     if (current.some(record => record.earlyProcessEnds.size || [...record.earlyTaskEvidence.values()].some(evidence => evidence?.identity || evidence?.ambiguous)))
       throw Error('Original task process identity is unresolved. Wait for its original task to end.');
+    for (const record of current) record.initialBarrierComplete=true;
     return version;
   }
   function settleWaiter(waiter, failed, value) {

@@ -696,6 +696,11 @@ test('a stale refreshed snapshot cannot revive a task ended while the query was 
  const generation=await f.restoration.wait(),barrier=f.restoration.wait(generation);await tick();f.client.onTaskExit({taskId:112});
  pending.resolve([{taskId:112,config:config('already ended')}]);assert.equal(await barrier,generation);assert.equal(f.ext.taskExecutions.length,0);
 });
+for(const identified of [false,true])test(`a later running snapshot cannot silently discard a completed ${identified?'identified':'unidentified'} task ID`,async t=>{
+ let snapshot=[];const f=fixture({query:()=>Promise.resolve(snapshot)});t.after(f.close);const generation=await f.restoration.wait(),task=config('possibly reused task');
+ if(identified)f.client.onTaskCreated({taskId:153,terminalId:8,config:task});f.client.onTaskExit({taskId:153});await f.restoration.wait(generation);
+ snapshot=[{taskId:153,config:task}];await assert.rejects(f.restoration.wait(generation),/task identity is unresolved/i);assert.deepEqual(f.ext.taskExecutions,[]);
+});
 test('absence from a later running snapshot never proves an original task ended',async t=>{
  let visible=true;const f=fixture({query:()=>Promise.resolve(visible?[{taskId:113,config:config('original running')}]:[])});t.after(f.close);
  const generation=await f.restoration.wait();visible=false;await f.restoration.wait(generation);assert.deepEqual([...f.ext.executions.keys()],[113]);
