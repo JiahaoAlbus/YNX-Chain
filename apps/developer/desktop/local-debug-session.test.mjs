@@ -141,6 +141,10 @@ test('stop received during Python launch resolution prevents forwarding the laun
   await until(()=>existsSync(join(barrier,'realpath-entered')));rpc.send({op:'stop'});await new Promise(resolve=>setTimeout(resolve,100));await writeFile(join(barrier,'realpath-continue'),'go');
   await until(()=>rpc.messages.some(message=>message.kind==='error'||message.kind==='stop-result'));assert.equal(existsSync(join(barrier,'launch-forwarded')),false);await until(()=>f.supervisor.activeSessions()===0);rpc.close();
 }));
+test('a falsy Python descriptor failure is returned without crashing the supervisor',{skip:process.env.YNX_DEBUG_TEST_FALSY_DESCRIPTOR!=='1',timeout:25000},async()=>fixture(async f=>{
+  const rpc=new Rpc(connect(f.supervisor.path));rpc.send({op:'start',credential:f.supervisor.credential,projectId:f.context.id,requestId:randomUUID(),...f.descriptor});
+  const error=await rpc.message('error');assert.match(error.message,/debug session failed.*unconfirmed/i);assert.equal(rpc.messages.some(message=>message.kind==='ready'),false);assert.equal(f.supervisor.activeSessions(),0);rpc.close();
+}));
 test('a legacy Python cleanup helper without a snapshot receipt stays unconfirmed',async()=>fixture(async f=>{
   f.expectedCleanupFailure=true;const rpc=await admitted(f);rpc.send({op:'stop'});assert.match((await rpc.message('error')).message,/cleanup is unverified/i);assert.equal(f.supervisor.activeSessions(),1);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);rpc.close();
 }, {setupRuntime:async root=>{const runtime=join(root,'legacy-stop-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 0\n',{mode:0o700});return runtime;}}));

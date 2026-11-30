@@ -10,6 +10,10 @@ import { inspectWorkspacePathIdentity, inspectBundledRuntimePathIdentity, assert
 import { composedTreeDigest } from '../services/codeoss-service/src/composed-runtime.mjs';
 
 const exec = promisify(execFile), MAX_FRAME = 8 * 1024 * 1024;
+export function debugFailureMessage(error, fallback = 'Debug session failed; original outcome is unconfirmed') {
+  try { if (typeof error?.message === 'string' && error.message) return error.message.slice(0, 4096); } catch {}
+  return fallback;
+}
 // Verification can yield while the owning socket is closed. Never create a
 // terminal after the supervisor has begun retiring the original session.
 export async function launchVerifiedDebugTerminal({ verify, active, spawn }) {
@@ -302,7 +306,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false, stopRequested = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
     const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
-    const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
+    const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: debugFailureMessage(error) }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: debugFailureMessage(error, 'Debug cleanup is unconfirmed') })); };
     async function start(request) {
       if (admissionUnavailable() || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
       opening = true; seen.add(request.requestId); clearTimeout(handshake);

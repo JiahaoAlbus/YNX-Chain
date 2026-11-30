@@ -9,6 +9,10 @@ import { once } from 'node:events';
 import * as supervisor from './local-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('debug failures retain a safe message even for falsy or throwing values',()=>{
+ const fallback='Debug session failed; original outcome is unconfirmed';for(const value of [null,undefined,false,0,{get message(){throw Error('getter failed');}}])assert.equal(supervisor.debugFailureMessage(value),fallback);
+ assert.equal(supervisor.debugFailureMessage(Error('original failure')),'original failure');assert.equal(supervisor.debugFailureMessage(null,'Debug cleanup is unconfirmed'),'Debug cleanup is unconfirmed');
+});
 test('a failed debug RPC never dispatches later frames queued on the same connection',async()=>{
  let failed=false;const received=[],errors=[];
  const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message);},()=>failed,error=>{failed=true;errors.push(error);});
