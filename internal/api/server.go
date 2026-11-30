@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -2292,10 +2291,68 @@ type compileResult struct {
 	TruthfulNote                     string                          `json:"truthfulNote"`
 }
 
-var (
-	solidityContractDeclaration = regexp.MustCompile(`\bcontract[ \t\r\n]`)
-	solidityPragmaDeclaration   = regexp.MustCompile(`\bpragma[ \t\r\n]+solidity\b`)
-)
+func solidityPreflightDeclarations(source string) (hasContract, hasPragma bool) {
+	var previous string
+	for {
+		source = strings.TrimLeft(source, " \t\r\n")
+		if source == "" {
+			return hasContract, hasPragma
+		}
+		switch {
+		case strings.HasPrefix(source, "//"):
+			end := strings.IndexAny(source, "\r\n")
+			if end < 0 {
+				return hasContract, hasPragma
+			}
+			source = source[end:]
+			continue
+		case strings.HasPrefix(source, "/*"):
+			_, rest, found := strings.Cut(source[2:], "*/")
+			if !found {
+				return hasContract, hasPragma
+			}
+			source = rest
+			continue
+		case source[0] == '"' || source[0] == '\'':
+			source = skipSolidityPreflightString(source)
+			previous = ""
+			continue
+		case !solidityIdentifierByte(source[0]):
+			source = source[1:]
+			previous = ""
+			continue
+		}
+
+		end := 1
+		for end < len(source) && solidityIdentifierByte(source[end]) {
+			end++
+		}
+		word := source[:end]
+		hasContract = hasContract || previous == "contract" && (word[0] < '0' || word[0] > '9')
+		hasPragma = hasPragma || previous == "pragma" && word == "solidity"
+		if hasContract && hasPragma {
+			return hasContract, hasPragma
+		}
+		previous, source = word, source[end:]
+	}
+}
+
+func solidityIdentifierByte(c byte) bool {
+	return c == '_' || c == '$' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+func skipSolidityPreflightString(source string) string {
+	quote := source[0]
+	for i := 1; i < len(source); i++ {
+		switch source[i] {
+		case '\\':
+			i++
+		case quote:
+			return source[i+1:]
+		}
+	}
+	return ""
+}
 
 func preflightContract(name, source string) compileResult {
 	result := compileResult{Name: name, Compiler: chain.SolidityCompilerConfig(), TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
@@ -2304,11 +2361,12 @@ func preflightContract(name, source string) compileResult {
 		result.Errors = append(result.Errors, "source is required")
 		return result
 	}
-	if !solidityContractDeclaration.MatchString(trimmed) {
+	hasContract, hasPragma := solidityPreflightDeclarations(trimmed)
+	if !hasContract {
 		result.Errors = append(result.Errors, "source must contain a Solidity contract declaration")
 		return result
 	}
-	if !solidityPragmaDeclaration.MatchString(trimmed) {
+	if !hasPragma {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)

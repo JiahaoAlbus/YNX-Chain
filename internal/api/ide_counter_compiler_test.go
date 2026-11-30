@@ -154,6 +154,13 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 		{"ordinary", "pragma solidity ^0.8.24; contract " + body, http.StatusOK, false},
 		{"multiline-contract", "pragma solidity ^0.8.24;\ncontract\r\n\t" + body, http.StatusOK, false},
 		{"multiline-pragma", "pragma\t\nsolidity ^0.8.24;\ncontract " + body, http.StatusOK, false},
+		{"comment-after-contract", "pragma solidity ^0.8.24; contract/* example */" + body, http.StatusOK, false},
+		{"comment-between-pragma-words", "pragma // compiler profile\nsolidity ^0.8.24; contract " + body, http.StatusOK, false},
+		{"bare-cr-ends-comment", "pragma solidity ^0.8.24; contract// example\r" + body, http.StatusOK, false},
+		{"quoted-pragma", "contract SpacingDemo { string constant Label = 'pragma solidity'; }", http.StatusOK, true},
+		{"continued-string-pragma", "contract SpacingDemo { string constant Label = 'example\\\npragma solidity'; }", http.StatusOK, true},
+		{"commented-pragma", "// pragma solidity ^0.8.24;\r\ncontract " + body, http.StatusOK, true},
+		{"commented-contract", "/* contract " + body + " */", http.StatusBadRequest, false},
 		{"missing-pragma", "contract " + body, http.StatusOK, true},
 		{"missing-contract", "pragma solidity ^0.8.24;", http.StatusBadRequest, false},
 	} {
