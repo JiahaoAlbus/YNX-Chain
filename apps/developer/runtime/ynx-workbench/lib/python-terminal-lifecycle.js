@@ -3,6 +3,8 @@ const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
 const { readProjectContext } = require('./bounded-project-context');
 const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
+const launchIdentity = session => [session?.configuration?.type, session?.configuration?.request, session?.configuration?.program, session?.configuration?.cwd, session?.options?.workspaceFolderUri];
+const sameLaunch = (session, identity) => launchIdentity(session).every((value,index) => Object.is(value,identity[index]));
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
   const explicit = session.options?.workspaceFolderUri;
@@ -36,16 +38,16 @@ class PythonTerminalLifecycle {
   async prepare(sessionId) {
     if (this.stopped) throw Error('Python terminal lifecycle has stopped.');
     this.initialize();
-    const session = this.sessions.getSession(sessionId);
+    const session = this.sessions.getSession(sessionId), identity = launchIdentity(session);
     const context = await readProjectContext(this.context, this.contextTimeoutMs);
-    if (this.sessions.getSession(sessionId) !== session) throw Error('Python terminal original session is no longer current.');
+    if (this.sessions.getSession(sessionId) !== session || !sameLaunch(session,identity)) throw Error('Python terminal original session is no longer current.');
     if (this.stopped || context?.mode !== 'local' || typeof context.workspace !== 'string' || !context.workspace.startsWith('/') ||
         !session || !['python','debugpy'].includes(session.configuration?.type) || session.configuration.request !== 'launch' ||
         !belongsToProject(session, context.workspace)) throw Error('Python terminal needs the current local project launch.');
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     this.installThreadLifecycle(session);
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, session, workspace: context.workspace, phase: 'prepared' };
+    const entry = { sessionId, session, identity, workspace: context.workspace, phase: 'prepared' };
     entry.timeout = setTimeout(() => this.abandon(capability), 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
@@ -109,7 +111,7 @@ class PythonTerminalLifecycle {
   async bind(capability, id) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     const validate = () => {
-      if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
+      if (entry && (this.sessions.getSession(entry.sessionId) !== entry.session || !sameLaunch(entry.session,entry.identity))) throw Error('Python terminal original session is no longer current.');
       if (this.stopped || this.entries.get(capability) !== entry || entry?.phase !== 'prepared' || !widget || widget.isDisposed || widget.id !== id || this.terminals.getById(id) !== widget ||
           widget.ownedPythonCreation !== capability) throw Error('Python terminal does not match its exact creation.');
     };
@@ -123,7 +125,7 @@ class PythonTerminalLifecycle {
   async activate(capability) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     const validate = () => {
-      if (entry && this.sessions.getSession(entry.sessionId) !== entry.session) throw Error('Python terminal original session is no longer current.');
+      if (entry && (this.sessions.getSession(entry.sessionId) !== entry.session || !sameLaunch(entry.session,entry.identity))) throw Error('Python terminal original session is no longer current.');
       if (this.stopped || this.entries.get(capability) !== entry || entry?.phase !== 'bound' || !widget || widget.isDisposed ||
           this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability) throw Error('Python terminal activation is stale.');
     };

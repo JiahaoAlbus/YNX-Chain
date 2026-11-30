@@ -75,6 +75,11 @@ test('Python terminal preparation cannot adopt a replacement debug session while
  const pending=f.lifecycle.prepare('one');const old=f.sessions.get('one');f.sessions.set('one',{...old});release({mode:'local',workspace:'/private/tmp/project'});
  await assert.rejects(pending,/session/i);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
 });
+test('Python terminal preparation rejects a changed launch while its context is pending',async()=>{
+ const f=fixture();let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
+ const pending=f.lifecycle.prepare('one');f.sessions.get('one').configuration.program='/private/tmp/project/new.py';release({mode:'local',workspace:'/private/tmp/project'});
+ await assert.rejects(pending,/original session/i);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
+});
 test('stalled Python context queries expire without admitting late preparation or advancing a bound terminal',async()=>{
  const f=fixture();f.lifecycle.contextTimeoutMs=20;let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
  await assert.rejects(f.lifecycle.prepare('one'),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.size,0);
@@ -156,6 +161,19 @@ test('Python terminal binding rejects project changes and late original session 
  let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
  f.lifecycle.context.getContext=async()=>{entered();return gate;};const pending=f.lifecycle.bind(cap,widget.id);await started;f.sessions.delete('one');release({mode:'local',workspace:'/private/tmp/project'});
  await assert.rejects(pending,/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');f.lifecycle.abandon(cap);f.lifecycle.onStop();
+});
+for(const [field,value] of [['type','node'],['request','attach'],['program','/private/tmp/project/other.py'],['cwd','/private/tmp/project/sub']])test(`Python terminal refuses a changed original launch ${field}`,async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);try{
+  const session=f.sessions.get('one');session.configuration[field]=value;
+  await assert.rejects(f.lifecycle.bind(cap,widget.id),/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
+ }finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
+test('Python terminal refuses a launch changed while activation context is pending',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);f.lifecycle.context.getContext=()=>{entered();return gate;};
+ try{const pending=f.lifecycle.activate(cap);await started;f.sessions.get('one').configuration.program='/private/tmp/project/new.py';release({mode:'local',workspace:'/private/tmp/project'});
+  await assert.rejects(pending,/original session/);assert.equal(f.lifecycle.entries.get(cap).phase,'bound');
+ }finally{release({mode:'local',workspace:'/private/tmp/project'});f.lifecycle.abandon(cap);f.lifecycle.onStop();}
 });
 test('concurrent Python bindings cannot both accept one original capability',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);let release;
