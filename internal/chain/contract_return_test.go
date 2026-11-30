@@ -164,6 +164,19 @@ func TestContractUnsignedABIReturnWidths(t *testing.T) {
 			}
 		}
 	})
+	t.Run("scalar-word-projection", func(t *testing.T) {
+		for _, tc := range []struct{ output, word, want string }{
+			{"bool", zeroWord, "false"},
+			{"bool", "0x" + strings.Repeat("0", 63) + "1", "true"},
+			{"uint256", "0x" + strings.Repeat("0", 60) + "ffff", "65535"},
+			{"uint256", "0x" + strings.Repeat("0", 48) + strings.Repeat("f", 16), "18446744073709551615"},
+			{"uint256", "0x" + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16), "18446744073709551616"},
+		} {
+			if got := decodeContractReturn(tc.word, []string{tc.output}); got != tc.want {
+				t.Errorf("decode %s %q = %q, want %q", tc.output, tc.word, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestContractFixedBytesABIReturn(t *testing.T) {
