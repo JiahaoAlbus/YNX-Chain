@@ -11,7 +11,13 @@ function createRecoveryRpc(channel) {
       op === 'resize' && keys === 'cols,op,request,rows' && Number.isInteger(frame.cols) && frame.cols >= 1 && frame.cols <= 1000 && Number.isInteger(frame.rows) && frame.rows >= 1 && frame.rows <= 1000 ||
       (op === 'cancel' || op === 'ack') && keys === 'op,request';
     if (!valid) throw Error('Original task operation is unavailable.');
-    return channel.call(frame);
+    try { return await channel.call(frame); }
+    catch (error) {
+      // Error properties do not reliably survive both RPC boundaries. Only
+      // the transport can prove that a control never left its queue.
+      if ((op === 'input' || op === 'resize') && error?.sent === false) return { op: 'not-sent', request: frame.request };
+      throw error;
+    }
   } });
 }
 module.exports = { createRecoveryRpc };

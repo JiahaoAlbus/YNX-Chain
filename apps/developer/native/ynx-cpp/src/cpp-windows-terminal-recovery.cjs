@@ -7,12 +7,15 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set();
   let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
+  const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
   function rpc(frame, requireOpen = false, onReply) {
     const result = queue.then(async () => {
       if (requireOpen && (closed || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
         const reply = await channel.call(frame);
+        if (frame.op === 'resize' && notSent(reply)) { ready = false; pendingHigh = ''; dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
         if ((frame.op === 'input' || frame.op === 'resize') && (reply?.op !== 'control-accepted' || reply.request !== request)) throw Error('Invalid original control acknowledgement.');
+        if (frame.op === 'resize' && dimensions?.columns === frame.cols && dimensions?.rows === frame.rows) dimensions = undefined;
         onReply?.(reply);
         return reply;
       } catch (error) {
@@ -53,7 +56,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       // still unknown. Do not advertise review or stop polling until both
       // the original end and its certainty are confirmed.
       if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
-      if (ready && dimensions) { const value = dimensions; dimensions = undefined; control({ op: 'resize', request, cols: value.columns, rows: value.rows }); }
+      if (ready && dimensions) { const value = dimensions; dimensions = undefined; if (!control({ op: 'resize', request, cols: value.columns, rows: value.rows })) dimensions = value; }
       });
     } catch { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }
     if (!closed && !ended) { timer = setTimeout(poll, options.intervalMs || 500); timer.unref?.(); }
@@ -70,6 +73,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         if (closed || ended || !ready || unknown || inputUncertain || inputOverflow) throw Error('Original terminal control was not sent.');
         try {
           const reply = await channel.call({ op: 'input', request, data });
+          if (notSent(reply)) { inputOverflow = true; ready = false; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
           if (reply?.op !== 'control-accepted' || reply.request !== request) throw Error('Invalid original control acknowledgement.');
         } catch (error) {
           inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); throw error;
@@ -100,7 +104,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       pendingHigh = high;
       if (chunks.length) inputBatch(chunks, bytes);
     },
-    setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); else dimensions = size; } },
+    setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};dimensions = size;if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); } },
     close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);

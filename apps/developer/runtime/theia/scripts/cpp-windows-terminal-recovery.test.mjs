@@ -16,6 +16,25 @@ test('Windows input overflow observes the dispatched chunk but stops the rest',a
   assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['a'.repeat(4096)]);assert.match(viewUi.text(),/input was not sent/i);assert.doesNotMatch(viewUi.text(),/outcome is unknown/i);
  } finally{release();view.pty.close();}
 });
+test('a proven unsent Windows control does not become an unknown write or replay',async()=>{
+ const request=randomUUID(),calls=[];let first=true;const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='input'&&first){first=false;return{op:'not-sent',request};}return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});let reopened;
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('first');await waitFor(()=>viewUi.text().includes('input was not sent'));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,30));
+  assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);assert.doesNotMatch(viewUi.text(),/outcome is unknown/i);
+  view.pty.close();const nextUi=ui();reopened=createWindowsRecoveredTerminal(nextUi.vscode,channel,request,{intervalMs:10000});await waitFor(()=>calls.filter(frame=>frame.op==='inspect').length===2);await new Promise(resolve=>setImmediate(resolve));reopened.pty.handleInput('new');await waitFor(()=>calls.filter(frame=>frame.op==='input').length===2);assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first','new']);
+ } finally {view.pty.close();reopened?.pty.close();}
+});
+test('a proven unsent resize retries only the latest observed dimensions',async()=>{
+ const request=randomUUID(),calls=[];let release;const gate=new Promise(resolve=>release=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='resize'&&frame.cols===100){await gate;return{op:'not-sent',request};}return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:25});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='resize'&&frame.cols===80));view.pty.setDimensions({columns:100,rows:30});await waitFor(()=>calls.some(frame=>frame.op==='resize'&&frame.cols===100));view.pty.setDimensions({columns:120,rows:40});release();await waitFor(()=>calls.some(frame=>frame.op==='resize'&&frame.cols===120));
+  assert.deepEqual(calls.filter(frame=>frame.op==='resize').map(frame=>[frame.cols,frame.rows]),[[80,24],[100,30],[120,40]]);assert.doesNotMatch(viewUi.text(),/outcome is unknown/i);
+ } finally {release();view.pty.close();}
+});
+test('a not-sent result for another task remains an unknown input outcome',async()=>{
+ const request=randomUUID(),calls=[],channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};if(frame.op==='input')return{op:'not-sent',request:randomUUID()};return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('first');await waitFor(()=>viewUi.text().includes('outcome is unknown'));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,20));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);}
+ finally {view.pty.close();}
+});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const until=Date.now()+3000;for(;;){if(check())return;if(Date.now()>until)throw Error('Original terminal did not update');await new Promise(resolve=>setTimeout(resolve,10));}}
 function ui(){let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open({columns:80,rows:24});}};}}};return{vscode,text:()=>text};}
