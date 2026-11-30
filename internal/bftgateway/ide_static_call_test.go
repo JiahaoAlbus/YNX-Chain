@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -79,14 +80,27 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		}
 		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(payload))
 	}
+	nativeTarget, err := accountaddress.Encode(deployed.ContractAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badChecksum := nativeTarget[:len(nativeTarget)-1] + "q"
+	if badChecksum == nativeTarget {
+		badChecksum = nativeTarget[:len(nativeTarget)-1] + "p"
+	}
 	limitCalldata := "06661abd" + strings.Repeat("00", 4096-4)
 	for _, tc := range []struct {
-		name, address, calldata, rawReply, message, sourceAnchor, caller string
-		app                                                              *consensus.Application
-		upstream, status                                                 int
+		name, address, calldata, rawReply, message, sourceAnchor, caller, queryAddress string
+		app                                                                            *consensus.Application
+		upstream, status                                                               int
 	}{
 		{name: "live", address: deployed.ContractAddress, calldata: "0x06661abd", app: app, status: 200},
 		{name: "cold", address: deployed.ContractAddress, calldata: "0x06661abd", app: cold, status: 200},
+		{name: "native-target-live", address: nativeTarget, queryAddress: deployed.ContractAddress, calldata: "0x06661abd", app: app, status: 200},
+		{name: "native-target-uppercase-cold", address: " " + strings.ToUpper(nativeTarget) + " ", queryAddress: deployed.ContractAddress, calldata: "06661abd", caller: signer, app: cold, status: 200},
+		{name: "native-target-mixed-case", address: "Y" + nativeTarget[1:], calldata: "0x06661abd", status: 400, message: "canonical contract address and bounded calldata are required"},
+		{name: "native-target-bad-checksum", address: badChecksum, calldata: "0x06661abd", status: 400, message: "canonical contract address and bounded calldata are required"},
+		{name: "native-target-wrong-result", address: nativeTarget, queryAddress: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply("0x"+strings.Repeat("b", 40), "0x", chain.BoundedContractRuntimeMode, 45, "")},
 		{name: "imported-success-fields", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 200, sourceAnchor: "fixture-source", rawReply: reply(deployed.ContractAddress, "0x"+strings.Repeat("0", 63)+"7", chain.BoundedContractRuntimeMode, 45, "fixture-source")},
 		{name: "missing", address: "0x" + strings.Repeat("a", 40), calldata: "0x06661abd", app: cold, status: 422, message: "IDE contract not found"},
 		{name: "static-write-rejected", address: deployed.ContractAddress, calldata: "0x7cf5dab0" + strings.Repeat("0", 63) + "1", app: cold, status: 422, message: "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
@@ -115,10 +129,14 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newABCICometFixture(t, tc.app, height)
 			var upstreamCalls atomic.Int32
-			path := "/ide/call/" + strings.ToLower(tc.address) + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
+			queryAddress := tc.queryAddress
+			if queryAddress == "" {
+				queryAddress = strings.ToLower(tc.address)
+			}
+			path := "/ide/call/" + queryAddress + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
 			caller := strings.ToLower(strings.TrimSpace(tc.caller))
 			if caller != "" {
-				path = "/ide/call-as/" + strings.ToLower(tc.address) + "/" + caller + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
+				path = "/ide/call-as/" + queryAddress + "/" + caller + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
 			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				upstreamCalls.Add(1)

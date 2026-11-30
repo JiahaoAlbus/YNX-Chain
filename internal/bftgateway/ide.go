@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
@@ -81,11 +82,22 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "one bounded IDE call JSON object is required"})
 		return
 	}
-	input.Address, input.Calldata = strings.ToLower(strings.TrimSpace(input.Address)), strings.ToLower(strings.TrimSpace(input.Calldata))
+	const invalidCallInput = "canonical contract address and bounded calldata are required"
+	rawAddress := strings.TrimSpace(input.Address)
+	input.Address = strings.ToLower(rawAddress)
+	if strings.HasPrefix(input.Address, accountaddress.HRP+"1") {
+		canonical, err := accountaddress.Decode(rawAddress)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": invalidCallInput})
+			return
+		}
+		input.Address = canonical
+	}
+	input.Calldata = strings.ToLower(strings.TrimSpace(input.Calldata))
 	// Validate the digits without constructing a second calldata string.
 	if !consensus.IsNativeAddress(input.Address) ||
 		!isCanonicalEVMHex(strings.TrimPrefix(input.Calldata, "0x"), 4, 4096) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": invalidCallInput})
 		return
 	}
 	var path, caller string
