@@ -213,6 +213,13 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
+			if a.IsUint64() && b.IsUint64() {
+				high, product := bits.Mul64(a.Uint64(), b.Uint64())
+				if high == 0 {
+					vm.pushIDEUint64(product)
+					continue
+				}
+			}
 			vm.pushArithmetic(new(big.Int).Mul(a, b))
 		case op == 0x03: // SUB
 			a, b, err := vm.pop2()

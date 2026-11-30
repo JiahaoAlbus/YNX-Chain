@@ -1,0 +1,34 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c8063f89b651c14602a575b5f80fd5b60396035366004606b565b604b565b60405190815260200160405180910390f35b5f805b828110156064578381029190910190600101604e565b5092915050565b5f8060408385031215607b575f80fd5b5050803592602090910135915056fea264697066735822122075e02cd7d082dcbda5d1409ae6429e0e9325b3dd57c3b1925fcc2f91353bcea364736f6c63430008180033",
+  "methodIdentifiers": {
+    "sumScaled(uint256,uint256)": "f89b651c"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "count",
+          "type": "uint256"
+        }
+      ],
+      "name": "sumScaled",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "total",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract MultiplicationPreview {\n    function sumScaled(uint256 value, uint256 count) external pure returns (uint256 total) {\n        assembly {\n            for { let i := 0 } lt(i, count) { i := add(i, 1) } {\n                total := add(total, mul(value, i))\n            }\n        }\n    }\n}\n"
+}

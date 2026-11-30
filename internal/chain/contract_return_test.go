@@ -1430,6 +1430,52 @@ func TestIDEStaticSignedDivide(t *testing.T) {
 	}
 }
 
+func TestIDECompiledMultiplicationLoop(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-multiplication-loop.json", 1)
+	selector := methods["sumScaled(uint256,uint256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector")
+	}
+	for _, tc := range []struct {
+		name               string
+		value, count, want uint64
+	}{
+		{"small-words", 2, 64, 4032},
+		{"wide-words", 1 << 34, 64, (1 << 34) * 2016},
+		{"no-loop", 2, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("0x%s%064x%064x", selector, tc.value, tc.count)
+			got, err := devnet.CallContract(address, input)
+			if err != nil || got.ReturnValue != strconv.FormatUint(tc.want, 10) ||
+				got.EncodedResult != fmt.Sprintf("0x%064x", tc.want) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled multiplication returned %+v (%v), want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIDEStaticMultiplicationWords(t *testing.T) {
+	word := func(value string) string { return strings.Repeat("0", 64-len(value)) + value }
+	for _, tc := range []struct{ name, a, b, want string }{
+		{"zero", "ffffffffffffffff", "0", "0"},
+		{"small-word-limit", "55", "3", "ff"},
+		{"first-wide-word", "80", "2", "100"},
+		{"uint64-limit", "ffffffffffffffff", "1", "ffffffffffffffff"},
+		{"over-uint64", "8000000000000000", "2", "10000000000000000"},
+		{"wrap-uint256", "8" + strings.Repeat("0", 63), "2", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "0x7f" + word(tc.a) + "7f" + word(tc.b) + "025f5260205ff3"
+			got, err := runStaticEVMSubset(code, "0x12345678", nil, true)
+			if want := "0x" + word(tc.want); err != nil || got.EncodedResult != want || got.StepCount != 8 {
+				t.Fatalf("MUL returned %q after %d steps (%v), want %s", got.EncodedResult, got.StepCount, err, want)
+			}
+		})
+	}
+}
+
 func TestIDECompiledSubtractionLoop(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-subtraction-loop.json", 1)
 	selector := methods["remainder(uint256,uint256)"]
