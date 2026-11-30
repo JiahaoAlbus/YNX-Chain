@@ -2,6 +2,7 @@
 const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
+const {listGoEmbedInputs}=require('./go-embed-inputs.cjs');
 const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
@@ -340,8 +341,42 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // accepted, then reject any later disk or editor change before dispatch.
     operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
    }
+   // Resolve actual embedded files only after saving the Go sources that name
+   // them. Do not save unrelated project documents or guess glob semantics.
+   await operation.verify();
+   const goCommand=prepared.build.execution.process ?? prepared.build.execution.command;
+   const embedInputs=await listGoEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
+   await operation.verify();
+   // go list cannot enumerate an editor buffer which does not yet exist on
+   // disk. Do not silently compile a partial wildcard match in that case.
+   for(const document of api.workspace.textDocuments||[]) {
+    const file=document?.uri?.fsPath;
+    if(document?.uri?.scheme!=='file' || document.isClosed || typeof file!=='string' || !embedInputs.patternDirectories?.some(dir=>containsPath(dir,file)))continue;
+    try { await fs.lstat(file); } catch(error) { if(error.code==='ENOENT')throw Error(t('Save new project files before running a package with embedded resources.')); throw error; }
+   }
+   for(const file of embedInputs)operation.inputDescriptors.add(file);
+   const embedEditors=new Map();
+   for(const document of api.workspace.textDocuments||[]) {
+    const file=document?.uri?.fsPath;if(document?.uri?.scheme!=='file' || !embedInputs.includes(file) || document.isClosed)continue;
+    if(embedEditors.has(file) && embedEditors.get(file)!==document)throw Error(t('The Go embedded resource has multiple open editors. Review them before running.'));
+    embedEditors.set(file,document);
+   }
+   for(const document of api.workspace.textDocuments||[]) {
+    const file=document?.uri?.fsPath;
+    if(document?.uri?.scheme!=='file' || !operation.inputDescriptors.has(file) || !embedInputs.includes(file) || operation.savedSources.some(saved=>saved.document===document))continue;
+    await operation.verify();if(document.isClosed)throw Error(t('Save the Go sources before running.'));
+    await descriptorIdentity(file);
+    const saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);
+    if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
+    operation.savedSources.push({document,path:file,version:document.version});
+    operation.descriptorProofs.set(file,await descriptorIdentity(file));
+   }
+   for(const file of embedInputs)if(!operation.descriptorProofs.has(file))operation.descriptorProofs.set(file,await descriptorIdentity(file));
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
+   const currentEmbedInputs=await listGoEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
+   if(currentEmbedInputs.length!==embedInputs.length || currentEmbedInputs.some((file,index)=>file!==embedInputs[index]))throw Error(t('Save the Go sources before running.'));
+   await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
    await operation.verify();
    // Keep the user's persisted mode and the original task request. Saving a

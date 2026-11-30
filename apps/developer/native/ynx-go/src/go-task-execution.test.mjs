@@ -10,6 +10,7 @@ test('Go extension staging includes its task controller and rejects a changing s
  const base=await mkdtemp(join(tmpdir(),'ynx-go-stage-'));try{
   const source=(await import('node:url')).fileURLToPath(new URL('../',import.meta.url)),target=join(base,'staged');
   await stageGoExtension(source,target);assert.deepEqual(await readFile(join(target,'src/go-menu-terminal.cjs')),await readFile(new URL('./go-menu-terminal.cjs',import.meta.url)));
+  assert.deepEqual(await readFile(join(target,'src/go-embed-inputs.cjs')),await readFile(new URL('./go-embed-inputs.cjs',import.meta.url)));
   const changing=join(base,'changing'),changedTarget=join(base,'changed-target');await mkdir(changing);await writeFile(join(changing,'source'),'original');
   await assert.rejects(stageGoExtension(changing,changedTarget,async(...args)=>{await cp(...args);await writeFile(join(changing,'source'),'new');}),/changed during packaging/);
   assert.equal(await readFile(join(changedTarget,'source'),'utf8'),'original');assert.equal(await readFile(join(changing,'source'),'utf8'),'new');
@@ -102,7 +103,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
- vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
+ vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-embed-inputs.cjs'?(actualAdmission?require(name):{listGoEmbedInputs:async(...args)=>hooks.embedInputs?hooks.embedInputs(...args):[]}):name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
  const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow,provider;
@@ -178,6 +179,58 @@ test('Go Project Build saves sources and reports the original build without laun
   let saves=0;f.document.save=async()=>{saves++;return true;};f.api.workspace.textDocuments=[f.document];
   assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
   f.hooks.buildExit=1;assert.equal((await f.workflow.build()).exitCode,1);assert.deepEqual(f.executions,['build','build']);
+ }finally{await f.close();}
+});
+test('Go build saves an open go:embed input before dispatch',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');
+  await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message string\nfunc main(){println(message)}\n');
+  let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
+  assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');
+ }finally{await f.close();}
+});
+test('a changing embed listing prevents Go build dispatch',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');let calls=0;
+  f.hooks.embedInputs=()=>++calls===1?[asset]:[];await assert.rejects(f.workflow.build(),/save the go sources/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('different open models of an embedded resource are never saved over one another',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let saves=0;
+  const make=()=>({uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}});
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,make(),make()];
+  await assert.rejects(f.workflow.build(),/multiple open editors/i);assert.equal(saves,0);assert.equal(await readFile(asset,'utf8'),'original');assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('an unsaved new file in an embed package is not silently omitted',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'new.txt'),inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[f.environment.YNX_LOCAL_WORKSPACE]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save an unrelated candidate')}];
+  await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('Go embed input listing uses the admitted toolchain for build and test resources',{skip:!process.env.YNX_TEST_REAL_GO_ROOT},async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-embed-list-'))),go=join(await realpath(process.env.YNX_TEST_REAL_GO_ROOT),'bin','go');
+ try{
+  await writeFile(join(root,'main.go'),'package main\nimport _ "embed"\n//go:embed main.txt\nvar message string\nfunc main(){}\n');
+  await writeFile(join(root,'main_test.go'),'package main\nimport _ "embed"\n//go:embed test.txt\nvar testMessage string\n');
+  await writeFile(join(root,'main.txt'),'main');await writeFile(join(root,'test.txt'),'test');
+  const {listGoEmbedInputs}=createRequire(import.meta.url)('./go-embed-inputs.cjs'),env={GO111MODULE:'off',GOWORK:'off',GOTOOLCHAIN:'local',GOENV:'off',GOPROXY:'off',GOSUMDB:'off',CGO_ENABLED:'0'};
+  assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[join(root,'main.txt')]);
+  assert.deepEqual(await listGoEmbedInputs(go,root,env,root,true),[join(root,'main.txt'),join(root,'test.txt')]);
+  await rm(join(root,'main.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),/embedded resources.*unavailable/i);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('admitted Go task saves a real listed embed resource before build dispatch',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');
+  await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message string\nfunc main(){println(message)}\n');
+  let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
+  assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
 test('Go task provider builds the current editor contents with the real toolchain',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
@@ -725,7 +778,7 @@ test('first Go run proceeds while its informational notification stays open or r
    const toolchain={root:'/fixture/go',executable:'/fixture/go/bin/go'};
    const helpers=require('./go-toolchain.cjs');
    const source=await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8');
-   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
+   vm.runInNewContext(source,{module,exports:module.exports,process,AbortController,Buffer,setTimeout,clearTimeout,require:name=>name==='./go-embed-inputs.cjs'?{listGoEmbedInputs:async()=>[]}:name==='./go-toolchain.cjs'?{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async()=>toolchain}:require(name)});
    const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
    const folder={uri:{scheme:'file',fsPath:root}},listeners=new Set();let saved,launches=0,notices=0;
    class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
