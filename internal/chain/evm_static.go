@@ -548,10 +548,14 @@ func (vm *evmSubsetVM) ideRevertError() error {
 	if len(data) == 36 && bytes.Equal(data[:4], []byte{0x4e, 0x48, 0x7b, 0x71}) &&
 		bytes.Count(data[4:35], []byte{0}) == 31 { // Panic(uint256)
 		switch data[35] {
+		case 0x01:
+			return fmt.Errorf("%w: Panic(0x01): assertion failed", errEVMExecutionReverted)
 		case 0x11:
 			return fmt.Errorf("%w: Panic(0x11): arithmetic overflow or underflow", errEVMExecutionReverted)
 		case 0x12:
 			return fmt.Errorf("%w: Panic(0x12): division or modulo by zero", errEVMExecutionReverted)
+		case 0x21:
+			return fmt.Errorf("%w: Panic(0x21): enum conversion out of bounds", errEVMExecutionReverted)
 		case 0x32:
 			return fmt.Errorf("%w: Panic(0x32): index out of bounds", errEVMExecutionReverted)
 		}

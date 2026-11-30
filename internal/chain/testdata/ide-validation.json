@@ -1,0 +1,48 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x608060405234801561000f575f80fd5b5060043610610034575f3560e01c80632c91d820146100385780635f72f45014610061575b5f80fd5b61004b6100463660046100b1565b610082565b60405161005891906100dc565b60405180910390f35b61007461006f3660046100b1565b61009b565b604051908152602001610058565b5f816001811115610095576100956100c8565b92915050565b5f60018211156100ad576100ad610102565b5090565b5f602082840312156100c1575f80fd5b5035919050565b634e487b7160e01b5f52602160045260245ffd5b60208101600283106100fc57634e487b7160e01b5f52602160045260245ffd5b91905290565b634e487b7160e01b5f52600160045260245ffdfea2646970667358221220d6a06f6c6a4f0188e89affddd4f11d4f6683e7da4e02f77ac127ca8498e837f064736f6c63430008180033",
+  "methodIdentifiers": {
+    "check(uint256)": "5f72f450",
+    "mode(uint256)": "2c91d820"
+  },
+  "abi": [
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        }
+      ],
+      "name": "check",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        }
+      ],
+      "name": "mode",
+      "outputs": [
+        {
+          "internalType": "enum ValidationPreview.Mode",
+          "name": "",
+          "type": "uint8"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ]
+}

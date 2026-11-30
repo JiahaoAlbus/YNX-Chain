@@ -321,6 +321,40 @@ func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (
 	return devnet, address, compiled.MethodIdentifiers
 }
 
+func TestIDECompiledValidationPanics(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-validation.json", 2)
+	for _, tc := range []struct {
+		name, signature string
+		input           int
+		panicReason     string
+	}{
+		{"assert-pass", "check(uint256)", 1, ""},
+		{"assert-failure", "check(uint256)", 2, "Panic(0x01): assertion failed"},
+		{"enum-pass", "mode(uint256)", 1, ""},
+		{"enum-out-of-range", "mode(uint256)", 2, "Panic(0x21): enum conversion out of bounds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := methods[tc.signature]
+			if len(selector) != 8 {
+				t.Fatalf("missing compiler selector for %s", tc.signature)
+			}
+			word := fmt.Sprintf("%064x", tc.input)
+			got, err := devnet.CallContract(address, "0x"+selector+word)
+			if tc.panicReason != "" {
+				if !errors.Is(err, errEVMExecutionReverted) || !strings.HasSuffix(err.Error(), tc.panicReason) ||
+					got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Fatalf("compiled call returned %+v (%v), want %s", got, err, tc.panicReason)
+				}
+				return
+			}
+			if err != nil || got.ReturnValue != strconv.Itoa(tc.input) || got.EncodedResult != "0x"+word ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI-encoded %d", got, err, tc.input)
+			}
+		})
+	}
+}
+
 func TestIDECompiledHexFunctionName(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-hex-function.json", 2)
 	selector := methods["deadbeef()"]
