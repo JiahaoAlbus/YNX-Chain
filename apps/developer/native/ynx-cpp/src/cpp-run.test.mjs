@@ -421,7 +421,8 @@ test('unanswered owned LLDB launch stops exactly that session and late completio
  t.mock.timers.tick(60000);assert.equal(stops.length,1,'successful retry cleared its deadline');terminated.fire(session);
 });
 
-test('adapter failure during pending C++ startup settles the request and preserves ownership until termination', async () => {
+test('adapter failure during pending C++ startup settles the request and preserves ownership until termination', async t => {
+ for(const event of ['error','response']) await t.test(event,async()=>{
  const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,tracker,session,reached;
  f.vscode.debug.onDidTerminateDebugSession=terminated.event;
  f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
@@ -429,10 +430,35 @@ test('adapter failure during pending C++ startup settles the request and preserv
  f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
  const ready=new Promise(resolve=>{reached=resolve;});const stops=[];f.vscode.debug.stopDebugging=async value=>{stops.push(value);};
  f.vscode.debug.startDebugging=(folder,configuration)=>{session={id:'failed-start',workspaceFolder:folder,configuration};tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});reached();return new Promise(()=>{});};
- const pending=f.commands.get('ynx.cpp.debugActive')();await ready;tracker.onError(Error('adapter connection failed'));
+ const pending=f.commands.get('ynx.cpp.debugActive')();await ready;
+ if(event==='error')tracker.onError(Error('adapter connection failed'));else tracker.onDidSendMessage({type:'response',command:'launch',request_seq:1,success:false,message:'launch refused'});
  const settled=await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]);
  assert.equal(settled,true,'adapter failure must not leave startup pending');assert.deepEqual(stops,[session]);
  assert.equal(state.active.size,1,'retain the original owner until termination is observed');terminated.fire(session);assert.equal(state.active.size,0);
+ });
+});
+
+test('a successful adapter response cannot leave the original startup pending forever', async t => {
+ const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,tracker,session,reached;
+ f.vscode.debug.onDidTerminateDebugSession=terminated.event;f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
+ const state=registerCppRun(f.vscode,{subscriptions:[]},f.env);f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+ f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+ const ready=new Promise(resolve=>{reached=resolve;});const stops=[];f.vscode.debug.stopDebugging=async value=>{stops.push(value);};
+ f.vscode.debug.startDebugging=(folder,configuration)=>{t.mock.timers.enable({apis:['setTimeout']});session={id:'pending-after-response',workspaceFolder:folder,configuration};tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});reached();return new Promise(()=>{});};
+ const pending=f.commands.get('ynx.cpp.debugActive')();await ready;tracker.onDidSendMessage({type:'response',command:'launch',request_seq:1,success:true});
+ t.mock.timers.tick(30000);const settled=await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]);
+ assert.equal(settled,true);assert.deepEqual(stops,[session]);assert.equal(state.active.size,1);terminated.fire(session);assert.equal(state.active.size,0);
+});
+
+test('a returned startup call still times out when the adapter never answers', async t => {
+ const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,session;
+ f.vscode.debug.onDidTerminateDebugSession=terminated.event;f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
+ const state=registerCppRun(f.vscode,{subscriptions:[]},f.env);f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+ f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+ const stops=[];f.vscode.debug.stopDebugging=async value=>{stops.push(value);};
+ f.vscode.debug.startDebugging=(folder,configuration)=>{t.mock.timers.enable({apis:['setTimeout']});session={id:'returned-before-response',workspaceFolder:folder,configuration};const tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});return Promise.resolve(true);};
+ await f.commands.get('ynx.cpp.debugActive')();t.mock.timers.tick(30000);await Promise.resolve();
+ assert.deepEqual(stops,[session]);assert.equal(state.active.size,1);terminated.fire(session);assert.equal(state.active.size,0);
 });
 
 test('adapter stop, exit or termination settles pending C++ startup with original ownership', async t => {

@@ -327,7 +327,8 @@ function registerCppRun(vscode, context, env) {
       return {
         onWillReceiveMessage: message => {
           if (message.type !== 'request' || !['launch', 'attach'].includes(message.command) || stopping || !owns()) return;
-          clearDeadline(); requestSequence = message.seq; requestCommand = message.command;
+          clearDeadline(); requestSequence = message.seq; requestCommand = message.command; owner.launchResponseReceived = false;
+          if (owner.onLaunchTimeout) owner.cancelLaunchDeadline = clearDeadline;
           timer = setTimeout(() => {
             if (stopping || !owns()) return;
             clearDeadline(); owner.launchTimedOut = true;
@@ -341,8 +342,13 @@ function registerCppRun(vscode, context, env) {
         },
         onDidSendMessage: message => {
           if (message.type === 'response' && requestSequence !== undefined && message.request_seq === requestSequence && message.command === requestCommand) {
-            clearDeadline();
-            if (message.success === false) report(message.body?.error?.format || message.message);
+            if (message.success === false) {
+              clearDeadline(); report(message.body?.error?.format || message.message);
+              if (settlePendingStart()) {
+                stopping = true;
+                Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => vscode.window.showErrorMessage(t('launchStopFailed')));
+              }
+            } else { owner.launchResponseReceived = true; if (!owner.onLaunchTimeout) clearDeadline(); }
           }
         },
         onError: error => {
@@ -548,6 +554,8 @@ function registerCppRun(vscode, context, env) {
         scope.restoration.assertCurrent();
         owner.debugStartRequested = true;
         const started = await Promise.race([vscode.debug.startDebugging(scope.folder, { ...selected, __ynxCppRunId: owner.requestId }), timeout]);
+        if (owner.launchResponseReceived) owner.cancelLaunchDeadline?.();
+        owner.cancelLaunchDeadline = undefined;
         owner.onLaunchTimeout = undefined;
         sessionAccepted = Boolean(started) || owner.launchTimedOut;
         if (owner.launchTimedOut) return; // A late launch completion cannot revive this run.
