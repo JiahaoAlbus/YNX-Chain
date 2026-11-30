@@ -4,7 +4,7 @@ const LIMIT = 2 * 1024 * 1024;
 // One outstanding frame at a time: the native relay returns replies in order.
 // A lost reply retires the stream, and no original request is resent.
 function createTaskRelayClient(stream) {
-  let closed = false, buffer = '', active, queue = []; const cancellations = new Map();
+  let closed = false, buffer = '', active, queue = []; const cancellations = new Map(), unavailable = new Set();
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
   function validReply(frame, result) {
     if (!frame || typeof frame !== 'object' || !result || typeof result !== 'object' || Array.isArray(result)) return false;
@@ -26,7 +26,9 @@ function createTaskRelayClient(stream) {
     for (const row of queue) row.reject(failure('The original task channel is unavailable.', false)); queue = [];
   }
   function pump() {
-    if (closed || active || !queue.length) return;
+    if (closed || active) return;
+    while (queue.length && ['input', 'resize'].includes(queue[0].requestFrame?.op) && unavailable.has(queue[0].requestFrame.request)) queue.shift().reject(failure('The original task is not ready for terminal input.', false));
+    if (!queue.length) return;
     active = queue.shift(); active.timer = setTimeout(close, 15000); active.timer.unref?.();
     try { active.sent = true; stream.write(active.frame); } catch { close(); }
   }
@@ -38,6 +40,12 @@ function createTaskRelayClient(stream) {
     if (!active || buffer) return close();
     let result; try { result = JSON.parse(line); } catch { return close(); }
     if (!validReply(active.requestFrame, result)) return close();
+    if (active.requestFrame.op === 'inspect') {
+      if (result.ended || result.unknown || result.outputUnavailable || result.draining) {
+        if (!unavailable.has(result.request) && unavailable.size >= 8192) return close();
+        unavailable.add(result.request);
+      } else unavailable.delete(result.request);
+    }
     const row = active; active = undefined; clearTimeout(row.timer);
     row.resolve(result);
     pump();
@@ -46,6 +54,7 @@ function createTaskRelayClient(stream) {
   return { call(frame) {
     const request = frame?.request, cancellation = frame?.op === 'cancel' && typeof request === 'string' && Object.keys(frame).sort().join(',') === 'op,request';
     if (cancellation && cancellations.has(request)) return cancellations.get(request);
+    if (['input', 'resize'].includes(frame?.op) && unavailable.has(request)) return Promise.reject(failure('The original task is not ready for terminal input.', false));
     if (closed || queue.length >= 8) return Promise.reject(failure('The original task channel is unavailable.', false));
     const value = JSON.stringify(frame) + '\n'; if (Buffer.byteLength(value) > 1024 * 1024) return Promise.reject(failure('The original task request exceeds its limit.', false));
     const requestFrame = JSON.parse(value);

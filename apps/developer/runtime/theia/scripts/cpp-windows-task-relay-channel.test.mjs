@@ -45,6 +45,28 @@ test('an incomplete original task snapshot cannot release queued input',async()=
   assert.equal((await first).sent,true);assert.equal((await second).sent,false);assert.deepEqual(seen.map(frame=>frame.op),['inspect']);
  } finally {channel.close();}
 });
+test('an unknown original snapshot rejects queued input until a new ready snapshot',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc';let output;
+ const {channel}=fixture((frame,out)=>{seen.push(frame);output=out;});
+ const snapshot=unknown=>({op:'snapshot',request,first:0,next:0,gap:false,ended:false,code:null,unknown,outputUnavailable:false,draining:false,output:[]});
+ const first=channel.call({op:'inspect',request,cursor:0}),queued=channel.call({op:'input',request,data:'not sent'}).catch(error=>error);
+ try {
+  await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify(snapshot(true))+'\n');assert.equal((await first).unknown,true);
+  assert.equal((await queued).sent,false);assert.equal((await channel.call({op:'input',request,data:'still blocked'}).catch(error=>error)).sent,false);assert.deepEqual(seen.map(frame=>frame.op),['inspect']);
+  const again=channel.call({op:'inspect',request,cursor:0});await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify(snapshot(false))+'\n');assert.equal((await again).unknown,false);
+  const input=channel.call({op:'input',request,data:'new input'});await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify({op:'control-accepted',request})+'\n');assert.equal((await input).op,'control-accepted');
+  assert.deepEqual(seen.map(frame=>frame.op),['inspect','inspect','input']);
+ } finally {channel.close();}
+});
+for(const [label,flags] of [['ended',{ended:true,code:0}],['draining',{draining:true}],['unavailable output',{outputUnavailable:true}]]) test(`${label} task blocks its controls without blocking another task`,async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc',other='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';let output;
+ const {channel}=fixture((frame,out)=>{seen.push(frame);output=out;});
+ const inspect=channel.call({op:'inspect',request,cursor:0}),blocked=channel.call({op:'resize',request,cols:80,rows:24}).catch(error=>error),independent=channel.call({op:'input',request:other,data:'other'});
+ try {await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify({op:'snapshot',request,first:0,next:0,gap:false,ended:false,code:null,unknown:false,outputUnavailable:false,draining:false,output:[],...flags})+'\n');await inspect;
+  assert.equal((await blocked).sent,false);await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify({op:'control-accepted',request:other})+'\n');assert.equal((await independent).request,other);
+  assert.deepEqual(seen.map(frame=>frame.op),['inspect','input']);
+ } finally {channel.close();}
+});
 test('task cancellation and recovery clients share one original cancel request',async()=>{
  const seen=[],request='12345678-1234-1234-1234-123456789abc',f=fixture((frame,out)=>{seen.push(frame);setImmediate(()=>out.write(JSON.stringify({op:'control-accepted',request:frame.request})+'\n'));});
  const recovery=createRecoveryRpc(f.channel),[first,second]=await Promise.all([f.channel.call({op:'cancel',request}),recovery.call({op:'cancel',request})]);
