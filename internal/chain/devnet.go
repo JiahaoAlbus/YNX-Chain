@@ -4374,8 +4374,9 @@ var contractEventPattern = regexp.MustCompile(`(?s)event\s+([A-Za-z_][A-Za-z0-9_
 
 const solidityCommentOrString = `(?s)//[^\r\n]*|/\*.*?(?:\*/|\z)|"(?:\\.|[^"\\])*(?:"|\z)|'(?:\\.|[^'\\])*(?:'|\z)`
 
-var contractFunctionPattern = regexp.MustCompile(solidityCommentOrString +
-	`|\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{`)
+var solidityFunctionTokens = regexp.MustCompile(solidityCommentOrString + `|\bfunction\b`)
+var solidityDeclarationTokens = regexp.MustCompile(solidityCommentOrString + `|[;{}]`)
+var contractFunctionPattern = regexp.MustCompile(`(?s)^function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*(public|external|internal|private)?\s*(pure|view|payable)?\s*(?:returns\s*\((.*?)\))?\s*\{\z`)
 var solidityBraceTokens = regexp.MustCompile(solidityCommentOrString + `|[{}]`)
 
 func buildContractArtifact(address, deployer, name, source string, verified bool, verifiedAt *time.Time) ContractArtifact {
@@ -4743,15 +4744,25 @@ func parseContractEventInputs(raw string) []ContractEventInput {
 func extractContractFunctions(source string) []ContractFunctionABI {
 	functions := []ContractFunctionABI{}
 	for offset := 0; offset < len(source); {
-		remaining := source[offset:]
-		match := contractFunctionPattern.FindStringSubmatchIndex(remaining)
-		if match == nil {
+		token := solidityFunctionTokens.FindStringIndex(source[offset:])
+		if token == nil {
 			break
 		}
-		start := offset + match[0]
-		offset += match[1]
-		// Comment and string branches do not capture a function name.
-		if match[2] < 0 || start > 0 && source[start-1] == '$' {
+		start := offset + token[0]
+		offset += token[1]
+		if source[start:offset] != "function" || (start > 0 && source[start-1] == '$') {
+			continue
+		}
+		end := solidityFunctionDeclarationEnd(source[offset:])
+		if end < 0 {
+			break
+		}
+		offset += end + 1
+		if source[offset-1] != '{' {
+			continue
+		}
+		signatureParts := contractFunctionPattern.FindStringSubmatch(source[start:offset])
+		if signatureParts == nil {
 			continue
 		}
 		bodyEnd := solidityFunctionBodyEnd(source[offset:])
@@ -4761,20 +4772,13 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		body := source[offset : offset+bodyEnd]
 		offset += bodyEnd + 1
 
-		capture := func(group int) string {
-			i := group * 2
-			if match[i] < 0 {
-				return ""
-			}
-			return remaining[match[i]:match[i+1]]
-		}
-		name := capture(1)
-		inputs := parseContractEventInputs(capture(2))
-		stateMutability := capture(4)
+		name := signatureParts[1]
+		inputs := parseContractEventInputs(signatureParts[2])
+		stateMutability := signatureParts[4]
 		if stateMutability == "" {
 			stateMutability = "nonpayable"
 		}
-		outputs := parseContractReturnTypes(capture(5))
+		outputs := parseContractReturnTypes(signatureParts[5])
 		types := make([]string, 0, len(inputs))
 		for _, input := range inputs {
 			types = append(types, input.Type)
@@ -4792,6 +4796,24 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 		})
 	}
 	return functions
+}
+
+// A bodyless declaration ends at its semicolon, even when the next function
+// in the same source file has a body.
+func solidityFunctionDeclarationEnd(source string) int {
+	for offset := 0; offset < len(source); {
+		match := solidityDeclarationTokens.FindStringIndex(source[offset:])
+		if match == nil {
+			break
+		}
+		start, end := offset+match[0], offset+match[1]
+		switch source[start:end] {
+		case ";", "{", "}":
+			return start
+		}
+		offset = end
+	}
+	return -1
 }
 
 func solidityFunctionBodyEnd(body string) int {

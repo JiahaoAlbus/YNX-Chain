@@ -514,6 +514,34 @@ contract ReturnTokens {
 			})
 		}
 	})
+	t.Run("declaration-before-implementation", func(t *testing.T) {
+		for _, tc := range []struct{ name, prefix string }{
+			{"interface", "interface Description { function declared(uint256 value) external view returns (uint256); }"},
+			{"abstract", "abstract contract Description { function declared() public pure virtual returns (uint256); }"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := "pragma solidity ^0.8.24; " + tc.prefix + `
+contract MixedSource {
+    function sample(uint256 /* declaration delimiter ; and brace } */ value) public pure returns (uint256) { return 7; }
+    function sibling() external pure returns (uint256) { return 8; }
+}`
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": "MixedSource", "source": source,
+				}, http.StatusOK, &result)
+				if !result.OK || len(result.Functions) != 2 {
+					t.Fatalf("unexpected analyzed functions: %+v", result.Functions)
+				}
+				for i, want := range []struct{ signature, value string }{{"sample(uint256)", "7"}, {"sibling()", "8"}} {
+					got := result.Functions[i]
+					if got.Signature != want.signature || got.ReturnValue != want.value ||
+						got.StateMutability != "pure" || !reflect.DeepEqual(got.Outputs, []string{"uint256"}) {
+						t.Errorf("analyzed function %d = %+v, want %s returning %s", i, got, want.signature, want.value)
+					}
+				}
+			})
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
