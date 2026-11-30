@@ -2959,6 +2959,8 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if len(candidate.Inputs) > 0 && callSelector == "" {
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
+				requiresRuntime := callSelector != "" ||
+					(len(candidate.Outputs) > 0 && candidate.ReturnValue == "" && !candidate.SourceStringLiteral)
 				artifactPath := ""
 				if artifact.CompilerArtifact != nil {
 					artifactPath = artifact.CompilerArtifact.ArtifactPath
@@ -3012,11 +3014,10 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 						errors.Is(err, errEVMStaticCallerUnavailable) || errors.Is(err, errEVMStaticChainIDUnavailable)) {
 						return ContractCallResult{}, err
 					}
-					if callSelector != "" || len(candidate.Inputs) > 0 {
+					if requiresRuntime {
 						return ContractCallResult{}, fmt.Errorf("artifact-backed local EVM subset does not support this calldata/staticcall path: %w", err)
 					}
-				} else if callSelector != "" ||
-					(len(candidate.Outputs) > 0 && candidate.ReturnValue == "" && !candidate.SourceStringLiteral) {
+				} else if requiresRuntime {
 					return ContractCallResult{}, errors.New("local deployed bytecode artifact is unavailable")
 				}
 			}

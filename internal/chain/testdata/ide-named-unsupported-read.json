@@ -1,0 +1,37 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106030575f3560e01c80639e257bb1146034578063dc7e927014604c575b5f80fd5b603a6052565b60405190815260200160405180910390f35b6007603a565b5f5a90509056fea2646970667358221220096ef52ca403ab9359ca898f45dbb22dfc7c89bec061cb0be71922fc463ddc7e64736f6c63430008180033",
+  "methodIdentifiers": {
+    "constantValue()": "dc7e9270",
+    "remainingGas()": "9e257bb1"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "constantValue",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "remainingGas",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\n\ncontract NamedUnsupportedRead {\n    function remainingGas() external view returns (uint256 value) {\n        assembly {\n            value := gas()\n        }\n    }\n\n    function constantValue() external pure returns (uint256) {\n        return 7;\n    }\n}\n"
+}

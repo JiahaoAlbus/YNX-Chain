@@ -505,6 +505,49 @@ func TestIDECompiledMissingNamedBytecode(t *testing.T) {
 	checkSize()
 }
 
+func TestIDECompiledMissingNamedPreview(t *testing.T) {
+	const fixturePath = "ide-named-unsupported-read.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixturePath, 2)
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+
+	const signature = "remainingGas()"
+	selector := methods[signature]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for " + signature)
+	}
+	const wantErr = "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x5a in local EVM subset"
+	for _, tc := range []struct{ name, function string }{
+		{"name", "remainingGas"},
+		{"signature", signature},
+		{"selector", "0x" + selector},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.function)
+			if err == nil || err.Error() != wantErr || got.ExecutionStatus != "" || got.EncodedResult != "" {
+				t.Fatalf("compiled call returned %+v (%v), want %q", got, err, wantErr)
+			}
+		})
+	}
+	t.Run("supported-getter", func(t *testing.T) {
+		got, err := devnet.CallContract(address, "constantValue")
+		if err != nil || got.ReturnValue != "7" || got.EncodedResult != fmt.Sprintf("0x%064x", 7) ||
+			got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("compiled call returned %+v (%v), want ABI-encoded 7", got, err)
+		}
+	})
+}
+
 func TestIDECompiledCustomErrors(t *testing.T) {
 	const fixture = "ide-custom-errors.json"
 	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)
@@ -575,13 +618,21 @@ func TestIDECompiledRevertReporting(t *testing.T) {
 		}
 	})
 	t.Run("unsupported-opcode-preview", func(t *testing.T) {
+		artifact := devnet.contracts[address]
+		for i := range artifact.Functions {
+			if artifact.Functions[i].Name == "value" {
+				artifact.Functions[i].ReturnValue = "42"
+			}
+		}
+		devnet.contracts[address] = artifact
 		const artifactPath = "ide-revert.json"
 		if err := os.WriteFile(artifactPath, []byte(`{"deployedBytecode":"0x58"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, err := devnet.CallContract(address, "value")
-		if err != nil || got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
-			t.Fatalf("unsupported instruction returned %+v (%v), want original preview", got, err)
+		if err != nil || got.ReturnValue != "42" || got.EncodedResult != fmt.Sprintf("0x%064x", 42) ||
+			got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
+			t.Fatalf("unsupported instruction returned %+v (%v), want recorded preview", got, err)
 		}
 		_, err = devnet.CallContract(address, "0x"+methods["value()"])
 		const want = "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x58 in local EVM subset"
