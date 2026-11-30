@@ -49,7 +49,8 @@ test('multi-file replacement refuses stale regex context in real Monaco models',
  const {replaceBatch,matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb']);let applies=0;const errors=[];
  const rows=h.resources.map(uri=>({fileUri:uri.toString(),line:1,character:2,length:1,lineText:'ab'}));
  const workspace={textModelService:{async createModelReference(uri){return {object:{textEditorModel:h.models.get(uri.toString()),dirty:false},dispose(){}};}},async applyBulkEdit(){applies++;return {isApplied:true};},async saveAll(){assert.fail('stale search must not save');}};
- const widget={resultTree:new Map(rows.map(row=>[row.fileUri,row])),searchTerm:'(?<=a)b',searchOptions:{useRegExp:true},_replaceTerm:'X',confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:2}),ynxSearchWorkspace:workspace,ynxSearchMessages:{error:message=>errors.push(message)}};
+ const root={folderUri:'project',children:[]};for(const row of rows){const file={parent:root,children:[row]};row.parent=file;root.children.push(file);}
+ const widget={resultTree:new Map([[root.folderUri,root]]),searchTerm:'(?<=a)b',searchOptions:{useRegExp:true},_replaceTerm:'X',confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:2}),ynxSearchWorkspace:workspace,ynxSearchMessages:{error:message=>errors.push(message)}};
  const dependencies={isFile:()=>false,isLine:row=>!!row.fileUri,uri:value=>URI.parse(value),range:()=>new Range(1,2,1,3),edit:()=>({}),findCurrentMatch:(document,range,query,options)=>matchesCurrentSearch(document,range,query,options,'')};
  await replaceBatch(widget,undefined,dependencies);assert.equal(applies,0);assert.match(errors[0],/match changed/i);assert.deepEqual(h.values(),['ab','cb']);
 });

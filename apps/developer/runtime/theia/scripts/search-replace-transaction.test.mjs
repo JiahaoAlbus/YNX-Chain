@@ -90,6 +90,24 @@ test('changed search options invalidate confirmation while documents open',async
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget.searchOptions.matchCase=true;f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/changed/i);
 });
+for(const scenario of ['new tree','removed match','replaced file','added match'])test(`an old replacement cannot apply after ${scenario} while models open`,async()=>{
+ const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;
+ const root=f.widget.resultTree.get('project');
+ if(scenario==='new tree')f.widget.resultTree.set('project',{folderUri:'project',children:[]});
+ else if(scenario==='removed match')f.rows[0].parent.children.splice(0,1);
+ else if(scenario==='replaced file')root.children[0]={kind:'file',fileUri:'a',parent:root,children:[]};
+ else {const file=root.children[0],row={kind:'line',fileUri:'a',parent:file,lineText:'old',character:5,length:3};file.children.push(row);}
+ f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/search.*changed/i);assert.equal(f.counts().disposals,2);
+});
+test('removing a result through the real Theia tree invalidates a pending replacement',async()=>{
+ await import('./python-terminal-test-fixture.mjs');require('reflect-metadata');
+ const {SearchInWorkspaceResultTreeWidget}=require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),f=fixture(),tree=Object.create(SearchInWorkspaceResultTreeWidget.prototype);
+ tree.resultTree=f.widget.resultTree;tree.refreshModelChildren=()=>{};const root=tree.resultTree.get('project');Object.assign(root,{id:'project',path:'/project',parent:{},selected:false,expanded:true});
+ for(const [index,file] of root.children.entries()){Object.assign(file,{id:`project::${file.fileUri}`,path:'/project',selected:false,expanded:true});Object.assign(f.rows[index],{id:`match-${index}`,line:1,selected:false});}
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;tree.removeNode(f.rows[0]);f.gate.release();await pending;
+ assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/search.*changed/i);
+});
 for(const scenario of ['lookbehind','zero-width'])test(`a stale ${scenario} match cannot authorize a replacement`,async()=>{
  const f=fixture();f.widget.searchTerm=scenario==='lookbehind'?'(?<=a)b':'(?=old)';f.widget.searchOptions={useRegExp:true};
  for(const row of f.rows){row.lineText=scenario==='lookbehind'?'b':'';row.character=1;row.length=scenario==='lookbehind'?1:0;f.models.get(row.fileUri).getValueInRange=()=>row.lineText;}
