@@ -2,6 +2,7 @@ const { ContainerModule, decorate, injectable } = require('@theia/core/shared/in
 require('./reconnection-lifecycle').install();
 require('./native-startup-frame').install();
 require('./native-terminal-frame').install();
+require('./native-save-confirmation').install();
 require('./terminal-ui-trace').install();
 require('./task-terminal-attachment').install();
 require('./go-menu-cancellation').install();

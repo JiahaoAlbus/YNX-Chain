@@ -8,7 +8,7 @@ const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-se
 const requestId = 'fbcf6585-a642-40b7-bc06-57d8f7aff876';
 test('Windows local window receives only admitted native commands and returns their actual result',async()=>{
  const commands=new CommandRegistry({getContributions:()=>[]});let saves=0;
- commands.registerCommand({id:'core.save'},{execute:()=>{saves++;}});
+ commands.registerCommand({id:'core.save'},{execute:()=>{saves++;return{scheme:'file'};}});
  const target={chrome:{webview:{}}};const contribution=new NativeWorkbenchCommands(commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});
  await contribution.onStart();const result=await target.__ynxWindowsWorkbenchCommand('core.save',requestId);
  assert.equal(result.accepted,true);assert.equal(saves,1);
