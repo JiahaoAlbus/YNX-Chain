@@ -79,6 +79,7 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		}
 		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(payload))
 	}
+	limitCalldata := "06661abd" + strings.Repeat("00", 4096-4)
 	for _, tc := range []struct {
 		name, address, calldata, rawReply, message, sourceAnchor, caller string
 		app                                                              *consensus.Application
@@ -100,6 +101,10 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		{name: "invalid-result-data", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "not hex", chain.BoundedContractRuntimeMode, 45, "")},
 		{name: "non-integer-step-count", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", chain.BoundedContractRuntimeMode, 0.5, "")},
 		{name: "normalized-calldata", address: strings.ToUpper(deployed.ContractAddress), calldata: " 0X06661ABD ", app: cold, status: 200},
+		{name: "maximum-calldata-prefixed", address: deployed.ContractAddress, calldata: "0x" + limitCalldata, app: cold, status: 200},
+		{name: "maximum-calldata-bare", address: deployed.ContractAddress, calldata: limitCalldata, app: cold, status: 200},
+		{name: "over-maximum-calldata-prefixed", address: deployed.ContractAddress, calldata: "0x" + limitCalldata + "00", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
+		{name: "over-maximum-calldata-bare", address: deployed.ContractAddress, calldata: limitCalldata + "00", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
 		{name: "long-unprefixed-calldata", address: deployed.ContractAddress, calldata: "06661abd00", app: cold, status: 200},
 		{name: "invalid-calldata-hex", address: deployed.ContractAddress, calldata: "0x06661abg", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
 		{name: "normalized-explicit-caller", address: deployed.ContractAddress, calldata: "06661abd", caller: " " + strings.ToUpper(signer) + " ", app: cold, status: 200},

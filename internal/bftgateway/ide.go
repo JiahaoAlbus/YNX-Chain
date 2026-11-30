@@ -82,10 +82,12 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Address, input.Calldata = strings.ToLower(strings.TrimSpace(input.Address)), strings.ToLower(strings.TrimSpace(input.Calldata))
-	// Count the selector bytes independently of the optional prefix.
-	canonicalCalldata := "0x" + strings.TrimPrefix(input.Calldata, "0x")
-	if !consensus.IsNativeAddress(input.Address) || len(input.Calldata) > 8194 ||
-		!isCanonicalEVMData(canonicalCalldata, 4, 4097) {
+	// Count the calldata bytes independently of the optional prefix.
+	canonicalCalldata := input.Calldata
+	if !strings.HasPrefix(canonicalCalldata, "0x") {
+		canonicalCalldata = "0x" + canonicalCalldata
+	}
+	if !consensus.IsNativeAddress(input.Address) || !isCanonicalEVMData(canonicalCalldata, 4, 4096) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
 		return
 	}

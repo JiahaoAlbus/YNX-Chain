@@ -198,6 +198,16 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatal("unprefixed four-byte selector changed the static read")
 	}
 
+	capacityCalldata := "06661abd" + strings.Repeat("00", 4096-4)
+	maximumCall := func(prefix string) string {
+		return `{"address":"` + receipt.ContractAddress + `","calldata":"` + prefix + capacityCalldata + `"}`
+	}
+	for _, prefix := range []string{"", "0x"} {
+		if body := request(http.MethodPost, call, maximumCall(prefix), http.StatusOK); !bytes.Equal(body, callBody) {
+			t.Fatalf("maximum calldata with prefix %q changed the counter read: %s", prefix, body)
+		}
+	}
+
 	signCall := func(calldata, key string) []byte {
 		t.Helper()
 		payload := consensus.IDEContractCallPayload{Address: receipt.ContractAddress, Calldata: calldata, IdempotencyKey: key}
@@ -528,6 +538,8 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(prefixBody, request(http.MethodGet, prefixPath, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
+		!bytes.Equal(callBody, request(http.MethodPost, call, maximumCall(""), http.StatusOK)) ||
+		!bytes.Equal(callBody, request(http.MethodPost, call, maximumCall("0x"), http.StatusOK)) ||
 		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||
 		!bytes.Equal(missingBody, request(http.MethodGet, missing, "", http.StatusNotFound)) {
 		t.Fatal("cold restart changed an IDE read")
