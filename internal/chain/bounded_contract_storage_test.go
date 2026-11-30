@@ -68,6 +68,24 @@ func TestBoundedContractReturnsOwnedStorage(t *testing.T) {
 		t.Fatalf("empty storage must remain writable: %+v (%v)", empty, err)
 	}
 	empty.Storage[slot] = word("1")
+
+	// A populated map with historical slots and deletions keeps its exact
+	// keys, and both the input and the result remain independently writable.
+	large := make(map[string]string, 1024)
+	for i := range 1024 {
+		large[fmt.Sprintf("0x%x", i+16)] = "0x07"
+	}
+	delete(large, "0x30")
+	expected := maps.Clone(large)
+	copied, err := ExecuteBoundedContract("0x00", "0x00000000", caller, large)
+	if err != nil || !maps.Equal(copied.Storage, expected) {
+		t.Fatalf("large storage copy differs from input: %v", err)
+	}
+	delete(copied.Storage, "0x31")
+	large["0x32"] = "0x08"
+	if large["0x31"] != "0x07" || copied.Storage["0x32"] != "0x07" {
+		t.Fatal("large storage maps share writes")
+	}
 }
 
 func TestEVMWordEncodingMatchesCanonicalFormat(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"strings"
 )
@@ -318,11 +319,10 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 }
 
 func copyRuntimeStorage(storage map[string]string) map[string]string {
-	copied := make(map[string]string, len(storage))
-	for key, value := range storage {
-		copied[key] = value
+	if storage == nil {
+		return make(map[string]string)
 	}
-	return copied
+	return maps.Clone(storage)
 }
 
 func (vm *evmSubsetVM) push(value *big.Int) {
