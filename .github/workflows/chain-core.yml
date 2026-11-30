@@ -675,7 +675,7 @@ jobs:
               ),
           })
           validate(Path(sys.argv[6]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-bft-gatewayd', {
-              'TestGatewayBuildInfoIgnoresServiceConfig': ('cutover-environment', 'migration-environment'),
+              'TestGatewayBuildInfoIgnoresServiceConfig': ('positional-arguments', 'cutover-environment', 'migration-environment'),
               'TestGatewayProcessDrainsActiveObservation': ('supervisor-sigterm', 'interactive-sigint'),
           })
           PY

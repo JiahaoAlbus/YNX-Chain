@@ -37,6 +37,10 @@ func main() {
 	showBuildInfo := flag.Bool("build-info", false, "print embedded build identity and exit without constructing or starting the gateway")
 	observer := registerPQObserverFlags(flag.CommandLine)
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected positional arguments; use --help for Gateway options")
+		os.Exit(2)
+	}
 
 	if *showBuildInfo {
 		if err := json.NewEncoder(os.Stdout).Encode(currentBuildInfo()); err != nil {

@@ -43,6 +43,20 @@ func TestGatewayBuildInfoIgnoresServiceConfig(t *testing.T) {
 	if err != nil || stderr != "" || json.Unmarshal(expected, &identity) != nil || buildinfo.Normalize(identity) != identity {
 		t.Fatalf("clean build observation: %q, %q, %v", expected, stderr, err)
 	}
+	t.Run("positional-arguments", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--build-info", "extra", "--migration-height", "invalid"},
+			{"--build-info", "--", "extra"},
+			{"--build-info=false", "extra", "--http", "invalid-address"},
+		} {
+			raw, stderr, err := run([]string{"YNX_BFT_GATEWAY_MIGRATION_HEIGHT=invalid"}, args...)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || len(raw) != 0 ||
+				stderr != "unexpected positional arguments; use --help for Gateway options\n" {
+				t.Fatalf("expected command-line refusal for %q: %q, %q, %v", args, raw, stderr, err)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name    string
 		input   string
