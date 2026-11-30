@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -2291,6 +2292,11 @@ type compileResult struct {
 	TruthfulNote                     string                          `json:"truthfulNote"`
 }
 
+var (
+	solidityContractDeclaration = regexp.MustCompile(`\bcontract[ \t\r\n]`)
+	solidityPragmaDeclaration   = regexp.MustCompile(`\bpragma[ \t\r\n]+solidity\b`)
+)
+
 func preflightContract(name, source string) compileResult {
 	result := compileResult{Name: name, Compiler: chain.SolidityCompilerConfig(), TruthfulNote: "Local devnet deterministic source preflight and artifact analysis with pinned Solidity compiler configuration. Bytecode is analyzer metadata until production solc execution and remote verifier are wired."}
 	trimmed := strings.TrimSpace(source)
@@ -2298,11 +2304,11 @@ func preflightContract(name, source string) compileResult {
 		result.Errors = append(result.Errors, "source is required")
 		return result
 	}
-	if !strings.Contains(trimmed, "contract ") {
+	if !solidityContractDeclaration.MatchString(trimmed) {
 		result.Errors = append(result.Errors, "source must contain a Solidity contract declaration")
 		return result
 	}
-	if !strings.Contains(trimmed, "pragma solidity") {
+	if !solidityPragmaDeclaration.MatchString(trimmed) {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)

@@ -140,3 +140,43 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 		})
 	}
 }
+
+func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
+	t.Chdir(t.TempDir())
+	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
+	defer server.Close()
+	const body = "SpacingDemo { function get() public pure returns (uint256) { return 7; } }"
+	for _, test := range []struct {
+		name, source string
+		status       int
+		wantWarning  bool
+	}{
+		{"ordinary", "pragma solidity ^0.8.24; contract " + body, http.StatusOK, false},
+		{"multiline-contract", "pragma solidity ^0.8.24;\ncontract\r\n\t" + body, http.StatusOK, false},
+		{"multiline-pragma", "pragma\t\nsolidity ^0.8.24;\ncontract " + body, http.StatusOK, false},
+		{"missing-pragma", "contract " + body, http.StatusOK, true},
+		{"missing-contract", "pragma solidity ^0.8.24;", http.StatusBadRequest, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var result compileResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"name": "SpacingDemo", "source": test.source}, test.status, &result)
+			if test.status == http.StatusBadRequest {
+				if result.OK || len(result.Errors) != 1 || result.Errors[0] != "source must contain a Solidity contract declaration" {
+					t.Fatalf("missing contract result: %+v", result)
+				}
+				return
+			}
+			expectedSource := chain.AnalyzeContractSource("SpacingDemo", test.source).SourceHash
+			if !result.OK || result.SourceHash != expectedSource || result.ArtifactKind != "source-analyzer-artifact" || result.CompilerArtifact != nil {
+				t.Fatalf("ordinary preflight did not retain the original source and analyzer result: %+v", result)
+			}
+			if test.wantWarning {
+				if len(result.Warnings) != 1 || result.Warnings[0] != "missing pragma solidity declaration" {
+					t.Fatalf("missing pragma warning: %v", result.Warnings)
+				}
+			} else if len(result.Warnings) != 0 {
+				t.Fatalf("unexpected preflight warning: %v", result.Warnings)
+			}
+		})
+	}
+}
