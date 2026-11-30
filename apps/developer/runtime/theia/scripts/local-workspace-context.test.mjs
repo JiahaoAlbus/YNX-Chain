@@ -145,6 +145,16 @@ test('wrong URL workspace roots warn and Return to Open Project uses the actual 
   assert.equal(f.opened[0].uri.toString(), bound.toString()); assert.deepEqual(f.opened[0].options, { preserveWindow: true });
   assert.deepEqual(f.posted, []);
 });
+test('return to project refuses the same path after the original project identity changes',async t=>{
+ const current={mode:'local',workspace:boundPath,projectId:'original'},f=fixture(t,{getContext:async()=>current});
+ await f.contribution.onStart();current.projectId='replacement';
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/original project.*changed/i);assert.deepEqual(f.opened,[]);
+});
+test('return to project does not open after its context verification resolves after stop',async t=>{
+ let release,reads=0;const f=fixture(t,{getContext:async()=>{if(++reads>2)return new Promise(resolve=>release=resolve);return {mode:'local',workspace:boundPath,projectId:'original'};}});
+ await f.contribution.onStart();const returning=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();f.contribution.onStop();release({mode:'local',workspace:boundPath,projectId:'original'});
+ await assert.rejects(returning,/original project/i);assert.deepEqual(f.opened,[]);
+});
 test('native Open Folder command posts only the picker action, ignoring untrusted caller path arguments', async t => {
   const f = fixture(t); await f.contribution.onStart();
   assert.equal(f.commands.isEnabled('ynx.workbench.openFolder'), true);

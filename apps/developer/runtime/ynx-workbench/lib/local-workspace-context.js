@@ -56,7 +56,13 @@ class LocalWorkspaceContext {
     });
     registry.registerCommand({ id: 'ynx.workbench.returnToProject', label: this.translate('returnToProject', 'Return to Open Project'), category: 'YNX' }, {
       isEnabled: () => !this.stopped && !!this.boundRoot,
-      execute: () => { if(this.stopped || !this.boundRoot) throw Error('The original project window is unavailable.'); return this.workspace.open(this.boundRoot, { preserveWindow: true }); },
+      execute: async () => {
+        const binding = this.projectBinding, root = this.boundRoot;
+        if(this.stopped || !root || !binding) throw Error('The original project window is unavailable.');
+        const current = await this.waitForResult(()=>this.context.getContext(),this.contextTimeoutMs,'Original project verification timed out.');
+        if(this.stopped || this.boundRoot !== root || this.projectBinding !== binding || !current || Object.keys(binding).some(key=>current[key]!==binding[key])) throw Error('The original project changed or is unavailable.');
+        return this.workspace.open(root, { preserveWindow: true });
+      },
     });
   }
   onStart() {
@@ -171,7 +177,7 @@ class LocalWorkspaceContext {
     catch { this.reportVerificationFailure();return; }
     if(this.stopped)return;
     if(!current || Object.keys(binding).some(key=>current[key]!==binding[key])) { this.reportVerificationFailure();return; }
-    this.boundRoot = boundRoot; this.windowsNative = binding.platform === 'win32';
+    this.boundRoot = boundRoot; this.projectBinding = binding; this.windowsNative = binding.platform === 'win32';
     this.listener = this.workspace.onWorkspaceChanged(() => check().catch(() => {}));
     // A recovery choice must not hold the application startup/loading overlay.
     void check().catch(() => {});
