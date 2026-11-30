@@ -9,6 +9,15 @@ test('waits for acknowledged restoration before inspecting exact existing task h
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path}),waiting=f.hold();let finished=false;
  const pending=guard.verify().then(()=>{finished=true;});await waiting;assert.equal(finished,false);f.set([marked('original','/project')]);f.release();await assert.rejects(pending,/previous C\/C\+\+ task/);assert.equal(finished,false);
 });
+test('stalled restoration barriers fail closed, bound pending reads and ignore late acknowledgements',async()=>{
+ const releases=[];let calls=0;const vscode={tasks:{taskExecutions:[]},commands:{executeCommand(){calls++;if(calls<=2)return new Promise(resolve=>releases.push(resolve));return Promise.resolve(7);}}};
+ const guard=createCppRestorationGuard(vscode,'/project',new Set(),{realpath:async path=>path,barrierTimeoutMs:20});
+ try{
+  let outcome=await Promise.race([guard.verify().then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),120))]);assert.notEqual(outcome,'stalled');assert.match(outcome?.message||'',/unavailable/);assert.throws(()=>guard.assertCurrent(),/changed/);
+  await assert.rejects(guard.verify(),/unavailable/);const other=createCppRestorationGuard(vscode,'/project',new Set(),{barrierTimeoutMs:20});await assert.rejects(other.verify(),/unavailable/);assert.equal(calls,2);
+  releases[0](99);await new Promise(resolve=>setImmediate(resolve));await guard.verify();guard.assertCurrent();assert.equal(calls,4);
+ }finally{for(const release of releases)release(99);}
+});
 test('blocks same-project and ambiguous ownership while leaving unrelated project tasks alone',async()=>{
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});
  f.set([marked('old','/other')]);await guard.verify();f.set([marked('old','/project')]);await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);
@@ -73,6 +82,12 @@ test('normal registered C++ run checks restored task before saving a project',as
 test('normal C++ run neither saves nor dispatches for a malformed restored task handle',async t=>{
  const f=await admissionFixture(t);let saves=0;f.document.save=async()=>{saves++;return true;};
  for(const task of [{},{task:{}},{task:{definition:[]}}]){f.vscode.tasks.taskExecutions=[task];f.errors.length=0;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/restoration is unavailable/);assert.equal(f.state.active.size,0);}
+});
+test('normal C++ run fails closed when its restoration acknowledgement stalls',{timeout:8000},async t=>{
+ const f=await admissionFixture(t);let saves=0,release,entered;const waiting=new Promise(resolve=>entered=resolve);
+ f.document.save=async()=>{saves++;return true;};f.vscode.commands.executeCommand=()=>{entered();return new Promise(resolve=>release=resolve);};
+ const pending=f.commands.get('ynx.cpp.runActive')();await waiting;await pending;assert.equal(saves,0);assert.equal(f.state.active.size,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/restoration is unavailable/);
+ release(1);await new Promise(resolve=>setImmediate(resolve));assert.equal(saves,0);assert.equal(f.state.active.size,0);
 });
 test('switching projects during path resolution prevents the original source save',async t=>{
  const realpath=require('node:fs/promises').realpath;let hold,entered,first=true;

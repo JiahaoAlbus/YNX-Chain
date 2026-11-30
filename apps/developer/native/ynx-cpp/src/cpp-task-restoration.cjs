@@ -1,6 +1,7 @@
 'use strict';
 const { realpath } = require('node:fs/promises');
 const { isAbsolute } = require('node:path');
+const pendingBarriers = new WeakMap();
 // The original Theia task handles and their request markers are the only
 // authority for restored tasks. Never stop a task merely because it looks like
 // a build, and never turn an empty, uninitialized snapshot into readiness.
@@ -28,7 +29,16 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
   });
   async function barrier() {
     if (typeof vscode.commands?.executeCommand !== 'function') throw unavailable();
-    const value = await vscode.commands.executeCommand('ynx.workbench.awaitTaskRestoration', generation);
+    const commands=vscode.commands;let pending=pendingBarriers.get(commands);
+    if(!pending){pending=new Set();pendingBarriers.set(commands,pending);}
+    // The command is read-only; ignore late replies and cap outstanding calls
+    // across guards so repeated user retries cannot accumulate indefinitely.
+    if(pending.size>=2)throw unavailable();
+    const expected=generation,original=Promise.resolve().then(()=>commands.executeCommand('ynx.workbench.awaitTaskRestoration',expected));pending.add(original);
+    void original.then(()=>pending.delete(original),()=>pending.delete(original));
+    let timer,value;
+    try{value=await Promise.race([original,new Promise((_,reject)=>{timer=setTimeout(()=>reject(unavailable()),options.barrierTimeoutMs??5000);})]);}
+    finally{clearTimeout(timer);}
     if (!Number.isSafeInteger(value) || value <= 0 || generation !== undefined && generation !== value) throw unavailable();
     generation = value;
   }
