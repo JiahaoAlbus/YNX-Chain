@@ -5206,12 +5206,26 @@ func decodeContractReturn(encoded string, outputs []string) string {
 
 func encodeABIDynamicBytes(data []byte) string {
 	const wordSize = 32
+	var header [2 * wordSize]byte
+	header[wordSize-1] = wordSize
+	binary.BigEndian.PutUint64(header[len(header)-8:], uint64(len(data)))
+
 	padding := (wordSize - len(data)%wordSize) % wordSize
-	payload := make([]byte, 2*wordSize+len(data)+padding)
-	payload[wordSize-1] = wordSize
-	binary.BigEndian.PutUint64(payload[2*wordSize-8:2*wordSize], uint64(len(data)))
-	copy(payload[2*wordSize:], data)
-	return "0x" + hex.EncodeToString(payload)
+	var encoded strings.Builder
+	encoded.Grow(2 + hex.EncodedLen(len(header)+len(data)+padding))
+	encoded.WriteString("0x")
+	var scratch [512]byte
+	n := hex.Encode(scratch[:], header[:])
+	encoded.Write(scratch[:n])
+	for len(data) > 0 {
+		chunk := min(len(data), len(scratch)/2)
+		n = hex.Encode(scratch[:], data[:chunk])
+		encoded.Write(scratch[:n])
+		data = data[chunk:]
+	}
+	const paddingHex = "0000000000000000000000000000000000000000000000000000000000000000"
+	encoded.WriteString(paddingHex[:hex.EncodedLen(padding)])
+	return encoded.String()
 }
 
 func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {
