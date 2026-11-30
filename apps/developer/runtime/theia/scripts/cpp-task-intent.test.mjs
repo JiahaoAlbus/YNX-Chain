@@ -70,6 +70,17 @@ test('terminal input capacity is checked before a new original input is recorded
  assert.deepEqual(new Set(await readdir(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request))),new Set(ids.slice(0,2).map(id=>id+'.json')));
  journal.terminalAcknowledged(request);assert.equal(journal.finish(request),true);
 });
+test('a partially written terminal input confirmation remains unknown',async t=>{
+ const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
+ const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request,id+'.json');await writeFile(path,(await readFile(path,'utf8'))+'\nconf');
+ assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/confirmation is incomplete/i);assert.throws(()=>journal.assertClear(),/unresolved/i);
+});
+test('version one terminal input records remain readable after upgrade',async t=>{
+ const env=await fixture(t),request=randomUUID(),id=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);journal.terminalInputRecord(request,id,false);
+ const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),marker=join(root,'terminal-input-journals',request+'.json'),record=await readFile(join(root,'terminal-input',request,id+'.json'),'utf8'),value=JSON.parse(await readFile(marker,'utf8'));value.inputJournalVersion=1;await writeFile(marker,JSON.stringify(value));
+ const confirmations=join(root,'terminal-input-confirmed',request);await mkdir(confirmations,{recursive:true,mode:0o700});await writeFile(join(confirmations,id+'.json'),record,{mode:0o600});
+ createCppTaskIntent(env).terminalAcknowledged(request);assert.equal(journal.finish(request),true);
+});
 test('a partial or damaged record remains blocked and is never inferred complete',async t=>{
  const env=await fixture(t),journal=createCppTaskIntent(env),request=randomUUID();journal.prepare(request);
  const path=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','active','intent.json');await writeFile(path,'{');
