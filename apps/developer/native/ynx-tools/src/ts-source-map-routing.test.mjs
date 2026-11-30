@@ -9,6 +9,21 @@ const require=createRequire(import.meta.url);
 const ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
 const {compile}=require('./ts-compile.cjs');
 
+test('a retained TypeScript run does not become an input to the next allowJs compilation',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-repeated-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(file,'console.log("first");\n');
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{allowJs:true,module:'CommonJS'},include:['**/*']}));
+  const first=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),firstProgram=compile(ts,root,file,first);
+  assert.equal(spawnSync(process.execPath,[firstProgram],{encoding:'utf8'}).stdout.trim(),'first');
+  await fs.writeFile(file,'console.log("second");\n');
+  const second=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),secondProgram=compile(ts,root,file,second);
+  const run=spawnSync(process.execPath,[secondProgram],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'second');
+  assert.equal((await fs.readFile(firstProgram,'utf8')).includes('first'),true);
+  assert.equal((await fs.readdir(second)).some(name=>name.startsWith('.ynx-ts-run-')),false);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
 for (const encoding of ['utf16le','utf16be']) test(`bound TypeScript compilation preserves ${encoding} and rejects truncated source`,async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-source-encoding-')));
  try {
