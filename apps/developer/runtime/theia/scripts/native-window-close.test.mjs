@@ -8,6 +8,23 @@ const module = {exports:{}};
 const closeRequire = id => id === './bounded-project-context' ? require('../ynx-workbench/lib/bounded-project-context') : require(id);
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require:closeRequire,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('native close preserves prior layout when actual Theia serialization fails',async()=>{
+ const source=await readFile(require.resolve('@theia/core/lib/browser/shell/shell-layout-restorer'),'utf8');
+ const part=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from))).trim();
+ const methods=vm.runInNewContext('({'+part('    storeLayout(app) {','    storePerspectiveLayouts(app) {')+','+part('    storePerspectiveLayouts(app) {','    async restoreLayout(app) {')+'})',{exports:{PERSPECTIVE_LAYOUTS_STORAGE_KEY:'perspectives'}});
+ for(const failureAt of ['active','inactive',undefined]){
+  const writes=[],messages=[],failure=Error('original layout serialization failure');let decisions=0;
+  const layout={...methods,shouldStoreLayout:true,storageKey:'layout',logger:{info(){},warn(){},error(){}},storageService:{setData(key,value){writes.push([key,value]);return Promise.resolve();}},
+   perspectiveService:{defaultPerspectiveId:'default',getActivePerspectiveId:()=> 'default',getSavedPerspectiveIds:()=>['default','other'],getSavedLayout:()=>({id:'inactive'})},
+   deflate(value){if(value.id===failureAt)throw failure;return JSON.stringify(value);}};
+  const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}},app={shell:{getLayoutData:()=>({id:'active'})}};
+  const close=new NativeWindowClose({isSafeToShutDown:async()=>{decisions++;return true;}},target,layout,{flush:async()=>{}});
+  try{close.onStart(app);close.onDidInitializeLayout();assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),failureAt===undefined);
+   if(failureAt){assert.deepEqual(writes,[]);assert.equal(decisions,0);assert.equal(messages.at(-1).accepted,false);}
+   else{assert.equal(decisions,1);assert.equal(writes.length,4);assert.equal(writes[0][1].layouts.default,'{"id":"active"}');assert.equal(writes[0][1].layouts.other,'{"id":"inactive"}');assert.equal(messages.at(-1).accepted,true);}}
+  finally{close.onStop();}
+ }
+});
 test('a stopped window does not continue an old close after draft flushing',async()=>{
  let release,shutdowns=0,flushes=0;const replies=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>replies.push(value)}}}},flushDrafts=()=>++flushes===1?new Promise(resolve=>{release=resolve;}):Promise.resolve();
  const close=new NativeWindowClose({isSafeToShutDown:async()=>{shutdowns++;return true;}},target,undefined,undefined,undefined,undefined,5000,undefined,flushDrafts);close.onStart({});const pending=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await new Promise(resolve=>setImmediate(resolve));close.onStop();release();

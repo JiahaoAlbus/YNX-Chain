@@ -1,5 +1,22 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
+function storeCloseLayout(layout, application) {
+  if (!layout?.storeLayout) return;
+  if (!layout.logger || typeof layout.storePerspectiveLayouts !== 'function') return layout.storeLayout(application);
+  // The pinned Theia restorer logs and swallows synchronous serialization
+  // failures, then can clear previously saved layouts. Keep its normal
+  // serializer and storage calls, but propagate those errors during close.
+  const facade = Object.create(layout), logger = layout.logger;
+  let serializing = true;
+  const guardedLogger = Object.create(logger);
+  for (const level of ['warn', 'error']) Object.defineProperty(guardedLogger, level, { value(...args) {
+    logger[level]?.(...args);
+    if (serializing) throw args[1] ?? Error(String(args[0]));
+  } });
+  Object.defineProperty(facade, 'logger', { value: guardedLogger });
+  try { return layout.storeLayout.call(facade, application); }
+  finally { serializing = false; }
+}
 class NativeWindowClose {
   constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000, checkCloseSafety) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs, checkCloseSafety }); this.debugStops = new WeakMap(); this.retryCount = 0; }
   onStart(application) {
@@ -66,7 +83,7 @@ class NativeWindowClose {
         try {
           const current=()=>{if(this.stopped || entry.expired)throw Error('The original window close is no longer active.');};
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
-          if (this.initialized) { await this.layout?.storeLayout(application); current(); } await this.storage?.flush?.(); current();
+          if (this.initialized) { await storeCloseLayout(this.layout, application); current(); } await this.storage?.flush?.(); current();
           // A guarded host pauses its own deadline before acknowledging this
           // phase. Without that acknowledgement, never open a late prompt.
           if (entry.guarded) {
@@ -88,7 +105,7 @@ class NativeWindowClose {
           if (!safe) return false;
           verifyDebugState = await this.persistDebugState?.(current); current();
           const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
-          if (this.initialized) { await this.layout?.storeLayout(application); current(); }
+          if (this.initialized) { await storeCloseLayout(this.layout, application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
           await this.storage?.flush?.(); current(); verifyDebug(); this.checkCloseSafety?.();
           await this.stopDebugSessions(current); current(); verifyDebug(); this.checkCloseSafety?.();
