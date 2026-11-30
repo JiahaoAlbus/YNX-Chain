@@ -314,14 +314,14 @@ function registerCppRun(vscode, context, env) {
       // Theia interprets stopDebugging with a missing id as "stop all".
       if (!owner || typeof session.id !== 'string' || !session.id || (owner.sessionId && owner.sessionId !== session.id)) return;
       owner.sessionId = session.id;
-      let reported = false, stopping = false, timer, requestSequence;
+      let reported = false, stopping = false, timer, requestSequence, requestCommand;
       const owns = () => active.get(owner.folder) === owner && (!owner.sessionId || owner.sessionId === session.id);
       const clearDeadline = () => { clearTimeout(timer); timer = undefined; };
       const report = detail => { if (!reported && !stopping) { reported = true; vscode.window.showErrorMessage(`${t('launchFailed')} ${String(detail || '').slice(0, 2000)}`); } };
       return {
         onWillReceiveMessage: message => {
           if (message.type !== 'request' || !['launch', 'attach'].includes(message.command) || stopping || !owns()) return;
-          clearDeadline(); requestSequence = message.seq;
+          clearDeadline(); requestSequence = message.seq; requestCommand = message.command;
           timer = setTimeout(() => {
             if (stopping || !owns()) return;
             clearDeadline(); owner.launchTimedOut = true;
@@ -334,8 +334,8 @@ function registerCppRun(vscode, context, env) {
           timer.unref?.();
         },
         onDidSendMessage: message => {
-          if (message.type === 'response' && ['launch', 'attach'].includes(message.command)) {
-            if (message.request_seq === requestSequence) clearDeadline();
+          if (message.type === 'response' && requestSequence !== undefined && message.request_seq === requestSequence && message.command === requestCommand) {
+            clearDeadline();
             if (message.success === false) report(message.body?.error?.format || message.message);
           }
         },

@@ -304,7 +304,8 @@ test('owned LLDB launch failures are shown without blocking or attributing unrel
   stoppingTracker=factory.createDebugAdapterTracker({id:'owned-launch',workspaceFolder:folder,configuration:structuredClone(configuration)});return true;
  };
  await f.commands.get('ynx.cpp.debugActive')();assert.ok(tracker);
- tracker.onDidSendMessage({type:'response',command:'launch',success:false,body:{error:{format:'native launch failure reason'}}});
+ tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});
+ tracker.onDidSendMessage({type:'response',command:'launch',request_seq:1,success:false,body:{error:{format:'native launch failure reason'}}});
  tracker.onError(Error('follow-up connection close'));
  assert.equal(f.errors.length,1);assert.match(f.errors[0],/native launch failure reason/);
  stoppingTracker.onWillStopSession();stoppingTracker.onError(Error('normal disconnect'));assert.equal(f.errors.length,1);
@@ -407,6 +408,9 @@ test('unanswered owned LLDB launch stops exactly that session and late completio
  const pending=f.commands.get('ynx.cpp.debugActive')();await ready;const first=session;
  // An unrelated response cannot disarm the owned request deadline.
  tracker.onDidSendMessage({type:'response',command:'launch',request_seq:999,success:true});
+ tracker.onDidSendMessage({type:'response',command:'launch',request_seq:999,success:false,message:'unrelated failure'});
+ tracker.onDidSendMessage({type:'response',command:'attach',request_seq:1,success:false,message:'wrong command'});
+ assert.deepEqual(f.errors,[],'an unrelated response cannot be attributed to this launch');
  t.mock.timers.tick(30000);await pending;await Promise.resolve();
  assert.deepEqual(stops,[first]);assert.match(f.errors[0],/startup timed out/);assert.equal(state.active.size,1,'retain ownership until actual termination');
  tracker.onDidSendMessage({type:'response',command:'launch',request_seq:1,success:true});assert.equal(stops.length,1);
