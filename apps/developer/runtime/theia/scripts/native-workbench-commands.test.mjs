@@ -29,7 +29,21 @@ test('Windows native commands recover from a stalled project-context read withou
 test('Windows native commands remain unavailable when both project reads fail or when startup is stopped',async()=>{
  const target={chrome:{webview:{}}};let calls=0;const failed=new NativeWorkbenchCommands({},target,'en',{getContext(){calls++;return Promise.reject(Error('offline'));}},{contextTimeoutMs:10});
  await failed.onStart();assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
+ failed.onStop();
  let release;const stopped=new NativeWorkbenchCommands({},target,'en',{getContext:()=>new Promise(resolve=>release=resolve)},{contextTimeoutMs:10});const pending=stopped.onStart();await new Promise(resolve=>setImmediate(resolve));stopped.onStop();release({mode:'local',platform:'win32'});await pending;assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
+});
+test('Windows native commands automatically recover when project context returns',async t=>{
+ let calls=0;const commands=new CommandRegistry({getContributions:()=>[]}),target={chrome:{webview:{}}};let executions=0;commands.registerCommand({id:'terminal:new'},{execute:()=>executions++});
+ const contribution=new NativeWorkbenchCommands(commands,target,'en',{async getContext(){if(++calls<=2)throw Error('offline');return{mode:'local',platform:'win32'};}},{contextTimeoutMs:10,retryDelayMs:10});t.after(()=>contribution.onStop());
+ await contribution.onStart();for(let i=0;i<50&&!target.__ynxWindowsWorkbenchCommand;i++)await new Promise(ok=>setTimeout(ok,5));assert.equal(calls,3);assert.equal((await target.__ynxWindowsWorkbenchCommand('terminal:new',requestId)).accepted,true);assert.equal(executions,1);
+});
+test('stopping before native command retry prevents another context read',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},contribution=new NativeWorkbenchCommands({},target,'en',{async getContext(){calls++;throw Error('offline');}},{contextTimeoutMs:10,retryDelayMs:20});t.after(()=>contribution.onStop());
+ await contribution.onStart();contribution.onStop();await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
+});
+test('native command retry does not install a local hook on hosted content',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},contribution=new NativeWorkbenchCommands({},target,'en',{async getContext(){if(++calls<=2)throw Error('offline');return{mode:'hosted'};}},{contextTimeoutMs:10,retryDelayMs:10});t.after(()=>contribution.onStop());
+ await contribution.onStart();await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,3);assert.equal(target.__ynxWindowsWorkbenchCommand,undefined);
 });
 test('concurrent Windows menu startup shares one original project check',async()=>{
  const target={chrome:{webview:{}}};let calls=0,release;const contribution=new NativeWorkbenchCommands({},target,'en',{getContext(){calls++;return new Promise(resolve=>release=resolve);}},{contextTimeoutMs:1000});

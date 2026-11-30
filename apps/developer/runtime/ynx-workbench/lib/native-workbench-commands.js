@@ -18,23 +18,32 @@ const RUN_COMMANDS = new Map([
   ['workbench.action.debug.run', 'ynx.workbench.runCurrentFile'],
 ]);
 class NativeWorkbenchCommands {
-  constructor(commands, target = window, locale = 'en', context, options = {}) { Object.assign(this, { commands, target, locale, context }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; }
+  constructor(commands, target = window, locale = 'en', context, options = {}) { Object.assign(this, { commands, target, locale, context }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.retryDelayMs = options.retryDelayMs ?? 1000; this.retryCount = 0; }
   onStart() {
     if (this.stopped || this.dispatch) return;
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(bridge);
     if (!this.target.chrome?.webview || !this.context) return;
     if (this.starting) return this.starting;
+    if (this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; }
     const attempt = (async () => {
       for (let index = 0; index < 2 && !this.stopped; index++) {
         let value;
         try { value = await readProjectContext(this.context, this.contextTimeoutMs); } catch { continue; }
         if (this.stopped) return;
-        if (value?.mode === 'local' && value.platform === 'win32') { this.install(); return; }
-        if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string') return;
+        if (value?.mode === 'local' && value.platform === 'win32') { this.install(); return true; }
+        if (value?.mode === 'hosted' || value?.mode === 'core' || value?.mode === 'local' && typeof value.platform === 'string') return true;
       }
+      return false;
     })();
-    this.starting = attempt; void attempt.finally(() => { if (this.starting === attempt) this.starting = undefined; }).catch(() => {});
+    this.starting = attempt;
+    void attempt.then(recognized => {
+      if (this.starting === attempt) this.starting = undefined;
+      if (recognized) { this.retryCount = 0; return; }
+      if (this.stopped || this.dispatch || this.retryTimer !== undefined) return;
+      const delay = Math.min(this.retryDelayMs * 2 ** Math.min(this.retryCount++, 10), 30000);
+      this.retryTimer = setTimeout(() => { this.retryTimer = undefined; if (!this.stopped) Promise.resolve(this.onStart()).catch(() => {}); }, delay);
+    }, () => { if (this.starting === attempt) this.starting = undefined; });
     return attempt;
   }
   install(bridge) {
@@ -59,7 +68,7 @@ class NativeWorkbenchCommands {
     if (bridge) { this.target.__ynxLocalWorkbenchCommand = this.dispatch; bridge.postMessage({ action: 'locale', locale: this.locale === 'zh-cn' ? 'zh-cn' : 'en' }); }
     else this.target.__ynxWindowsWorkbenchCommand = this.dispatch;
   }
-  onStop() { this.stopped = true; if (this.target.__ynxLocalWorkbenchCommand === this.dispatch) delete this.target.__ynxLocalWorkbenchCommand; if (this.target.__ynxWindowsWorkbenchCommand === this.dispatch) delete this.target.__ynxWindowsWorkbenchCommand; }
+  onStop() { this.stopped = true; if (this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalWorkbenchCommand === this.dispatch) delete this.target.__ynxLocalWorkbenchCommand; if (this.target.__ynxWindowsWorkbenchCommand === this.dispatch) delete this.target.__ynxWindowsWorkbenchCommand; }
 }
 async function selectNativeGoToolchain(target, ...args) {
   if(args.length)throw Error('Go toolchain selection accepts no supplied paths or arguments.');

@@ -2,7 +2,7 @@
 // recovery is reachable. A hosted page never receives this native readiness hook.
 const { readProjectContext } = require('./bounded-project-context');
 class WindowsLocalReadiness {
-  constructor(context, drafts, state, target = window, recovery, options = {}) { Object.assign(this, { context, drafts, state, target, recovery }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.readinessTimeoutMs = options.readinessTimeoutMs ?? 15000; }
+  constructor(context, drafts, state, target = window, recovery, options = {}) { Object.assign(this, { context, drafts, state, target, recovery }); this.contextTimeoutMs = options.contextTimeoutMs ?? 1000; this.readinessTimeoutMs = options.readinessTimeoutMs ?? 15000; this.retryDelayMs = options.retryDelayMs ?? 1000; this.retryCount = 0; }
   bounded(wait) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Object.assign(Error('Original draft readiness timed out; the existing recovery remains unconfirmed.'), { code: 'READINESS_TIMEOUT' })), this.readinessTimeoutMs);
@@ -10,7 +10,20 @@ class WindowsLocalReadiness {
       Promise.resolve(result).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
     });
   }
-  async onStart() {
+  onStart() {
+    if (this.stopped || this.check) return Promise.resolve();
+    if (this.starting) return this.starting;
+    if (this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; }
+    const attempt = this.initialize(); this.starting = attempt;
+    void attempt.then(() => { if (this.starting === attempt) this.starting = undefined; this.retryCount = 0; }, () => {
+      if (this.starting === attempt) this.starting = undefined;
+      if (this.stopped || this.check || this.retryTimer !== undefined) return;
+      const delay = Math.min(this.retryDelayMs * 2 ** Math.min(this.retryCount++, 10), 30000);
+      this.retryTimer = setTimeout(() => { this.retryTimer = undefined; if (!this.stopped) this.onStart().catch(() => {}); }, delay);
+    });
+    return attempt;
+  }
+  async initialize() {
     if (!this.target.chrome?.webview) return;
     let binding;
     const readContext = async () => {
@@ -61,6 +74,6 @@ class WindowsLocalReadiness {
     this.target.__ynxWindowsWorkbenchReady = this.check;
     this.target.__ynxWindowsWorkbenchRetryDraft = this.retry;
   }
-  onStop() { this.stopped = true; if (this.target.__ynxWindowsWorkbenchReady === this.check) delete this.target.__ynxWindowsWorkbenchReady; if (this.target.__ynxWindowsWorkbenchRetryDraft === this.retry) delete this.target.__ynxWindowsWorkbenchRetryDraft; }
+  onStop() { this.stopped = true; if (this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxWindowsWorkbenchReady === this.check) delete this.target.__ynxWindowsWorkbenchReady; if (this.target.__ynxWindowsWorkbenchRetryDraft === this.retry) delete this.target.__ynxWindowsWorkbenchRetryDraft; }
 }
 module.exports = { WindowsLocalReadiness };

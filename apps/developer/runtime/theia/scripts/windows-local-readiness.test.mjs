@@ -41,7 +41,28 @@ test('stopping during the initial context retry cannot install Windows readiness
 test('two failed initial context reads preserve both causes and install no local hook',async()=>{
  const target={chrome:{webview:{}}},first=Error('first context failure'),second=Error('second context failure');let calls=0;
  const contribution=new WindowsLocalReadiness({async getContext(){throw ++calls===1?first:second;}},{},{},target);
- await assert.rejects(contribution.onStart(),error=>error instanceof AggregateError&&error.cause===first&&error.errors[1]===second);assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
+ await assert.rejects(contribution.onStart(),error=>error instanceof AggregateError&&error.cause===first&&error.errors[1]===second);assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);contribution.onStop();
+});
+test('Windows readiness automatically recovers after both initial context reads fail',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'},context={async getContext(){if(++calls<=2)throw Error('offline');return binding;}};
+ const contribution=new WindowsLocalReadiness(context,{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,undefined,{contextTimeoutMs:10,retryDelayMs:10});t.after(()=>contribution.onStop());
+ await assert.rejects(contribution.onStart(),/context is unavailable/);for(let i=0;i<50&&!target.__ynxWindowsWorkbenchReady;i++)await new Promise(ok=>setTimeout(ok,5));assert.equal(typeof target.__ynxWindowsWorkbenchReady,'function');assert.equal(await target.__ynxWindowsWorkbenchReady(),true);
+});
+test('stopping before readiness retry prevents another context read',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},contribution=new WindowsLocalReadiness({async getContext(){calls++;throw Error('offline');}},{},{},target,undefined,{contextTimeoutMs:10,retryDelayMs:20});t.after(()=>contribution.onStop());
+ await assert.rejects(contribution.onStart(),/context is unavailable/);contribution.onStop();await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);
+});
+test('readiness and native terminal commands recover together after a project context outage',async t=>{
+ const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands'),{CommandRegistry}=require('@theia/core/lib/common/command'),target={chrome:{webview:{}}},binding={mode:'local',platform:'win32',workspace:'C:\\project'};
+ let readyCalls=0,commandCalls=0,executed=0;const commands=new CommandRegistry({getContributions:()=>[]});commands.registerCommand({id:'terminal:new'},{execute:()=>executed++});
+ const readiness=new WindowsLocalReadiness({async getContext(){if(++readyCalls<=2)throw Error('offline');return binding;}},{list:async()=>({status:'ready',entries:[]})},{reachedState:async()=>{}},target,undefined,{contextTimeoutMs:10,retryDelayMs:10});
+ const native=new NativeWorkbenchCommands(commands,target,'en',{async getContext(){if(++commandCalls<=2)throw Error('offline');return binding;}},{contextTimeoutMs:10,retryDelayMs:10});t.after(()=>{readiness.onStop();native.onStop();});
+ await Promise.all([readiness.onStart().catch(()=>{}),native.onStart()]);for(let i=0;i<50&&(!target.__ynxWindowsWorkbenchReady||!target.__ynxWindowsWorkbenchCommand);i++)await new Promise(ok=>setTimeout(ok,5));
+ assert.equal(await target.__ynxWindowsWorkbenchReady(),true);assert.equal((await target.__ynxWindowsWorkbenchCommand('terminal:new','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,true);assert.equal(executed,1);
+});
+test('readiness retry never gives a hosted page a local hook',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},contribution=new WindowsLocalReadiness({async getContext(){if(++calls<=2)throw Error('offline');return{mode:'hosted'};}},{},{},target,undefined,{contextTimeoutMs:10,retryDelayMs:10});t.after(()=>contribution.onStop());
+ await assert.rejects(contribution.onStart(),/context is unavailable/);await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,3);assert.equal(target.__ynxWindowsWorkbenchReady,undefined);assert.equal(target.__ynxWindowsWorkbenchRetryDraft,undefined);
 });
 test('missing draft recovery fails readiness without creating a fallback',async()=>{
  const target={chrome:{webview:{}}};const contribution=new WindowsLocalReadiness({getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\project'})},

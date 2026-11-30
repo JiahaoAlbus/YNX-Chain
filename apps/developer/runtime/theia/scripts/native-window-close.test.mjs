@@ -88,6 +88,21 @@ test('Windows close startup can retry after both context reads fail',async()=>{
  let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){if(++calls<=2)throw Error('context unavailable');return {mode:'local',platform:'win32'};}});
  await assert.rejects(close.onStart({}),/context unavailable/);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);await close.onStart({});assert.equal(calls,3);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');close.onStop();
 });
+test('Windows close hook recovers automatically after initial context failure',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},context={async getContext(){if(++calls<=2)throw Error('context unavailable');return{mode:'local',platform:'win32'};}};
+ const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,context,undefined,10,10);t.after(()=>close.onStop());
+ await assert.rejects(close.onStart({}),/context unavailable/);for(let i=0;i<50&&!target.__ynxWindowsWorkbenchClose;i++)await new Promise(ok=>setTimeout(ok,5));
+ assert.equal(calls,3);assert.equal(typeof target.__ynxWindowsWorkbenchClose,'function');
+});
+test('stopping before a Windows close retry prevents a new context query',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,{async getContext(){calls++;throw Error('context unavailable');}},undefined,10,20);t.after(()=>close.onStop());
+ await assert.rejects(close.onStart({}),/context unavailable/);close.onStop();await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,2);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
+});
+test('Windows close retry does not install a local hook on hosted content',async t=>{
+ let calls=0;const target={chrome:{webview:{}}},context={async getContext(){if(++calls<=2)throw Error('offline');return{mode:'hosted'};}};
+ const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,context,undefined,10,10);t.after(()=>close.onStop());
+ await assert.rejects(close.onStart({}),/offline/);await new Promise(ok=>setTimeout(ok,60));assert.equal(calls,3);assert.equal(target.__ynxWindowsWorkbenchClose,undefined);
+});
 test('a stalled Windows close context read retries without trusting its late response',async()=>{
  const target={chrome:{webview:{}}};let calls=0,late;const context={getContext(){return ++calls===1?new Promise(ok=>late=ok):Promise.resolve({mode:'local',platform:'win32'});}};
  const close=new NativeWindowClose({},target,undefined,undefined,undefined,undefined,5000,context,undefined,10);

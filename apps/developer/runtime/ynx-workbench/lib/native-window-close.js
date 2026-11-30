@@ -1,10 +1,11 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs }); this.debugStops = new WeakMap(); }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs }); this.debugStops = new WeakMap(); this.retryCount = 0; }
   onStart(application) {
     if(this.stopped || this.close) return;
     if(this.starting) return this.starting;
+    if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; }
     const bridge = this.target.webkit?.messageHandlers?.ynxLocalWorkbench;
     if (bridge) return this.install(application, bridge);
     if (!this.target.chrome?.webview || !this.context) return;
@@ -20,7 +21,18 @@ class NativeWindowClose {
       if (!this.stopped && value?.mode === 'local' && value.platform === 'win32') this.install(application);
     });
     this.starting = starting;
-    void starting.then(() => { if (this.starting === starting) this.starting = undefined; }, () => { if (this.starting === starting) this.starting = undefined; });
+    void starting.then(() => {
+      if (this.starting === starting) this.starting = undefined;
+      this.retryCount = 0;
+    }, () => {
+      if (this.starting === starting) this.starting = undefined;
+      if (this.stopped || this.close || this.retryTimer !== undefined) return;
+      const delay = Math.min(this.retryDelayMs * 2 ** Math.min(this.retryCount++, 10), 30000);
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        if (!this.stopped) Promise.resolve(this.onStart(application)).catch(() => {});
+      }, delay);
+    });
     return starting;
   }
   install(application, bridge) {
@@ -115,6 +127,6 @@ class NativeWindowClose {
       if (this.layout) this.layout.shouldStoreLayout = this.canStoreLayout;
     }
   }
-  onStop() { this.stopped = true; if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
+  onStop() { this.stopped = true; if(this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; } if (this.target.__ynxLocalWorkbenchClose === this.close) delete this.target.__ynxLocalWorkbenchClose; if (this.target.__ynxWindowsWorkbenchClose === this.close) delete this.target.__ynxWindowsWorkbenchClose; }
 }
 module.exports = { NativeWindowClose };
