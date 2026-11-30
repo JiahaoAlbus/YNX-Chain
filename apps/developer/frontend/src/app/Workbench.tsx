@@ -27,6 +27,8 @@ import { installDesktopEditBridge } from "../editor/native-edit";
 import { OutlinePanel } from "../outline/OutlinePanel";
 import { NativeIDEPanel } from "../codeoss/NativeIDEPanel";
 import { captureTaskSource, ownsTaskSource } from "../runtime/taskSource";
+import { createWorkspaceSaveCoordinator, type CoordinatedRecovery } from "../runtime/workspaceSaveCoordinator";
+import { adoptRecoveredWorkspace } from "../runtime/workspaceSaveAdoption";
 
 const CodeEditor = lazy(() => import("../editor/CodeEditor"));
 const CollaborationPanel = lazy(() =>
@@ -161,6 +163,11 @@ export function Workbench() {
       head: 0,
     });
   const [selectedRuntime, setSelectedRuntime] = useState<string | undefined>(() => localStorage.getItem(`ynx-code-runtime:${project.id}`) || undefined);
+  const [saveRecovery, setSaveRecovery] = useState<{ projectId: string; result: CoordinatedRecovery }>();
+  const [saveRecoveryBusy, setSaveRecoveryBusy] = useState(false);
+  const saveCoordinator = useMemo(() => createWorkspaceSaveCoordinator(project.id), [project.id]);
+  const saveRecoveryGeneration = useRef(0);
+  useLayoutEffect(() => { saveRecoveryGeneration.current++; setSaveRecoveryBusy(false); }, [project.id]);
   const [collaborationMounted, setCollaborationMounted] = useState(() => Boolean(localStorage.getItem(`ynx-code-room:${project.id}`)));
   useEffect(() => {
     if (!packageMetadataResult) return;
@@ -410,6 +417,31 @@ export function Workbench() {
     setDirty((current) => new Set(current).add(path));
   };
   const update = (value: string | undefined) => updateFile(project.active, value);
+  const checkSaveRecovery = async () => {
+    const projectId = project.id, generation = ++saveRecoveryGeneration.current;
+    setSaveRecoveryBusy(true);
+    try {
+      const result = await saveCoordinator.recover();
+      if (workspaceProjectRef.current === projectId && saveRecoveryGeneration.current === generation) setSaveRecovery({ projectId, result });
+    } finally { if (saveRecoveryGeneration.current === generation) setSaveRecoveryBusy(false); }
+  };
+  const acceptRecoveredSave = async () => {
+    const recovery = saveRecovery;
+    if (!recovery || recovery.projectId !== project.id || recovery.result.state !== 'recovered') return;
+    const generation = ++saveRecoveryGeneration.current;
+    setSaveRecoveryBusy(true);
+    try {
+      const adopted = await adoptRecoveredWorkspace(recovery.result, () => mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current), saveProject, saveCoordinator.confirmSaved);
+      if (workspaceProjectRef.current !== adopted.projectId || saveRecoveryGeneration.current !== generation) return;
+      if (projectSourceRef.current.remoteRevision <= adopted.revision) {
+        lastSynced.current = adopted.baseline;
+        setProject(current => current.id === adopted.projectId && current.remoteRevision <= adopted.revision ? { ...current, remoteRevision: adopted.revision } : current);
+      }
+      setSaveRecovery(undefined);
+      setRuntime('Recovered save confirmed · local edits retained');
+    } catch { if (workspaceProjectRef.current === recovery.projectId && saveRecoveryGeneration.current === generation) setRuntime('Recovery not confirmed · local edits retained'); }
+    finally { if (saveRecoveryGeneration.current === generation) setSaveRecoveryBusy(false); }
+  };
   const save = async () => {
     const hasPendingEdits = () => pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size > 0;
     if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
@@ -1010,10 +1042,19 @@ export function Workbench() {
         <div className="runtime-state" role="status" aria-live="polite">
           <span className={`status-dot ${runtime.startsWith("connected") ? "ready" : ""}`} />
           <span className="runtime-label">{runtime}</span>
+          <button type="button" disabled={saveRecoveryBusy} onClick={() => void checkSaveRecovery()}>Check save recovery</button>
           <button type="button" disabled={connectionBusy} onClick={() => { void reconnect(); if (!workspaceAdmitted) setAdmissionAttempt(value => value + 1); }}>
             {connectionBusy ? "Connecting" : "Reconnect"}
           </button>
         </div>
+        {saveRecovery?.projectId === project.id && <div role="status" className="save-recovery-status">
+        {saveRecovery.result.state === 'idle' ? 'No current save record was found. Older unresolved saves cannot be ruled out.' :
+          saveRecovery.result.state === 'recovered' ? 'An earlier save completed. Current local edits are retained.' :
+          saveRecovery.result.state === 'rejected' ? 'An earlier save conflicted. Local edits and the original record are retained.' :
+          'The earlier save could not be confirmed. Local edits and the original record are retained.'}
+        {saveRecovery.result.state === 'recovered' && <button type="button" disabled={saveRecoveryBusy} onClick={() => void acceptRecoveredSave()}>Confirm recovered save</button>}
+        <button type="button" disabled={saveRecoveryBusy} onClick={() => setSaveRecovery(undefined)}>Dismiss</button>
+        </div>}
       </header>
       <aside className="activity" aria-label="Primary activity bar">
         {activity.map(([id, icon, label]) => (

@@ -105,6 +105,7 @@ input {
   background: var(--bg);
 }
 .titlebar {
+  position: relative;
   grid-column: 1/-1;
   display: flex;
   align-items: center;
@@ -113,6 +114,8 @@ input {
   font-size: calc(12px * var(--ynx-ui-font-factor, 1));
   min-width: 0;
 }
+.save-recovery-status { position: absolute; top: 100%; right: 8px; z-index: 20; max-width: min(440px, 90vw); padding: 12px; background: var(--panel); border: 1px solid var(--border); color: var(--text); box-shadow: 0 4px 16px #0004; }
+.save-recovery-status button { display: block; margin-top: 8px; }
 .brand {
   display: flex;
   align-items: center;
