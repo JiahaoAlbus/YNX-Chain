@@ -60,6 +60,15 @@ test('Theia RPC preserves a confirmed stale snapshot removal without calling it 
   assert.equal(isConflictError(decoded),true);assert.equal(isRetryableError(decoded),false);
  }
 });
+test('Theia RPC distinguishes a prewrite relocation conflict from an unknown relocation',async()=>{
+ for(const [code,conflict] of [['RECOVERY_STALE',true],['PROJECT_WRITE_UNKNOWN',false]]){
+  let calls=0;const failure=Object.assign(Error('original relocation '+code),{code});
+  const factory=new RpcProxyFactory(createDraftApi({async relocate(){calls++;throw failure;}}));
+  const wire=await factory.onRequest('relocate',{}).then(()=>{throw Error('expected rejection');},error=>error);
+  const decoded=factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+  assert.equal(calls,1);assert.equal(isConflictError(decoded),conflict);assert.equal(isRetryableError(decoded),false);assert.equal(decoded.message,failure.message);
+ }
+});
 test('a stale removal allows a later edit to reach conflict handling without retrying deletion',async()=>{
  const uri='file:///project/original.cpp',actions=[],stale=()=>Object.assign(Error('Original draft changed'),{code:'RECOVERY_STALE'});
  const factory=new RpcProxyFactory(createDraftApi({async remove(){actions.push('remove');throw stale();},async upsertSnapshot(){actions.push('checkpoint');throw stale();}}));

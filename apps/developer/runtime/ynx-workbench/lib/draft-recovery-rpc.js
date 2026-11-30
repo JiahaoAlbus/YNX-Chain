@@ -24,6 +24,6 @@ function createDraftApi(store) {
       return store.upsertSnapshot(entry, null, projectId);
     }, true), remove: (uri, expected) => invoke(() => store.remove(uri, expected)),
     removeSnapshot: (uri, expected) => invoke(() => store.remove(uri, expected), true),
-    relocate: (source, expected, copy, generation) => invoke(() => store.relocate(source, expected, copy, generation)) });
+    relocate: (source, expected, copy, generation) => invoke(() => store.relocate(source, expected, copy, generation), true) });
 }
 module.exports = { CAPACITY_ERROR, BUSY_ERROR, CONFLICT_ERROR, createDraftApi, isRetryableError, isConflictError };
