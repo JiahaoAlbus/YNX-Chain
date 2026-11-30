@@ -17,6 +17,7 @@ import {
   materializeSnapshot,
   safeWorkspaceJoin,
 } from "../../workspace-agent/src/workspace-files.mjs";
+import { isWorkspacePath } from "../../workspace-agent/src/workspace-path.mjs";
 
 const PROTOCOL = "ynx-code-dap-v1",
   MAX_MESSAGE = 1024 * 1024,
@@ -484,15 +485,7 @@ function validArgs(value) {
     : [];
 }
 function safePath(value) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 240 &&
-    !value.startsWith("/") &&
-    !value.includes("\\") &&
-    !value.split("/").some((part) => !part || part === "." || part === "..") &&
-    /^[A-Za-z0-9_./ +@-]+$/.test(value)
-  );
+  return isWorkspacePath(value);
 }
 function debugLanguage(value) {
   const extension = extname(value).toLowerCase();

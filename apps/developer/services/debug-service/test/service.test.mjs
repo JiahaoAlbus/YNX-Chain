@@ -135,6 +135,12 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
       .receivedPath,
     "/workspace/src/main.c",
   );
+  for (const [index, path] of ["../escape.c", "/absolute.c", "src/../escape.c", "src/" + "界".repeat(80) + ".c"].entries()) {
+    const errorsBefore = messages.filter(value => value.code === "invalid_breakpoint_path").length;
+    websocket.send(JSON.stringify({ type: "dap", message: { seq: 20 + index, type: "request", command: "setBreakpoints", arguments: { source: { path }, breakpoints: [{ line: 1 }] } } }));
+    await waitFor(() => messages.filter(value => value.code === "invalid_breakpoint_path").length > errorsBefore);
+    assert.equal(messages.some(value => value.type === "dap" && value.message.request_seq === 20 + index), false);
+  }
   websocket.send(
     JSON.stringify({
       type: "dap",
@@ -435,6 +441,7 @@ test("authenticated container bridge fixes Python, Rust, Go and Node adapter lau
 for (const [label, sourcePath] of [
   ["installed debugpy stops a real Python process and exposes local variables", "src/main.py"],
   ["installed debugpy debugs a real Python file with spaces and URL characters", "src/space + @/my script.py"],
+  ["installed debugpy debugs a real Python file with a Unicode path", "src/项目 甲/程序.py"],
 ]) test(label, async (t) => {
   const pythonRoot =
       process.env.YNX_CODE_TEST_DEBUGPY_ROOT ||
