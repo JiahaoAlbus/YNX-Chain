@@ -125,6 +125,100 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestIDECompiledStringReturn(t *testing.T) {
+	const artifactPath = "ide-literal-strings.json"
+	// Runtime bytecode and selectors come from the pinned Solidity compiler.
+	fixture, err := os.ReadFile("testdata/" + artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		MethodIdentifiers map[string]string
+	}
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	artifact := ContractArtifact{
+		Address: address, ArtifactKind: contractPinnedArtifactKind,
+		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
+	}
+	cases := []struct{ name, value string }{
+		{"plain", "hello"}, {"empty", ""}, {"single", "left; right"}, {"unicodeText", "你好"},
+	}
+	for _, tc := range cases {
+		signature := tc.name + "()"
+		selector := compiled.MethodIdentifiers[signature]
+		if len(selector) != 8 {
+			t.Fatalf("missing compiler selector for %s", signature)
+		}
+		artifact.Functions = append(artifact.Functions, ContractFunctionABI{
+			Name: tc.name, Signature: signature, Selector: "0x" + selector,
+			StateMutability: "pure", BytecodeSelectorMatched: true, Outputs: []string{"string"},
+		})
+	}
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = artifact
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
+			want += strings.Repeat("00", (32-len(tc.value)%32)%32)
+			result, err := devnet.CallContract(address, "0x"+compiled.MethodIdentifiers[tc.name+"()"])
+			if err != nil || result.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" ||
+				result.ReturnValue != tc.value || result.EncodedResult != want {
+				t.Fatalf("compiled call returned %+v (%v), want %q and ABI bytes %s", result, err, tc.value, want)
+			}
+		})
+	}
+}
+
+func TestIDEStaticBitwiseNot(t *testing.T) {
+	const selector = "0x12345678"
+	const returnWord = "60005260206000f3"
+	zero := strings.Repeat("0", 64)
+	max := strings.Repeat("f", 64)
+	topBit := "8" + zero[1:]
+	for _, tc := range []struct{ name, input, want string }{
+		{"zero", zero, max},
+		{"all-bits", max, zero},
+		{"top-bit", topBit, "7" + max[1:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "0x7f" + tc.input + "19" + returnWord
+			result, err := runStaticEVMSubset(code, selector, nil, true)
+			if err != nil || result.EncodedResult != "0x"+tc.want || result.StepCount != 7 {
+				t.Fatalf("NOT returned %+v (%v), want %s in seven steps", result, err, tc.want)
+			}
+		})
+	}
+	t.Run("underflow", func(t *testing.T) {
+		if _, err := runStaticEVMSubset("0x19", selector, nil, true); err == nil || err.Error() != "stack underflow" {
+			t.Fatalf("empty NOT stack returned %v", err)
+		}
+	})
+	t.Run("existing-runtimes", func(t *testing.T) {
+		const code = "0x5f19" + returnWord
+		const unsupported = "unsupported opcode 0x19 in local EVM subset"
+		if _, _, err := CallBoundedContract(code, selector, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("ordinary static call returned %v", err)
+		}
+		const caller = "0x0000000000000000000000000000000000000001"
+		if _, _, err := CallBoundedContractAs(code, selector, caller, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("static call with caller returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, selector, caller, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful runtime returned %v", err)
+		}
+	})
+}
+
 func TestContractSourceStringLiteralReturn(t *testing.T) {
 	const source = `pragma solidity ^0.8.24; contract LiteralStrings {
 		function plain() external pure returns (string memory) { return "hello"; }

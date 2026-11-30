@@ -28,7 +28,7 @@ func CallBoundedContractAs(deployedBytecode, calldata, caller string, storage ma
 	if _, err := hex.Decode(address[:], []byte(caller[2:])); err != nil {
 		return "", 0, errors.New("canonical caller address required")
 	}
-	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, storage, new(big.Int).SetBytes(address[:]))
+	result, err := runStaticEVMSubsetWithCaller(deployedBytecode, calldata, storage, new(big.Int).SetBytes(address[:]), false)
 	if err != nil {
 		return "", 0, err
 	}
@@ -108,7 +108,7 @@ func ExecuteBoundedContract(deployedBytecode, calldata, caller string, storage m
 
 // CallBoundedContract reads storage without modifying it during a static call.
 func CallBoundedContract(deployedBytecode, calldata string, storage map[string]string) (encoded string, steps int, err error) {
-	result, err := runStaticEVMSubset(deployedBytecode, calldata, storage)
+	result, err := runStaticEVMSubset(deployedBytecode, calldata, storage, false)
 	if err != nil {
 		return "", 0, err
 	}

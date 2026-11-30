@@ -34,11 +34,11 @@ func decodeEVMInput(value string, scratch []byte) ([]byte, error) {
 	return scratch[:n], err
 }
 
-func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string]string) (evmStaticResult, error) {
-	return runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex, storage, nil)
+func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string]string, allowBitwiseNot bool) (evmStaticResult, error) {
+	return runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex, storage, nil, allowBitwiseNot)
 }
 
-func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int) (evmStaticResult, error) {
+func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int, allowBitwiseNot bool) (evmStaticResult, error) {
 	var codeBuffer [512]byte
 	code, err := decodeEVMInput(deployedBytecode, codeBuffer[:])
 	if err != nil {
@@ -53,10 +53,11 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 		return evmStaticResult{}, errors.New("local EVM subset requires at least a 4-byte staticcall selector")
 	}
 	vm := evmSubsetVM{
-		storage:  storage,
-		stack:    make([]*big.Int, 0, 8),
-		caller:   caller,
-		readOnly: true,
+		storage:         storage,
+		stack:           make([]*big.Int, 0, 8),
+		caller:          caller,
+		readOnly:        true,
+		allowBitwiseNot: allowBitwiseNot,
 	}
 	return vm.run(code, callData)
 }
@@ -100,15 +101,16 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 }
 
 type evmSubsetVM struct {
-	storage       map[string]string
-	memory        []byte
-	stack         []*big.Int
-	caller        *big.Int
-	pc            int
-	steps         int
-	readOnly      bool
-	storageWrites []StorageWrite
-	executionLogs []ExecutionLog
+	storage         map[string]string
+	memory          []byte
+	stack           []*big.Int
+	caller          *big.Int
+	pc              int
+	steps           int
+	readOnly        bool
+	allowBitwiseNot bool // Enabled only for IDE static calls.
+	storageWrites   []StorageWrite
+	executionLogs   []ExecutionLog
 }
 
 const maxEVMSubsetSteps = 2048
@@ -180,6 +182,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.stack = append(vm.stack, new(big.Int).And(a, b))
+		case op == 0x19 && vm.allowBitwiseNot: // NOT
+			value, err := vm.pop()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			vm.pushArithmetic(new(big.Int).Not(value))
 		case op == 0x1b: // SHL
 			shift, value, err := vm.pop2()
 			if err != nil {

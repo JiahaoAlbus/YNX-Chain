@@ -2920,7 +2920,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					if callSelector != "" {
 						callData = normalizedCallData
 					}
-					staticResult, err := runStaticEVMSubset(bytecode, callData, artifact.RuntimeStorage)
+					staticResult, err := runStaticEVMSubset(bytecode, callData, artifact.RuntimeStorage, true)
 					if err == nil {
 						return ContractCallResult{
 							Address:                 artifact.Address,
