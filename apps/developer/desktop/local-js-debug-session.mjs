@@ -179,7 +179,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
       if(!failure){launches.delete(entry.id);leased.delete(entry.port);retired.add(entry.id);if(retired.size>256)retired.delete(retired.values().next().value);}
       for(const observer of entry.observers||[]){if(!observer.destroyed)observer.end(JSON.stringify(jsLaunchObservation(entry.targetExit,failure))+'\n');}
       entry.observers?.clear();
-      if(failure){faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message);}
+      if(failure){entry.cleanupError=true;faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message);}
     })();return entry.stopping;
   }
   function prepare(consoleMode,noDebug) {
@@ -207,6 +207,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
             reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
+          if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):retired.has(message.launchId)?'retired':'unknown'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled'});return;}
           if(message.op==='prepare'){
             if(message.program!==undefined){

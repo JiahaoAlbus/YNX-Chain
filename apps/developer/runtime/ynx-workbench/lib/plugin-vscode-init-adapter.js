@@ -314,6 +314,16 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
     record.cleanup = task; pendingCleanup.add(task);
     task.then(() => pendingCleanup.delete(task), error => { record.cleanupError = error; pendingCleanup.delete(task); cleanupErrors.push(error); }); return task;
   }
+  function reconcileCleanup(id, record) {
+    if (!record.cleanupError) return Promise.resolve();
+    if (record.statusQuery) return record.statusQuery;
+    // A query never resends the original cancellation. Only this supervisor's
+    // positive retirement record can release the uncertain launch.
+    record.statusQuery = request({ op: 'status', launchId: id }).then(result => {
+      if (result.kind === 'status' && result.status === 'retired' && launches.get(id) === record) launches.delete(id);
+    }).catch(() => {}).finally(() => { record.statusQuery = undefined; });
+    return record.statusQuery;
+  }
   let singleTargetNotice = false;
   const childChoice = configuration => ({ explicit: Object.prototype.hasOwnProperty.call(configuration || {}, 'autoAttachChildProcesses'), value: configuration?.autoAttachChildProcesses });
   const notify = (method, message) => {
@@ -352,6 +362,7 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
   }
   async function configure(configuration, choice) {
     if (!configuration || configuration.request !== 'launch' || configuration.__pendingTargetId) return configuration;
+    await Promise.all([...launches].map(([id,record]) => reconcileCleanup(id,record)));
     if (configuration.__ynxJsLaunch) { const existing=launches.get(configuration.__ynxJsLaunch);if (!existing) throw Error('Unknown local JavaScript launch correlation');if(existing.cleanup)throw Error('The original JavaScript session cleanup is unconfirmed.');return configuration; }
     if ([...launches.values()].some(record => record.cleanup)) throw Error('The original JavaScript session cleanup is unconfirmed. Check it before starting another.');
     const runtime = configuration.runtimeExecutable;
