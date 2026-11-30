@@ -548,6 +548,58 @@ func TestIDECompiledMissingNamedPreview(t *testing.T) {
 	})
 }
 
+func TestIDECompiledBoolAndSignedPreview(t *testing.T) {
+	const fixture = "ide-scalar-preview.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 5)
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+
+	checkRejected := func(t *testing.T, want string) {
+		t.Helper()
+		for _, name := range []string{"enoughGas", "remaining"} {
+			signature := name + "()"
+			for _, input := range []string{name, signature, "0x" + methods[signature]} {
+				got, err := devnet.CallContract(address, input)
+				if err == nil || err.Error() != want || got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Errorf("read %s returned %+v (%v), want %s", input, got, err, want)
+				}
+			}
+		}
+	}
+	t.Run("unsupported-expressions", func(t *testing.T) {
+		checkRejected(t, "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x5a in local EVM subset")
+	})
+	t.Run("missing-runtime", func(t *testing.T) {
+		if err := os.Rename(fixture, fixture+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		checkRejected(t, "local deployed bytecode artifact is unavailable")
+	})
+	for _, tc := range []struct{ name, value, encoded string }{
+		{"approval", "true", fmt.Sprintf("0x%064x", 1)},
+		{"denied", "false", abiZeroWord},
+		{"offset", "-128", "0x" + strings.Repeat("ff", 31) + "80"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != tc.encoded ||
+				got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
+				t.Fatalf("named read returned %+v (%v), want recorded preview %s", got, err, tc.encoded)
+			}
+		})
+	}
+}
+
 func TestIDECompiledUnsignedPreview(t *testing.T) {
 	const fixture = "ide-uint-preview.json"
 	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)

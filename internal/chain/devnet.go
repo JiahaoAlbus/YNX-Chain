@@ -3020,10 +3020,18 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					runtimeErr = err
 				}
 				if !requiresRuntime && len(candidate.Outputs) == 1 {
-					if width, signed := integerABIType(candidate.Outputs[0]); width != 0 && !signed {
-						var ok bool
-						encodedResult, ok = encodeUnsignedABIWord(candidate.ReturnValue, width)
-						requiresRuntime = !ok
+					output := candidate.Outputs[0]
+					width, signed := integerABIType(output)
+					switch {
+					case output == "bool":
+						encodedResult, _ = encodeBoolABIWord(candidate.ReturnValue)
+					case signed:
+						encodedResult, _ = encodeSignedABIWord(candidate.ReturnValue, width)
+					case width != 0:
+						encodedResult, _ = encodeUnsignedABIWord(candidate.ReturnValue, width)
+					}
+					if output == "bool" || width != 0 {
+						requiresRuntime = encodedResult == ""
 					}
 				}
 				if requiresRuntime {
@@ -5168,8 +5176,8 @@ func encodeContractReturn(value string, outputs []string) string {
 		return "0x"
 	}
 	if outputs[0] == "bool" {
-		if strings.EqualFold(value, "true") {
-			return "0x" + strings.Repeat("0", 63) + "1"
+		if encoded, ok := encodeBoolABIWord(value); ok {
+			return encoded
 		}
 		return abiZeroWord
 	}
@@ -5211,6 +5219,17 @@ func encodeContractReturn(value string, outputs []string) string {
 		return encoded
 	}
 	return abiZeroWord
+}
+
+func encodeBoolABIWord(value string) (string, bool) {
+	switch {
+	case strings.EqualFold(value, "true"):
+		return "0x" + strings.Repeat("0", 63) + "1", true
+	case strings.EqualFold(value, "false"):
+		return abiZeroWord, true
+	default:
+		return "", false
+	}
 }
 
 func encodeUnsignedABIWord(value string, width int) (string, bool) {

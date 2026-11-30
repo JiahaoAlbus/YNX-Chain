@@ -1,0 +1,79 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b5060043610604e575f3560e01c80630961592f14605257806339788bc814606d57806355234ec0146073578063794542ad146086578063d555654414608b575b5f80fd5b6058609a565b60405190151581526020015b60405180910390f35b60016058565b607960a5565b6040519081526020016064565b5f6058565b604051607f1981526020016064565b5f6103e85a11905090565b5f5a90509056fea264697066735822122023e28815843b16aba8700d9906a249bb3b7e119651f13b25407deacbb5e8e0cd64736f6c63430008180033",
+  "methodIdentifiers": {
+    "approval()": "39788bc8",
+    "denied()": "794542ad",
+    "enoughGas()": "0961592f",
+    "offset()": "d5556544",
+    "remaining()": "55234ec0"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "approval",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "denied",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "enoughGas",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "offset",
+      "outputs": [
+        {
+          "internalType": "int8",
+          "name": "",
+          "type": "int8"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "remaining",
+      "outputs": [
+        {
+          "internalType": "int256",
+          "name": "",
+          "type": "int256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract ScalarPreview {\n    function enoughGas() external view returns (bool) { return gasleft() > 1000; }\n    function remaining() external view returns (int256) { return int256(gasleft()); }\n    function approval() external pure returns (bool) { return true; }\n    function denied() external pure returns (bool) { return false; }\n    function offset() external pure returns (int8) { return -128; }\n}\n"
+}
