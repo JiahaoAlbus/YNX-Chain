@@ -521,10 +521,10 @@ func (g *Gateway) status(ctx context.Context) (Status, error) {
 	if err := g.client.get(ctx, "/status", nil, &upstream); err != nil {
 		return Status{}, err
 	}
-	return g.mapStatus(ctx, upstream)
+	return g.mapStatus(ctx, upstream, false)
 }
 
-func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus) (Status, error) {
+func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus, pinValidators bool) (Status, error) {
 	if upstream.Result.NodeInfo.Network != "ynx_6423-1" {
 		return Status{}, fmt.Errorf("unexpected CometBFT chain ID %q", upstream.Result.NodeInfo.Network)
 	}
@@ -542,7 +542,15 @@ func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus) (Status, 
 	if upstream.Result.SyncInfo.EarliestBlockTime.IsZero() || upstream.Result.SyncInfo.LatestBlockTime.IsZero() || upstream.Result.SyncInfo.EarliestBlockTime.After(upstream.Result.SyncInfo.LatestBlockTime) {
 		return Status{}, fmt.Errorf("invalid CometBFT earliest/latest block time")
 	}
-	validators, err := g.validators(ctx)
+	var validatorCount int
+	if pinValidators {
+		// The default Comet validators query can use the next block's set.
+		validatorCount, err = g.walletValidatorCountAtHeight(ctx, strconv.FormatUint(height, 10))
+	} else {
+		var validators cometValidators
+		validators, err = g.validators(ctx)
+		validatorCount = len(validators.Result.Validators)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -560,7 +568,7 @@ func (g *Gateway) mapStatus(ctx context.Context, upstream cometStatus) (Status, 
 		EarliestBlockHeight:  earliestHeight,
 		EarliestBlockHash:    strings.ToLower(upstream.Result.SyncInfo.EarliestBlockHash),
 		EarliestBlockTime:    upstream.Result.SyncInfo.EarliestBlockTime,
-		ValidatorCount:       len(validators.Result.Validators),
+		ValidatorCount:       validatorCount,
 		PendingTxCount:       0,
 		TruthfulStatus:       "cometbft-rpc-and-abci-backed",
 		ConsensusEngine:      "cometbft",
@@ -682,7 +690,7 @@ func (g *Gateway) walletStatusObservation(ctx context.Context) (Status, uint64, 
 	if upstream.Result.SyncInfo.CatchingUp == nil {
 		return Status{}, 0, errors.New("CometBFT status lacks explicit synchronization state")
 	}
-	status, err := g.mapStatus(ctx, upstream)
+	status, err := g.mapStatus(ctx, upstream, true)
 	if err != nil {
 		return Status{}, 0, err
 	}

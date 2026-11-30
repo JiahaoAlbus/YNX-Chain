@@ -49,6 +49,7 @@ type walletStatusFixture struct {
 	f                *pqIdentityFixture
 	mode             string
 	reads            []string
+	validatorHeights []string
 	build            buildinfo.Info
 	server           *httptest.Server
 	lastCacheControl string
@@ -125,6 +126,8 @@ func (f *walletStatusFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		result = status
 	case "/validators":
+		requested := r.URL.Query().Get("height")
+		f.validatorHeights = append(f.validatorHeights, requested)
 		// Use Comet's real RPC DTO and registered public-key type. Its codec
 		// cannot serialize arbitrary interface-valued scalar map entries.
 		validators := make([]*cmttypes.Validator, 4)
@@ -132,7 +135,23 @@ func (f *walletStatusFixture) serve(w http.ResponseWriter, r *http.Request) {
 			key := ed25519.GenPrivKeyFromSecret([]byte("wallet-status-public-test-validator-" + strconv.Itoa(i)))
 			validators[i] = cmttypes.NewValidator(key.PubKey(), 1)
 		}
-		result = coretypes.ResultValidators{BlockHeight: info.LastBlockHeight, Validators: validators, Count: len(validators), Total: len(validators)}
+		height := info.LastBlockHeight + 1 // Comet's unpinned query uses the next validator set.
+		if requested != "" {
+			height, err = strconv.ParseInt(requested, 10, 64)
+			if err != nil || r.URL.Query().Get("page") != "1" || r.URL.Query().Get("per_page") != "100" {
+				f.t.Error("invalid committed validator set request")
+				http.Error(w, "invalid validator set request", 400)
+				return
+			}
+		}
+		count, total := len(validators), len(validators)
+		switch f.mode {
+		case "validator-height":
+			height++
+		case "validator-total":
+			total++
+		}
+		result = coretypes.ResultValidators{BlockHeight: height, Validators: validators, Count: count, Total: total}
 	case "/abci_info":
 		if f.mode == "info-error" {
 			writeJSON(w, 200, map[string]any{"error": map[string]any{"code": -32603, "message": "Info unavailable"}})
@@ -362,6 +381,36 @@ func TestGatewayStatusRejectsUnknownOrInconsistentObservations(t *testing.T) {
 			code, raw := f.read(t, "/status")
 			if code != http.StatusBadGateway || originalWalletStatusHealthy(raw, f.build) {
 				t.Fatalf("unverified status became healthy: %d %s", code, raw)
+			}
+		})
+	}
+}
+
+func TestGatewayWalletStatusPinsValidatorHeight(t *testing.T) {
+	for _, scenario := range []struct {
+		name, mode string
+		want       int
+	}{
+		{"committed-validators", "", http.StatusOK},
+		{"different-height", "validator-height", http.StatusBadGateway},
+		{"incomplete-set", "validator-total", http.StatusBadGateway},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newWalletStatusFixture(t)
+			info, err := f.f.app.Info(context.Background(), &abci.RequestInfo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.mode = scenario.mode
+			f.mu.Unlock()
+			status, raw := f.read(t, "/status")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.validatorHeights) != 1 || f.validatorHeights[0] != strconv.FormatInt(info.LastBlockHeight, 10) ||
+				status != scenario.want || originalWalletStatusHealthy(raw, f.build) != (scenario.want == http.StatusOK) {
+				t.Fatalf("Wallet status did not verify a complete validator set at height %d: requests=%q HTTP %d %s",
+					info.LastBlockHeight, f.validatorHeights, status, raw)
 			}
 		})
 	}

@@ -80,26 +80,8 @@ func (g *Gateway) readWalletCommittedAccount(ctx context.Context, owner string, 
 		network != "ynx_6423-1" || sync.CatchingUp == nil || *sync.CatchingUp {
 		return view, errors.New("configured Comet status has no current synchronized YNX height")
 	}
-	raw, err = g.identityRPCResult(ctx, "/validators", url.Values{
-		"height": {sync.LatestBlockHeight}, "page": {"1"}, "per_page": {"100"},
-	}, 64<<10)
-	if err != nil {
+	if _, err = g.walletValidatorCountAtHeight(ctx, sync.LatestBlockHeight); err != nil {
 		return view, err
-	}
-	var validators struct {
-		BlockHeight string            `json:"block_height"`
-		Validators  []json.RawMessage `json:"validators"`
-		Count       string            `json:"count"`
-		Total       string            `json:"total"`
-	}
-	if err := json.Unmarshal(raw, &validators); err != nil {
-		return view, err
-	}
-	if validators.BlockHeight != sync.LatestBlockHeight {
-		return view, errors.New("validator observation height differs from the requested height")
-	}
-	if len(validators.Validators) != 4 || validators.Count != "4" || validators.Total != "4" {
-		return view, fmt.Errorf("expected 4 CometBFT validators, got %d", len(validators.Validators))
 	}
 	raw, err = g.identityRPCResult(ctx, "/abci_query", url.Values{
 		"path": {strconv.Quote(consensus.PQWalletNativeAccountPath + owner)}, "height": {sync.LatestBlockHeight},
@@ -167,4 +149,29 @@ func (g *Gateway) readWalletCommittedAccount(ctx context.Context, owner string, 
 		return view, errors.New("incomplete committed account observation")
 	}
 	return view, nil
+}
+
+func (g *Gateway) walletValidatorCountAtHeight(ctx context.Context, height string) (int, error) {
+	raw, err := g.identityRPCResult(ctx, "/validators", url.Values{
+		"height": {height}, "page": {"1"}, "per_page": {"100"},
+	}, 64<<10)
+	if err != nil {
+		return 0, err
+	}
+	var validators struct {
+		BlockHeight string            `json:"block_height"`
+		Validators  []json.RawMessage `json:"validators"`
+		Count       string            `json:"count"`
+		Total       string            `json:"total"`
+	}
+	if err := json.Unmarshal(raw, &validators); err != nil {
+		return 0, err
+	}
+	if validators.BlockHeight != height {
+		return 0, errors.New("validator observation height differs from the requested height")
+	}
+	if len(validators.Validators) != 4 || validators.Count != "4" || validators.Total != "4" {
+		return 0, fmt.Errorf("expected 4 CometBFT validators, got %d", len(validators.Validators))
+	}
+	return len(validators.Validators), nil
 }
