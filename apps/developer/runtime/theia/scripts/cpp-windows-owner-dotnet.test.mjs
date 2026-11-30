@@ -6,14 +6,32 @@ import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { Duplex } from 'node:stream';
+import { randomUUID } from 'node:crypto';
 const require=createRequire(import.meta.url);
+const {createTaskRelayClient}=require('../../ynx-workbench/lib/cpp-windows-task-relay-channel.cjs');
+const {createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
 async function run(executable,args,env,cwd){return new Promise((resolve,reject)=>{const child=spawn(executable,args,{env,cwd,stdio:'pipe',windowsHide:true});let output='';child.stdout.on('data',v=>output+=v);child.stderr.on('data',v=>output+=v);child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal,output}));});}
 test('portable Windows original-task failure contract runs on the configured SDK',{skip:!process.env.YNX_DOTNET,timeout:180000},async t=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-win-journal-portable-')),project=fileURLToPath(new URL('../../../desktop/windows-tests/task-pipe/TaskPipe.Tests.csproj',import.meta.url)),dotnet=process.env.YNX_DOTNET;let success=false;
  t.after(async()=>{if(success)await rm(root,{recursive:true,force:true});else t.diagnostic('Original failed portable build evidence retained at '+root);});
  const env={...process.env,DOTNET_GENERATE_ASPNET_CERTIFICATE:'false',DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_ROLL_FORWARD:'Major'};
  const build=await run(dotnet,['build',project,'--configuration','Release','-p:BaseOutputPath='+join(root,'bin')+sep,'-p:BaseIntermediateOutputPath='+join(root,'obj')+sep,'-clp:ErrorsOnly'],env,process.cwd());assert.equal(build.code,0,build.output);
- const result=await run(dotnet,[join(root,'bin','Release','net8.0','TaskPipe.Tests.dll'),'--portable-journal-failure'],env,process.cwd());assert.equal(result.code,0,result.output);assert.match(result.output,/Portable original task journal, supervisor and response contract passed/);success=true;
+ const dll=join(root,'bin','Release','net8.0','TaskPipe.Tests.dll');
+ const result=await run(dotnet,[dll,'--portable-journal-failure'],env,process.cwd());assert.equal(result.code,0,result.output);assert.match(result.output,/Portable original task journal, supervisor and response contract passed/);
+ const request=randomUUID(),child=spawn(dotnet,[dll,'--portable-failure-bridge',request],{env,stdio:['pipe','pipe','pipe']});
+ let errors='';child.stderr.on('data',data=>errors+=data);const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
+ const relay=createTaskRelayClient(Duplex.from({writable:child.stdin,readable:child.stdout}));const calls=[];const channel={call(frame){calls.push(frame);return relay.call(frame);}};
+ let visible='';class Emitter{constructor(){this.listeners=[];this.event=fn=>{this.listeners.push(fn);return {dispose(){}};};}fire(value){for(const listener of this.listeners)listener(value);}dispose(){this.listeners=[];}}
+ const vscode={EventEmitter:Emitter,env:{language:'en'},window:{createTerminal({pty}){pty.onDidWrite(value=>visible+=value);return {show(){pty.open();}};}}};let view;
+ try {
+  const listed=await channel.call({op:'list'});assert.equal(listed.active,request);
+  view=createWindowsRecoveredTerminal(vscode,channel,request,{intervalMs:10000});
+  const deadline=Date.now()+5000;while(!visible.includes('original portable bridge failure')&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(visible,/Original task first failure: original portable bridge failure/);assert.match(visible,/outcome remains unknown/);
+  view.pty.handleInput('must not dispatch');assert.equal(await view.acknowledge(),false);assert.equal(calls.some(frame=>frame.op==='input'||frame.op==='ack'),false);
+  view.pty.close();child.stdin.end();const end=await exited;assert.equal(end.code,0,errors);success=true;
+ } finally {view?.pty.close();if(child.exitCode===null&&child.signalCode===null){child.kill();await exited.catch(()=>{});}}
 });
 test('Windows independent task owner compiles its complete production source',{skip:process.platform!=='win32',timeout:180000},async t=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-win-owner-closure-')),project=fileURLToPath(new URL('../../../desktop/windows-task-owner/WindowsTaskOwner.csproj',import.meta.url)),dotnet=process.env.YNX_DOTNET||'dotnet';let success=false;

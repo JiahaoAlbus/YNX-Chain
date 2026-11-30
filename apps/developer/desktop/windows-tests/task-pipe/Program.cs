@@ -15,6 +15,18 @@ if (args.Length == 2 && args[0] == "--draft-lease-fixture") {
     Console.WriteLine("lease-ready"); Console.Out.Flush(); Console.ReadLine(); return;
 }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+if (args.Length == 2 && args[0] == "--portable-failure-bridge") {
+    var task = Guid.ParseExact(args[1], "D").ToString("D"); var journal = new FixtureJournal();
+    journal.Prepare(task); journal.RecordFailure(task, "original portable bridge failure");
+    var supervisor = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => throw new Exception("No worker may start."), false);
+    var server = new WindowsTaskSupervisorServer(null!, supervisor);
+    var method = typeof(WindowsTaskSupervisorServer).GetMethod("DispatchAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    using var output = Console.OpenStandardOutput();
+    string? line; while ((line = await Console.In.ReadLineAsync()) != null) {
+        await (Task)method.Invoke(server, new object[] { output, Encoding.UTF8.GetBytes(line), CancellationToken.None })!;
+    }
+    return;
+}
 if (args.Length == 1 && args[0] == "--portable-journal-failure") {
     // Exercise the production journal decoder, supervisor and frame serializer
     // without opening Windows handles or changing any user project.
