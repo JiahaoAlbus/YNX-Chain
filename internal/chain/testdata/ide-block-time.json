@@ -1,0 +1,24 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, shanghai, optimizer disabled",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c8063a71c750114602a575b5f80fd5b60306044565b604051603b91906061565b60405180910390f35b5f42905090565b5f819050919050565b605b81604b565b82525050565b5f60208201905060725f8301846054565b9291505056fea2646970667358221220671a48f2a90b5c705ba54100b5634eafcb1982e95f40959fa1ba6bd92053220664736f6c63430008180033",
+  "bytecode": "0x608060405234801561000f575f80fd5b5060ae8061001c5f395ff3fe6080604052348015600e575f80fd5b50600436106026575f3560e01c8063a71c750114602a575b5f80fd5b60306044565b604051603b91906061565b60405180910390f35b5f42905090565b5f819050919050565b605b81604b565b82525050565b5f60208201905060725f8301846054565b9291505056fea2646970667358221220671a48f2a90b5c705ba54100b5634eafcb1982e95f40959fa1ba6bd92053220664736f6c63430008180033",
+  "methodIdentifiers": {
+    "observedTime()": "a71c7501"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "observedTime",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ],
+  "source": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\n\ncontract PreviewBlockTime {\n    function observedTime() external view returns (uint256) {\n        return block.timestamp;\n    }\n}\n"
+}

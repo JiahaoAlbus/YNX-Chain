@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,7 @@ var errEVMIDEExternalCodeCopyLimit = errors.New("EXTCODECOPY range exceeds local
 var errEVMIDEExternalCodeUnavailable = errors.New("external contract code is unavailable in local IDE preview")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
+var errEVMStaticBlockTimeUnavailable = errors.New("static block timestamp context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
 
 // IDEStaticRevertError carries bounded return data from a local IDE call.
@@ -168,6 +170,7 @@ type evmSubsetVM struct {
 	caller          *big.Int
 	contractAddress string
 	chainID         int64
+	blockTime       time.Time
 	pc              int
 	steps           int
 	readOnly        bool
@@ -644,6 +647,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if offset.Sign() != 0 || length.Sign() != 0 {
 				return evmStaticResult{}, errEVMReturnDataBounds
 			}
+		case op == 0x42 && vm.allowIDEOpcodes: // TIMESTAMP
+			seconds := vm.blockTime.Unix()
+			if vm.blockTime.IsZero() || seconds < 0 {
+				return evmStaticResult{}, errEVMStaticBlockTimeUnavailable
+			}
+			vm.pushIDEUint64(uint64(seconds))
 		case op == 0x46 && vm.allowIDEOpcodes: // CHAINID
 			if vm.chainID <= 0 {
 				return evmStaticResult{}, errEVMStaticChainIDUnavailable

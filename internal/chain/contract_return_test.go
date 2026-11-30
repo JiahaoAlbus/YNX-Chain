@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/sha3"
 )
@@ -1323,6 +1324,54 @@ func TestIDECompiledCodeSize(t *testing.T) {
 			t.Errorf("stateful call returned %v", err)
 		}
 	})
+}
+
+func TestIDECompiledBlockTime(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-block-time.json", 1)
+	selector := methods["observedTime()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for observedTime()")
+	}
+	check := func(blockTime time.Time) {
+		t.Helper()
+		for _, call := range []string{"observedTime", "observedTime()", "0x" + selector} {
+			got, err := devnet.CallContract(address, call)
+			if err != nil || got.ReturnValue != strconv.FormatInt(blockTime.Unix(), 10) ||
+				got.EncodedResult != fmt.Sprintf("0x%064x", blockTime.Unix()) ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Errorf("block time %s via %s returned %+v (%v)", blockTime, call, got, err)
+			}
+		}
+	}
+
+	epoch := time.Unix(0, 0)
+	devnet.blocks[len(devnet.blocks)-1].Time = epoch
+	check(epoch)
+	next := time.Unix(1_700_000_123, 987_000_000)
+	devnet.blocks = append(devnet.blocks, Block{Time: next})
+	check(next)
+
+	devnet.blocks = nil
+	for _, call := range []string{"observedTime", "0x" + selector} {
+		if _, err := devnet.CallContract(address, call); !errors.Is(err, errEVMStaticBlockTimeUnavailable) {
+			t.Errorf("call without a current block via %s returned %v", call, err)
+		}
+	}
+}
+
+func TestIDEStaticBlockTimeRequiresContext(t *testing.T) {
+	const code = "0x425f5260205ff3"
+	const selector = "0x12345678"
+	for _, blockTime := range []time.Time{{}, time.Unix(-1, 0)} {
+		vm := evmSubsetVM{blockTime: blockTime, allowIDEOpcodes: true}
+		if _, err := vm.runStatic(code, selector); !errors.Is(err, errEVMStaticBlockTimeUnavailable) {
+			t.Errorf("TIMESTAMP with unavailable time %s returned %v", blockTime, err)
+		}
+	}
+	if _, _, err := CallBoundedContract(code, selector, nil); err == nil ||
+		err.Error() != "unsupported opcode 0x42 in local EVM subset" {
+		t.Errorf("ordinary bounded read returned %v", err)
+	}
 }
 
 func TestIDECompiledLocalChainID(t *testing.T) {

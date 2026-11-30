@@ -501,6 +501,30 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadBlockTime(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-block-time.json", "PreviewBlockTime")
+	selector := methods["observedTime()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for observedTime()")
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	timestamp := d.LatestBlock().Time.Unix()
+	encoded := fmt.Sprintf("0x%064x", timestamp)
+	var got chain.ContractCallResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+		"address": artifact.Address, "function": "observedTime",
+	}, http.StatusOK, &got)
+	if got.ReturnValue != fmt.Sprint(timestamp) || got.EncodedResult != encoded ||
+		got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+		t.Fatalf("unexpected preview: %+v", got)
+	}
+	assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+		"to": artifact.Address, "data": "0x" + selector,
+	}, "latest"}, encoded)
+}
+
 func TestIDEDevnetReadSelfCodeSize(t *testing.T) {
 	const filename = "ide-self-code-size.json"
 	payload, err := os.ReadFile("../chain/testdata/" + filename)

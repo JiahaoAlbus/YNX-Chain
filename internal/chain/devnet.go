@@ -2992,6 +2992,9 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 						chainID:         d.cfg.ChainID,
 						allowIDEOpcodes: true,
 					}
+					if len(d.blocks) != 0 {
+						vm.blockTime = d.blocks[len(d.blocks)-1].Time
+					}
 					staticResult, err := vm.runStatic(runtime.bytecode, callData)
 					if err == nil {
 						// The IDE has a single display field. Keep the full ABI data
@@ -3025,7 +3028,7 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 					}
 					if errors.Is(err, errEVMExecutionReverted) || errors.Is(err, errEVMReturnDataBounds) ||
 						errors.Is(err, errEVMIDEActiveMemoryLimit) || errors.Is(err, errEVMIDEExternalCodeUnavailable) ||
-						errors.Is(err, errEVMIDEExternalCodeCopyLimit) {
+						errors.Is(err, errEVMIDEExternalCodeCopyLimit) || errors.Is(err, errEVMStaticBlockTimeUnavailable) {
 						return ContractCallResult{}, err
 					}
 					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||
