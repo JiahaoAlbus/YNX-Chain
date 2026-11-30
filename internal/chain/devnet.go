@@ -2959,8 +2959,9 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if len(candidate.Inputs) > 0 && callSelector == "" {
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
-				requiresRuntime := callSelector != "" ||
-					(len(candidate.Outputs) > 0 && candidate.ReturnValue == "" && !candidate.SourceStringLiteral)
+				// A function with no outputs has no preview that can establish success.
+				requiresRuntime := callSelector != "" || len(candidate.Outputs) == 0 ||
+					(candidate.ReturnValue == "" && !candidate.SourceStringLiteral)
 				artifactPath := ""
 				if artifact.CompilerArtifact != nil {
 					artifactPath = artifact.CompilerArtifact.ArtifactPath

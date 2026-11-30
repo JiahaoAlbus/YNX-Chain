@@ -1,0 +1,33 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b5060043610603a575f3560e01c806374afd45214603e578063ce869a64146040578063eca7ed0a146046575b5f80fd5b005b603e604e565b603e608a565b565b60405162461bcd60e51b815260206004820152600c60248201526b18da1958dac819985a5b195960a21b60448201526064015b60405180910390fd5b6103e85a11604c5760405162461bcd60e51b815260206004820152600e60248201526d746f6f206c6974746c652067617360901b6044820152606401608156fea26469706673582212202bf5ae9014c58a25b52a0a3888bfe3bb6f706e6e1424d829996a0e2d0476d88d64736f6c63430008180033",
+  "methodIdentifiers": {
+    "checkGas()": "eca7ed0a",
+    "fails()": "ce869a64",
+    "succeeds()": "74afd452"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "checkGas",
+      "outputs": [],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "fails",
+      "outputs": [],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "succeeds",
+      "outputs": [],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\n\ncontract VoidRead {\n    function checkGas() external view {\n        require(gasleft() > 1000, \"too little gas\");\n    }\n\n    function succeeds() external pure {}\n\n    function fails() external pure {\n        revert(\"check failed\");\n    }\n}\n"
+}

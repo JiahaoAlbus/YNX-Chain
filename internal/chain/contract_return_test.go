@@ -548,6 +548,50 @@ func TestIDECompiledMissingNamedPreview(t *testing.T) {
 	})
 }
 
+func TestIDECompiledVoidRead(t *testing.T) {
+	const fixture = "ide-void-read.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 3)
+	for _, tc := range []struct {
+		name, signature, wantError string
+	}{
+		{"checkGas", "checkGas()", "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x5a in local EVM subset"},
+		{"succeeds", "succeeds()", ""},
+		{"fails", "fails()", errEVMExecutionReverted.Error() + `: "check failed"`},
+	} {
+		selector := methods[tc.signature]
+		if len(selector) != 8 {
+			t.Fatalf("missing compiler selector for %s", tc.signature)
+		}
+		for _, call := range []string{tc.name, tc.signature, "0x" + selector} {
+			t.Run(call, func(t *testing.T) {
+				got, err := devnet.CallContract(address, call)
+				if tc.wantError != "" {
+					if err == nil || err.Error() != tc.wantError || got.ExecutionStatus != "" || got.EncodedResult != "" {
+						t.Fatalf("compiled call returned %+v (%v), want %q", got, err, tc.wantError)
+					}
+					return
+				}
+				if err != nil || got.ReturnValue != "" || got.EncodedResult != "0x" ||
+					got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+					t.Fatalf("compiled call returned %+v (%v), want genuine empty output", got, err)
+				}
+			})
+		}
+	}
+	t.Run("missing-runtime", func(t *testing.T) {
+		if err := os.Rename(fixture, fixture+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []string{"succeeds", "succeeds()", "0x" + methods["succeeds()"]} {
+			got, err := devnet.CallContract(address, call)
+			if err == nil || err.Error() != "local deployed bytecode artifact is unavailable" ||
+				got.ExecutionStatus != "" || got.EncodedResult != "" {
+				t.Errorf("compiled call %s returned %+v (%v), want unavailable runtime", call, got, err)
+			}
+		}
+	})
+}
+
 func TestIDECompiledCustomErrors(t *testing.T) {
 	const fixture = "ide-custom-errors.json"
 	devnet, address, methods := ideCompiledABIFixture(t, fixture, 2)
