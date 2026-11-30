@@ -120,7 +120,11 @@ async function superviseReconnectable({ binding, request, command, args, targetE
           terminalExited = true; if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
           if (outerAlive) try { runtime.stdout.write('', error => { if (!error && outerAlive && !outputGap && !retirementUncertain) { outputFlushed = true; maybeAcknowledge(); } else detach(); }); } catch { detach(); }
         }
-        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) writeNotice('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
+        else if (frame.op === 'exit' && outerAlive && frame.recoveryError) {
+          terminalExited = true; retirementUncertain = true;
+          if (inputQueue.length) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; writeNotice('\r\n[The remaining terminal input was not sent.]\r\n'); }
+          writeNotice('\r\n[Original task recovery is unconfirmed: ' + frame.recoveryError + ']\r\n');
+        }
       }
       if (!outputBlocked && Buffer.byteLength(pending) > 256 * 1024 || outputBlocked && Buffer.byteLength(pending) > 1024 * 1024) detach();
     }
@@ -139,7 +143,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
       for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; const part = text.slice(index, end); inputQueue.push({data:part,bytes:Buffer.byteLength(part)}); index = end; }
       inputBytes += bytes; sendNextInput();
     }; runtime.stdin.on('data', onInput);
-    onResize = () => { const frame=terminalResizeFrame(runtime.stdout);if (outerAlive && !controlUncertain && frame) send(frame); }; runtime.stdout.on('resize', onResize);
+    onResize = () => { const frame=terminalResizeFrame(runtime.stdout);if (outerAlive && !terminalExited && !controlUncertain && frame) send(frame); }; runtime.stdout.on('resize', onResize);
   } catch (error) {
     // Once the child exists, a failed outer PTY must not strand the control
     // socket or tear down its witness. Its output remains recoverable.

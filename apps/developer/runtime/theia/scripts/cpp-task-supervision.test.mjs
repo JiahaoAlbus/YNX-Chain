@@ -154,6 +154,21 @@ test('outer input EOF drains every queued event in order before one orderly deta
   bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:2})+'\n'+JSON.stringify({op:'input-confirmed',sequence:2})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='detach').length,1);
  }finally{f.close();}
 });
+test('an unconfirmed original exit stops terminal controls without acknowledging',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  Object.defineProperty(runtime.stdout,'columns',{value:100,configurable:true});Object.defineProperty(runtime.stdout,'rows',{value:30,configurable:true});
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n'+JSON.stringify({op:'exit',code:7,signal:null,recoveryError:'output setup failed'})+'\n');
+  runtime.stdin.write('late input');runtime.stdout.emit('resize');await new Promise(resolve=>setImmediate(resolve));const operations=bridge.writes.map(value=>JSON.parse(value).op);
+  assert.equal(operations.includes('input'),false);assert.equal(operations.includes('resize'),false);assert.equal(operations.includes('ack'),false);assert.match(f.getOutputText(),/recovery is unconfirmed/i);
+ }finally{f.close();}
+});
+test('a late input receipt cannot acknowledge an unconfirmed original exit',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('original');await new Promise(resolve=>setImmediate(resolve));
+  bridge.emit('data',JSON.stringify({op:'exit',code:7,signal:null,recoveryError:'output setup failed'})+'\n'+JSON.stringify({op:'input-accepted',sequence:1})+'\n'+JSON.stringify({op:'input-confirmed',sequence:1})+'\n');runtime.stdin.write('late');await new Promise(resolve=>setImmediate(resolve));
+  const frames=bridge.writes.map(value=>JSON.parse(value));assert.deepEqual(frames.filter(frame=>frame.op==='input').map(frame=>frame.data),['original']);assert.equal(frames.some(frame=>frame.op==='ack'),false);assert.match(f.getOutputText(),/recovery is unconfirmed/i);
+ }finally{f.close();}
+});
 test('supervisor cannot retire a task while its original input receipt remains unconfirmed',async()=>{
  const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
   bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('command');await new Promise(resolve=>setImmediate(resolve));bridge.emit('data',JSON.stringify({op:'exit',code:0,signal:null})+'\n');runtime.stdin.write('after exit');await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).some(frame=>frame.op==='ack'),false);assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['command']);
