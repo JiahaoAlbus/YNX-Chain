@@ -110,3 +110,30 @@ test('a reopened durable store retains the original receipt for read-only recove
     assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('a retained receipt with a pruned original snapshot remains unknown', async () => {
+  const store = createWorkspaceStore({ filename: ':memory:' }); let record; const calls = [];
+  try {
+    const request = async (url, options) => {
+      calls.push(options.method || 'GET');
+      if (options.method === 'PUT') {
+        const body = JSON.parse(options.body);
+        store.put('owner-a', input.projectId, { expectedRevision: body.expectedRevision, idempotencyKey: body.idempotencyKey, payload: body.workspace });
+        throw Error('original reply lost after commit');
+      }
+      if (url.includes('view=mutation')) return json({ receipt: store.mutationReceipt('owner-a', input.projectId, input.idempotencyKey) });
+      try { return json({ workspace: store.snapshot('owner-a', input.projectId, 1) }); }
+      catch (error) { return json({ error: error.message, code: error.code }, error.status || 404); }
+    };
+    const operation = createWorkspaceSave({ ...input, expectedRevision: 0 }, { request, persist: async value => { record = structuredClone(value); } });
+    assert.equal((await operation.submit()).state, 'unknown');
+    for (let revision = 1; revision <= 51; revision++) {
+      store.put('owner-a', input.projectId, { expectedRevision: revision, idempotencyKey: `later-save-${revision}`, payload: { ...input.workspace, files: { 'a.ts': `later-${revision}` } } });
+    }
+    const resumed = resumeWorkspaceSave(record, { request, persist: async () => { throw Error('recovery must not persist'); } });
+    assert.equal((await resumed.submit()).code, 'save_snapshot_unavailable');
+    assert.equal(resumed.status().state, 'unknown');
+    assert.deepEqual(calls, ['PUT', 'GET', 'GET']);
+    assert.equal(store.get('owner-a', input.projectId).files['a.ts'], 'later-51');
+  } finally { store.close(); }
+});
