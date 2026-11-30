@@ -1,10 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('Theia debug command retains an ambiguous JavaScript launch after an early session exit',async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
+ try {
+  const file=join(root,'main.js');await writeFile(file,'console.log(42);\n');
+  const uri=fsPath=>({scheme:'file',fsPath}),document={uri:uri(file),languageId:'javascript',save:async()=>true},folder={uri:uri(root)};
+  let onStart,onEnd,dispatches=0;const warnings=[];
+  const vscode={workspace:{isTrusted:true,getWorkspaceFolder:()=>folder},window:{activeTextEditor:{document},showWarningMessage:value=>warnings.push(value)},extensions:{getExtension:()=>({activate:async()=>{}})},debug:{
+   onDidStartDebugSession:fn=>{onStart=fn;return{dispose(){}};},onDidTerminateDebugSession:fn=>{onEnd=fn;return{dispose(){}};},
+   startDebugging:async(_folder,configuration)=>{dispatches++;const session={configuration};onStart(session);onEnd(session);return false;},
+  }};
+  const {createJsCurrentFile}=require('../../../native/ynx-tools/src/js-current-file.cjs');
+  const launch=createJsCurrentFile(vscode,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root},{subscriptions:[]});
+  const registry=new CommandRegistry({getContributions:()=>[]});registry.registerCommand({id:'ynx.js.debugActive'},{execute:()=>launch(false)});
+  new DebugSelectionContribution(registry,{currentEditor:{editor:{uri:document.uri,document}}},{}).registerCommands(registry);
+  await assert.rejects(registry.executeCommand('ynx.workbench.debugCurrentFile'),/cancelled or failed/);
+  await assert.rejects(registry.executeCommand('ynx.workbench.debugCurrentFile'),/unresolved/);
+  assert.equal(dispatches,1);assert.match(warnings[0],/may still be running/);
+ } finally {await rm(root,{recursive:true,force:true});}
+});
 test('extension debug-view command reveals the existing debugger without toggling it closed or launching a session', async () => {
   const registry = new CommandRegistry({ getContributions: () => [] });
   const openings = [], widget = { id: 'debug' };
