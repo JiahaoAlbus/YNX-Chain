@@ -759,14 +759,19 @@ func isCanonicalEVMQuantity(value string) bool {
 }
 
 func isCanonicalEVMData(value string, minBytes, maxBytes int) bool {
-	if !strings.HasPrefix(value, "0x") || len(value)%2 != 0 {
+	digits, prefixed := strings.CutPrefix(value, "0x")
+	return prefixed && isCanonicalEVMHex(digits, minBytes, maxBytes)
+}
+
+func isCanonicalEVMHex(digits string, minBytes, maxBytes int) bool {
+	if len(digits)%2 != 0 {
 		return false
 	}
-	byteLength := (len(value) - 2) / 2
+	byteLength := len(digits) / 2
 	if byteLength < minBytes || byteLength > maxBytes {
 		return false
 	}
-	for _, character := range value[2:] {
+	for _, character := range digits {
 		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
 			return false
 		}
