@@ -17,6 +17,27 @@ test('a closed adapter input reports the real pipe failure without crashing the 
   child.stdin.write('debug request');await reported;assert.equal(failure.code,'EPIPE');
  }finally{child.kill();await closed;}
 });
+test('a debug IPC listener closes when securing its socket fails',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-debug-listen-')),path=join(root,'debug.sock'),server=createServer(),failure=Error('socket permissions failed');
+ try{
+  await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{throw failure;}),error=>error===failure);
+  assert.equal(server.listening,false);
+  const replacement=createServer();try{await new Promise((resolve,reject)=>{replacement.once('error',reject);replacement.listen(path,resolve);});}finally{if(replacement.listening)await new Promise(resolve=>replacement.close(resolve));}
+ }finally{if(server.listening)await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
+test('a debug IPC security failure also closes accepted connections before retiring the listener', {timeout:3000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-debug-listen-')),path=join(root,'debug.sock'),sockets=new Set(),server=createServer(socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));}),failure=Error('permission setup failed');let client;
+ try{
+  await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{client=createConnection(path);await once(server,'connection');throw failure;},()=>{for(const socket of sockets)socket.destroy();}),error=>error===failure);
+  assert.equal(server.listening,false);
+ }finally{client?.destroy();for(const socket of sockets)socket.destroy();if(server.listening)await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
+test('debug IPC startup preserves both permission and listener close failures',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-debug-listen-')),path=join(root,'debug.sock'),server=createServer(),failure=Error('permission setup failed'),closeFailure=Error('close receipt failed'),close=server.close;
+ server.close=function(callback){return close.call(this,()=>callback(closeFailure));};
+ try{await assert.rejects(supervisor.listenDebugEndpoint(server,path,async()=>{throw failure;}),error=>error instanceof AggregateError&&error.cause===failure&&error.errors.includes(closeFailure));assert.equal(server.listening,false);}
+ finally{if(server.listening)await new Promise(resolve=>close.call(server,resolve));await rm(root,{recursive:true,force:true});}
+});
 test('debug failures retain a safe message even for falsy or throwing values',()=>{
  const fallback='Debug session failed; original outcome is unconfirmed';for(const value of [null,undefined,false,0,{get message(){throw Error('getter failed');}}])assert.equal(supervisor.debugFailureMessage(value),fallback);
  assert.equal(supervisor.debugFailureMessage(Error('original failure')),'original failure');assert.equal(supervisor.debugFailureMessage(null,'Debug cleanup is unconfirmed'),'Debug cleanup is unconfirmed');

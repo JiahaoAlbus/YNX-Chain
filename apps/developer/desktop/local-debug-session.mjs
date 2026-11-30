@@ -17,6 +17,15 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // A pipe may fail asynchronously after write() returns. Keep the original
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
+export async function listenDebugEndpoint(server, path, secure = chmod, closeClients = () => {}) {
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(path, ok); });
+  try { await secure(path, 0o600); }
+  catch (error) {
+    try { closeClients(); await new Promise((ok, fail) => server.close(failure => failure ? fail(failure) : ok())); }
+    catch (failure) { throw new AggregateError([error, failure], 'Debug endpoint security and cleanup failed.', { cause: error }); }
+    throw error;
+  }
+}
 // Verification can yield while the owning socket is closed. Never create a
 // terminal after the supervisor has begun retiring the original session.
 export async function launchVerifiedDebugTerminal({ verify, active, spawn }) {
@@ -458,7 +467,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     socket.on('error', () => {});
     socket.once('close', () => { clearTimeout(handshake); sockets.delete(socket); session?.stop().catch(reportCleanup); });
   });
-  await new Promise((ok, fail) => { server.once('error', fail); server.listen(path, ok); }); await chmod(path, 0o600);
+  await listenDebugEndpoint(server, path, chmod, () => { for (const socket of sockets) socket.destroy(); });
   let closing;
   return { path, credential, projectId: context.id, activeSessions: () => sessions.size, sessionStates: () => [...sessions].map(session => session.state()),
     stop: () => closing ||= (async () => {
