@@ -102,6 +102,13 @@ test('cancellation during PTY start closes its eventual backend process exactly 
   await h.contribution.release(id); resolve(); await assert.rejects(preparing,/ended/);
   assert.deepEqual(h.counts(),{close:1,opens:0}); assert.equal(h.contribution.records.size,0);
 });
+test('a lost C++ PTY start receipt retains the original holder and never closes a late result',async()=>{
+ const h=setup();h.contribution.startTimeoutMs=10;let release;h.terminal.start=function(){this.terminalId=2;return new Promise(resolve=>release=resolve);};
+ const pending=h.contribution.prepare(id,'/project'),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung'){release();await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.ok(outcome instanceof AggregateError);assert.match(outcome.cause.message,/start.*timed out/i);
+ await assert.rejects(h.contribution.prepare(id,'/project'),/invalid/i);release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(h.counts(),{close:0,opens:0});
+ await assert.rejects(h.contribution.release(id),/start.*unconfirmed/i);assert.equal(h.contribution.records.size,1);
+});
 test('session destruction closes only its matching terminal and preserves the widget output', async () => {
   const h=setup(); await h.contribution.prepare(id,'/project'); let stops=0;
   const session = { id:'owned-fixture', configuration:{type:'lldb-dap',__ynxCppRunId:id}, options:{workspaceFolderUri:'file:///project'}, isStopping:true, async stop(){stops++;} };

@@ -3,7 +3,7 @@ const { closeOwnedTerminal, beginOwnedTerminalStart } = require('./task-terminal
 const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
-  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; }
+  constructor(context, terminals, sessions, URI, retainOutput, messages) { Object.assign(this, { context, terminals, sessions, URI, retainOutput, messages }); this.records = new Map(); this.contextTimeoutMs = 1000; this.startTimeoutMs = 10000; }
   initialize() {
     if (this.initialized || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => {
@@ -54,7 +54,10 @@ class CppDebugTerminalContribution {
       record.disposeListener = record.terminal.onDidDispose(() => { void this.release(id).catch(error => this.reportCleanup(record, error)); });
       await ensureProject();
       beginOwnedTerminalStart(record.terminal);
-      await record.terminal.start();
+      let startTimer;
+      try { await Promise.race([Promise.resolve().then(() => record.terminal.start()), new Promise((_, reject) => {
+        startTimer = setTimeout(() => { record.startUnknown = Error('C/C++ terminal start timed out; its outcome is unconfirmed.'); reject(record.startUnknown); }, this.startTimeoutMs);
+      })]); } finally { clearTimeout(startTimer); }
       record.terminalIdentity = { id: record.terminal.terminalId, server: record.terminal.shellTerminalServer };
       await ensureProject(); ensureTerminal();
       let deviceTimer, info;
@@ -117,6 +120,7 @@ class CppDebugTerminalContribution {
       let stopError, closeError, stopFailed = false, closeFailed = false;
       try { await this.stopSession(record); } catch (error) { stopFailed = true; stopError = error; }
       try {
+        if (record.startUnknown) throw record.startUnknown;
         if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
           throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0)
