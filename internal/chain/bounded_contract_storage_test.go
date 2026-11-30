@@ -125,10 +125,15 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 	}{
 		{"add", "01", word("1"), word("2"), word("3")},
 		{"add-wrap", "01", max, word("1"), word("0")},
+		{"add-wrap-with-remainder", "01", max, word("2"), word("1")},
 		{"subtract-wrap", "03", word("0"), word("1"), max},
+		{"subtract-wrap-from-top-bit", "03", word("0"), topBit, topBit},
+		{"and-preserves-top-bit", "16", topBit, max, topBit},
 		{"shift-to-top-bit", "1b", word("ff"), word("1"), topBit},
 		{"shift-wrap", "1b", word("ff"), word("2"), word("0")},
 		{"shift-out-of-range", "1b", word("100"), word("1"), word("0")},
+		{"right-shift-is-logical", "1c", word("ff"), topBit, word("1")},
+		{"right-shift-out-of-range", "1c", word("100"), max, word("0")},
 		{"signed-less-than", "12", max, word("0"), word("1")},
 		{"signed-greater-than", "13", word("0"), max, word("1")},
 	} {

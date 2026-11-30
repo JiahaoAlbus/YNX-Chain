@@ -119,13 +119,13 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(new(big.Int).Add(a, b))
+			vm.pushArithmetic(new(big.Int).Add(a, b))
 		case op == 0x03: // SUB
 			a, b, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(new(big.Int).Sub(a, b))
+			vm.pushArithmetic(new(big.Int).Sub(a, b))
 		case op == 0x10: // LT
 			a, b, err := vm.pop2()
 			if err != nil {
@@ -167,7 +167,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.push(new(big.Int).And(a, b))
+			vm.stack = append(vm.stack, new(big.Int).And(a, b))
 		case op == 0x1b: // SHL
 			shift, value, err := vm.pop2()
 			if err != nil {
@@ -177,7 +177,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 				vm.push(big.NewInt(0))
 				continue
 			}
-			vm.push(new(big.Int).Lsh(value, uint(shift.Uint64())))
+			vm.pushArithmetic(new(big.Int).Lsh(value, uint(shift.Uint64())))
 		case op == 0x1c: // SHR
 			shift, value, err := vm.pop2()
 			if err != nil {
@@ -187,7 +187,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 				vm.push(big.NewInt(0))
 				continue
 			}
-			vm.push(new(big.Int).Rsh(value, uint(shift.Uint64())))
+			vm.stack = append(vm.stack, new(big.Int).Rsh(value, uint(shift.Uint64())))
 		case op == 0x20: // SHA3
 			offset, size, err := vm.pop2()
 			if err != nil {
@@ -327,6 +327,14 @@ func copyRuntimeStorage(storage map[string]string) map[string]string {
 
 func (vm *evmSubsetVM) push(value *big.Int) {
 	vm.stack = append(vm.stack, u256(value))
+}
+
+// pushArithmetic takes ownership of a new arithmetic result and wraps it to 256 bits.
+func (vm *evmSubsetVM) pushArithmetic(value *big.Int) {
+	if value.Sign() < 0 || value.BitLen() > 256 {
+		value.Mod(value, uint256Mod)
+	}
+	vm.stack = append(vm.stack, value)
 }
 
 func (vm *evmSubsetVM) pushBool(value bool) {
