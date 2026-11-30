@@ -25,7 +25,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const lease = fs.openSync(leasePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600), leaseStat = fs.fstatSync(lease);
   if (!liveness || typeof liveness.socket !== 'string' || !/^[a-f0-9]{64}$/.test(liveness.token || '') || journal.terminalLocation(ipc, liveness.socket.slice(ipc.length + 1)) !== liveness.socket) throw Error('The original C/C++ backend connection is invalid.');
   let owner, bridge, backendConnection, outerAlive = true, controlUncertain = false, retirementUncertain = false, outputGap = false, result, onInput, onResize, cancelRequested = false;
-  let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain, nextOutput, replayEnd, replayGapPending = false;
+  let attached = false, inputReceipts = false, inputSequence = 0, inputPending, inputTimer, inputBytes = 0, inputEnded = false, inputOverflow = false, outputFlushed = false, terminalExited = false, outputBlocked = false, outputDrain, nextOutput, replayEnd, replayGapPending = false;
   const inputQueue = [];
   const send = value => { if (!bridge || bridge.destroyed || !outerAlive) return false; try { bridge.write(JSON.stringify(value) + '\n'); return true; } catch { detach(); return false; } };
   const detach = () => { if (!outerAlive) return; outerAlive = false; clearTimeout(inputTimer); if (outputDrain) runtime.stdout.removeListener('drain', outputDrain); bridge?.destroy(); };
@@ -42,7 +42,7 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   const armInputTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputFailed(); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const armReplayTimeout = () => { clearTimeout(inputTimer); inputTimer = undefined; if (outputBlocked) return; inputTimer = setTimeout(() => { inputQueue.length = 0; inputBytes = 0; writeNotice('\r\n[Original terminal input was not sent; attachment or output replay was unavailable.]\r\n'); detach(); }, inputTimeoutMs); inputTimer.unref?.(); };
   const sendNextInput = () => {
-    if (!outerAlive || terminalExited || controlUncertain || inputPending || !inputQueue.length) return;
+    if (!outerAlive || terminalExited || controlUncertain || inputOverflow || inputPending || !inputQueue.length) return;
     if (outputBlocked) return;
     if (!attached || replayGapPending || nextOutput < replayEnd) { armReplayTimeout(); return; }
     if (!inputReceipts) { clearTimeout(inputTimer); inputTimer = undefined; while (inputQueue.length && outerAlive) { const item = inputQueue.shift(); inputBytes -= item.bytes; send({ op:'input', data:item.data }); } finishInput(); return; }
@@ -126,9 +126,13 @@ async function superviseReconnectable({ binding, request, command, args, targetE
     if (runtime.stdin.isTTY) runtime.stdin.setRawMode(true);
     const decoder = new StringDecoder('utf8');
     onInput = data => {
-      if (!outerAlive || controlUncertain || terminalExited) return;
+      if (!outerAlive || controlUncertain || inputOverflow || terminalExited) return;
       const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
-      const bytes = Buffer.byteLength(text); if (inputBytes + bytes > 1024 * 1024) { writeNotice('\r\n[Original terminal input was not sent; the input queue is full.]\r\n'); return; }
+      const bytes = Buffer.byteLength(text); if (inputBytes + bytes > 1024 * 1024) {
+        inputOverflow = true; inputQueue.length = 0; inputBytes = inputPending?.bytes || 0;
+        if (!inputPending) { clearTimeout(inputTimer); inputTimer = undefined; }
+        writeNotice('\r\n[The input queue is full. Queued and later terminal input was not sent; reconnect before entering more.]\r\n'); return;
+      }
       for (let index = 0; index < text.length;) { let end = Math.min(index + 4096, text.length); if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; const part = text.slice(index, end); inputQueue.push({data:part,bytes:Buffer.byteLength(part)}); index = end; }
       inputBytes += bytes; sendNextInput();
     }; runtime.stdin.on('data', onInput);

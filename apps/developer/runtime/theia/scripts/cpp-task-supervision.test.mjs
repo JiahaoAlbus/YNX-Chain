@@ -109,6 +109,24 @@ test('input waiting for a stalled original replay is reported unsent and is neve
 test('input waiting for a stalled original attachment is reported unsent',async()=>{
  const f=await reconnectableSupervisorFixture({inputTimeoutMs:20}),{bridge,runtime}=f;try{runtime.stdin.write('original input');await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,true);assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);assert.match(f.getOutputText(),/input was not sent/i);}finally{f.close();}
 });
+test('a full terminal input queue drops the partial sequence and rejects later input',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  runtime.stdin.write(Buffer.alloc(1024*1024,0x61));runtime.stdin.write('overflow');runtime.stdin.write('later');
+  await new Promise(resolve=>setImmediate(resolve));assert.match(f.getOutputText(),/input queue is full/i);
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(bridge.writes.some(value=>JSON.parse(value).op==='input'),false);
+ }finally{f.close();}
+});
+test('terminal input overflow still observes the already dispatched original input',async()=>{
+ const f=await reconnectableSupervisorFixture(),{bridge,runtime}=f;try{
+  bridge.emit('data',JSON.stringify({op:'attached',first:0,next:0,inputReceipts:true})+'\n');runtime.stdin.write('sent');
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').length,1);
+  runtime.stdin.write(Buffer.alloc(1024*1024,0x61));runtime.stdin.write('later');await new Promise(resolve=>setImmediate(resolve));
+  bridge.emit('data',JSON.stringify({op:'input-accepted',sequence:1})+'\n');bridge.emit('data',JSON.stringify({op:'input-confirmed',sequence:1})+'\n');
+  await new Promise(resolve=>setImmediate(resolve));const frames=bridge.writes.map(value=>JSON.parse(value));
+  assert.deepEqual(frames.filter(frame=>frame.op==='input').map(frame=>frame.data),['sent']);assert.equal(frames.filter(frame=>frame.op==='input-observed').length,1);assert.match(f.getOutputText(),/input queue is full/i);
+ }finally{f.close();}
+});
 test('original replay progress renews the unsent-input deadline',async()=>{
  const f=await reconnectableSupervisorFixture({inputTimeoutMs:100}),{bridge,runtime}=f;try{bridge.emit('data',JSON.stringify({op:'attached',first:0,next:3,inputReceipts:true})+'\n');runtime.stdin.write('original input');await new Promise(resolve=>setTimeout(resolve,60));bridge.emit('data',JSON.stringify({op:'output',offset:0,data:Buffer.from('a').toString('base64')})+'\n');await new Promise(resolve=>setTimeout(resolve,60));assert.equal(bridge.destroyed,false);bridge.emit('data',JSON.stringify({op:'output',offset:1,data:Buffer.from('bc').toString('base64')})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(bridge.writes.map(value=>JSON.parse(value)).filter(frame=>frame.op==='input').map(frame=>frame.data),['original input']);}finally{f.close();}
 });
