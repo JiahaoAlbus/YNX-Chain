@@ -592,6 +592,41 @@ func TestIDEDevnetReadCompiledCode(t *testing.T) {
 			"to": artifact.Address, "data": "0x" + methods["observedTime()"],
 		}, "latest"}, fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()))
 	})
+	t.Run("native-target", func(t *testing.T) {
+		alias, err := accountaddress.Encode(artifact.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		absent, err := accountaddress.Encode("0x0000000000000000000000000000000000000123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run("compiled-code", func(t *testing.T) {
+			for _, target := range []string{alias, " " + strings.ToUpper(alias) + " "} {
+				assertRPCResultValue(t, server.URL, "eth_getCode", []any{target, "latest"}, fixture.DeployedBytecode)
+			}
+		})
+		t.Run("absent-contract", func(t *testing.T) {
+			assertRPCResultValue(t, server.URL, "eth_getCode", []any{absent, "pending"}, "0x")
+		})
+		badChecksum := alias[:len(alias)-1] + "q"
+		if badChecksum == alias {
+			badChecksum = alias[:len(alias)-1] + "p"
+		}
+		for _, tc := range []struct{ name, address string }{
+			{"mixed-case", "Y" + alias[1:]},
+			{"invalid-checksum", badChecksum},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var response map[string]any
+				doRPC(t, server.URL, "eth_getCode", []any{tc.address, "latest"}, &response)
+				assertRPCErrorCode(t, response, -32602)
+				if _, hasResult := response["result"]; hasResult {
+					t.Fatalf("invalid address returned a result: %v", response)
+				}
+			})
+		}
+	})
 	t.Run("absent", func(t *testing.T) {
 		const unused = "0x0000000000000000000000000000000000000123"
 		assertRPCResultValue(t, server.URL, "eth_getCode", []any{unused, "latest"}, "0x")

@@ -1564,6 +1564,11 @@ func (s *Server) handleIDEVerify(w http.ResponseWriter, r *http.Request) {
 
 var ideSignatureSpacing = regexp.MustCompile(`[ \t\r\n]*([(),\[\]])[ \t\r\n]*`)
 
+func isIDENativeAddress(target string) bool {
+	const prefix = accountaddress.HRP + "1"
+	return len(target) >= len(prefix) && strings.EqualFold(target[:len(prefix)], prefix)
+}
+
 func normalizeIDEReadAddress(target string) (string, error) {
 	target = strings.TrimSpace(target)
 	address := strings.ToLower(target)
@@ -1889,7 +1894,16 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 		if len(params) < 1 || len(params) > 2 {
 			return nil, rpcInvalidParams("eth_getCode requires an address and optional latest/pending tag")
 		}
-		address, err := ethereumAddress(params[0])
+		// Preserve Ethereum address validation for addresses other than YNX aliases.
+		target, _ := params[0].(string)
+		target = strings.TrimSpace(target)
+		var address string
+		var err error
+		if isIDENativeAddress(target) {
+			address, err = accountaddress.Decode(target)
+		} else {
+			address, err = ethereumAddress(params[0])
+		}
 		if err != nil {
 			return nil, rpcInvalidParams(err.Error())
 		}
@@ -2085,9 +2099,8 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 				return nil, rpcInvalidParams("eth_call from must be a 20-byte hex address")
 			}
 		}
-		prefix := accountaddress.HRP + "1"
-		if !s.networkConfig.IsPublicNet && len(to) >= len(prefix) && strings.EqualFold(to[:len(prefix)], prefix) {
-			address, err := normalizeIDEReadAddress(to)
+		if !s.networkConfig.IsPublicNet && isIDENativeAddress(to) {
+			address, err := accountaddress.Decode(to)
 			if err != nil {
 				return nil, errors.New("contract not found")
 			}
