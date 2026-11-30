@@ -55,6 +55,17 @@ function createEvmProject(api, context, environment, t = value => value) {
   async function present(file) {
     try { return (await fs.lstat(file)).isFile(); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
   }
+  function assertNoExistingTask(project) {
+    // This is a positive live-task observation only. An empty snapshot does
+    // not prove that a task from an earlier backend has ended.
+    const executions = api.tasks.taskExecutions;
+    if (!Array.isArray(executions)) return;
+    if (executions.some(execution => {
+      const task = execution?.task;
+      return task?.definition?.type === 'ynx-evm' && task.source === 'YNX'
+        && task.scope?.uri?.scheme === 'file' && task.scope.uri.fsPath === project.folder.uri.fsPath;
+    })) throw Error(t('An existing EVM task for this project is still running. Wait for it to end.'));
+  }
   async function tools(project) {
     const result = [];
     if (await present(path.join(project.root, 'foundry.toml'))) result.push({ label: 'Foundry', kind: 'foundry' });
@@ -116,7 +127,8 @@ function createEvmProject(api, context, environment, t = value => value) {
         .then(result => finish(undefined, result), error => finish(error));
     });
     try {
-      const project = await scope(), available = await tools(project); current();
+      const project = await scope(); assertNoExistingTask(project);
+      const available = await tools(project); current();
       request.project = project; request.folderPath = project.folder.uri.fsPath;
       const selected = available.length === 1 ? available[0] : await api.window.showQuickPick(available, { title: t('Select EVM project tool'), ignoreFocusOut: true });
       if (!selected) return;
@@ -154,6 +166,7 @@ function createEvmProject(api, context, environment, t = value => value) {
       const ready = await scope();
       if (ready.root !== project.root || ready.identity !== project.identity || ready.folder !== project.folder) throw Error(t('The EVM project changed. Run the command again.'));
       current();
+      assertNoExistingTask(project);
       request.token = randomUUID();
       const task = new api.Task({ type: 'ynx-evm', action, tool: selected.kind, ynxEvmRequest: request.token }, project.folder,
         `${selected.label}: ${action}`, 'YNX', execution, []);

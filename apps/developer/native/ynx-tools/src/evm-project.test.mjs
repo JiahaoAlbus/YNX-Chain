@@ -28,6 +28,18 @@ test('Hardhat 2 compile and Hardhat 3 build use existing local package without n
 test('early task exit cannot leave a permanent active task',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;f.api.tasks.executeTask=async task=>{const e=await execute(task);f.end(e);return e;};await f.app.build();await f.app.build();assert.equal(f.calls.length,2);
 }));
+test('existing same-project EVM execution prevents duplicate dispatch after extension reload',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const folder=f.api.workspace.workspaceFolders[0];
+ const existing={task:{definition:{type:'ynx-evm'},source:'YNX',scope:folder},terminate(){throw Error('must not terminate an observed task');}};
+ f.api.tasks.taskExecutions=[existing];await assert.rejects(f.app.build(),/existing EVM task/);assert.equal(f.calls.length,0);
+ f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm'},source:'YNX',scope:{uri:{scheme:'file',fsPath:join(f.root,'other')}}}}];
+ await f.app.build();assert.equal(f.calls.length,1);
+}));
+test('EVM task appearing during project save prevents a second dispatch',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const folder=f.api.workspace.workspaceFolders[0];
+ f.document.save=async()=>{f.api.tasks.taskExecutions=[{task:{definition:{type:'ynx-evm'},source:'YNX',scope:folder}}];return true;};
+ await assert.rejects(f.app.build(),/existing EVM task/);assert.equal(f.calls.length,0);
+}));
 test('cancel during execute terminates only late owned result, then retry works',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let resolve;
  f.api.tasks.executeTask=async task=>{const e=await execute(task);return new Promise(r=>resolve=()=>r(e));};const pending=f.app.build();while(!resolve)await new Promise(r=>setImmediate(r));f.app.cancel();resolve();await pending;assert.equal(f.calls[0].terminated,1);f.api.tasks.executeTask=execute;await assert.rejects(f.app.build(),/already running/);f.end(f.calls[0]);await f.app.build();assert.equal(f.calls.length,2);
