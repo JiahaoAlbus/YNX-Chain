@@ -319,6 +319,22 @@ test('a failed review can be retried without repeating the original replacement'
   assert.equal(outcome,true);assert.equal(opens,2);assert.equal(backups,1);assert.equal(f.counts().applies,1);assert.equal(f.collection.get('a'),f.documents.get('a'));
  } finally {f.documents.get('a').setDirty(false);}
 });
+test('retrying review never replays an unknown original draft write',async()=>{
+ const uri='file:///project/unknown.cpp',f=fixture([uri]),rpcModule={exports:{}},recoveryModule={exports:{}},unknown=Error('original draft write outcome unknown');
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-rpc.js',import.meta.url),'utf8'),{module:rpcModule,require});
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module:recoveryModule,require:name=>name==='./draft-recovery-rpc'?rpcModule.exports:require(name),setTimeout,clearTimeout,Date});
+ const created=new Emitter(),editors={all:[],onCreated:created.event};let writes=0,notifications=0,finish;
+ const complete=new Promise(resolve=>finish=resolve),service={list:async()=>({status:'ready',entries:[]}),getBaseline:async()=>({hash:null}),upsertSnapshot:async()=>{writes++;throw unknown;}};
+ const recovery=new recoveryModule.exports.DraftRecoveryContribution(editors,service,{warn(){}},{reachedState:async()=>{}});recovery.onStart();await recovery.whenRestored();
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ f.widget.ynxSearchMessages.error=(_message,action)=>{notifications++;if(notifications===3)finish();return Promise.resolve(notifications<3?action:undefined);};
+ f.deps.open=async resource=>{const widget={editor:{document:f.documents.get(resource)},getResourceUri:()=>({toString:()=>resource}),onDispose:()=>({dispose(){}})};editors.all.push(widget);created.fire(widget);return widget;};
+ f.deps.backup=()=>recovery.flush();
+ try {const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  const result=await Promise.race([complete.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),300))]);
+  assert.equal(result,true);assert.equal(writes,1);assert.equal(f.counts().applies,1);assert.equal(f.collection.get(uri),f.documents.get(uri));
+ } finally {f.documents.get(uri).setDirty(false);created.dispose();}
+});
 test('a failed bulk edit that leaves a dirty model retains it for user recovery',async()=>{
  const f=fixture(),{assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');
  f.widget.ynxSearchWorkspace.applyBulkEdit=async()=>{f.documents.get('b').dirty=true;return {isApplied:false,ariaSummary:'rollback was not confirmed'};};
