@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ type pqWholeAttempt struct {
 	CheckTxCode         *uint32 `json:"checkTxCode,omitempty"`
 	CheckTxLog          string  `json:"checkTxLog,omitempty"`
 	Error               string  `json:"error,omitempty"`
+	AttemptID           string  `json:"attemptId,omitempty"`
+	RecordBinding       string  `json:"recordBinding,omitempty"`
 }
 
 func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
@@ -50,11 +53,17 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	attempt, payload, path, err := originalWholeAttempt(*wirePath, *directory)
+	original, payload, path, err := originalWholeAttempt(*wirePath, *directory)
 	if err != nil {
 		return err
 	}
-	saved, err := readWholeAttempt(path, attempt)
+	root, err := os.OpenRoot(*directory)
+	if err != nil {
+		return fmt.Errorf("open original Whole attempt directory: %w", err)
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	saved, err := readWholeAttempt(root, name, original)
 	if !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -67,7 +76,7 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := readWholeRPCIdentity(ctx, client, attempt.NativeGenesisHash); err != nil {
+	if _, err := readWholeRPCIdentity(ctx, client, original.NativeGenesisHash); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -75,22 +84,18 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	}
 	// The record exists and is durable before the first possible submission.
 	// A concurrent command cannot claim the same original in this directory.
-	initial, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	attempt := original
+	attempt.AttemptID = rand.Text()
+	err = publishWholeAttempt(root, name, attempt)
 	if errors.Is(err, os.ErrExist) {
-		saved, err := readWholeAttempt(path, attempt)
+		saved, err := readWholeAttempt(root, name, original)
 		if err != nil {
 			return err
 		}
 		return writeSubmissionResult(output, saved)
 	}
 	if err != nil {
-		return fmt.Errorf("reserve original Whole attempt: %w", err)
-	}
-	if err := writeSyncedWholeAttempt(initial, attempt); err != nil {
 		return fmt.Errorf("retain original Whole attempt before submission: %w", err)
-	}
-	if err := syncWholeAttemptDirectory(*directory); err != nil {
-		return fmt.Errorf("retain original Whole attempt directory before submission: %w", err)
 	}
 
 	result, err := client.BroadcastTxSync(ctx, payload)
@@ -106,7 +111,7 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 			attempt.Status = "checktx_rejected"
 		}
 	}
-	if err := saveWholeAttemptOutcome(path, attempt); err != nil {
+	if err := publishWholeAttempt(root, wholeAttemptOutcomeName(name), attempt); err != nil {
 		retainErr := fmt.Errorf("could not retain CheckTx outcome for %s; read original attempt before any further action: %w", attempt.ABCITransactionHash, err)
 		if attempt.Error != "" {
 			return errors.Join(retainErr, errors.New(attempt.Error))
@@ -142,7 +147,12 @@ func runReadPQWholeAttempt(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	saved, err := readWholeAttempt(path, identity)
+	root, err := os.OpenRoot(*directory)
+	if err != nil {
+		return fmt.Errorf("open original Whole attempt directory: %w", err)
+	}
+	defer root.Close()
+	saved, err := readWholeAttempt(root, filepath.Base(path), identity)
 	if err != nil {
 		return err
 	}
@@ -167,22 +177,70 @@ func originalWholeAttempt(wirePath, directory string) (pqWholeAttempt, []byte, s
 	return record, payload, path, nil
 }
 
-func readWholeAttempt(path string, identity pqWholeAttempt) (pqWholeAttempt, error) {
-	f, err := os.Open(path)
+func wholeAttemptOutcomeName(name string) string {
+	return strings.TrimSuffix(name, ".json") + ".outcome.json"
+}
+
+func readWholeAttempt(root *os.Root, name string, identity pqWholeAttempt) (pqWholeAttempt, error) {
+	saved, err := readWholeAttemptRecord(root, name, identity)
+	if errors.Is(err, os.ErrNotExist) {
+		_, outcomeErr := root.Lstat(wholeAttemptOutcomeName(name))
+		if outcomeErr == nil {
+			return unverifiedWholeAttempt(identity, "outcome exists without a bound initial record"), nil
+		}
+		if !errors.Is(outcomeErr, os.ErrNotExist) {
+			return identity, outcomeErr
+		}
+	}
+	if err != nil || saved.Status != "unknown" || saved.AttemptID == "" || saved.RecordBinding != "" {
+		return saved, err
+	}
+	outcome, err := readWholeAttemptRecord(root, wholeAttemptOutcomeName(name), saved)
+	if errors.Is(err, os.ErrNotExist) {
+		return saved, nil
+	}
+	return outcome, err
+}
+
+func readWholeAttemptRecord(root *os.Root, name string, identity pqWholeAttempt) (pqWholeAttempt, error) {
+	info, err := root.Lstat(name)
 	if err != nil {
 		return identity, err
 	}
+	// The identifiers come from the signed file and its canonical envelope.
+	// An unreadable record can prevent sending again, but cannot prove a send.
+	unknown := func(reason string) (pqWholeAttempt, error) {
+		return unverifiedWholeAttempt(identity, reason), nil
+	}
+	if !info.Mode().IsRegular() {
+		return unknown("record is not a regular file")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return unknown(err.Error())
+	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return unknown("record changed before it could be read")
+	}
 	const limit = 64 << 10
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return identity, fmt.Errorf("read saved Whole attempt: %w", err)
+		return unknown(err.Error())
 	}
 	var saved pqWholeAttempt
-	if len(raw) > limit || json.Unmarshal(raw, &saved) != nil || saved.Schema != identity.Schema ||
+	if len(raw) > limit {
+		return unknown("record exceeds the size limit")
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return unknown(err.Error())
+	}
+	if saved.Schema != identity.Schema ||
 		saved.BatchHash != identity.BatchHash || saved.ABCITransactionHash != identity.ABCITransactionHash ||
-		saved.NativeGenesisHash != identity.NativeGenesisHash {
-		return identity, errors.New("saved Whole attempt could not be bound to the original signed file")
+		saved.NativeGenesisHash != identity.NativeGenesisHash || saved.RecordBinding != "" ||
+		(identity.AttemptID != "" && saved.AttemptID != identity.AttemptID) {
+		return unknown("record could not be bound to the original signed file")
 	}
 	switch saved.Status {
 	case "unknown":
@@ -194,7 +252,13 @@ func readWholeAttempt(path string, identity pqWholeAttempt) (pqWholeAttempt, err
 			return saved, nil
 		}
 	}
-	return identity, errors.New("saved Whole attempt has an invalid CheckTx outcome")
+	return unknown("record has an invalid CheckTx outcome")
+}
+
+func unverifiedWholeAttempt(identity pqWholeAttempt, reason string) pqWholeAttempt {
+	identity.AttemptID, identity.RecordBinding = "", "unverified"
+	identity.Error = boundedWholeAttemptText("saved Whole attempt is unresolved: " + reason)
+	return identity
 }
 
 func writeSubmissionResult(output io.Writer, attempt pqWholeAttempt) error {
@@ -218,24 +282,25 @@ func writeSyncedWholeAttempt(file *os.File, attempt pqWholeAttempt) error {
 	return errors.Join(err, file.Close())
 }
 
-func saveWholeAttemptOutcome(path string, attempt pqWholeAttempt) error {
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, ".whole-outcome-*")
+func publishWholeAttempt(root *os.Root, name string, attempt pqWholeAttempt) error {
+	tempName := ".whole-record-" + rand.Text()
+	file, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer root.Remove(tempName)
 	if err := writeSyncedWholeAttempt(file, attempt); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	// Link only a complete file. Existing reservations and outcomes are immutable.
+	if err := root.Link(tempName, name); err != nil {
 		return err
 	}
-	return syncWholeAttemptDirectory(dir)
+	return syncWholeAttemptDirectory(root)
 }
 
-func syncWholeAttemptDirectory(path string) error {
-	dir, err := os.Open(path)
+func syncWholeAttemptDirectory(root *os.Root) error {
+	dir, err := root.Open(".")
 	if err != nil {
 		return err
 	}

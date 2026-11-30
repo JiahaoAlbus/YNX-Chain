@@ -37,9 +37,16 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 		{"lost-response", "unknown", 0, 1},
 		{"different-hash", "unknown", 0, 1},
 		{"different-genesis", "", 0, 0},
+		{"directory-unavailable", "", 0, 0},
+		{"outcome-conflict", "unknown", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			wantQueries := int32(1)
+			if tc.name == "directory-unavailable" {
+				dir = filepath.Join(dir, "missing")
+				wantQueries = 0
+			}
 			original, payload, savedPath, err := originalWholeAttempt(wirePath, dir)
 			if err != nil {
 				t.Fatal(err)
@@ -58,6 +65,16 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var queries, broadcasts atomic.Int32
+			var conflictingOutcome []byte
+			outcomePath := filepath.Join(dir, wholeAttemptOutcomeName(filepath.Base(savedPath)))
+			if tc.name == "outcome-conflict" {
+				conflict := original
+				conflict.AttemptID, conflict.Status, conflict.Error, conflict.CheckTxCode = "different-attempt", "checktx_accepted", "", new(uint32)
+				conflictingOutcome, err = json.Marshal(conflict)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
 					ID     json.RawMessage
@@ -85,9 +102,16 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 					if !bytes.Equal(request.Params.Tx, payload) {
 						t.Error("submission changed the signed original")
 					}
-					saved, err := readWholeAttempt(savedPath, original)
-					if err != nil || saved.Status != "unknown" {
+					raw, err := os.ReadFile(savedPath)
+					var saved pqWholeAttempt
+					if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Status != "unknown" ||
+						saved.AttemptID == "" || saved.Error != original.Error {
 						t.Errorf("durable original attempt missing before submit: %+v %v", saved, err)
+					}
+					if tc.name == "outcome-conflict" {
+						if err := os.WriteFile(outcomePath, conflictingOutcome, 0600); err != nil {
+							t.Error(err)
+						}
 					}
 					if tc.name == "lost-response" {
 						http.Error(w, "CheckTx response unavailable", http.StatusBadGateway)
@@ -115,12 +139,32 @@ func TestSubmitPQWholePreservesOneAttemptAndOfflineRecovery(t *testing.T) {
 			args := []string{"-wire", wirePath, "-rpc", server.URL, "-attempt-dir", dir}
 			var output bytes.Buffer
 			err = runSubmitPQWhole(args, &output, io.Discard)
-			if (err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != tc.wantBroadcasts || queries.Load() != 1 {
+			if (err == nil) != (tc.status == "checktx_accepted") || broadcasts.Load() != tc.wantBroadcasts || queries.Load() != wantQueries {
 				t.Fatalf("unexpected submission failure or request count: %v", err)
 			}
 			if tc.status == "" {
 				if _, err := os.Stat(savedPath); !errors.Is(err, os.ErrNotExist) || output.Len() != 0 {
 					t.Fatal("genesis refusal produced a write attempt")
+				}
+				return
+			}
+			if tc.name == "outcome-conflict" {
+				if !errors.Is(err, os.ErrExist) || output.Len() != 0 {
+					t.Fatalf("publication failure reported a CheckTx outcome: %v", err)
+				}
+				after, err := os.ReadFile(outcomePath)
+				if err != nil || !bytes.Equal(after, conflictingOutcome) {
+					t.Fatal("conflicting outcome was overwritten")
+				}
+				root, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				saved, err := readWholeAttempt(root, filepath.Base(savedPath), original)
+				if err != nil || saved.Status != "unknown" || saved.RecordBinding != "unverified" ||
+					saved.AttemptID != "" || saved.CheckTxCode != nil {
+					t.Fatalf("unbound outcome replaced original UNKNOWN: %+v %v", saved, err)
 				}
 				return
 			}
