@@ -50,7 +50,7 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) {
+				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) || r.URL.Query().Has("data") {
 					t.Errorf("unexpected upstream request: %s", r.URL)
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -83,6 +83,11 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || len(got) != 1 || got["error"] != tc.message {
 					t.Fatalf("error response = %s: %v", response.Body, err)
 				}
+			}
+			full := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(full, httptest.NewRequest(http.MethodGet, path+"?view=full", nil))
+			if full.Code != response.Code || full.Body.String() != response.Body.String() {
+				t.Fatalf("explicit full view returned %d %s, default returned %d %s", full.Code, full.Body, response.Code, response.Body)
 			}
 			t.Logf("HTTP status=%d response=%s", response.Code, strings.TrimSpace(response.Body.String()))
 		})

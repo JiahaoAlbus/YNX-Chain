@@ -171,6 +171,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		contract.RuntimeStorage["0x"+strings.Repeat("0", 64)] != "0x"+strings.Repeat("0", 63)+"7" {
 		t.Fatalf("contract detail does not match committed fixture: %s (%v)", detailBody, err)
 	}
+	fullDetailPath := detail + "?view=full"
+	if full := request(http.MethodGet, fullDetailPath, "", http.StatusOK); !bytes.Equal(full, detailBody) {
+		t.Fatalf("explicit full detail differs from the default: %s", full)
+	}
 	summaryPath := detail + "?view=summary"
 	summary := func(blockHeight, lastUpdatedHeight int64) []byte {
 		t.Helper()
@@ -192,6 +196,9 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("static read does not match committed storage: %s (%v)", callBody, err)
 	}
 	missingBody := request(http.MethodGet, missing, "", http.StatusNotFound)
+	if body := request(http.MethodGet, missing+"?view=full", "", http.StatusNotFound); !bytes.Equal(body, missingBody) {
+		t.Fatalf("explicit full detail changed the missing response: %s", body)
+	}
 
 	selectorJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"06661abd"}`
 	if !bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) {
@@ -531,6 +538,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatal("cold restart changed the named catalog continuation")
 	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
+		!bytes.Equal(detailBody, request(http.MethodGet, fullDetailPath, "", http.StatusOK)) ||
 		!bytes.Equal(catalogBody, request(http.MethodGet, catalog, "", http.StatusOK)) ||
 		!bytes.Equal(firstPageBody, request(http.MethodGet, firstPagePath, "", http.StatusOK)) ||
 		!bytes.Equal(secondPageBody, request(http.MethodGet, secondPagePath, "", http.StatusOK)) ||

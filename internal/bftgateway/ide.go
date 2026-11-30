@@ -270,8 +270,8 @@ func (g *Gateway) handleIDEContract(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	view := params.Get("view")
-	if err != nil || (params.Has("view") && view != consensus.IDEContractSummaryView) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "view must be summary"})
+	if err != nil || (params.Has("view") && view != "full" && view != consensus.IDEContractSummaryView) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "view must be full or summary"})
 		return
 	}
 	var contract consensus.BFTContract
