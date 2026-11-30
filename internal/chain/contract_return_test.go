@@ -1034,6 +1034,15 @@ func TestIDEStaticStackConstants(t *testing.T) {
 			}
 		})
 	}
+	t.Run("grows-past-initial-capacity", func(t *testing.T) {
+		const words = 24
+		code := "0x" + strings.Repeat("6001", words) + strings.Repeat("01", words-1) + "5f5260205ff3"
+		const calldata = "0x12345678ab"
+		got, err := runStaticEVMSubset(code, calldata, nil, true)
+		if want := fmt.Sprintf("0x%064x", words); err != nil || got.EncodedResult != want {
+			t.Fatalf("large stack returned %q (%v), want %s", got.EncodedResult, err, want)
+		}
+	})
 }
 
 func TestIDEStaticCallMetadataWords(t *testing.T) {

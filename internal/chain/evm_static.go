@@ -107,7 +107,11 @@ func (vm *evmSubsetVM) runStatic(deployedBytecode, callDataHex string) (evmStati
 	if len(callData) < 4 {
 		return evmStaticResult{}, errors.New("local EVM subset requires at least a 4-byte staticcall selector")
 	}
-	vm.stack = make([]*big.Int, 0, 8)
+	if vm.allowIDEOpcodes && len(callData) > 4 {
+		vm.stack = make([]*big.Int, 0, 16)
+	} else {
+		vm.stack = make([]*big.Int, 0, 8)
+	}
 	vm.readOnly = true
 	return vm.run(code, callData)
 }
