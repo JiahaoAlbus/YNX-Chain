@@ -119,6 +119,64 @@ test('a shadowed require does not copy an unrelated project JSON resource',async
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./settings.json');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('extensionless CommonJS require loads a project JSON resource',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-extensionless-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./settings").value);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('extensionless require keeps JavaScript precedence over a same-name JSON resource',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-precedence-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'},include:['*.ts']}));
+  await fs.writeFile(path.join(root,'settings.json'),'{"value":"json"}');await fs.writeFile(path.join(root,'settings.ts'),'export const value = "javascript";\n');
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./settings").value);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'javascript');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('extensionless require does not substitute JSON for an unemitted JavaScript file',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-unemitted-js-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":"json"}');
+  await fs.writeFile(path.join(root,'settings.js'),'module.exports = {value:"javascript"};\n');await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./settings").value);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.notEqual(run.status,0);await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('extensionless package JSON require retains the original package data',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-extensionless-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'7.1'}));
+  await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./package").version);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'7.1');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('extensionless package require does not replace a generated JavaScript module',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-js-first-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'json'}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'},include:['*.ts']}));
+  await fs.writeFile(path.join(root,'package.ts'),'export const version = "javascript";\n');await fs.writeFile(file,'declare function require(id: string): any; console.log(require("./package").version);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'javascript');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('extensionless package JSON require coexists with relocated package imports',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-extensionless-map-')));
+ try{
+  const src=path.join(root,'src'),file=path.join(src,'main.ts');await fs.mkdir(src);
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs',version:'7.1',imports:{'#helper':'./dist/helper.js'}}));
+  await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'NodeNext',moduleResolution:'NodeNext',rootDir:'./src',outDir:'./dist'},include:['src']}));
+  await fs.writeFile(path.join(src,'helper.ts'),'export const value = 42;\n');await fs.writeFile(file,'declare function require(id: string): any; import { value } from "#helper"; const pkg = require("../package"); console.log(value, pkg.version, pkg.imports["#helper"]);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42 7.1 ./dist/helper.js');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 for(const main of ['./entry.js','entry.js'])test(`CommonJS directory loading preserves package main ${main}`,async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-main-')));
  try{

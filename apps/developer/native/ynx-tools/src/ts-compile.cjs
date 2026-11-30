@@ -180,7 +180,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
-  const packageDataAliases=new Map(), runtimeJsonInputs=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
+  const packageDataAliases=new Map(), runtimeJsonInputs=new Map(), extensionlessJsonInputs=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
   function registerPackageData(name) {
     const original=path.resolve(name);
     if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
@@ -202,6 +202,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
   }
   function resolveReference(node,source) {
     const resolved=ts.resolveModuleName(node.text,source.fileName,projectResolutionOptions,compilerHost,undefined,undefined,ts.getModeForUsageLocation(source,node)).resolvedModule?.resolvedFileName;
+    if (ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression) && (node.text.startsWith('./') || node.text.startsWith('../')) && !node.text.endsWith('/')) {
+      const base=path.resolve(path.dirname(source.fileName),node.text),candidate=base+'.json';
+      const emitsResolved=resolved && program.getSourceFiles().some(item=>!item.isDeclarationFile && !ts.isJsonSourceFile(item) && path.resolve(item.fileName)===path.resolve(resolved));
+      if(path.basename(candidate)==='package.json' && inside(candidate,root) && !emitsResolved && !host.fileExists(base) && !host.fileExists(base+'.js') && host.fileExists(candidate))return candidate;
+    }
     if (resolved) return resolved;
     // Node can require JSON even when the project does not enable TypeScript's
     // resolveJsonModule. Only explicit local JSON paths can use this fallback.
@@ -216,6 +221,14 @@ function compile(ts, root, file, output, writerOptions = {}) {
     // TypeScript does not necessarily include a JSON source for raw require().
     // Resolve literal references while the original project is still bound.
     const scan = node => {
+      if(moduleReference(node) && ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression) &&
+          (node.text.startsWith('./') || node.text.startsWith('../')) && !node.text.endsWith('/') && !node.text.endsWith('.json')) {
+        const base=path.resolve(path.dirname(source.fileName),node.text),candidate=base+'.json';
+        if(inside(candidate,root) && host.fileExists(candidate)) {
+          extensionlessJsonInputs.set(candidate,base);
+          if(path.basename(candidate)==='package.json' && resolveReference(node,source)===candidate)registerPackageData(candidate);
+        }
+      }
       if (moduleReference(node) && (node.text.endsWith('.json') || node.text.startsWith('#'))) {
         const resolved=resolveReference(node,source);
         if(resolved){
@@ -248,6 +261,13 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const target=path.join(output,path.relative(root,original));
     if(outputs.has(target))throw Error('Original JSON resource conflicts with compiler output.');
     outputs.set(target,text);
+  }
+  for(const [original,base] of extensionlessJsonInputs) {
+    const target=path.join(output,path.relative(root,original)),emittedBase=path.join(output,path.relative(root,base));
+    // Node tries the exact file and .js before .json. Do not let a copied
+    // fallback replace a JavaScript entry, including one outside this emit.
+    if(packageDataAliases.has(original) || outputs.has(target) || outputs.has(emittedBase) || outputs.has(emittedBase+'.js') || host.fileExists(base) || host.fileExists(base+'.js'))continue;
+    const text=host.readFile(original);if(typeof text!=='string')throw Error('Original JSON resource is unavailable.');outputs.set(target,text);
   }
   for (const [original,alias] of packageDataAliases) {
     const source=path.join(output,path.relative(root,original)),target=path.join(output,path.relative(root,alias));
