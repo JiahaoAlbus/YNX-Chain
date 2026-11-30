@@ -1,0 +1,112 @@
+{
+  "compiler": "solc 0.8.24+commit.e11b9ed9, cancun, optimizer 200 runs",
+  "deployedBytecode": "0x608060405234801561000f575f80fd5b506004361061007a575f3560e01c80635a0a4a64116100585780635a0a4a64146100b9578063a8aa1b31146100ce578063b26ee245146100eb578063d52b99ca14610109575f80fd5b80630930907b1461007e57806338af3eed1461009d5780634b322b28146100a3575b5f80fd5b5f5b6040516001600160a01b0390911681526020015b60405180910390f35b41610080565b6100ab61011c565b604051908152602001610094565b6100c1610123565b6040516100949190610158565b6100d661014c565b60408051928352602083019190915201610094565b604080518082019091526002815261a5ff60f01b60208201526100c1565b60405161a5ff60f01b8152602001610094565b5f5a919050565b60605a60405160200161013891815260200190565b604051602081830303815290604052905090565b5f805a92600792509050565b5f602080835283518060208501525f5b8181101561018457858101830151858201604001528201610168565b505f604082860101526040601f19601f830116850101925050509291505056fea264697066735822122081659c263a5a28cf1d947db67ac7313d592a99d67bdc62be8b8c53f2fe36ea1564736f6c63430008180033",
+  "methodIdentifiers": {
+    "beneficiary()": "38af3eed",
+    "dynamicData()": "5a0a4a64",
+    "fixedData()": "4b322b28",
+    "pair()": "a8aa1b31",
+    "smallBytes()": "b26ee245",
+    "twoBytes()": "d52b99ca",
+    "zeroAddress()": "0930907b"
+  },
+  "abi": [
+    {
+      "inputs": [],
+      "name": "beneficiary",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "dynamicData",
+      "outputs": [
+        {
+          "internalType": "bytes",
+          "name": "",
+          "type": "bytes"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "fixedData",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "pair",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "smallBytes",
+      "outputs": [
+        {
+          "internalType": "bytes",
+          "name": "",
+          "type": "bytes"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "twoBytes",
+      "outputs": [
+        {
+          "internalType": "bytes2",
+          "name": "",
+          "type": "bytes2"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "zeroAddress",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "pure",
+      "type": "function"
+    }
+  ],
+  "source": "pragma solidity ^0.8.24;\ncontract ScalarPreview {\n    function beneficiary() external view returns (address) { return block.coinbase; }\n    function fixedData() external view returns (bytes32) { return bytes32(gasleft()); }\n    function dynamicData() external view returns (bytes memory) { return abi.encode(gasleft()); }\n    function pair() external view returns (uint256, uint256) { return (gasleft(), 7); }\n    function zeroAddress() external pure returns (address) { return address(0); }\n    function twoBytes() external pure returns (bytes2) { return hex\"a5ff\"; }\n    function smallBytes() external pure returns (bytes memory) { return hex\"a5ff\"; }\n}\n"
+}

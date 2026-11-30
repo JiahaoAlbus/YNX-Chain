@@ -2960,8 +2960,8 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 				if len(candidate.Inputs) > 0 && callSelector == "" {
 					return ContractCallResult{}, errors.New("artifact-backed local runtime requires ABI calldata for functions with inputs")
 				}
-				// A function with no outputs has no preview that can establish success.
-				requiresRuntime := callSelector != "" || len(candidate.Outputs) == 0 ||
+				// Source previews can encode only a single return value.
+				requiresRuntime := callSelector != "" || len(candidate.Outputs) != 1 ||
 					(candidate.ReturnValue == "" && !candidate.SourceStringLiteral)
 				artifactPath := ""
 				if artifact.CompilerArtifact != nil {
@@ -3019,20 +3019,9 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 					}
 					runtimeErr = err
 				}
-				if !requiresRuntime && len(candidate.Outputs) == 1 {
-					output := candidate.Outputs[0]
-					width, signed := integerABIType(output)
-					switch {
-					case output == "bool":
-						encodedResult, _ = encodeBoolABIWord(candidate.ReturnValue)
-					case signed:
-						encodedResult, _ = encodeSignedABIWord(candidate.ReturnValue, width)
-					case width != 0:
-						encodedResult, _ = encodeUnsignedABIWord(candidate.ReturnValue, width)
-					}
-					if output == "bool" || width != 0 {
-						requiresRuntime = encodedResult == ""
-					}
+				if !requiresRuntime && candidate.Outputs[0] != "string" {
+					encodedResult, _ = encodeContractLiteral(candidate.ReturnValue, candidate.Outputs[0])
+					requiresRuntime = encodedResult == ""
 				}
 				if requiresRuntime {
 					if runtimeErr != nil {
@@ -5175,50 +5164,53 @@ func encodeContractReturn(value string, outputs []string) string {
 	if len(outputs) == 0 {
 		return "0x"
 	}
-	if outputs[0] == "bool" {
-		if encoded, ok := encodeBoolABIWord(value); ok {
+	output := outputs[0]
+	width, signed := integerABIType(output)
+	if len(outputs) == 1 || output == "bool" || width != 0 {
+		if encoded, ok := encodeContractLiteral(value, output); ok {
 			return encoded
 		}
+	}
+	if output == "bool" || (width != 0 && !signed) {
 		return abiZeroWord
 	}
-	if len(outputs) == 1 && outputs[0] == "bytes" {
+	return evmHexData(value)
+}
+
+// encodeContractLiteral reports whether a source value can be encoded as the declared ABI type.
+func encodeContractLiteral(value, output string) (string, bool) {
+	switch output {
+	case "bool":
+		return encodeBoolABIWord(value)
+	case "bytes":
 		if data, ok := appendSolidityHexLiterals(nil, value, len(value)/2); ok {
-			return encodeABIDynamicBytes(data)
+			return encodeABIDynamicBytes(data), true
 		}
-		return evmHexData(value)
-	}
-	if len(outputs) == 1 && outputs[0] == "address" {
+		return "", false
+	case "address":
 		if digits, ok := strings.CutPrefix(value, "0x"); ok && len(digits) == 2*abiAddressBytes {
 			var word [32]byte
 			if _, err := hex.Decode(word[abiAddressPadding:], []byte(digits)); err == nil {
-				return "0x" + hex.EncodeToString(word[:])
+				return "0x" + hex.EncodeToString(word[:]), true
 			}
 		}
-		if word, ok := encodeAddressCastABIWord(value); ok {
-			return word
-		}
-		return evmHexData(value)
+		return encodeAddressCastABIWord(value)
 	}
-	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && width != 0 {
+	if width := fixedBytesABIWidth(output); width != 0 {
 		if word, ok := fixedBytesABILiteralWord(value, width); ok {
-			return "0x" + hex.EncodeToString(word[:])
+			return "0x" + hex.EncodeToString(word[:]), true
 		}
-		return evmHexData(value)
+		return "", false
 	}
-	width, signed := integerABIType(outputs[0])
-	if width == 0 {
-		return evmHexData(value)
+	width, signed := integerABIType(output)
+	switch {
+	case signed:
+		return encodeSignedABIWord(value, width)
+	case width != 0:
+		return encodeUnsignedABIWord(value, width)
+	default:
+		return "", false
 	}
-	if signed {
-		if encoded, ok := encodeSignedABIWord(value, width); ok {
-			return encoded
-		}
-		return evmHexData(value)
-	}
-	if encoded, ok := encodeUnsignedABIWord(value, width); ok {
-		return encoded
-	}
-	return abiZeroWord
 }
 
 func encodeBoolABIWord(value string) (string, bool) {

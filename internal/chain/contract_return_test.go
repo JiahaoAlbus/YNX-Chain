@@ -548,6 +548,64 @@ func TestIDECompiledMissingNamedPreview(t *testing.T) {
 	})
 }
 
+func TestIDECompiledAddressAndBytesPreview(t *testing.T) {
+	const fixture = "ide-composite-preview.json"
+	devnet, address, methods := ideCompiledABIFixture(t, fixture, 7)
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ Source string }
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	artifact := devnet.contracts[address]
+	artifact.Functions = mergeCompilerArtifactFunctions(artifact.Functions,
+		extractContractFunctions(compiled.Source, false), compiled.Source)
+	devnet.contracts[address] = artifact
+
+	checkRejected := func(t *testing.T, want string) {
+		t.Helper()
+		for _, tc := range []struct{ name, opcode string }{
+			{"beneficiary", "41"}, {"fixedData", "5a"}, {"dynamicData", "5a"}, {"pair", "5a"},
+		} {
+			wantError := want
+			if wantError == "" {
+				wantError = "artifact-backed local EVM subset does not support this calldata/staticcall path: unsupported opcode 0x" + tc.opcode + " in local EVM subset"
+			}
+			signature := tc.name + "()"
+			for _, input := range []string{tc.name, signature, "0x" + methods[signature]} {
+				got, err := devnet.CallContract(address, input)
+				if err == nil || err.Error() != wantError || got.EncodedResult != "" || got.ExecutionStatus != "" {
+					t.Errorf("read %s returned %+v (%v), want %s", input, got, err, wantError)
+				}
+			}
+		}
+	}
+	t.Run("unsupported-expressions", func(t *testing.T) {
+		checkRejected(t, "")
+	})
+	t.Run("missing-runtime", func(t *testing.T) {
+		if err := os.Rename(fixture, fixture+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		checkRejected(t, "local deployed bytecode artifact is unavailable")
+	})
+	for _, tc := range []struct{ name, value, encoded string }{
+		{"zeroAddress", "address(0)", abiZeroWord},
+		{"twoBytes", `hex"a5ff"`, "0xa5ff" + strings.Repeat("0", 60)},
+		{"smallBytes", `hex"a5ff"`, fmt.Sprintf("0x%064x%064xa5ff", 32, 2) + strings.Repeat("0", 60)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.name)
+			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != tc.encoded ||
+				got.ExecutionStatus != "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset" {
+				t.Fatalf("named read returned %+v (%v), want recorded preview %s", got, err, tc.encoded)
+			}
+		})
+	}
+}
+
 func TestIDECompiledBoolAndSignedPreview(t *testing.T) {
 	const fixture = "ide-scalar-preview.json"
 	devnet, address, methods := ideCompiledABIFixture(t, fixture, 5)
