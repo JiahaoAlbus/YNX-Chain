@@ -34,6 +34,25 @@ func TestIDEContractNamePageSkipsUnrelatedRows(t *testing.T) {
 		}
 		query.After = page.NextAfter
 	}
+	t.Run("full-address-prefix-with-large-page", func(t *testing.T) {
+		query := IDEContractPageQuery{Limit: 50, Prefix: address("2"), Name: "Counter"}
+		for _, test := range []struct{ after, want string }{
+			{"", `{"contracts":[{"address":"` + address("2") + `","name":"Counter"}]}`},
+			{address("1"), `{"contracts":[{"address":"` + address("2") + `","name":"Counter"}]}`},
+			{address("2"), `{"contracts":[]}`},
+			{address("3"), `{"contracts":[]}`},
+		} {
+			query.After = test.after
+			data, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := queryIDEContractPage(20, contracts, data)
+			if err != nil || response.Code != 0 || response.Height != 20 || string(response.Value) != test.want {
+				t.Fatalf("prefix %q after %q returned %v (%v)", query.Prefix, query.After, response, err)
+			}
+		}
+	})
 }
 
 func TestIDEContractDeployerPageSkipsUnrelatedRows(t *testing.T) {

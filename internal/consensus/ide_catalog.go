@@ -85,7 +85,14 @@ func queryIDEContractPage(height int64, contracts []BFTContract, data []byte) (*
 			continue
 		}
 		if cap(page.Contracts) == 0 {
-			page.Contracts = make([]IDEContractSummary, 0, min(query.Limit, len(contracts)-i))
+			capacity := min(query.Limit, len(contracts)-i)
+			if query.Prefix != "" && !strings.HasPrefix(contracts[i+capacity-1].Address, query.Prefix) {
+				// Matching addresses are contiguous after the first matching row.
+				capacity = sort.Search(capacity, func(offset int) bool {
+					return !strings.HasPrefix(contracts[i+offset].Address, query.Prefix)
+				})
+			}
+			page.Contracts = make([]IDEContractSummary, 0, capacity)
 		}
 		if len(page.Contracts) == query.Limit {
 			page.NextAfter = page.Contracts[len(page.Contracts)-1].Address

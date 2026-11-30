@@ -339,6 +339,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if string(bytes.TrimSpace(prefixBody)) != wantPrefix || prefixHeaders.Get("Link") != "" {
 		t.Fatalf("prefix returned an unrelated contract or continuation: %s", prefixBody)
 	}
+	exactPrefixPath := summaryCatalog + "&prefix=" + firstAddress
+	exactPrefixBody, exactPrefixHeaders := requestWithHeaders(http.MethodGet, exactPrefixPath, "", http.StatusOK)
+	if string(bytes.TrimSpace(exactPrefixBody)) != wantPrefix || exactPrefixHeaders.Get("Link") != "" {
+		t.Fatalf("full address prefix with the default page size returned %s %q", exactPrefixBody, exactPrefixHeaders.Get("Link"))
+	}
 	if body := request(http.MethodGet, prefixPath+"&after="+firstAddress, "", http.StatusOK); string(bytes.TrimSpace(body)) != `{"contracts":[]}` {
 		t.Fatalf("prefix continued past its matching range: %s", body)
 	}
@@ -508,6 +513,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(request(http.MethodGet, summaryCatalogNext, "", http.StatusOK), summaryCatalogSecond) ||
 		!bytes.Equal(request(http.MethodGet, summaryCatalog, "", http.StatusOK), defaultSummaryCatalog) {
 		t.Fatal("cold restart changed the summary catalog or its continuation")
+	}
+	coldExactPrefix, coldExactHeaders := requestWithHeaders(http.MethodGet, exactPrefixPath, "", http.StatusOK)
+	if !bytes.Equal(coldExactPrefix, exactPrefixBody) || coldExactHeaders.Get("Link") != "" {
+		t.Fatal("cold restart changed the full-address prefix page")
 	}
 	coldDisjoint, coldDisjointHeaders := requestWithHeaders(http.MethodGet, disjointNames, "", http.StatusOK)
 	if !bytes.Equal(coldDisjoint, disjointBody) || coldDisjointHeaders.Get("Link") != "" {
