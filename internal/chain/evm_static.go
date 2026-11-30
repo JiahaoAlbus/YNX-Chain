@@ -307,7 +307,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			return evmStaticResult{EncodedResult: "0x" + hex.EncodeToString(vm.memSlice(offset, intFromBig(size))), StepCount: vm.steps}, nil
+			return evmStaticResult{EncodedResult: encodeEVMMemoryData(vm.memSlice(offset, intFromBig(size))), StepCount: vm.steps}, nil
 		case op == 0xfd:
 			return evmStaticResult{}, errors.New("local EVM subset execution reverted")
 		default:
@@ -407,6 +407,13 @@ func (vm *evmSubsetVM) memSlice(offset *big.Int, size int) []byte {
 	return out
 }
 
+func encodeEVMMemoryData(data []byte) string {
+	encoded := make([]byte, 2+hex.EncodedLen(len(data)))
+	encoded[0], encoded[1] = '0', 'x'
+	hex.Encode(encoded[2:], data)
+	return string(encoded)
+}
+
 func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
 	end := start + 32
@@ -435,7 +442,7 @@ func (vm *evmSubsetVM) recordLog(topicCount int) error {
 		}
 		topics = append(topics, hexWord(topic))
 	}
-	data := "0x" + hex.EncodeToString(vm.memSlice(offset, intFromBig(size)))
+	data := encodeEVMMemoryData(vm.memSlice(offset, intFromBig(size)))
 	vm.executionLogs = append(vm.executionLogs, ExecutionLog{
 		Opcode: fmt.Sprintf("LOG%d", topicCount),
 		Topics: topics,

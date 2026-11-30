@@ -217,6 +217,7 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 		{"return-full", "60206000f3", wordBytes},
 		{"return-padded", "6004601ef3", "abab0000"},
 		{"return-empty", "60006020f3", ""},
+		{"return-across-words", "7f" + strings.Repeat("01", 32) + "60205260406000f3", wordBytes + strings.Repeat("01", 32)},
 		{"hash-full", "602060002060005260206000f3", digest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,6 +234,14 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 		if err != nil || result.EncodedResult != "0x"+strings.Repeat("00", 32) ||
 			len(result.Logs) != 1 || result.Logs[0].Data != "0x"+wordBytes {
 			t.Fatalf("log or return differs after overwrite: %+v (%v)", result, err)
+		}
+	})
+	t.Run("log-padded-and-empty", func(t *testing.T) {
+		// Read across the end of initialized memory, then record a zero-length log.
+		code := "0x" + memory + "6004601ea060006020a000"
+		result, err := ExecuteBoundedContract(code, "0x00000000", "0x"+strings.Repeat("1", 40), nil)
+		if err != nil || len(result.Logs) != 2 || result.Logs[0].Data != "0xabab0000" || result.Logs[1].Data != "0x" {
+			t.Fatalf("padded and empty log data differs: %+v (%v)", result, err)
 		}
 	})
 }
