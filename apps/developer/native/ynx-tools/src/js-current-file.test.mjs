@@ -107,14 +107,24 @@ test('owner disposal during JavaScript debugger launch preserves the uncertain s
  onEnd(session);await new Promise(resolve=>setImmediate(resolve));assert.equal(onStart,undefined);assert.equal(onEnd,undefined);
 }));
 test('lost JavaScript launch reply is not resolved by a token-matching session alone',()=>fixture(async f=>{
- let onStart,onEnd,configuration,dispatches=0;const failure=Error('launch reply lost');
+ let onStart,onEnd,configuration,dispatches=0;const failure=Error('launch reply lost'),warnings=[];
+ f.vscode.window.showWarningMessage=message=>warnings.push(message);
  f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};
  f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){}};};
  f.vscode.debug.startDebugging=async(_,config)=>{dispatches++;configuration=config;throw failure;};
  const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(run(),error=>error===failure);
+ assert.equal(warnings.length,1);assert.match(warnings[0],/may still be running/);
  await assert.rejects(run(),error=>/unresolved/.test(error.message)&&error.cause===failure);assert.equal(dispatches,1);
  const original={configuration};onStart(original);onEnd({configuration});await assert.rejects(run(),/unresolved/);
- onEnd(original);await assert.rejects(run(),/unresolved/);assert.equal(dispatches,1);
+ onEnd(original);await assert.rejects(run(),/unresolved/);assert.equal(dispatches,1);assert.equal(warnings.length,1);
+}));
+test('a warning failure never hides the original unresolved JavaScript launch error',()=>fixture(async f=>{
+ const failure=Error('original debug start error');let dispatches=0;
+ f.vscode.window.showWarningMessage=()=>{throw Error('warning unavailable');};
+ f.vscode.debug.onDidStartDebugSession=()=>({dispose(){}});f.vscode.debug.onDidTerminateDebugSession=()=>({dispose(){}});
+ f.vscode.debug.startDebugging=async()=>{dispatches++;throw failure;};
+ const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ await assert.rejects(run(),error=>error===failure);await assert.rejects(run(),error=>error.cause===failure);assert.equal(dispatches,1);
 }));
 test('JavaScript launch refusal after an observed session remains unresolved',()=>fixture(async f=>{
  let onStart,onEnd,session;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);

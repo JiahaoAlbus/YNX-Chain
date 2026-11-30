@@ -46,7 +46,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
   } });
   return async function start(noDebug = false) {
     if (starting || disposed) return false;
-    if (unresolved) throw Error('The original JavaScript debug start is unresolved. Wait for its original session to end.', { cause: unresolved.error });
+    if (unresolved) throw Error('The original JavaScript debug start is unresolved. Review its original session before starting another.', { cause: unresolved.error });
     starting = true;
     const request = new AbortController(); pending = request;
     try {
@@ -100,7 +100,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         program: originalFile, cwd: folderPath,
         console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug, ...(job ? { ynxJsRequest: job.token } : {}),
       }, { noDebug }); } catch (error) {
-        if (job) { job.error = error; unresolved = job; }
+        if (job) { job.error = error; unresolved = job; warn(job); }
         throw error;
       } finally {
         if (job) { job.settled = true; releaseListeners(); }
