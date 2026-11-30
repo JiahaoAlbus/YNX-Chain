@@ -114,7 +114,7 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
 	txTool := buildLoopbackCometTestTool(t, "YNX_CONSENSUS_TX_STARTUP_TEST_BINARY", "ynx-consensus-tx", "../ynx-consensus-tx")
 	gatewayTool := buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
-	f := newCometJournalFixture(t)
+	f := newCometJournalFixtureWithAccountPQ(t, true)
 	const layout = "block-journal"
 	config, options := bootstrapStartupFixtureWithHRS(t, f, layout, false)
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
@@ -257,12 +257,36 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	}
 	gateway := startLoopbackWalletGateway(t, ctx, gatewayTool, rpcURL)
 	metadata := gateway.checkNativeBootstrap(t, ctx, originalGenesis, f.migration.Network.ChainID, pins, height, appHash)
+	authorizationPath := "/accounts/" + f.owner + "/authorization"
+	readAuthorization := func() []byte {
+		t.Helper()
+		_, raw := gateway.readBootstrap(t, ctx, authorizationPath, http.StatusOK, consensus.MaxPQWalletQueryBytes)
+		var policy consensus.PQWalletAccountView
+		if err := json.Unmarshal(raw, &policy); err != nil || consensus.ValidatePQWalletAccountView(policy, f.owner) != nil ||
+			policy.NetworkID != pins.OriginalGenesisHash || policy.NativeChainID != f.migration.Network.ChainID ||
+			policy.CommittedHeight != height || policy.CommittedAppHash != appHash ||
+			!policy.Enabled || policy.Policy == nil || len(policy.Policy.Records) != 0 || len(policy.Policy.Revocations) != 0 ||
+			policy.LedgerNonce != 0 || policy.CommittedPQSigningEnabled || policy.PQSigningEnabled ||
+			policy.AuthorizationStatus != "legacy" || policy.CommittedAuthorizationStatus != "legacy" {
+			t.Fatalf("unexpected unregistered owner observation from the running Gateway: %s (%v)", raw, err)
+		}
+		t.Logf("Gateway Wallet owner observation: height=%d committedAppHash=%s records=%d signingEnabled=%t",
+			policy.CommittedHeight, policy.CommittedAppHash, len(policy.Policy.Records), policy.PQSigningEnabled)
+		return raw
+	}
+	authorization := readAuthorization()
 	before := read(rpcURL, "absent")
 	if !bytes.Equal(read(routedRPC, "absent"), before) {
 		t.Fatal("configured RPC route changed the original Whole account absence")
 	}
 	stop()
 	gateway.checkUnavailableNativeBootstrap(t, ctx)
+	_, offlineAuthorization := gateway.readBootstrap(t, ctx, authorizationPath, http.StatusBadGateway, 4096)
+	var offline map[string]string
+	if err := json.Unmarshal(offlineAuthorization, &offline); err != nil || len(offline) != 1 || offline["error"] == "" {
+		t.Fatalf("Gateway returned authorization data with Comet stopped: %s", offlineAuthorization)
+	}
+	t.Log("Gateway Wallet owner observation unavailable: HTTP 502")
 	read(routedRPC, "unknown")
 	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
 	if !bytes.Equal(read(routedRPC, "absent"), before) {
@@ -271,6 +295,9 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	after := gateway.checkNativeBootstrap(t, ctx, originalGenesis, f.migration.Network.ChainID, pins, height, appHash)
 	if !bytes.Equal(metadata, after) {
 		t.Fatal("cold restart changed the native transfer metadata")
+	}
+	if !bytes.Equal(authorization, readAuthorization()) {
+		t.Fatal("cold restart changed the Wallet owner observation")
 	}
 	stopCold()
 	currentGenesis, err := os.ReadFile(config.GenesisFile())

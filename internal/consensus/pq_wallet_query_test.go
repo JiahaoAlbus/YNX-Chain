@@ -40,6 +40,68 @@ func walletHistoryQuery(t *testing.T, a *Application, hash string) PQWalletHisto
 	return v
 }
 
+func TestPQWalletOwnerProjectionRecordBound(t *testing.T) {
+	const first = "0x1111111111111111111111111111111111111111"
+	const target = "0x2222222222222222222222222222222222222222"
+	const last = "0x3333333333333333333333333333333333333333"
+	const empty = "0x4444444444444444444444444444444444444444"
+	network := bytes.Repeat([]byte{0x37}, 32)
+	genesis := hex.EncodeToString(network)
+	record := func(owner string, revision uint64) ynxauth.Record {
+		return ynxauth.Record{Owner: owner, AlgorithmVersion: ynxbatch.Version,
+			PKA: make([]byte, ynxbatch.PublicKeyASize), PKB: make([]byte, ynxbatch.PublicKeyBSize),
+			Revision: revision, RegisteredAt: 2 * revision, ActiveFrom: 2*revision + 1, LedgerNonce: revision}
+	}
+	for _, tc := range []struct {
+		name  string
+		count uint64
+	}{
+		{"complete-at-bound", MaxPQWalletPolicyRecords},
+		{"reject-above-bound-without-truncating", MaxPQWalletPolicyRecords + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := []ynxauth.Record{record(first, 1)}
+			for revision := uint64(1); revision <= tc.count; revision++ {
+				records = append(records, record(target, revision))
+			}
+			records = append(records, record(last, 1))
+			app := &Application{
+				migration: chain.ConsensusMigrationState{OriginalGenesisHash: genesis},
+				committed: CommittedState{
+					Height: int64(2*tc.count + 1), ChainID: 6423, AppHash: genesis, Initialized: true,
+					Accounts:      []chain.ConsensusAccount{{Address: first, Nonce: 1}, {Address: target, Nonce: tc.count}, {Address: last, Nonce: 1}},
+					AccountPolicy: &ynxauth.State{Version: ynxauth.PolicyVersion, NetworkID: network, EnableAt: 2, Records: records},
+				},
+			}
+			if tc.count > MaxPQWalletPolicyRecords {
+				response, err := app.Query(t.Context(), &abcitypes.RequestQuery{Path: PQWalletAuthorizationPath + target})
+				if err != nil || response.Code == 0 || len(response.Value) != 0 || response.Log != "invalid PQ Wallet owner policy projection" {
+					t.Fatal("above-bound owner did not preserve the complete-query refusal", response, err)
+				}
+			} else {
+				view := walletAccountQuery(t, app, target)
+				if !view.RecordsComplete || len(view.Policy.Records) != int(tc.count) {
+					t.Fatal("at-bound query lost the complete history")
+				}
+				for i, record := range view.Policy.Records {
+					if record.Owner != target || record.Revision != uint64(i)+1 {
+						t.Fatal("at-bound query changed owner or revision order")
+					}
+				}
+			}
+			for _, neighbor := range []string{first, last} {
+				view := walletAccountQuery(t, app, neighbor)
+				if len(view.Policy.Records) != 1 || view.Policy.Records[0].Owner != neighbor {
+					t.Fatal("owner range included another account")
+				}
+			}
+			if view := walletAccountQuery(t, app, empty); view.Policy.Records == nil || len(view.Policy.Records) != 0 {
+				t.Fatal("unregistered owner lost its complete empty history")
+			}
+		})
+	}
+}
+
 func TestPQWalletQueryCommittedMigrationRotationRevocationAndRestart(t *testing.T) {
 	f := newABCIRevocationFixture(t)
 	ctx := context.Background()

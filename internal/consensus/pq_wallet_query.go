@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -363,19 +364,29 @@ func pqWalletAccountView(s CommittedState, migration chain.ConsensusMigrationSta
 		if err != nil || s.AccountPolicy.Validate(network) != nil || s.AccountPolicy.Version == "" {
 			return v, errors.New("invalid committed PQ account policy")
 		}
-		v.Enabled, v.GlobalPolicyVersion = true, s.AccountPolicy.Version
-		p := &ynxauth.State{Version: ynxauth.PolicyVersion, NetworkID: bytes.Clone(s.AccountPolicy.NetworkID), EnableAt: s.AccountPolicy.EnableAt, Records: []ynxauth.Record{}}
-		for _, r := range s.AccountPolicy.Records {
-			if r.Owner == owner {
-				r.PKA, r.PKB = bytes.Clone(r.PKA), bytes.Clone(r.PKB)
-				p.Records = append(p.Records, r)
-			}
+		// The full policy validation establishes owner order for both lists.
+		// Select the complete owner range and check its bound before cloning.
+		records := s.AccountPolicy.Records
+		first := sort.Search(len(records), func(i int) bool { return records[i].Owner >= owner })
+		records = records[first:]
+		count := sort.Search(len(records), func(i int) bool { return records[i].Owner > owner })
+		if count > MaxPQWalletPolicyRecords {
+			return v, errors.New("invalid PQ Wallet owner policy projection")
 		}
-		for _, r := range s.AccountPolicy.Revocations {
-			if r.Owner == owner {
-				p.Revocations = append(p.Revocations, r)
-				p.Version = ynxauth.PolicyRevocationVersion
-			}
+		v.Enabled, v.GlobalPolicyVersion = true, s.AccountPolicy.Version
+		p := &ynxauth.State{
+			Version: ynxauth.PolicyVersion, NetworkID: bytes.Clone(s.AccountPolicy.NetworkID),
+			EnableAt: s.AccountPolicy.EnableAt, Records: make([]ynxauth.Record, count),
+		}
+		for i, record := range records[:count] {
+			record.PKA, record.PKB = bytes.Clone(record.PKA), bytes.Clone(record.PKB)
+			p.Records[i] = record
+		}
+		revocations := s.AccountPolicy.Revocations
+		i := sort.Search(len(revocations), func(i int) bool { return revocations[i].Owner >= owner })
+		if i < len(revocations) && revocations[i].Owner == owner {
+			p.Revocations = []ynxauth.RevocationRecord{revocations[i]}
+			p.Version = ynxauth.PolicyRevocationVersion
 		}
 		v.Policy = p
 	}
