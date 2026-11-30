@@ -239,6 +239,21 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				continue
 			}
 			vm.stack = append(vm.stack, new(big.Int).Rsh(value, uint(shift.Uint64())))
+		case op == 0x1d && vm.allowIDEOpcodes: // SAR
+			shift, value, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			// Shifting by 255 already fills the word with copies of its sign bit.
+			distance := uint(255)
+			if shift.IsUint64() && shift.Uint64() < 255 {
+				distance = uint(shift.Uint64())
+			}
+			result := new(big.Int).Set(value)
+			if value.Bit(255) != 0 {
+				result.Sub(result, uint256Mod)
+			}
+			vm.pushArithmetic(result.Rsh(result, distance))
 		case op == 0x20: // SHA3
 			offset, size, err := vm.pop2()
 			if err != nil {
