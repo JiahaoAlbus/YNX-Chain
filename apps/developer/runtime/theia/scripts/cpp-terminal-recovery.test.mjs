@@ -6,6 +6,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 const require=createRequire(import.meta.url),ptyModule=require('node-pty');
 const {createCppTaskIntent}=require('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
 const {createRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs');
@@ -256,6 +257,39 @@ test('recovered macOS view bounds oversized resize without losing the owner conn
  const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socket},{ipc:base,socketName:'original.sock',request,token});
  try{await waitFor(()=>owner.attached);view.pty.setDimensions({columns:0,rows:24});view.pty.setDimensions({columns:1200,rows:1500});await new Promise(resolve=>setTimeout(resolve,80));assert.deepEqual(sizes,[[1000,1000]]);assert.equal(owner.attached,true);}
  finally{view.pty.close();onExit({exitCode:0});await owner.shutdown();}
+});
+test('a new frontend reads the original durable acknowledgement after its receipt is lost',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ack-restart-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+ const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'abcdef12-'));
+ t.after(async()=>{await rm(ipc,{recursive:true,force:true});await rm(base,{recursive:true,force:true});});
+ const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socket=join(ipc,socketName);
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);let acknowledgements=0;
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e','process.stdout.write("original output\\n");'],cwd:workspace,env:process.env,request,token,socket,onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>{acknowledgements++;journal.terminalAcknowledged(request);}});
+ await owner.start();
+ const run=async(args)=>{const child=spawn(process.execPath,args,{stdio:['ignore','pipe','pipe']});let output='',errors='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>errors+=data);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0,errors);return output;};
+ try{
+  await waitFor(()=>owner.exited);assert.equal(journal.listTerminals().length,1);
+  const frontend=`const net=require('node:net');const [path,request,token]=process.argv.slice(1);const socket=net.createConnection(path);let buffer='';const timer=setTimeout(()=>process.exit(2),5000);socket.on('error',()=>process.exit(3));socket.on('connect',()=>socket.write(JSON.stringify({op:'attach',request,token,cursor:0})+'\\n'));socket.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='exit')socket.write(JSON.stringify({op:'ack'})+'\\n',()=>{clearTimeout(timer);socket.destroy();process.exit(0);});}});`;
+  await run(['-e',frontend,socket,request,token]);await waitFor(()=>acknowledgements===1);assert.equal(journal.listTerminals().length,0);
+  const modulePath=require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs');const restarted=`const journal=require(process.argv[1]).createCppTaskIntent(JSON.parse(process.argv[2]));process.stdout.write(String(journal.listTerminals().length));`;
+  assert.equal(await run(['-e',restarted,modulePath,JSON.stringify(env)]),'0');assert.equal(acknowledgements,1);
+ }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
+});
+test('a new frontend observes a failed original retirement without replaying it',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-ack-unknown-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+ const root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'abcdef12-'));
+ t.after(async()=>{await rm(ipc,{recursive:true,force:true});await rm(base,{recursive:true,force:true});});
+ const projectId=randomUUID(),request=randomUUID(),token=randomBytes(32).toString('hex'),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socket=join(ipc,socketName);
+ await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);let attempts=0;
+ const owner=createPtyOwner({pty:ptyModule,command:process.execPath,args:['-e','process.stdout.write("original output\\n");'],cwd:workspace,env:process.env,request,token,socket,onListening:()=>journal.publishTerminal(request,{ipc,socketName,token}),onStarted:pid=>journal.recordSupervisedTarget(request,pid),onExit:value=>journal.finish(request,value),onAcknowledge:()=>{attempts++;throw Error('original retirement write failed');}});await owner.start();
+ const run=async script=>{const child=spawn(process.execPath,['-e',script,socket,request,token],{stdio:['ignore','pipe','pipe']});let output='',errors='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>errors+=data);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0,errors);return output;};
+ try{
+  await waitFor(()=>owner.exited);
+  const first=`const net=require('node:net');const [path,request,token]=process.argv.slice(1);const socket=net.createConnection(path);let buffer='';const timer=setTimeout(()=>process.exit(2),5000);socket.on('error',()=>process.exit(3));socket.on('connect',()=>socket.write(JSON.stringify({op:'attach',request,token,cursor:0})+'\\n'));socket.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='exit')socket.write(JSON.stringify({op:'ack'})+'\\n');if(frame.op==='error'){clearTimeout(timer);socket.destroy();process.exit(0);}}});`;
+  await run(first);assert.equal(attempts,1);assert.equal(journal.listTerminals().length,1);await waitFor(()=>!owner.attached);
+  const restarted=`const net=require('node:net');const [path,request,token]=process.argv.slice(1);const socket=net.createConnection(path);let buffer='',unknown=false;const timer=setTimeout(()=>process.exit(2),5000);socket.on('error',()=>process.exit(3));socket.on('connect',()=>socket.write(JSON.stringify({op:'attach',request,token,cursor:0})+'\\n'));socket.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\\n'))>=0;){const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);if(frame.op==='error'&&frame.retirementUnknown===true)unknown=true;if(frame.op==='exit'){clearTimeout(timer);process.stdout.write(String(unknown));socket.destroy();}}});`;
+  assert.equal(await run(restarted),'true');assert.equal(attempts,1);assert.equal(journal.listTerminals().length,1);
+ }finally{if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });
 test('recovered terminal reconnects, accepts input, and retains output until explicit acknowledgement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const base=await mkdtemp('/private/tmp/ynxpty-client-'),workspace=join(base,'workspace'),profile=join(base,'profile');await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
