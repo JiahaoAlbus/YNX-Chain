@@ -667,6 +667,33 @@ func TestIDEStaticAddressRequiresContractContext(t *testing.T) {
 	}
 }
 
+func TestIDEStaticArtifactBytecodeReadCompatibility(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const artifactPath = "runtime.json"
+	for _, tc := range []struct{ name, artifact string }{
+		{"compiled", `{"contractName":"Example","sourceName":"contracts/Example.sol","abi":[{"type":"function","name":"value"}],"bytecode":"0x60","deployedBytecode":"0x5f00"}`},
+		{"null-ABI", `{"abi":null,"deployedBytecode":"0x00"}`},
+		{"missing-code", `{"abi":[],"bytecode":"0x5f00"}`},
+		{"bad-metadata", `{"deployedBytecode":"0x5f00","sourceName":7}`},
+		{"truncated-file", `{"deployedBytecode":"0x5f00","abi":[`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(artifactPath, []byte(tc.artifact), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var full hardhatArtifactFile
+			wantOK := json.Unmarshal([]byte(tc.artifact), &full) == nil && full.DeployedBytecode != ""
+			got, ok := hardhatDeployedBytecode(artifactPath)
+			if ok != wantOK || ok && got != full.DeployedBytecode || !ok && got != "" {
+				t.Fatalf("got (%q, %v), full artifact reader returned (%q, %v)", got, ok, full.DeployedBytecode, wantOK)
+			}
+		})
+	}
+}
+
 func TestIDECompiledCodeCopy(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-codecopy.json", 1)
 	selector := methods["word(uint256)"]

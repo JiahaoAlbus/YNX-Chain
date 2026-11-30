@@ -350,6 +350,11 @@ func hardhatSelectorMetadata(root, artifactPath string) (selectorArtifactMetadat
 	return artifact, true
 }
 
+type discardedHardhatABI struct{}
+
+// The JSON decoder validates the value before calling UnmarshalJSON.
+func (*discardedHardhatABI) UnmarshalJSON([]byte) error { return nil }
+
 func hardhatDeployedBytecode(artifactPath string) (string, bool) {
 	root, ok := repoRoot()
 	if !ok || artifactPath == "" {
@@ -359,7 +364,12 @@ func hardhatDeployedBytecode(artifactPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	var artifact hardhatArtifactFile
+	// Keep the artifact's existing metadata checks while avoiding a copy of
+	// the ABI, which is already available on the registered contract.
+	var artifact struct {
+		hardhatArtifactFile
+		ABI discardedHardhatABI `json:"abi"`
+	}
 	if err := json.Unmarshal(payload, &artifact); err != nil || artifact.DeployedBytecode == "" {
 		return "", false
 	}
