@@ -84,6 +84,22 @@ func TestContractFixedBytesABIReturn(t *testing.T) {
 	}
 }
 
+func TestContractQuotedHexABIReturn(t *testing.T) {
+	outputs := []string{"bytes4"}
+	want := "0x1a2b3c4d" + strings.Repeat("00", 28)
+	for _, value := range []string{`hex"1A2B3C4D"`, "hex'1a2b3c4d'"} {
+		if got := encodeContractReturn(value, outputs); got != want {
+			t.Errorf("encode %s: %q, want %q", value, got, want)
+		}
+	}
+	// A persisted result with a missing delimiter has no original source to reparse.
+	for _, value := range []string{`hex"1A2B3C4D`, `hex"1a2b3c4d'`, `hex"1a2b3c4z"`, `hex"1a2b3c4d" + hex"00"`} {
+		if got, fallback := encodeContractReturn(value, outputs), evmHexData(value); got != fallback {
+			t.Errorf("encode unsupported %s: %q, want original fallback %q", value, got, fallback)
+		}
+	}
+}
+
 func TestContractSignedABIReturnWidths(t *testing.T) {
 	zeroWord := "0x" + strings.Repeat("0", 64)
 	for width := 8; width <= 256; width += 8 {

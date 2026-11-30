@@ -412,6 +412,8 @@ contract WideResult {
 contract FixedBytesResult {
     function magicWord() public pure returns (bytes4) { return 0x1A2B3C4D; }
     function marker() public pure returns (bytes1) { return 0x00; }
+    function quotedMagic() public pure returns (bytes4) { return hex"1A2B3C4D"; }
+    function singleQuotedMagic() public pure returns (bytes4) { return hex'1a2b3c4d'; }
 }`
 		if _, err := devnet.Faucet(deployer, 100); err != nil {
 			t.Fatal(err)
@@ -423,6 +425,8 @@ contract FixedBytesResult {
 		for _, tc := range []struct{ name, value, word string }{
 			{"magicWord", "0x1A2B3C4D", "0x1a2b3c4d" + strings.Repeat("0", 56)},
 			{"marker", "0x00", "0x" + strings.Repeat("0", 64)},
+			{"quotedMagic", `hex"1A2B3C4D"`, "0x1a2b3c4d" + strings.Repeat("0", 56)},
+			{"singleQuotedMagic", "hex'1a2b3c4d'", "0x1a2b3c4d" + strings.Repeat("0", 56)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var result chain.ContractCallResult

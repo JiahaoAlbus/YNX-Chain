@@ -4762,7 +4762,7 @@ func extractContractFunctions(source string) []ContractFunctionABI {
 			Inputs:          inputs,
 			Outputs:         outputs,
 			StateMutability: stateMutability,
-			ReturnValue:     extractSimpleReturnValue(match[6]),
+			ReturnValue:     extractSimpleReturnValue(match[6], outputs),
 		})
 	}
 	return functions
@@ -4786,12 +4786,40 @@ func parseContractReturnTypes(raw string) []string {
 
 var simpleReturnPattern = regexp.MustCompile(`(?s)return\s+([^;]+)\s*;`)
 
-func extractSimpleReturnValue(body string) string {
+func extractSimpleReturnValue(body string, outputs []string) string {
 	match := simpleReturnPattern.FindStringSubmatch(body)
 	if len(match) != 2 {
 		return ""
 	}
-	return strings.Trim(strings.TrimSpace(match[1]), `"`)
+	value := strings.TrimSpace(match[1])
+	if len(outputs) == 1 && strings.HasPrefix(value, `hex"`) {
+		if width := fixedBytesABIWidth(outputs[0]); width != 0 {
+			if _, ok := fixedBytesABILiteralWord(value, width); ok {
+				return value
+			}
+		}
+	}
+	return strings.Trim(value, `"`)
+}
+
+func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {
+	digits, numeric := strings.CutPrefix(value, "0x")
+	if !numeric {
+		quoted, isHex := strings.CutPrefix(value, "hex")
+		if !isHex || len(quoted) < 2 {
+			return word, false
+		}
+		delimiter := quoted[0]
+		if (delimiter != '"' && delimiter != '\'') || quoted[len(quoted)-1] != delimiter {
+			return word, false
+		}
+		digits = quoted[1 : len(quoted)-1]
+	}
+	if len(digits) != 2*width {
+		return word, false
+	}
+	_, err := hex.Decode(word[:], []byte(digits))
+	return word, err == nil
 }
 
 func encodeContractReturn(value string, outputs []string) string {
@@ -4806,12 +4834,8 @@ func encodeContractReturn(value string, outputs []string) string {
 		return zeroWord
 	}
 	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && width != 0 {
-		digits, ok := strings.CutPrefix(value, "0x")
-		if ok && len(digits) == 2*width {
-			var word [32]byte
-			if _, err := hex.Decode(word[:], []byte(digits)); err == nil {
-				return "0x" + hex.EncodeToString(word[:])
-			}
+		if word, ok := fixedBytesABILiteralWord(value, width); ok {
+			return "0x" + hex.EncodeToString(word[:])
 		}
 		return evmHexData(value)
 	}
