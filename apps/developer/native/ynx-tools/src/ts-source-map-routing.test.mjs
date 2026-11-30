@@ -99,6 +99,26 @@ test('a project function named require is not rewritten as Node module loading',
   assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./package.json');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+for(const configured of [false,true])test(`CommonJS literal require loads a project JSON resource ${configured?'with classic tsconfig':'without a tsconfig'}`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-require-json-')));
+ try{
+  const file=path.join(root,'main.ts'),config=path.join(root,'config','settings.json'),data={name:'配置',value:42};await fs.mkdir(path.dirname(config));
+  await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(config,JSON.stringify(data));
+  if(configured)await fs.writeFile(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'CommonJS'}}));
+  await fs.writeFile(file,'declare function require(id: string): any; const settings = require("./config/settings.json"); console.log(settings.name, settings.value);\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'配置 42');assert.deepEqual(JSON.parse(await fs.readFile(config,'utf8')),data);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+test('a shadowed require does not copy an unrelated project JSON resource',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-json-shadow-')));
+ try{
+  const file=path.join(root,'main.ts');await fs.writeFile(path.join(root,'package.json'),JSON.stringify({type:'commonjs'}));await fs.writeFile(path.join(root,'settings.json'),'{"value":42}');
+  await fs.writeFile(file,'export {}; function use(require: (id: string) => string) { return require("./settings.json"); } console.log(use(id => id));\n');
+  const output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),result=compile(ts,root,file,output),run=spawnSync(process.execPath,[result],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'./settings.json');await assert.rejects(fs.access(path.join(output,'settings.json')),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 for(const main of ['./entry.js','entry.js'])test(`CommonJS directory loading preserves package main ${main}`,async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-main-')));
  try{

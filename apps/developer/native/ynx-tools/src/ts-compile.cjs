@@ -180,7 +180,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // An imported package.json is both runtime configuration and user data. If
   // its package targets need relocation, give JSON imports an unchanged copy
   // and reserve package.json for the relocated Node package scope.
-  const packageDataAliases=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
+  const packageDataAliases=new Map(), runtimeJsonInputs=new Map(), importedJsonSources=new Set(program.getSourceFiles().filter(source=>ts.isJsonSourceFile(source)).map(source=>path.resolve(source.fileName)));
   function registerPackageData(name) {
     const original=path.resolve(name);
     if (!inside(original,root) || path.basename(original)!=='package.json' || packageDataAliases.has(original)) return;
@@ -204,8 +204,8 @@ function compile(ts, root, file, output, writerOptions = {}) {
     const resolved=ts.resolveModuleName(node.text,source.fileName,projectResolutionOptions,compilerHost,undefined,undefined,ts.getModeForUsageLocation(source,node)).resolvedModule?.resolvedFileName;
     if (resolved) return resolved;
     // Node can require JSON even when the project does not enable TypeScript's
-    // resolveJsonModule. Restrict this fallback to an explicit local manifest.
-    if ((node.text.startsWith('./') || node.text.startsWith('../')) && path.basename(node.text)==='package.json') {
+    // resolveJsonModule. Only explicit local JSON paths can use this fallback.
+    if ((node.text.startsWith('./') || node.text.startsWith('../')) && node.text.endsWith('.json')) {
       const candidate=path.resolve(path.dirname(source.fileName),node.text);
       if (inside(candidate,root) && host.fileExists(candidate)) return candidate;
     }
@@ -217,7 +217,14 @@ function compile(ts, root, file, output, writerOptions = {}) {
     // Resolve literal references while the original project is still bound.
     const scan = node => {
       if (moduleReference(node) && (node.text.endsWith('.json') || node.text.startsWith('#'))) {
-        const resolved=resolveReference(node,source);if(resolved)registerPackageData(resolved);
+        const resolved=resolveReference(node,source);
+        if(resolved){
+          registerPackageData(resolved);
+          const original=path.resolve(resolved);
+          if(ts.isCallExpression(node.parent) && isNodeRequire(node.parent.expression) && inside(original,root) && original.endsWith('.json') && path.basename(original)!=='package.json' && !importedJsonSources.has(original)) {
+            const text=host.readFile(original);if(typeof text!=='string')throw Error('Original JSON resource is unavailable.');runtimeJsonInputs.set(original,text);
+          }
+        }
       }
       ts.forEachChild(node,scan);
     };scan(source);
@@ -237,6 +244,11 @@ function compile(ts, root, file, output, writerOptions = {}) {
   // not all compiler inputs; no run files are written before those checks pass.
   const emitted = program.emit(undefined,undefined,undefined,false,packageDataAliases.size?{before:[preservePackageData]}:undefined);
   if (emitted.emitSkipped || emitted.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error(format(emitted.diagnostics));
+  for (const [original,text] of runtimeJsonInputs) {
+    const target=path.join(output,path.relative(root,original));
+    if(outputs.has(target))throw Error('Original JSON resource conflicts with compiler output.');
+    outputs.set(target,text);
+  }
   for (const [original,alias] of packageDataAliases) {
     const source=path.join(output,path.relative(root,original)),target=path.join(output,path.relative(root,alias));
     if (outputs.has(target)) throw Error('Imported package metadata cannot be preserved in the run directory.');
