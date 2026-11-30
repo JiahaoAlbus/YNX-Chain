@@ -174,12 +174,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          go build -mod=readonly -p 1 -o "$RUNNER_TEMP/ynx-comet" ./cmd/ynx-comet
-          go build -mod=readonly -p 1 -o "$RUNNER_TEMP/ynx-consensus-tx" ./cmd/ynx-consensus-tx
-          export YNX_COMET_STARTUP_TEST_BINARY="$RUNNER_TEMP/ynx-comet"
-          export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$RUNNER_TEMP/ynx-consensus-tx"
-          go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$RUNNER_TEMP/ynx-consensus-tx-events.jsonl"
-          events="$RUNNER_TEMP/ynx-comet-process-recovery.jsonl"
+          test -z "$(git status --porcelain)"
+          candidate="$RUNNER_TEMP/ynx-normal-comet-startup"
+          mkdir -m 700 "$candidate"
+          git show -s --format='commit %H%ntree %T' HEAD > "$candidate/source.txt"
+          go env -json GOOS GOARCH CGO_ENABLED > "$candidate/target.json"
+          go build -mod=readonly -p 1 -o "$candidate/ynx-comet" ./cmd/ynx-comet
+          go build -mod=readonly -p 1 -o "$candidate/ynx-consensus-tx" ./cmd/ynx-consensus-tx
+          export YNX_COMET_STARTUP_TEST_BINARY="$candidate/ynx-comet"
+          export YNX_CONSENSUS_TX_STARTUP_TEST_BINARY="$candidate/ynx-consensus-tx"
+          (cd "$candidate" && sha256sum ynx-comet ynx-consensus-tx > SHA256SUMS)
+          go test -mod=readonly -json -p 1 -count=1 -timeout=120s ./cmd/ynx-consensus-tx | tee "$candidate/ynx-consensus-tx-events.jsonl"
+          events="$candidate/ynx-comet-process-recovery.jsonl"
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessCommitsAndColdRestarts$' ./cmd/ynx-comet > "$events"; then
             cat "$events"
             exit 1
@@ -194,6 +200,25 @@ jobs:
               'TestBootstrapCometProcessCommitsAndColdRestarts': ('native', 'account-pq-whole'),
           })
           PY
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          (
+            cd "$candidate"
+            sha256sum --check SHA256SUMS
+            go version -m ynx-comet ynx-consensus-tx > buildinfo.txt
+            sha256sum source.txt target.json buildinfo.txt ynx-consensus-tx-events.jsonl ynx-comet-process-recovery.jsonl >> SHA256SUMS
+            COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/ynx-normal-comet-startup.tar.gz" \
+              ynx-comet ynx-consensus-tx source.txt target.json buildinfo.txt \
+              ynx-consensus-tx-events.jsonl ynx-comet-process-recovery.jsonl SHA256SUMS
+          )
+      - name: Retain verified Comet single-node integration bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ynx-normal-comet-startup-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ynx-normal-comet-startup.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Verify isolated ledger query and transfer results
         run: |
           set -euo pipefail
