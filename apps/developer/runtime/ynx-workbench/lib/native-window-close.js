@@ -1,7 +1,7 @@
 // The native host asks the normal framework shutdown service to resolve dirty
 // editors and extension vetoes before destroying its window or backend.
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs }); this.debugStops = new WeakMap(); this.retryCount = 0; }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000, checkCloseSafety) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs, checkCloseSafety }); this.debugStops = new WeakMap(); this.retryCount = 0; }
   onStart(application) {
     if(this.stopped || this.close) return;
     if(this.starting) return this.starting;
@@ -90,8 +90,8 @@ class NativeWindowClose {
           const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
           if (this.initialized) { await this.layout?.storeLayout(application); current(); }
           if (this.flushDrafts) { await this.flushDrafts(); current(); }
-          await this.storage?.flush?.(); current(); verifyDebug();
-          await this.stopDebugSessions(current); current(); verifyDebug();
+          await this.storage?.flush?.(); current(); verifyDebug(); this.checkCloseSafety?.();
+          await this.stopDebugSessions(current); current(); verifyDebug(); this.checkCloseSafety?.();
           committed = true;
           return true;
         } catch { return false; }

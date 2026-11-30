@@ -111,7 +111,8 @@ require('./dialog-accept-adapter').install();
 require('./review-preview-adapter').install();
 const workspaceTextEdits = require('./workspace-text-edit-adapter');
 workspaceTextEdits.install();
-require('./search-replace-transaction').install();
+const searchReplace = require('./search-replace-transaction');
+searchReplace.install();
 require('../style/brand.css');
 require('../style/keyboard-shortcuts.css');
 require('../style/workbench-controls.css');
@@ -263,7 +264,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWindowClose(
     context.container.get(WindowService), window, context.container.get(ShellLayoutRestorer), context.container.get(LocalStorageService),
     current => debugStatePersistence.persistDebugState([context.container.get(DebugConfigurationManager), context.container.get(BreakpointManager), context.container.get(DebugWatchManager)], current),
-    () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi), () => context.container.get(DraftRecoveryContribution).flush(),
+    () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi), async () => { searchReplace.assertNoPendingSearchReplacements(); await context.container.get(DraftRecoveryContribution).flush(); searchReplace.assertNoPendingSearchReplacements(); }, 1000, 1000, 55000, searchReplace.assertNoPendingSearchReplacements,
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWorkbenchCommands(
     context.container.get(CommandRegistry), window, nls.locale, context.container.get(LocalWorkspaceContextApi),

@@ -1,22 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const { replaceBatch } = require('../../ynx-workbench/lib/search-replace-transaction');
+const { ReferenceCollection } = require('@theia/core/lib/common/reference');
+const { Emitter } = require('@theia/core/lib/common/event');
 function fixture() {
   const rows=['a','b'].map(fileUri=>({fileUri,lineText:'old',character:1,length:3}));
   const gate={};gate.started=new Promise(resolve=>gate.entered=resolve);gate.wait=new Promise(resolve=>gate.release=resolve);
   let reads=0,applies=0,saves=0,disposals=0,removed=0;const errors=[];
   const models=new Map(rows.map(row=>[row.fileUri,{getVersionId:()=>1,getValueInRange:()=> 'old'}]));
-  const documents=new Map(rows.map(row=>[row.fileUri,{textEditorModel:models.get(row.fileUri),dirty:false}]));for(const row of rows)row.parent={children:[row]};
+  const documents=new Map(rows.map(row=>{const events=new Emitter();const document={textEditorModel:models.get(row.fileUri),dirty:false,onDirtyChanged:events.event,dispose(){disposals++;events.dispose();},setDirty(value){this.dirty=value;events.fire();}};return [row.fileUri,document];}));
+  const collection=new ReferenceCollection(async uri=>documents.get(uri));for(const row of rows)row.parent={children:[row]};
   const widget={resultTree:new Map(rows.map(row=>[row.fileUri,row])),searchTerm:'old',_replaceTerm:'new',
     confirmReplaceAll:async()=>true,findEndCharacterPosition:()=>({line:0,character:3}),removeNode(){removed++;},
     ynxSearchMessages:{error:message=>{errors.push(message);}},
-    ynxSearchWorkspace:{textModelService:{async createModelReference(uri){if(++reads===1){gate.entered();await gate.wait;}return {object:documents.get(uri),dispose(){disposals++;}};}},
+    ynxSearchWorkspace:{textModelService:{async createModelReference(uri){if(++reads===1){gate.entered();await gate.wait;}return collection.acquire(uri);}},
       async applyBulkEdit(){applies++;for(const document of documents.values())document.dirty=true;return {isApplied:true};},async saveAll(){saves++;for(const document of documents.values())document.dirty=false;}},
   };
   const deps={isFile:()=>false,isLine:row=>!!row.fileUri,range:()=>({}),uri:value=>value,edit:(target,text,version)=>({target,text,version}),original(){assert.fail('must use multi-file path');}};
-  return {widget,deps,gate,errors,documents,models,counts:()=>({applies,saves,disposals,removed})};
+  return {widget,deps,gate,errors,documents,models,collection,counts:()=>({applies,saves,disposals,removed})};
 }
 for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement refuses a changed ${field} while documents open`,async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
@@ -32,10 +37,53 @@ test('unchanged multi-file replacement applies and saves its original matches',a
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.deepEqual(f.counts(),{applies:1,saves:1,disposals:2,removed:2});assert.deepEqual(f.errors,[]);
 });
+test('native close guard rejects while a replacement is still opening models',async()=>{
+ const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture();
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;
+ assert.throws(()=>assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);f.gate.release();await pending;assert.doesNotThrow(()=>assertNoPendingSearchReplacements());
+});
+test('native close keeps an unsaved search replacement open until its model is resolved',async()=>{
+ const search=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture(),module={exports:{}};
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/native-window-close.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
+ const {NativeWindowClose}=module.exports,bridge={postMessage(){}},target={webkit:{messageHandlers:{ynxLocalWorkbench:bridge}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,undefined,5000,undefined,()=>search.assertNoPendingSearchReplacements(),1000,1000,1000,search.assertNoPendingSearchReplacements);
+ try{
+  f.widget.ynxSearchWorkspace.saveAll=async()=>{f.documents.get('a').dirty=false;};
+  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  close.onStart({});const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';assert.equal(await target.__ynxLocalWorkbenchClose(id),false);
+  f.documents.get('b').setDirty(false);assert.equal(await target.__ynxLocalWorkbenchClose(id),true);
+ }finally{f.documents.get('b').setDirty(false);close.onStop();}
+});
+test('a replacement starting during debug shutdown prevents the final native close',async()=>{
+ const search=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture(),module={exports:{}};
+ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/native-window-close.js',import.meta.url),'utf8'),{module,require,setTimeout,clearTimeout});
+ const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage(){}}}}},close=new module.exports.NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,undefined,5000,undefined,()=>search.assertNoPendingSearchReplacements(),1000,1000,1000,search.assertNoPendingSearchReplacements);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);close.stopDebugSessions=async()=>{entered();await gate;};
+ try{
+  close.onStart({});const closing=target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');await started;
+  const replacing=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;release();assert.equal(await closing,false);
+  f.gate.release();await replacing;assert.doesNotThrow(()=>search.assertNoPendingSearchReplacements());
+ }finally{release();f.gate.release();close.onStop();}
+});
+test('malformed search results release the replacement and close guards',async()=>{
+ const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction'),f=fixture();
+ f.deps.range=()=>{throw Error('invalid range');};await replaceBatch(f.widget,undefined,f.deps);
+ assert.equal(f.widget.ynxReplacing,false);assert.match(f.errors[0],/invalid range/);assert.doesNotThrow(()=>assertNoPendingSearchReplacements());
+});
 test('a silently unsuccessful model save keeps search results and unsaved replacements',async()=>{
  const f=fixture();f.widget.ynxSearchWorkspace.saveAll=async()=>{f.documents.get('a').dirty=false;};
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.equal(f.counts().applies,1);assert.equal(f.documents.get('b').dirty,true);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/sav/i);
+ assert.equal(f.collection.get('b'),f.documents.get('b'),'the unsaved model must not be disposed');
+ const {assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');assert.throws(()=>assertNoPendingSearchReplacements(),/unsaved/i);
+ f.documents.get('b').setDirty(false);assert.equal(f.collection.get('b'),undefined);assert.doesNotThrow(()=>assertNoPendingSearchReplacements());
+});
+test('a failed bulk edit that leaves a dirty model retains it for user recovery',async()=>{
+ const f=fixture(),{assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');
+ f.widget.ynxSearchWorkspace.applyBulkEdit=async()=>{f.documents.get('b').dirty=true;return {isApplied:false,ariaSummary:'rollback was not confirmed'};};
+ const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.collection.get('b'),f.documents.get('b'));assert.equal(f.counts().removed,0);assert.match(f.errors[0],/not confirmed/);assert.throws(()=>assertNoPendingSearchReplacements(),/unsaved/i);
+ f.documents.get('b').setDirty(false);assert.equal(f.collection.get('b'),undefined);assert.doesNotThrow(()=>assertNoPendingSearchReplacements());
 });
 test('a document changed during save keeps search results even if the dirty flag is cleared',async()=>{
  const f=fixture();f.widget.ynxSearchWorkspace.saveAll=async()=>{for(const document of f.documents.values())document.dirty=false;f.models.get('b').getVersionId=()=>2;};
