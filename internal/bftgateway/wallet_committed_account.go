@@ -40,13 +40,28 @@ func (g *Gateway) handleWalletCommittedAccount(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, view)
 }
 
+type walletAccountHeadAdvanced struct{ height int64 }
+
+func (e *walletAccountHeadAdvanced) Error() string {
+	return fmt.Sprintf("committed account snapshot advanced to height %d during the read", e.height)
+}
+
 func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins url.Values) (consensus.PQWalletNativeAccountView, error) {
-	var view consensus.PQWalletNativeAccountView
 	if budget := g.client.httpClient.Timeout; budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
+	view, err := g.readWalletCommittedAccount(ctx, owner, pins, 1)
+	var advanced *walletAccountHeadAdvanced
+	if errors.As(err, &advanced) {
+		return g.readWalletCommittedAccount(ctx, owner, pins, advanced.height)
+	}
+	return view, err
+}
+
+func (g *Gateway) readWalletCommittedAccount(ctx context.Context, owner string, pins url.Values, minHeight int64) (consensus.PQWalletNativeAccountView, error) {
+	var view consensus.PQWalletNativeAccountView
 	raw, err := g.identityRPCResult(ctx, "/status", nil, 64<<10)
 	if err != nil {
 		return view, err
@@ -57,7 +72,7 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 	}
 	network, sync := status.Result.NodeInfo.Network, status.Result.SyncInfo
 	height, err := strconv.ParseInt(sync.LatestBlockHeight, 10, 64)
-	if err != nil || height <= 0 || strconv.FormatInt(height, 10) != sync.LatestBlockHeight ||
+	if err != nil || height < minHeight || strconv.FormatInt(height, 10) != sync.LatestBlockHeight ||
 		network != "ynx_6423-1" || sync.CatchingUp == nil || *sync.CatchingUp {
 		return view, errors.New("configured Comet status has no current synchronized YNX height")
 	}
@@ -90,11 +105,12 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 	}
 	var result struct {
 		Response struct {
-			Code   uint32 `json:"code"`
-			Log    string `json:"log"`
-			Height string `json:"height"`
-			Key    []byte `json:"key"`
-			Value  string `json:"value"`
+			Code      uint32 `json:"code"`
+			Log       string `json:"log"`
+			Height    string `json:"height"`
+			Key       []byte `json:"key"`
+			Value     string `json:"value"`
+			Codespace string `json:"codespace"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -103,6 +119,16 @@ func (g *Gateway) walletCommittedAccount(ctx context.Context, owner string, pins
 	response := result.Response
 	absent := response.Code == consensus.PQWalletNativeAccountAbsentCode && response.Log == consensus.PQWalletNativeAccountAbsentLog
 	if response.Code != 0 && !absent {
+		// The application serves the current committed snapshot only. Refresh
+		// the full read once when it explicitly reports a newer snapshot.
+		if response.Code == consensus.PQWalletNativeAccountCurrentOnlyCode &&
+			response.Log == consensus.PQWalletNativeAccountCurrentOnlyLog &&
+			response.Codespace == "" && len(response.Key) == 0 && response.Value == "" {
+			current, err := strconv.ParseInt(response.Height, 10, 64)
+			if err == nil && current > height && strconv.FormatInt(current, 10) == response.Height {
+				return view, &walletAccountHeadAdvanced{height: current}
+			}
+		}
 		return view, fmt.Errorf("committed account query rejected with ABCI code %d", response.Code)
 	}
 	if response.Height != sync.LatestBlockHeight || string(response.Key) != owner {

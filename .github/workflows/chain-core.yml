@@ -212,6 +212,7 @@ jobs:
                   'exact-snapshot', 'bound-absence', 'unexpected-proof', 'unbound-absence', 'absence-at-other-height',
                   'absence-with-values', 'absence-with-success-code', 'absent-pin', 'one-validator', 'height-changed', 'wrong-genesis',
                   'noncanonical-pin', 'wrong-owner-key-from-node',
+                  'refresh-after-commit', 'refresh-stops-after-one-retry', 'refresh-rechecks-validator-count', 'refresh-rejects-older-status',
               ),
           })
           PY

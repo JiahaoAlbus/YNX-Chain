@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -140,6 +142,111 @@ func TestWalletCommittedAccountObservation(t *testing.T) {
 				}
 			} else if received.Absent || received.Balance == nil || *received.Balance != balance || received.Nonce == nil || *received.Nonce != nonce {
 				t.Fatalf("unexpected positive account values: %s", response.Body)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		secondHeight int64
+		validators   int
+		success      bool
+		wantCalls    []string
+	}{
+		{"refresh-after-commit", 6, 4, true, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
+		{"refresh-stops-after-one-retry", 6, 4, false, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6", "/abci_query:6"}},
+		{"refresh-rechecks-validator-count", 6, 1, false, []string{"/status", "/validators:5", "/abci_query:5", "/status", "/validators:6"}},
+		{"refresh-rejects-older-status", 5, 4, false, []string{"/status", "/validators:5", "/abci_query:5", "/status"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var calls []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requested := r.URL.Query().Get("height")
+				call := r.URL.Path
+				if requested != "" {
+					call += ":" + requested
+				}
+				calls = append(calls, call)
+				refresh := len(calls) >= 4
+				height, validators := int64(5), 4
+				if refresh {
+					height, validators = tc.secondHeight, tc.validators
+				}
+				heightText := strconv.FormatInt(height, 10)
+				var result any
+				switch r.URL.Path {
+				case "/status":
+					result = map[string]any{
+						"node_info": map[string]any{"network": identity.CometChainID},
+						"sync_info": map[string]any{"latest_block_height": heightText, "catching_up": false},
+					}
+				case "/validators":
+					count := strconv.Itoa(validators)
+					result = map[string]any{"block_height": heightText, "validators": make([]struct{}, validators), "count": count, "total": count}
+				case "/abci_query":
+					if r.URL.Query().Get("path") != strconv.Quote(consensus.PQWalletNativeAccountPath+owner) {
+						t.Error("account query did not preserve the requested owner")
+					}
+					query := abci.ResponseQuery{
+						Height: height + 1,
+						Code:   consensus.PQWalletNativeAccountCurrentOnlyCode,
+						Log:    consensus.PQWalletNativeAccountCurrentOnlyLog,
+					}
+					if refresh && tc.success {
+						account := view
+						account.Identity.CurrentStateHeight = height
+						account.Identity.CurrentStateAppHash = strings.Repeat("06", 32)
+						payload, err := json.Marshal(account)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						query = abci.ResponseQuery{Height: height, Key: []byte(owner), Value: payload}
+					}
+					wire, err := cmtjson.Marshal(&coretypes.ResultABCIQuery{Response: query})
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					result = json.RawMessage(wire)
+				default:
+					t.Errorf("unexpected Comet route %q", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": -1, "result": result})
+			}))
+			defer upstream.Close()
+
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pins := url.Values{
+				"nativeGenesisHash": {identity.NativeGenesisHash}, "migrationStateHash": {identity.MigrationStateHash}, "cometGenesisSHA256": {identity.CometGenesisSHA256},
+			}
+			response := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/accounts/"+owner+"/committed-observation?"+pins.Encode(), nil))
+			mu.Lock()
+			gotCalls := slices.Clone(calls)
+			mu.Unlock()
+			if !slices.Equal(gotCalls, tc.wantCalls) {
+				t.Fatalf("unexpected call sequence: %v, HTTP %d: %s", gotCalls, response.Code, response.Body)
+			}
+			if !tc.success {
+				if response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), `"balance"`) || strings.Contains(response.Body.String(), `"nonce"`) {
+					t.Fatalf("unexpected response when the refreshed read could not be bound: HTTP %d %s", response.Code, response.Body)
+				}
+				return
+			}
+			var received consensus.PQWalletNativeAccountView
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &received) != nil ||
+				received.Identity.CurrentStateHeight != tc.secondHeight || received.Identity.CurrentStateAppHash != strings.Repeat("06", 32) ||
+				received.Owner != owner || received.Absent || received.Balance == nil || *received.Balance != balance ||
+				received.Nonce == nil || *received.Nonce != nonce {
+				t.Fatalf("unexpected refreshed account observation: HTTP %d %s", response.Code, response.Body)
 			}
 		})
 	}

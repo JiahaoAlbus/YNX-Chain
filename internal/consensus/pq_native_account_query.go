@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	PQWalletNativeAccountPath       = "/pq-wallet/native-account/v1/"
-	MaxPQWalletNativeAccountBytes   = 16 << 10
-	PQWalletNativeAccountAbsentCode = 1
-	PQWalletNativeAccountAbsentLog  = "YNX account not found"
+	PQWalletNativeAccountPath            = "/pq-wallet/native-account/v1/"
+	MaxPQWalletNativeAccountBytes        = 16 << 10
+	PQWalletNativeAccountAbsentCode      = 1
+	PQWalletNativeAccountAbsentLog       = "YNX account not found"
+	PQWalletNativeAccountCurrentOnlyCode = 1
+	PQWalletNativeAccountCurrentOnlyLog  = "native account query supports only exact current committed state"
 )
 
 // PQWalletNativeAccountView binds an account's values or absence to the
@@ -36,7 +38,8 @@ func queryPQWalletNativeAccount(response *abci.ResponseQuery, req *abci.RequestQ
 		return true
 	}
 	if req.Prove || len(req.Data) != 0 || (req.Height != 0 && req.Height != s.Height) {
-		return fail("native account query supports only exact current committed state")
+		response.Code, response.Log = PQWalletNativeAccountCurrentOnlyCode, PQWalletNativeAccountCurrentOnlyLog
+		return true
 	}
 	if !IsNativeAddress(owner) {
 		return fail("canonical native account address is required")
