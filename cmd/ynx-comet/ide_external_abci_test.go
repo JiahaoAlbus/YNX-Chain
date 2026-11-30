@@ -72,15 +72,6 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	}
 
 	stack := startExternalABCIStack(t, ctx, migration, comet, abci, gateway)
-	commit, err := stack.rpc.BroadcastTxCommit(ctx, wire)
-	if err != nil || commit.CheckTx.Code != 0 || commit.TxResult.Code != 0 {
-		t.Fatalf("isolated fixture deployment failed: %v (%v)", commit, err)
-	}
-	rawReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+consensus.ApplicationActionHash(wire))
-	var receipt consensus.BFTEVMReceipt
-	if err := json.Unmarshal(rawReceipt, &receipt); err != nil || !consensus.IsNativeAddress(receipt.ContractAddress) {
-		t.Fatalf("read fixture deployment receipt: %s (%v)", rawReceipt, err)
-	}
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	request := func(method, path, body string, status int) []byte {
@@ -104,6 +95,42 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Logf("%s %s status=%d body=%s", method, path, status, bytes.TrimSpace(raw))
 		return raw
 	}
+	mutate := func(route string, signed []byte, action string, status int) (consensus.BFTEVMReceipt, []byte) {
+		t.Helper()
+		body := request(http.MethodPost, route, string(signed), status)
+		var response struct {
+			Receipt        json.RawMessage `json:"receipt"`
+			TruthfulStatus string          `json:"truthfulStatus"`
+		}
+		var receipt consensus.BFTEVMReceipt
+		if err := json.Unmarshal(body, &response); err != nil ||
+			response.TruthfulStatus != "committed-bft-contract-state" ||
+			json.Unmarshal(response.Receipt, &receipt) != nil {
+			t.Fatalf("invalid IDE mutation response: %s (%v)", body, err)
+		}
+		hash := consensus.ApplicationActionHash(signed)
+		if receipt.TxHash != hash || receipt.From != owner || receipt.Action != action ||
+			consensus.ValidateBFTEVMReceipt(receipt) != nil {
+			t.Fatalf("IDE mutation receipt does not match the submitted bytes: %s", response.Receipt)
+		}
+		receiptPath := "/evm/receipts/" + hash
+		committed := queryLoopbackComet(t, ctx, stack.rpc, receiptPath)
+		if !bytes.Equal(response.Receipt, committed) {
+			t.Fatalf("Gateway receipt differs from the committed ABCI receipt for %s", hash)
+		}
+		block, err := stack.rpc.Block(ctx, &receipt.BlockHeight)
+		if err != nil || block == nil || block.Block == nil {
+			t.Fatalf("fixture block read failed: %v", err)
+		}
+		for _, tx := range block.Block.Data.Txs {
+			if bytes.Equal(tx, signed) {
+				return receipt, committed
+			}
+		}
+		t.Fatalf("original signed action is absent from its reported block %d", receipt.BlockHeight)
+		return consensus.BFTEVMReceipt{}, nil
+	}
+	receipt, _ := mutate("/ide/deploy", wire, consensus.ActionIDEContractDeploy, http.StatusCreated)
 	detail := "/ide/contracts/" + receipt.ContractAddress
 	callJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"0x06661abd"}`
 	const call = "/ide/call"
@@ -132,6 +159,55 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatal("unprefixed four-byte selector changed the static read")
 	}
 
+	signCall := func(calldata, key string) []byte {
+		t.Helper()
+		payload := consensus.IDEContractCallPayload{Address: receipt.ContractAddress, Calldata: calldata, IdempotencyKey: key}
+		payload.RequestHash = consensus.IDECallRequestHash(payload.Address, payload.Calldata, payload.IdempotencyKey)
+		tx, err := consensus.NewSignedApplicationAction(signer, network.ChainID, consensus.ActionIDEContractCall, payload, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := consensus.EncodeSignedApplicationAction(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+	const execute = "/ide/execute"
+	noChange := signCall("0x06661abd", "external-abci-ide-read-through-write")
+	rejection := request(http.MethodPost, execute, string(noChange), http.StatusUnprocessableEntity)
+	if !bytes.Contains(rejection, []byte("bounded IDE write call produced no state transition evidence")) {
+		t.Fatalf("unexpected read-only action rejection: %s", rejection)
+	}
+	rejectedPath := "/evm/receipts/" + consensus.ApplicationActionHash(noChange)
+	rejected, err := stack.rpc.ABCIQuery(ctx, rejectedPath, nil)
+	if err != nil || rejected == nil || rejected.Response.Code != 1 || rejected.Response.Log != "EVM receipt not found" {
+		t.Fatalf("rejected action has unexpected receipt response: %v (%v)", rejected, err)
+	}
+	if got := request(http.MethodPost, call, callJSON, http.StatusOK); !bytes.Equal(callBody, got) {
+		t.Fatal("rejected action changed the contract")
+	}
+
+	update := signCall("0x7cf5dab0"+strings.Repeat("0", 63)+"5", "external-abci-ide-increment")
+	written, writtenRaw := mutate(execute, update, consensus.ActionIDEContractCall, http.StatusOK)
+	updatedWord := "0x" + strings.Repeat("0", 63) + "c"
+	if written.To != receipt.ContractAddress || written.EncodedResult != updatedWord ||
+		len(written.StorageWrites) != 1 || written.StorageWrites[0].NewValue != updatedWord ||
+		len(written.Logs) != 1 || len(written.Logs[0].Topics) == 0 {
+		t.Fatalf("unexpected committed counter change: %s", writtenRaw)
+	}
+	detailBody = request(http.MethodGet, detail, "", http.StatusOK)
+	if err := json.Unmarshal(detailBody, &contract); err != nil || contract.LastCallTxHash != written.TxHash ||
+		contract.LastUpdatedHeight != written.BlockHeight ||
+		contract.RuntimeStorage["0x"+strings.Repeat("0", 64)] != updatedWord {
+		t.Fatalf("contract detail does not match committed write: %s (%v)", detailBody, err)
+	}
+	callBody = request(http.MethodPost, call, callJSON, http.StatusOK)
+	if err := json.Unmarshal(callBody, &result); err != nil || result.Address != receipt.ContractAddress ||
+		result.EncodedResult != updatedWord || result.OpcodeStepCount <= 0 {
+		t.Fatalf("static read does not match updated storage: %s (%v)", callBody, err)
+	}
+
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
 	callUnavailable := request(http.MethodPost, call, callJSON, http.StatusBadGateway)
@@ -140,8 +216,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		t.Fatalf("unexpected offline bodies: %s / %s", detailUnavailable, callUnavailable)
 	}
 	stack.stopABCI()
-	stack.restart(commit.Height)
+	stack.restart(written.BlockHeight)
 
+	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
+		t.Fatal("cold restart changed the committed write receipt")
+	}
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
