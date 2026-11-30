@@ -23,7 +23,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	comet := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
 	abci := buildLoopbackCometTestTool(t, "YNX_ABCI_STARTUP_TEST_BINARY", "ynx-abci", "../ynx-abci")
 	gateway := buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
 
 	// This public fixture and all of its state are created in the test.
@@ -127,6 +127,11 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	}
 	missingBody := request(http.MethodGet, missing, "", http.StatusNotFound)
 
+	selectorJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"06661abd"}`
+	if !bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) {
+		t.Fatal("unprefixed four-byte selector changed the static read")
+	}
+
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
 	callUnavailable := request(http.MethodPost, call, callJSON, http.StatusBadGateway)
@@ -139,6 +144,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
+		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
 		!bytes.Equal(missingBody, request(http.MethodGet, missing, "", http.StatusNotFound)) {
 		t.Fatal("cold restart changed an IDE read")
 	}
