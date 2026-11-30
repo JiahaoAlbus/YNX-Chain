@@ -175,7 +175,8 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 
 func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 	t.Chdir(t.TempDir())
-	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
+	devnet := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(devnet))
 	defer server.Close()
 	const body = "SpacingDemo { function get() public pure returns (uint256) { return 7; } }"
 	for _, test := range []struct {
@@ -227,12 +228,46 @@ func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 			t.Fatalf("empty source result: %+v", result)
 		}
 	})
-	t.Run("deploy-still-requires-contract", func(t *testing.T) {
-		for _, source := range []string{"interface Example {}", "library Example {}"} {
-			result := preflightContract("Example", "pragma solidity ^0.8.24; "+source, false)
-			if result.OK || !reflect.DeepEqual(result.Errors, []string{"source must contain a Solidity contract declaration"}) {
-				t.Fatalf("deployment preflight accepted %q: %+v", source, result)
+	t.Run("deploy-preflight", func(t *testing.T) {
+		const deployer = "ynx_ide_preflight_fixture"
+		baseURL := server.URL + "/ide/deploy"
+		for _, tc := range []struct{ source, message string }{
+			{" \t", "source is required"},
+			{"pragma solidity ^0.8.24; interface Example {}", "source must contain a Solidity contract declaration"},
+			{"pragma solidity ^0.8.24; library Example {}", "source must contain a Solidity contract declaration"},
+			{"// contract Example {}", "source must contain a Solidity contract declaration"},
+		} {
+			var result compileResult
+			doJSON(t, http.MethodPost, baseURL, map[string]string{"deployer": deployer, "name": "Example", "source": tc.source}, http.StatusBadRequest, &result)
+			if result.OK || result.Name != "Example" || !reflect.DeepEqual(result.Errors, []string{tc.message}) ||
+				!reflect.DeepEqual(result.Compiler, chain.SolidityCompilerConfig()) || !strings.Contains(result.TruthfulNote, "preflight") {
+				t.Fatalf("unexpected deployment preflight response: %+v", result)
 			}
+		}
+		const source = "  pragma solidity ^0.8.24; contract Example { uint256 public count; constructor(uint256 initial) { count = initial; } }\n"
+		var rejected struct{ Error string }
+		doJSON(t, http.MethodPost, baseURL, map[string]string{"deployer": deployer, "name": "Example", "source": source}, http.StatusBadRequest, &rejected)
+		if rejected.Error != "insufficient balance for contract deployment fee" {
+			t.Fatalf("unexpected valid-source rejection: %+v", rejected)
+		}
+		if _, err := devnet.Faucet(deployer, 100); err != nil {
+			t.Fatal(err)
+		}
+		var deployed struct {
+			Contract    chain.ContractArtifact
+			Transaction chain.Transaction
+		}
+		doJSON(t, http.MethodPost, baseURL, map[string]any{"deployer": deployer, "name": "Example", "source": source, "constructorArgs": []string{"7"}}, http.StatusCreated, &deployed)
+		contract := deployed.Contract
+		word := "0x" + strings.Repeat("0", 64)
+		if contract.Address == "" || contract.Name != "Example" || contract.SourceHash != chain.AnalyzeContractSource("Example", source).SourceHash ||
+			contract.RuntimeStorage[word] != word[:len(word)-1]+"7" || deployed.Transaction.Fee != 10 {
+			t.Fatalf("unexpected deployment: %+v", deployed)
+		}
+		var stored chain.ContractArtifact
+		doJSON(t, http.MethodGet, server.URL+"/contracts/"+contract.Address, nil, http.StatusOK, &stored)
+		if !reflect.DeepEqual(stored, contract) {
+			t.Fatalf("stored contract differs from deployment: %+v", stored)
 		}
 	})
 	t.Run("name-discovery", func(t *testing.T) {

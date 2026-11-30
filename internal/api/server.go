@@ -2402,6 +2402,11 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Compiler = chain.SolidityCompilerConfig()
 		return result
 	}
+	result.OK = true
+	if !checkTarget {
+		// Deployment assembles its artifact after checking the deployer.
+		return result
+	}
 	if !declarations.hasPragma {
 		result.Warnings = append(result.Warnings, "missing pragma solidity declaration")
 	}
@@ -2416,7 +2421,6 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		}
 	}
 	artifact := chain.AnalyzeContractSource(name, trimmed)
-	result.OK = true
 	result.SourceHash = artifact.SourceHash
 	result.BytecodeHash = artifact.BytecodeHash
 	result.DeployedBytecodeHash = artifact.DeployedBytecodeHash
@@ -2428,7 +2432,7 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 	result.CompilerArtifact = artifact.CompilerArtifact
 	if result.CompilerArtifact != nil {
 		result.TruthfulNote = "Local devnet source preflight matched bytecode from an existing pinned Solidity compiler artifact."
-	} else if checkTarget && !findUniqueName && !declarations.hasRequestedName {
+	} else if !findUniqueName && !declarations.hasRequestedName {
 		result.Warnings = append(result.Warnings, "source does not declare the requested name "+name)
 	}
 	result.CompilerExecutionStatus = artifact.CompilerExecutionStatus
