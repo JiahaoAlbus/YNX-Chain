@@ -90,6 +90,29 @@ test('different open editor models receive independent automatic draft checkpoin
  second.document.text='second updated';second.document.version++;second.changes.fire();await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;
  entries=(await store.list()).entries;assert.deepEqual(entries.map(entry=>entry.text).sort(),['first auto','second updated']);first.widget.dispose();second.widget.dispose();await recovery.serial;
 });
+test('a saved separate editor retires only its confirmed matching automatic backup',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-saved-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const resource={toString:()=> 'untitled:auto-saved'},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,changes};};
+ const first=make('primary remains dirty'),second=make('secondary saved'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),recovery=new DraftRecoveryContribution({all:views},createDraftApi(store),{warn(){}},{});
+ recovery.track(first.widget);recovery.track(second.widget);await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;assert.equal((await store.list()).entries.length,2);
+ second.document.dirty=false;second.document.version++;second.changes.fire();await recovery.serial;
+ assert.deepEqual((await store.list()).entries.map(entry=>entry.text),['primary remains dirty']);assert.equal(first.document.dirty,true);
+ first.widget.dispose();second.widget.dispose();await recovery.serial;
+});
+test('a separate backup removal with a lost receipt is not dispatched again',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-remove-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:separate-remove-unknown',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];
+ const make=text=>{const changes=new Emitter(),document={dirty:true,version:1,text,getText(){return this.text;},onContentChanged:changes.event,onDirtyChanged:changes.event};
+  const widget=new EditorWidget({node:globalThis.document.createElement('div'),document,isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:editorEvents.event,onFocusChanged:editorEvents.event,onDidChangeReadOnly:editorEvents.event,dispose(){}},{});views.push(widget);return{widget,document,changes};};
+ const first=make('primary'),second=make('separate'),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),api=createDraftApi(store),lost=Error('original removal reply lost');let attempts=0;
+ const service={...api,async removeSnapshot(target,expected){if(target!==uri){attempts++;await api.removeSnapshot(target,expected);throw lost;}return api.removeSnapshot(target,expected);}};
+ const recovery=new DraftRecoveryContribution({all:views},service,{warn(){}},{});recovery.track(first.widget);recovery.track(second.widget);
+ try{await new Promise(resolve=>setTimeout(resolve,250));await recovery.serial;second.document.dirty=false;second.document.version++;second.changes.fire();await recovery.serial;
+  second.changes.fire();await recovery.serial;assert.equal(attempts,1);await assert.rejects(recovery.flush(),error=>error===lost);assert.ok((await store.list()).entries.some(entry=>entry.text==='primary'));
+ }finally{first.widget.dispose();second.widget.dispose();await recovery.serial;}
+});
 test('an unknown separate-model backup is never replayed after its receipt is lost',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-separate-unknown-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const workspace=join(root,'workspace'),profile=join(root,'profile');await mkdir(workspace);await mkdir(profile);const uri='untitled:auto-unknown',resource={toString:()=>uri},editorEvents=new Emitter(),views=[];

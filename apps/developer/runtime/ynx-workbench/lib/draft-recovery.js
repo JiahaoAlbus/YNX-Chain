@@ -417,6 +417,7 @@ class DraftRecoveryContribution {
     const schedule=()=>{
       this.changeGeneration++;clearTimeout(monitor.timer);
       if(document.dirty)monitor.timer=setTimeout(()=>this.checkpointSeparate(widget,monitor),200);
+      else this.retireSeparate(widget,monitor);
     };
     monitor.content=document.onContentChanged(schedule);monitor.dirty=document.onDirtyChanged(schedule);
     if(document.dirty)schedule();
@@ -433,6 +434,16 @@ class DraftRecoveryContribution {
       const saved={uri:monitor.uri,text,baseHash:null},expected=this.snapshots.get(monitor.uri)||null;
       this.remember(saved,await this.service.upsertSnapshot(saved,expected),expected);
       monitor.confirmed={version,text};
+    });
+  }
+  retireSeparate(widget,monitor) {
+    this.enqueue(monitor.uri,async()=>{
+      const document=monitor.document,expected=this.snapshots.get(monitor.uri),confirmed=monitor.confirmed;
+      if(!monitor.live || widget.isDisposed || widget.editor.document!==document || document.dirty || !expected || !confirmed ||
+         expected.entry.text!==confirmed.text || document.getText()!==confirmed.text)return;
+      const receipt=this.confirmRemoval(await this.service.removeSnapshot(monitor.uri,expected),expected);
+      this.advanceGeneration(receipt);if(this.snapshots.get(monitor.uri)===expected)this.snapshots.delete(monitor.uri);
+      if(monitor.confirmed===confirmed)monitor.confirmed=undefined;
     });
   }
   captureSeparate(widget,uri,record,queue) {
