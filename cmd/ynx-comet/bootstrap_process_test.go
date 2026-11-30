@@ -113,6 +113,7 @@ func TestBootstrapCometProcessCommitsAndColdRestarts(t *testing.T) {
 func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
 	txTool := buildLoopbackCometTestTool(t, "YNX_CONSENSUS_TX_STARTUP_TEST_BINARY", "ynx-consensus-tx", "../ynx-consensus-tx")
+	gatewayTool := buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
 	f := newCometJournalFixture(t)
 	const layout = "block-journal"
 	config, options := bootstrapStartupFixtureWithHRS(t, f, layout, false)
@@ -246,17 +247,36 @@ func TestBootstrapCometProcessReadBoundAbsentWholeOwner(t *testing.T) {
 		t.Logf("read-pq-whole-account %s: %s", status, bytes.TrimSpace(raw))
 		return raw
 	}
+	originalGenesis, err := os.ReadFile(config.GenesisFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins := consensus.ConsensusBootstrapPins{
+		OriginalGenesisHash: options.originalGenesisHash, CometGenesisSHA256: options.genesisHash,
+		MigrationStateHash: options.migrationHash,
+	}
+	gateway := startLoopbackWalletGateway(t, ctx, gatewayTool, rpcURL)
+	metadata := gateway.checkNativeBootstrap(t, ctx, originalGenesis, f.migration.Network.ChainID, pins, height, appHash)
 	before := read(rpcURL, "absent")
 	if !bytes.Equal(read(routedRPC, "absent"), before) {
 		t.Fatal("configured RPC route changed the original Whole account absence")
 	}
 	stop()
+	gateway.checkUnavailableNativeBootstrap(t, ctx)
 	read(routedRPC, "unknown")
 	stopCold := startLoopbackCometProcess(t, ctx, binary, args, client)
 	if !bytes.Equal(read(routedRPC, "absent"), before) {
 		t.Fatal("cold restart changed original Whole account absence")
 	}
+	after := gateway.checkNativeBootstrap(t, ctx, originalGenesis, f.migration.Network.ChainID, pins, height, appHash)
+	if !bytes.Equal(metadata, after) {
+		t.Fatal("cold restart changed the native transfer metadata")
+	}
 	stopCold()
+	currentGenesis, err := os.ReadFile(config.GenesisFile())
+	if err != nil || !bytes.Equal(originalGenesis, currentGenesis) {
+		t.Fatalf("readonly flow changed the original Genesis file: %v", err)
+	}
 	saved, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(saved, wire) {
 		t.Fatalf("read-only observation changed the original signed Whole: %v", err)

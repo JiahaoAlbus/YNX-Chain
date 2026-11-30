@@ -5,16 +5,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 )
 
@@ -88,6 +92,68 @@ func (g *loopbackWalletGateway) read(t *testing.T, ctx context.Context, method s
 		t.Fatalf("unexpected Wallet Gateway envelope for %s: HTTP %s result=%s error=%+v", method, response.Status, rpc.Result, rpc.Error)
 	}
 	return rpc
+}
+
+func (g *loopbackWalletGateway) readBootstrap(t *testing.T, ctx context.Context, path string, status int, limit int64) (http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(g.endpoint, "/evm")+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := g.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || len(raw) == 0 || int64(len(raw)) > limit || response.StatusCode != status ||
+		response.Header.Get("Content-Type") != "application/json" || response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected bootstrap read %s: HTTP %d, %d bytes, %v", path, response.StatusCode, len(raw), err)
+	}
+	return response.Header, raw
+}
+
+func (g *loopbackWalletGateway) checkNativeBootstrap(t *testing.T, ctx context.Context, source []byte, chainID int64, pins consensus.ConsensusBootstrapPins, height int64, appHash string) []byte {
+	t.Helper()
+	headers, genesis := g.readBootstrap(t, ctx, "/node/consensus-genesis", http.StatusOK, consensus.MaxCometGenesisBytes)
+	digest := sha256.Sum256(genesis)
+	if !bytes.Equal(genesis, source) || hex.EncodeToString(digest[:]) != pins.CometGenesisSHA256 ||
+		headers.Get("X-YNX-Comet-Genesis-SHA256") != pins.CometGenesisSHA256 ||
+		headers.Get("X-YNX-Observation-Height") != strconv.FormatInt(height, 10) {
+		t.Fatal("Gateway did not return the original pinned Genesis bytes and observation height")
+	}
+	_, raw := g.readBootstrap(t, ctx, "/node/native-transfer-metadata", http.StatusOK, 16<<10)
+	var response struct {
+		Metadata            chain.NativeTransferMetadata
+		Source              string
+		Identity            consensus.PQWalletIdentityView
+		IndependentFinality *bool
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.Source != "configured-abci-bootstrap" ||
+		response.IndependentFinality == nil || *response.IndependentFinality ||
+		chain.ValidateNativeTransferMetadata(response.Metadata, chainID, pins.OriginalGenesisHash) != nil ||
+		consensus.ValidatePQWalletIdentityView(response.Identity, height) != nil ||
+		response.Identity.NativeChainID != chainID || response.Identity.NativeGenesisHash != pins.OriginalGenesisHash ||
+		response.Identity.CometGenesisSHA256 != pins.CometGenesisSHA256 ||
+		response.Identity.MigrationStateHash != pins.MigrationStateHash || response.Identity.CurrentStateAppHash != appHash {
+		t.Fatalf("native metadata did not bind to the original bootstrap and application checkpoint: %s (%v)", raw, err)
+	}
+	t.Logf("Gateway native bootstrap: genesis SHA-256=%x height=%d appHash=%s metadata SHA-256=%x",
+		digest, height, appHash, sha256.Sum256(raw))
+	return raw
+}
+
+func (g *loopbackWalletGateway) checkUnavailableNativeBootstrap(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for _, path := range []string{"/node/consensus-genesis", "/node/native-transfer-metadata"} {
+		headers, raw := g.readBootstrap(t, ctx, path, http.StatusBadGateway, 4096)
+		var body map[string]string
+		if err := json.Unmarshal(raw, &body); err != nil || len(body) != 1 || body["error"] == "" ||
+			headers.Get("X-YNX-Comet-Genesis-SHA256") != "" || headers.Get("X-YNX-Observation-Height") != "" {
+			t.Fatalf("Gateway returned bootstrap data with Comet stopped at %s: %s", path, raw)
+		}
+		t.Logf("Gateway native bootstrap unavailable: GET %s returned HTTP 502", path)
+	}
 }
 
 func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Context, owner string, expected consensus.ConsensusBootstrapPins, checkpoint loopbackCometCheckpoint) json.RawMessage {
