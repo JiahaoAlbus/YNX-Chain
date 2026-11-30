@@ -125,6 +125,87 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestIDECompiledBitmask(t *testing.T) {
+	const artifactPath = "ide-bitmask.json"
+	fixture, err := os.ReadFile("testdata/" + artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct{ MethodIdentifiers map[string]string }
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	artifact := ContractArtifact{
+		Address: address, ArtifactKind: contractPinnedArtifactKind,
+		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
+	}
+	for _, name := range []string{"merge", "toggle"} {
+		signature := name + "(uint256,uint256)"
+		selector := compiled.MethodIdentifiers[signature]
+		if len(selector) != 8 {
+			t.Fatalf("missing compiler selector for %s", signature)
+		}
+		artifact.Functions = append(artifact.Functions, ContractFunctionABI{
+			Name: name, Signature: signature, Selector: "0x" + selector,
+			StateMutability: "pure", BytecodeSelectorMatched: true,
+			Inputs: []ContractEventInput{{Type: "uint256"}, {Type: "uint256"}}, Outputs: []string{"uint256"},
+		})
+	}
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = artifact
+	word := func(suffix string) string { return strings.Repeat("0", 64-len(suffix)) + suffix }
+	top := "8" + strings.Repeat("0", 63)
+	max := strings.Repeat("f", 64)
+	for _, tc := range []struct{ name, method, left, right, want string }{
+		{"merge-overlap", "merge", word("aa"), word("cc"), word("ee")},
+		{"toggle-overlap", "toggle", word("aa"), word("cc"), word("66")},
+		{"merge-top-bit", "merge", top, word("1"), top[:63] + "1"},
+		{"toggle-top-bit", "toggle", top, max, "7" + max[1:]},
+		{"toggle-self", "toggle", max, max, word("0")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := compiled.MethodIdentifiers[tc.method+"(uint256,uint256)"]
+			decimal, ok := new(big.Int).SetString(tc.want, 16)
+			if !ok {
+				t.Fatal("invalid expected word")
+			}
+			got, err := devnet.CallContract(address, "0x"+selector+tc.left+tc.right)
+			if err != nil || got.ReturnValue != decimal.String() || got.EncodedResult != "0x"+tc.want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want ABI word %s", got, err, tc.want)
+			}
+		})
+	}
+	t.Run("opcode-boundary", func(t *testing.T) {
+		const selector = "0x12345678"
+		const caller = "0x0000000000000000000000000000000000000001"
+		for _, opcode := range []string{"17", "18"} {
+			if _, err := runStaticEVMSubset("0x5f"+opcode, selector, nil, true); err == nil || err.Error() != "stack underflow" {
+				t.Errorf("IDE short stack for 0x%s returned %v", opcode, err)
+			}
+			code := "0x5f5f" + opcode + "60005260206000f3"
+			want := "unsupported opcode 0x" + opcode + " in local EVM subset"
+			if _, _, err := CallBoundedContract(code, selector, nil); err == nil || err.Error() != want {
+				t.Errorf("ordinary static call for 0x%s returned %v", opcode, err)
+			}
+			if _, _, err := CallBoundedContractAs(code, selector, caller, nil); err == nil || err.Error() != want {
+				t.Errorf("static call with caller for 0x%s returned %v", opcode, err)
+			}
+			if _, err := runStatefulEVMSubset(code, selector, caller, nil); err == nil || err.Error() != want {
+				t.Errorf("stateful call for 0x%s returned %v", opcode, err)
+			}
+		}
+	})
+}
+
 func TestIDECompiledSignedGetter(t *testing.T) {
 	const artifactPath = "ide-signed-getter.json"
 	const signature = "sample(int8)"

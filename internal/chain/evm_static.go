@@ -201,6 +201,18 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.stack = append(vm.stack, new(big.Int).And(a, b))
+		case op == 0x17 && vm.allowIDEOpcodes: // OR
+			a, b, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			vm.stack = append(vm.stack, new(big.Int).Or(a, b))
+		case op == 0x18 && vm.allowIDEOpcodes: // XOR
+			a, b, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			vm.stack = append(vm.stack, new(big.Int).Xor(a, b))
 		case op == 0x19 && vm.allowIDEOpcodes: // NOT
 			value, err := vm.pop()
 			if err != nil {
