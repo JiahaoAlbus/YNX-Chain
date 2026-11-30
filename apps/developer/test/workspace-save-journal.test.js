@@ -95,11 +95,22 @@ test('coordinator recovers the original before allowing a later workspace save',
     const first = createWorkspaceSaveCoordinator('fixture-project', request);
     assert.equal((await first.save(0, workspace)).state, 'unknown');
     const later = { ...workspace, files: { 'a.ts': 'later' } }, restarted = createWorkspaceSaveCoordinator('fixture-project', request);
-    const recovered = await restarted.save(0, later);
+    const recovered = await restarted.recover();
     assert.equal(recovered.state, 'recovered'); assert.equal(recovered.workspace.files['a.ts'], 'original'); assert.equal(writes, 1);
+    assert.equal((await restarted.recover()).state, 'recovered');
+    assert.equal(writes, 1);
+    await restarted.confirmSaved(recovered.intent);
     const saved = await restarted.save(recovered.workspace.revision, later);
     assert.equal(saved.state, 'saved'); assert.equal(saved.workspace.files['a.ts'], 'later'); assert.equal(writes, 2);
   } finally { await new Promise(resolve => server.close(resolve)); store.close(); }
+});
+
+test('recovery with no original record performs no mutation', async () => {
+  const calls = [];
+  const request = async (_url, init) => { calls.push(init.method || 'GET'); return new Response(JSON.stringify({ protocolVersion: 'ynx-code/v1', pending: null }), { status: 200 }); };
+  const coordinator = createWorkspaceSaveCoordinator('fixture-project', request);
+  assert.deepEqual(await coordinator.recover(), { state: 'idle' });
+  assert.deepEqual(calls, ['GET']);
 });
 
 test('a different save cannot share an in-flight save acknowledgement', async () => {
