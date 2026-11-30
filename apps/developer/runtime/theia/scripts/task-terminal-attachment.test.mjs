@@ -24,6 +24,16 @@ test('a real Theia PTY close reaches its original terminal exit watcher', {skip:
  try{await closeOwnedTerminal(widget,server,terminal.id,4000,true);await exit;assert.equal(observed?.terminalId,terminal.id);assert.doesNotThrow(()=>beginOwnedTerminalStart(widget));}
  finally{listener.dispose();if(!observed){terminal.kill();await exit;}await rm(root,{recursive:true,force:true});}
 });
+test('real Theia startup retires its original PTY after output connection timeout', {skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node'),{TerminalWatcher}=require('@theia/terminal/lib/common/terminal-watcher'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-start-proof-')),logger={debug(){},info(){},warn(){},error(){}},manager=new ProcessManager(logger),watcher=new TerminalWatcher(),server=new BaseTerminalServer(manager,logger);
+ const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:root,env:process.env,cols:80,rows:24}},manager,new MultiRingBuffer({size:4096}),logger);
+ const exit=new Promise(resolve=>terminal.terminal.onExit(resolve));let observed=false;const listener=watcher.onTerminalExit(event=>{if(event.terminalId===terminal.id)observed=true;});server.setClient(watcher.getTerminalClient());server.postCreate(terminal);
+ class Widget{}Widget.prototype.start=actualStart;installOn(Widget.prototype,30);const widget=new Widget();
+ Object.assign(widget,{options:{},kind:'user',terminalWatcher:watcher,shellTerminalServer:server,logger,createTerminal:async()=>terminal.id,resizeTerminalProcess(){},connectTerminalProcess(){this.waitForConnection=new Deferred();},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}},onDidDispose(){return{dispose(){}};}});Object.defineProperty(widget,'terminalId',{get(){return this._terminalId;}});
+ try{await assert.rejects(widget.start(),/output connection timed out/i);await exit;assert.equal(observed,true);assert.doesNotThrow(()=>beginOwnedTerminalStart(widget));}
+ finally{listener.dispose();if(!observed){terminal.kill();await exit;}await rm(root,{recursive:true,force:true});}
+});
 test('a close request receipt alone does not prove the original shell exited',async()=>{
  const listeners=new Set(),widget={terminalWatcher:{onTerminalExit(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},server={async close(){}};
  const closing=closeOwnedTerminal(widget,server,17,10000,true);await new Promise(resolve=>setImmediate(resolve));
