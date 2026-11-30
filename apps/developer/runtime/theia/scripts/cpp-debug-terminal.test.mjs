@@ -229,6 +229,18 @@ test('a debug session id changed after binding cannot terminate or retire its or
  await assert.rejects(h.contribution.release(id),/session identity.*changed/i);assert.deepEqual(terminated,[]);assert.equal(h.counts().close,1);
  h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));assert.equal(h.contribution.records.has(id),true);session.id='original';h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));await assert.rejects(h.contribution.release(id),/session identity.*changed/i);assert.equal(h.contribution.records.has(id),true);assert.deepEqual(terminated,[]);
 });
+test('changed C++ session launch identity cannot terminate the previously bound session',async()=>{
+ for(const mutate of [s=>{s.configuration.__ynxCppRunId='different';},s=>{s.configuration.type='other';},s=>{s.options.workspaceFolderUri='file:///other';}]){
+  const h=setup(),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(value){terminated.push(value);}};await h.contribution.prepare(id,'/project');
+  const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){callback();}};h.created.fire(session);mutate(session);
+  await assert.rejects(h.contribution.release(id),/session identity.*changed/i);assert.deepEqual(terminated,[]);assert.equal(h.contribution.records.has(id),true);
+ }
+});
+test('a destruction notice with a replaced run id remains unknown even if restored later',async()=>{
+ const h=setup();await h.contribution.prepare(id,'/project');const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){assert.fail('unknown session was stopped');}};
+ h.created.fire(session);session.configuration.__ynxCppRunId='other';h.destroyed.fire(session);session.configuration.__ynxCppRunId=id;h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.contribution.records.has(id),true);await assert.rejects(h.contribution.release(id),/session identity.*changed/i);
+});
 test('a mismatched destruction notice cannot later retire the original session by restoring its id',async()=>{
  const h=setup();await h.contribution.prepare(id,'/project');const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){assert.fail('unknown session was stopped');}};
  h.created.fire(session);session.id='replacement';h.destroyed.fire(session);session.id='original';h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));

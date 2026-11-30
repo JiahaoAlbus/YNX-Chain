@@ -13,18 +13,22 @@ class CppDebugTerminalContribution {
       // session that first bound this terminal.
       if (record.session && record.session !== session) return;
       record.session = session;
-      if (!Object.hasOwn(record, 'sessionId')) record.sessionId = session.id;
+      if (!Object.hasOwn(record, 'sessionId')) {
+        record.sessionId = session.id;
+        record.sessionBinding = { runId: session.configuration.__ynxCppRunId, type: session.configuration.type, workspace: session.options?.workspaceFolderUri };
+      }
       if (record.ended) void this.stopSession(record).catch(error => this.reportCleanup(record, error));
     });
     let destruction;
     try { destruction = this.sessions.onDidDestroyDebugSession(session => {
-      const id = session.configuration?.__ynxCppRunId, record = this.records.get(id);
+      const direct = this.records.get(session.configuration?.__ynxCppRunId);
+      const record = direct?.session === session ? direct : [...this.records.values()].find(candidate => candidate.session === session);
       if (record?.session === session) {
-        if (record.sessionIdentityError || typeof record.sessionId !== 'string' || !record.sessionId || session.id !== record.sessionId) {
+        if (record.sessionIdentityError || !this.matchesSession(record, session)) {
           record.sessionIdentityError ||= Error('C/C++ debug session identity changed.');
           this.reportCleanup(record, record.sessionIdentityError); return;
         }
-        record.destroyed = true; void this.release(id, true).catch(error => this.reportCleanup(record, error));
+        record.destroyed = true; void this.release(record.sessionBinding.runId, true).catch(error => this.reportCleanup(record, error));
       }
     }); } catch (error) { creation.dispose(); throw error; }
     this.creation = creation; this.destruction = destruction; this.initialized = true;
@@ -106,6 +110,11 @@ class CppDebugTerminalContribution {
       timer = setTimeout(() => { onTimeout(); reject(Error(message)); }, this.cleanupTimeoutMs);
     })]).finally(() => clearTimeout(timer));
   }
+  matchesSession(record, session) {
+    const binding = record.sessionBinding;
+    return record.session === session && typeof record.sessionId === 'string' && !!record.sessionId && session.id === record.sessionId && !!binding &&
+      session.configuration?.__ynxCppRunId === binding.runId && session.configuration?.type === binding.type && session.options?.workspaceFolderUri === binding.workspace;
+  }
   async stopSession(record) {
     if (record.destroyed || !record.session) return;
     if (record.stopPromise) return record.stopPromise;
@@ -114,15 +123,15 @@ class CppDebugTerminalContribution {
     if (typeof record.sessionId !== 'string' || !record.sessionId) throw Error('C/C++ debug session identity is missing');
     const sessionId = record.sessionId;
     const identityChanged = () => record.sessionIdentityError ||= Error('C/C++ debug session identity changed.');
-    if (session.id !== sessionId) throw identityChanged();
+    if (!this.matchesSession(record, session)) throw identityChanged();
     const terminateOriginal = () => {
-      if (record.session !== session || session.id !== sessionId) throw identityChanged();
+      if (!this.matchesSession(record, session)) throw identityChanged();
       return this.sessions.debug.terminateDebugSession(sessionId);
     };
     let expired = false;
     const operation = Promise.resolve().then(async () => {
       let termination;
-      if (record.session !== session || session.id !== sessionId) throw identityChanged();
+      if (!this.matchesSession(record, session)) throw identityChanged();
       // Match the retained Theia manager's stop callback, awaiting its exact
       // backend cleanup rather than accidentally terminating a current session.
       await session.stop(false, () => {
@@ -132,6 +141,7 @@ class CppDebugTerminalContribution {
       });
       if (!termination && !record.destroyed && !expired) termination = Promise.resolve().then(terminateOriginal);
       await termination;
+      if (!expired && !this.matchesSession(record, session)) throw identityChanged();
     });
     record.stopPromise = this.boundedCleanup(operation, 'C/C++ debug stop timed out; its outcome is unconfirmed.', () => { expired = true; });
     // A failed response can follow a dispatched disconnect or termination.
