@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/chain"
+	"golang.org/x/crypto/sha3"
 )
 
 func TestIDEDevnetEthCallReadCompatibility(t *testing.T) {
@@ -527,6 +529,25 @@ func TestIDEDevnetReadSelfCodeSize(t *testing.T) {
 		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
 			"to": artifact.Address, "data": "0x" + methods["size()"],
 		}, "latest"}, fmt.Sprintf("0x%064x", size))
+	})
+	t.Run("bytecode-hash", func(t *testing.T) {
+		code, err := hex.DecodeString(strings.TrimPrefix(fixture.DeployedBytecode, "0x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha3.NewLegacyKeccak256()
+		_, _ = digest.Write(code)
+		want := "0x" + hex.EncodeToString(digest.Sum(nil))
+		var got chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "codeHash",
+		}, http.StatusOK, &got)
+		if got.ReturnValue != want || got.EncodedResult != want {
+			t.Fatalf("unexpected hash preview: %+v", got)
+		}
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + methods["codeHash()"],
+		}, "latest"}, want)
 	})
 	t.Run("complete-bytecode", func(t *testing.T) {
 		var got chain.ContractCallResult

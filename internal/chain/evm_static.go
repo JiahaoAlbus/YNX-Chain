@@ -194,6 +194,7 @@ var ideSmallStackWords = func() [256]big.Int {
 }()
 
 func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
+	var selfCodeHash *big.Int
 	for vm.pc < len(code) {
 		vm.steps++
 		if vm.steps > maxEVMSubsetSteps {
@@ -610,7 +611,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			clear(target[copied:])
 		case op == 0x38 && vm.allowIDEOpcodes: // CODESIZE
 			vm.stack = append(vm.stack, big.NewInt(int64(len(code))))
-		case op == 0x3b && vm.allowIDEOpcodes: // EXTCODESIZE
+		case (op == 0x3b || op == 0x3f) && vm.allowIDEOpcodes: // EXTCODESIZE, EXTCODEHASH
 			target, err := vm.pop()
 			if err != nil {
 				return evmStaticResult{}, err
@@ -618,7 +619,15 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if err := vm.checkIDESelfCodeTarget(target); err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.pushIDEUint64(uint64(len(code)))
+			if op == 0x3b {
+				vm.pushIDEUint64(uint64(len(code)))
+				continue
+			}
+			// The code and the digest word are immutable for this execution.
+			if selfCodeHash == nil {
+				selfCodeHash = new(big.Int).SetBytes(legacyKeccak256(code))
+			}
+			vm.stack = append(vm.stack, selfCodeHash)
 		case op == 0x3d && vm.allowIDEOpcodes: // RETURNDATASIZE
 			// The buffer starts empty, and this interpreter has no child calls.
 			vm.pushIDEUint64(0)

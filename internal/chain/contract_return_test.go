@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/sha3"
 )
 
 func TestContractABIDynamicReturn(t *testing.T) {
@@ -1151,12 +1153,12 @@ func TestIDECompiledReturnDataSize(t *testing.T) {
 
 func TestIDECompiledSelfCodeSize(t *testing.T) {
 	const artifactPath = "ide-self-code-size.json"
-	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 5)
+	devnet, address, methods := ideCompiledABIFixture(t, artifactPath, 7)
 	bytecode, ok := hardhatDeployedBytecode(artifactPath)
 	if !ok || len(bytecode) < 4 {
 		t.Fatal("missing fixture runtime bytecode")
 	}
-	for _, signature := range []string{"size()", "operandSize(uint256)", "otherSize()", "codeBytes()", "codeSlice(uint256)"} {
+	for _, signature := range []string{"size()", "operandSize(uint256)", "otherSize()", "codeBytes()", "codeSlice(uint256)", "codeHash()", "operandCodeHash(uint256)"} {
 		if len(methods[signature]) != 8 {
 			t.Fatalf("missing compiler selector for %s", signature)
 		}
@@ -1177,6 +1179,41 @@ func TestIDECompiledSelfCodeSize(t *testing.T) {
 			}
 		})
 	}
+	t.Run("hash-runtime", func(t *testing.T) {
+		runtime, err := hex.DecodeString(bytecode[2:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha3.NewLegacyKeccak256()
+		_, _ = digest.Write(runtime)
+		want := "0x" + hex.EncodeToString(digest.Sum(nil))
+		for _, method := range []string{
+			"codeHash", "0x" + methods["codeHash()"],
+			"0x" + methods["operandCodeHash(uint256)"] + strings.Repeat("f", 24) + address[2:],
+		} {
+			got, err := devnet.CallContract(address, method)
+			if err != nil || got.EncodedResult != want || got.ReturnValue != want ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Errorf("runtime hash for %s returned %+v (%v), want %s", method, got, err, want)
+			}
+		}
+	})
+	t.Run("hash-scope", func(t *testing.T) {
+		method := "0x" + methods["operandCodeHash(uint256)"] + fmt.Sprintf("%064x", 2)
+		got, err := devnet.CallContract(address, method)
+		if err == nil || err.Error() != "external contract code is unavailable in local IDE preview" || got.EncodedResult != "" {
+			t.Errorf("other-address hash returned %+v (%v)", got, err)
+		}
+		const code = "0x60013f5f5260205ff3"
+		const calldata = "0x12345678"
+		const unsupported = "unsupported opcode 0x3f in local EVM subset"
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("bounded static call returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
 	t.Run("copy-self-code", func(t *testing.T) {
 		raw, err := hex.DecodeString(bytecode[2:])
 		if err != nil {
