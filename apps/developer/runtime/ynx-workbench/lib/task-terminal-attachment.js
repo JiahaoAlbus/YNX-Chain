@@ -161,8 +161,9 @@ function installOn(prototype, timeoutMs = 10000) {
     if (this.options?.isPseudoTerminal) return start.apply(this, args);
     const server = this.shellTerminalServer, widget = this;
     const started = Date.now();
-    let failed = false, creationDispatched = false, attachmentStarted = false, startConnectionLost = false;
+    let failed = false, creationDispatched = false, attachmentStarted = false, startConnectionLost = false, startObserverActive = true;
     const startConnectionSubscription = typeof server.onDidCloseConnection === 'function' ? server.onDidCloseConnection(() => {
+      if (!startObserverActive) return;
       startConnectionLost = true;
       const pending = widget.waitForConnection;
       if (attachmentStarted && pending?.promise) {
@@ -320,6 +321,9 @@ function installOn(prototype, timeoutMs = 10000) {
       throw error;
     }
     finally {
+      // A broken subscription may continue delivering after dispose throws.
+      // It belongs to this start and must not touch a later connection.
+      startObserverActive = false;
       try { startConnectionSubscription?.dispose?.(); } catch (_) { logConnection(widget, 'warn', 'Terminal connection observer could not be removed.'); }
       if (this.shellTerminalServer === wrapped) this.shellTerminalServer = server;
       if (this.connectionProvider === connections) this.connectionProvider = provider;

@@ -245,6 +245,17 @@ test('old open rejection cannot reject replacement start Deferred',async()=>{
  await assert.rejects(f.widget.start(17),/timed out/);f.widget.attachTerminal=async()=>17;const next=f.widget.start(17);rejectOld(Error('late old failure'));await next;assert.equal(attempt,2);
 });
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+test('a stale connection observer cannot reject a later terminal start',async()=>{
+ const f=fixture({kind:'user'}),observers=[];let opens=0,finishSecond;
+ f.widget.shellTerminalServer.onDidCloseConnection=fn=>{observers.push(fn);return{dispose(){throw Error('observer disposal failed');}};};
+ f.widget.createTerminal=async()=>17;
+ f.widget.connectTerminalProcess=function(){
+  if(++opens===1)this.waitForConnection={promise:Promise.resolve(),reject(){}};
+  else {let reject;const promise=new Promise((resolve,fail)=>{finishSecond=resolve;reject=fail;});this.waitForConnection={promise,reject};}
+ };
+ await f.widget.start();const next=f.widget.start();await flush();assert.equal(opens,2);
+ observers[0]();finishSecond();await next;assert.equal(f.widget.terminalId,17);
+});
 test('overlapping real starts restore original services and preserve order',async()=>{
  const f=fixture({kind:'user'}),creates=[];const server=f.widget.shellTerminalServer,provider={openChannel:async()=>{}};f.widget.connectionProvider=provider;
  f.widget.createTerminal=()=>new Promise(resolve=>creates.push(resolve));
