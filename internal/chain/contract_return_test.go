@@ -64,6 +64,22 @@ func TestContractABIDynamicReturn(t *testing.T) {
 		})
 	}
 
+	t.Run("interpreter-bytes-display", func(t *testing.T) {
+		for _, encoded := range []string{
+			"0x", abiZeroWord[:len(abiZeroWord)-2], abiZeroWord,
+			encode(""), encode("\x00\xff"), encode(strings.Repeat("\xab", 2048)),
+			"0x" + abiWord(64) + valid[66:],
+			valid[:66] + abiWord(33) + valid[130:],
+			valid[:66] + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16) + valid[130:],
+			valid[:len(valid)-2] + "01", valid + abiWord(0), valid[:len(valid)-2],
+		} {
+			want := decodeContractReturn(encoded, []string{"bytes"})
+			if got := (evmStaticResult{EncodedResult: encoded}).dynamicBytesReturn(); got != want {
+				t.Errorf("interpreter display of %d bytes differs from the ABI decoder", len(encoded)/2-1)
+			}
+		}
+	})
+
 	t.Run("local-static-call", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {

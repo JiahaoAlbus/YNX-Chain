@@ -18,6 +18,33 @@ type evmStaticResult struct {
 	StepCount     int
 }
 
+// dynamicBytesReturn uses the canonical lowercase hex produced by the interpreter.
+func (result evmStaticResult) dynamicBytesReturn() string {
+	const prefix = len("0x")
+	const headerEnd = prefix + 2*abiDynamicHeaderBytes
+	encoded := result.EncodedResult
+	if len(encoded) < prefix+64 {
+		return ""
+	}
+	if len(encoded) < headerEnd {
+		return encoded
+	}
+	var header [abiDynamicHeaderBytes]byte
+	if _, err := hex.Decode(header[:], []byte(encoded[prefix:headerEnd])); err != nil {
+		return ""
+	}
+	tail := encoded[headerEnd:]
+	size, ok := abiDynamicBytesSize(header[:], hex.DecodedLen(len(tail)))
+	if !ok {
+		return encoded
+	}
+	end := hex.EncodedLen(size)
+	if strings.Count(tail[end:], "0") != len(tail)-end {
+		return encoded
+	}
+	return "0x" + tail[:end]
+}
+
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")

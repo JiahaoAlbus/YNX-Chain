@@ -2955,7 +2955,9 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 						// The IDE has a single display field. Keep the full ABI data
 						// when it represents multiple outputs.
 						returnValue := staticResult.EncodedResult
-						if len(candidate.Outputs) <= 1 {
+						if len(candidate.Outputs) == 1 && candidate.Outputs[0] == "bytes" {
+							returnValue = staticResult.dynamicBytesReturn()
+						} else if len(candidate.Outputs) <= 1 {
 							returnValue = decodeContractReturn(staticResult.EncodedResult, candidate.Outputs)
 						}
 						return ContractCallResult{
@@ -5371,27 +5373,35 @@ func encodeABIDynamicBytes(data []byte) string {
 }
 
 func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {
-	const wordSize = 32
-	if len(payload) < abiDynamicHeaderBytes || payload[wordSize-1] != wordSize ||
-		bytes.Count(payload[:wordSize-1], []byte{0}) != wordSize-1 {
+	if len(payload) < abiDynamicHeaderBytes {
 		return nil, false
 	}
-	const lengthOffset = abiDynamicHeaderBytes - 8
-	if bytes.Count(payload[wordSize:lengthOffset], []byte{0}) != lengthOffset-wordSize {
-		return nil, false
-	}
-	length := binary.BigEndian.Uint64(payload[lengthOffset:abiDynamicHeaderBytes])
 	tail := payload[abiDynamicHeaderBytes:]
-	if length > uint64(len(tail)) {
-		return nil, false
-	}
-	size := int(length)
-	padding := tail[size:]
-	if len(padding) != (wordSize-size%wordSize)%wordSize ||
-		bytes.Count(padding, []byte{0}) != len(padding) {
+	size, ok := abiDynamicBytesSize(payload[:abiDynamicHeaderBytes], len(tail))
+	if !ok || bytes.Count(tail[size:], []byte{0}) != len(tail)-size {
 		return nil, false
 	}
 	return tail[:size], true
+}
+
+func abiDynamicBytesSize(header []byte, tailSize int) (int, bool) {
+	const wordSize = 32
+	if header[wordSize-1] != wordSize || bytes.Count(header[:wordSize-1], []byte{0}) != wordSize-1 {
+		return 0, false
+	}
+	const lengthOffset = abiDynamicHeaderBytes - 8
+	if bytes.Count(header[wordSize:lengthOffset], []byte{0}) != lengthOffset-wordSize {
+		return 0, false
+	}
+	length := binary.BigEndian.Uint64(header[lengthOffset:])
+	if length > uint64(tailSize) {
+		return 0, false
+	}
+	size := int(length)
+	if tailSize-size != (wordSize-size%wordSize)%wordSize {
+		return 0, false
+	}
+	return size, true
 }
 
 func fixedBytesABIWidth(output string) int {
