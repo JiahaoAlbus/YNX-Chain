@@ -3,11 +3,14 @@ package consensus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
 	"strconv"
 	"time"
+
+	abci "github.com/cometbft/cometbft/abci/types"
 )
 
 const MaxFeeHistoryPageSize = 1000
@@ -15,6 +18,21 @@ const MaxFeeHistoryPageSize = 1000
 var feeEventIDPattern = regexp.MustCompile(`^fee_[0-9a-f]{24}$`)
 
 func IsFeeEventID(id string) bool { return feeEventIDPattern.MatchString(id) }
+
+func queryFeeEvent(response *abci.ResponseQuery, id string, events []BFTFeeEvent) (*abci.ResponseQuery, error) {
+	for i := range events {
+		if events[i].ID == id {
+			payload, err := json.Marshal(events[i])
+			if err != nil {
+				return nil, err
+			}
+			response.Key, response.Value = []byte(id), payload
+			return response, nil
+		}
+	}
+	response.Code, response.Log = 1, "Fee event not found"
+	return response, nil
+}
 
 var ErrFeeHistoryCursor = errors.New("fee history cursor does not match an event for this filter")
 

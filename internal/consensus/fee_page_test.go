@@ -9,6 +9,29 @@ import (
 	abci "github.com/cometbft/cometbft/abci/types"
 )
 
+func TestFeeEventQueryPreservesCommittedDetail(t *testing.T) {
+	const lookup = "fee_000000000000000000000002"
+	first := BFTFeeEvent{ID: "fee_000000000000000000000001", GrossFeeYNXT: 1}
+	want := BFTFeeEvent{ID: lookup, GrossFeeYNXT: 7, RecordedAt: time.Unix(100, 0).UTC()}
+	app := &Application{committed: CommittedState{Height: 42, FeeEvents: []BFTFeeEvent{first, want}}}
+	response, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees/ " + lookup + " "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 0 || response.Height != 42 || string(response.Key) != lookup {
+		t.Fatalf("wrong fee detail envelope: %+v", response)
+	}
+	var got BFTFeeEvent
+	if err := json.Unmarshal(response.Value, &got); err != nil || got != want {
+		t.Fatalf("wrong fee detail: %+v, %v", got, err)
+	}
+	missing, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees/fee_ffffffffffffffffffffffff"})
+	if err != nil || missing.Code != 1 || missing.Log != "Fee event not found" ||
+		missing.Height != 42 || len(missing.Key) != 0 || len(missing.Value) != 0 {
+		t.Fatalf("wrong missing fee response: %+v, %v", missing, err)
+	}
+}
+
 func TestFeeHistoryPageReturnsBoundedCommittedProjection(t *testing.T) {
 	const payer = "0x0000000000000000000000000000000000000001"
 	const other = "0x0000000000000000000000000000000000000002"

@@ -522,7 +522,7 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		response.Value, _ = json.Marshal(a.committed.FeeEvents)
 		return response, nil
 	case strings.HasPrefix(req.Path, "/economics/fees/"):
-		return queryPayRecord(response, strings.TrimPrefix(req.Path, "/economics/fees/"), a.committed.FeeEvents, func(v BFTFeeEvent) string { return v.ID }, "Fee event")
+		return queryFeeEvent(response, strings.TrimSpace(strings.TrimPrefix(req.Path, "/economics/fees/")), a.committed.FeeEvents)
 	case req.Path == "/quant/mandates":
 		response.Value, _ = json.Marshal(a.committed.StrategyMandates)
 		return response, nil
