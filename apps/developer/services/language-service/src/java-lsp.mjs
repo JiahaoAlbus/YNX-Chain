@@ -16,7 +16,7 @@ export async function runJavaLanguageRequest(request, options) {
     initializeTimeoutMs: 45_000,
     requestTimeoutMs: 30_000,
     diagnosticsTimeoutMs: 12_000,
-    diagnosticsAccept: (items) => items.some((item) => String(item.code) !== "16"),
+    diagnosticsAccept: (items) => items.length === 0 || items.some((item) => String(item.code) !== "16"),
     openDelayMs: 1_500,
     completionAttempts: 4,
     completionRetryMs: 500,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawn } from "node:child_process";
 import { resolveExecutable } from "../../workspace-agent/src/sandbox.mjs";
 import { runJavaLanguageRequest } from "../src/java-lsp.mjs";
 
@@ -8,6 +9,21 @@ const eclipseProject = {
   "java-project/.project": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><projectDescription><name>ynx-java</name><buildSpec><buildCommand><name>org.eclipse.jdt.core.javabuilder</name><arguments/></buildCommand></buildSpec><natures><nature>org.eclipse.jdt.core.javanature</nature></natures></projectDescription>\n",
   "java-project/.classpath": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><classpath><classpathentry kind=\"src\" path=\"src\"/><classpathentry kind=\"con\" path=\"org.eclipse.jdt.launching.JRE_CONTAINER\"/><classpathentry kind=\"output\" path=\"/.ynx-build/java-lsp-bin\"/></classpath>\n",
 };
+
+for (const scenario of ["empty", "provisional"]) test(`Java diagnostics accept ${scenario} publication`, async () => {
+  const source = `let b=Buffer.alloc(0);const send=m=>{const r=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(r)+'\\r\\n\\r\\n'+r)};process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return;const n=Number(/Content-Length:\\s*(\\d+)/i.exec(b.subarray(0,i).toString())[1]);if(b.length<i+4+n)return;const m=JSON.parse(b.subarray(i+4,i+4+n));b=b.subarray(i+4+n);if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{capabilities:{}}:null});if(m.method==='textDocument/didOpen'){const uri=m.params.textDocument.uri;if(${scenario === "provisional"})send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri,diagnostics:[{code:'16',message:'initializing'}]}});send({jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri,diagnostics:${scenario === "empty" ? "[]" : "[{code:'100',message:'actual problem'}]"}}});}if(m.method==='exit')process.exit(0);}});`;
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(Error("diagnostics did not settle")), 3500); let child;
+  try {
+    const result = await runJavaLanguageRequest({ files: { "Main.java": "class Main {}" }, activePath: "Main.java", operation: "diagnostics" }, {
+      signal: controller.signal, processFactory: async () => {
+        child = spawn(process.execPath, ["-e", source], { stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+        return { child, visibleRoot: "/fixture", executable: process.execPath, sandbox: { kind: "fixture" } };
+      },
+    });
+    assert.deepEqual(result.result.map(item => item.code), scenario === "empty" ? [] : ["100"]);
+    assert.ok(child.exitCode !== null || child.signalCode !== null);
+  } finally { clearTimeout(timer); }
+});
 
 test("Eclipse JDT LS provides real Java editing intelligence and diagnostics", { skip: !jdtls }, async () => {
   const files = {
