@@ -4,8 +4,21 @@ import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {createServer,createConnection} from 'node:net';
 import {once} from 'node:events';
+import {registerHooks} from 'node:module';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,assertJsDebugLaunchActive} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
+
+test('current JavaScript supervisor loads with the retained sealed PTY dependency contract',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-js-old-pty-')),stub=join(root,'legacy.mjs'),url=new URL('./local-js-debug-session.mjs?retained-pty-compat',import.meta.url).href;
+ await writeFile(stub,'export async function loadSealedDebugPty() { return {}; }\n');
+ const hook=registerHooks({resolve(specifier,context,next){if(context.parentURL===url && specifier==='./local-debug-session.mjs')return next(pathToFileURL(stub).href,context);return next(specifier,context);}});
+ try{const current=await import(url);assert.equal(typeof current.createJsDebugSessionSupervisor,'function');assert.equal(typeof current.createJsDebugRpcQueue,'function');}
+ finally{hook.deregister();await rm(root,{recursive:true,force:true});}
+});
 
 test('JavaScript debug socket rejects invalid input before any queued launch',async()=>{
  let started=0,failures=0;const server=createServer(socket=>{

@@ -6,11 +6,20 @@ import { join, resolve, relative, dirname, isAbsolute, sep } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
-import { loadSealedDebugPty, createDebugRpcQueue } from './local-debug-session.mjs';
+import { loadSealedDebugPty } from './local-debug-session.mjs';
 import { assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 const exec = promisify(execFile), MAX_FRAME = 1024 * 1024;
 export function createJsDebugRpcQueue(receive, isClosed, fail) {
-  return createDebugRpcQueue(receive, isClosed, fail, { maxBytes: MAX_FRAME });
+  let queue=Promise.resolve(),pending=0,bytes=0,failed=false;
+  const abort=error=>{if(!failed){failed=true;fail(error);}};
+  return line=>{
+    if(failed||isClosed())return Promise.resolve();
+    const size=Buffer.byteLength(line,'utf8');
+    if(pending>=1024||size>MAX_FRAME||bytes+size>MAX_FRAME){abort(Error('JavaScript debug RPC queue exceeded its bound'));return Promise.resolve();}
+    pending++;bytes+=size;
+    queue=queue.then(async()=>{try{if(!failed&&!isClosed())await receive(JSON.parse(line));}finally{pending--;bytes-=size;}}).catch(abort);
+    return queue;
+  };
 }
 export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) throw Error('JavaScript debug connection closed before preparation');
