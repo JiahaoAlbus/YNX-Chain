@@ -79,7 +79,10 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Address, input.Calldata = strings.ToLower(strings.TrimSpace(input.Address)), strings.ToLower(strings.TrimSpace(input.Calldata))
-	if !consensus.IsNativeAddress(input.Address) || len(input.Calldata) < 10 || len(input.Calldata) > 8194 || len(input.Calldata)%2 != 0 {
+	// Keep the original length bounds and support for unprefixed bytes.
+	canonicalCalldata := "0x" + strings.TrimPrefix(input.Calldata, "0x")
+	if !consensus.IsNativeAddress(input.Address) || len(input.Calldata) < 10 || len(input.Calldata) > 8194 ||
+		!isCanonicalEVMData(canonicalCalldata, 4, 4097) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
 		return
 	}

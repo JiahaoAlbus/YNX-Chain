@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,11 +99,17 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		{name: "other-runtime-mode", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", "other", 45, "")},
 		{name: "invalid-result-data", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "not hex", chain.BoundedContractRuntimeMode, 45, "")},
 		{name: "non-integer-step-count", address: deployed.ContractAddress, calldata: "0x06661abd", upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", chain.BoundedContractRuntimeMode, 0.5, "")},
+		{name: "normalized-calldata", address: strings.ToUpper(deployed.ContractAddress), calldata: " 0X06661ABD ", app: cold, status: 200},
+		{name: "long-unprefixed-calldata", address: deployed.ContractAddress, calldata: "06661abd00", app: cold, status: 200},
+		{name: "invalid-calldata-hex", address: deployed.ContractAddress, calldata: "0x06661abg", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newABCICometFixture(t, tc.app, height)
+			var upstreamCalls atomic.Int32
+			path := "/ide/call/" + strings.ToLower(tc.address) + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", "/ide/call/"+tc.address+"/"+tc.calldata) {
+				upstreamCalls.Add(1)
+				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) {
 					t.Errorf("unexpected Comet request: %s", r.URL)
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -122,8 +129,12 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 			body := fmt.Sprintf(`{"address":%q,"calldata":%q}`, tc.address, tc.calldata)
 			response := httptest.NewRecorder()
 			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/ide/call", strings.NewReader(body)))
-			if response.Code != tc.status {
-				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body)
+			wantCalls := int32(1)
+			if tc.status == http.StatusBadRequest {
+				wantCalls = 0
+			}
+			if response.Code != tc.status || upstreamCalls.Load() != wantCalls {
+				t.Fatalf("status = %d, want %d, upstream calls = %d, want %d: %s", response.Code, tc.status, upstreamCalls.Load(), wantCalls, response.Body)
 			}
 			if tc.status == http.StatusOK {
 				var result map[string]any
