@@ -1602,10 +1602,9 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
-		input, err := normalizeIDEReadAddress(input)
 		var ok bool
 		caller, ok = parseIDECallAddress(input)
-		if err != nil || !ok {
+		if !ok {
 			writeError(w, http.StatusBadRequest, "IDE call caller must be a 20-byte hex address")
 			return
 		}
@@ -2215,12 +2214,19 @@ func evmTx(tx chain.Transaction) map[string]any {
 }
 
 func parseIDECallAddress(input string) ([20]byte, bool) {
+	var address [20]byte
 	input = strings.TrimSpace(input)
+	if isIDENativeAddress(input) {
+		normalized, err := accountaddress.Decode(input)
+		if err != nil {
+			return address, false
+		}
+		input = normalized
+	}
 	digits, prefixed := strings.CutPrefix(input, "0x")
 	if !prefixed {
 		digits, prefixed = strings.CutPrefix(input, "0X")
 	}
-	var address [20]byte
 	if !prefixed || len(digits) != hex.EncodedLen(len(address)) {
 		return address, false
 	}

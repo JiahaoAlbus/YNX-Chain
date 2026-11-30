@@ -285,14 +285,28 @@ func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
 		t.Fatal("missing compiler selector for currentCaller()")
 	}
 	const caller = "0x000102030405060708090a0b0c0d0e0f10111213"
+	nativeCaller, err := accountaddress.Encode(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeTarget, err := accountaddress.Encode(artifact.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badChecksum := nativeCaller[:len(nativeCaller)-1] + "q"
+	if badChecksum == nativeCaller {
+		badChecksum = nativeCaller[:len(nativeCaller)-1] + "p"
+	}
 	zeroAddress := "0x" + strings.Repeat("0", 40)
-	for _, tc := range []struct{ name, from, want string }{
-		{"explicit-caller", caller, caller[2:]},
-		{"copied-address", " " + strings.ToUpper(caller) + " ", caller[2:]},
-		{"zero-address", zeroAddress, zeroAddress[2:]},
+	for _, tc := range []struct{ name, from, target, want string }{
+		{"explicit-caller", caller, artifact.Address, caller[2:]},
+		{"copied-address", " " + strings.ToUpper(caller) + " ", artifact.Address, caller[2:]},
+		{"zero-address", zeroAddress, artifact.Address, zeroAddress[2:]},
+		{"native-caller", nativeCaller, artifact.Address, caller[2:]},
+		{"native-caller-and-target", " " + strings.ToUpper(nativeCaller) + " ", nativeTarget, caller[2:]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := map[string]string{"to": artifact.Address, "data": "0x" + selector, "from": tc.from}
+			call := map[string]string{"to": tc.target, "data": "0x" + selector, "from": tc.from}
 			assertRPCResultValue(t, server.URL, "eth_call", []any{call, "latest"}, "0x"+strings.Repeat("0", 24)+tc.want)
 		})
 	}
@@ -311,6 +325,7 @@ func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
 		from any
 	}{
 		{"blank-caller", " "}, {"short-caller", "0x1234"}, {"non-hex-caller", "0xg" + caller[3:]}, {"number-caller", 123}, {"null-caller", nil},
+		{"native-caller-mixed-case", "Y" + nativeCaller[1:]}, {"native-caller-bad-checksum", badChecksum},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var response map[string]any
@@ -328,13 +343,15 @@ func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
 		cfg.IsPublicNet = true
 		public := httptest.NewServer(NewServer(chain.NewDevnet(cfg)))
 		defer public.Close()
-		var response map[string]any
-		call := map[string]string{"to": artifact.Address, "data": "0x" + selector, "from": caller}
-		doRPC(t, public.URL, "eth_call", []any{call, "latest"}, &response)
-		rpcError, ok := response["error"].(map[string]any)
-		if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
-			rpcError["message"] != "eth_call from is supported only on the local devnet" {
-			t.Fatalf("unexpected response on public-network configuration: %v", response)
+		for _, from := range []string{caller, nativeCaller} {
+			var response map[string]any
+			call := map[string]string{"to": artifact.Address, "data": "0x" + selector, "from": from}
+			doRPC(t, public.URL, "eth_call", []any{call, "latest"}, &response)
+			rpcError, ok := response["error"].(map[string]any)
+			if _, hasResult := response["result"]; hasResult || !ok || rpcError["code"] != float64(-32602) ||
+				rpcError["message"] != "eth_call from is supported only on the local devnet" {
+				t.Fatalf("unexpected response on public-network configuration: %v", response)
+			}
 		}
 	})
 
