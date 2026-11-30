@@ -106,7 +106,7 @@ test('actual Chinese bundle localizes tree, configuration and refusal while mani
   await writeFile(join(f.root, 'Counter.sol'), 'user bytes'); await f.commands.get('ynx.createSolidityTemplate')();
   assert.equal(f.errors[0], 'Counter.sol 已存在，未修改任何文件。');
   assert.equal(await readFile(join(f.root, 'Counter.sol'), 'utf8'), 'user bytes');
-  assert.equal(manifest.version, '0.2.35'); assert.equal(manifest.l10n, './l10n');
+  assert.equal(manifest.version, '0.2.36'); assert.equal(manifest.l10n, './l10n');
   const texts = [manifest.displayName, manifest.description, ...manifest.contributes.commands.map(command => command.title), ...Object.values(manifest.contributes.views).flat().map(view => view.name)];
   for (const text of texts) { assert.match(text, /^%.*%$/); const key = text.slice(1, -1); assert.ok(english[key]); assert.ok(chinese[key]); }
 });

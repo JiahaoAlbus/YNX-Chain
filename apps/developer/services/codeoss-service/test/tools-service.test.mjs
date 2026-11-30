@@ -338,6 +338,7 @@ test('versioned Tools upgrade preserves legacy extension files and installs the 
  t.after(()=>fs.rm(root,{recursive:true,force:true}));const previous=join(root,'extensions','ynx.ynx-tools-0.2.0','src');await fs.mkdir(previous,{recursive:true});await writeFile(join(previous,'guards.cjs'),'previous candidate preserved');const legacy=join(root,'extensions','ynx.ynx-tools-0.1.0','src');await fs.mkdir(legacy,{recursive:true});await writeFile(join(legacy,'guards.cjs'),'legacy user file preserved');
  const lastRelease=join(root,'extensions','ynx.ynx-tools-0.2.3','src');await fs.mkdir(lastRelease,{recursive:true});await writeFile(join(lastRelease,'extension.cjs'),'previous installed user changes preserved');
  const priorCopy=join(root,'extensions','ynx.ynx-tools-0.2.4','src');await fs.mkdir(priorCopy,{recursive:true});await writeFile(join(priorCopy,'extension.cjs'),'0.2.4 installed user draft preserved');
+ const previousCurrent=join(root,'extensions','ynx.ynx-tools-0.2.35','src');await fs.mkdir(previousCurrent,{recursive:true});await writeFile(join(previousCurrent,'extension.cjs'),'0.2.35 original installation preserved');
  const priorBrand=join(root,'extensions','ynx.ynx-developer-brand-0.1.1');await fs.mkdir(priorBrand,{recursive:true});await writeFile(join(priorBrand,'ynx-logo.png'),'preserved previous brand');
  await prepareCoreProject({projectDirectory:root});
  assert.equal(await readFile(join(priorBrand,'ynx-logo.png'),'utf8'),'preserved previous brand');
@@ -351,6 +352,8 @@ test('versioned Tools upgrade preserves legacy extension files and installs the 
  assert.equal(await readFile(join(legacy,'guards.cjs'),'utf8'),'legacy user file preserved');
  assert.equal(await readFile(join(lastRelease,'extension.cjs'),'utf8'),'previous installed user changes preserved');
  assert.equal(await readFile(join(priorCopy,'extension.cjs'),'utf8'),'0.2.4 installed user draft preserved');
+ assert.equal(await readFile(join(previousCurrent,'extension.cjs'),'utf8'),'0.2.35 original installation preserved');
+ assert.match(await readFile(join(current,'src','run-command-handler.cjs'),'utf8'),/createRunCommandHandler/);
 });
 
 test('review and execution use the configured model and preserve it in saved records', async t => {
