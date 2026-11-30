@@ -93,6 +93,29 @@ test('late debugger activation after owner disposal never enters the official la
  const work=f.run(true),observed=work.then(value=>value,error=>error);await entered;for(const item of f.context.subscriptions)item.dispose();reply();await observed;
  assert.equal(f.calls.length,0,'disposed owner must not start a new debug/terminal process');
 }));
+test('a stalled debugger activation reports the delay without replaying activation or launching later',t=>fixture(async f=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  let enter,reply,activations=0,outcome;const entered=new Promise(resolve=>enter=resolve),waiting=new Promise(resolve=>reply=resolve);
+  f.vscode.extensions.getExtension=()=>({activate:()=>{activations++;enter();return waiting;}});
+  const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});void run().then(value=>outcome={value},error=>outcome={error});await entered;
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));assert.match(outcome?.error?.message||'',/activation.*unconfirmed/i);assert.equal(f.calls.length,0);
+  await assert.rejects(run(),/activation.*unconfirmed/i);assert.equal(activations,1);
+  reply();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);assert.equal(await run(),true);assert.equal(activations,2);assert.equal(f.calls.length,1);
+ }finally{t.mock.timers.reset();}
+}));
+test('a late activation failure is observed before a replacement runner can retry',t=>fixture(async f=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  let enter,reject,outcome,activations=0;const entered=new Promise(resolve=>enter=resolve),waiting=new Promise((_,fail)=>reject=fail);
+  f.vscode.extensions.getExtension=()=>({activate:()=>{activations++;enter();return waiting;}});
+  const original=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]}),replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+  void original().then(value=>outcome={value},error=>outcome={error});await entered;t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));
+  assert.match(outcome?.error?.message||'',/activation.*unconfirmed/i);await assert.rejects(replacement(),/activation.*unconfirmed/i);assert.equal(activations,1);
+  reject(Error('original activation failed'));await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);
+  f.vscode.extensions.getExtension=()=>({activate:async()=>{activations++;}});assert.equal(await replacement(),true);assert.equal(activations,2);assert.equal(f.calls.length,1);
+ }finally{t.mock.timers.reset();}
+}));
 
 test('owner disposal during JavaScript debugger launch preserves the uncertain session',()=>fixture(async f=>{
  let onStart,onEnd,reply,entered,stops=0,configuration;const warnings=[],ready=new Promise(resolve=>entered=resolve),waiting=new Promise(resolve=>reply=resolve);

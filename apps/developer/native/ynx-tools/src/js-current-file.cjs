@@ -55,6 +55,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
   return async function start(noDebug = false) {
     if (shared.starting || disposed) return false;
     if (shared.unresolved) throw Error('The original JavaScript debug start is unresolved. Review its original session before starting another.', { cause: shared.unresolved.error });
+    if (shared.activation) throw Error('The original JavaScript debugger activation is unconfirmed. Wait for it to finish before retrying.');
     shared.starting = true;
     const request = new AbortController(); pending = request;
     try {
@@ -91,7 +92,17 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       validate();
       const extension = vscode.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Install and enable the JavaScript Debugger extension before running this file.');
-      await waitForSignal(() => { validate(); return extension.activate(); }, request.signal);
+      let activationTimer;
+      try {
+        await waitForSignal(() => {
+          validate();
+          const activation = Promise.resolve().then(() => extension.activate());
+          shared.activation = activation;
+          void activation.then(() => { if (shared.activation === activation) shared.activation = undefined; }, () => { if (shared.activation === activation) shared.activation = undefined; });
+          activationTimer = setTimeout(() => request.abort(Error('JavaScript debugger activation is unconfirmed. Wait for it to finish before retrying.')), 60000); activationTimer.unref?.();
+          return activation;
+        }, request.signal);
+      } finally { clearTimeout(activationTimer); }
       validate();
       const currentLocation = await assertWorkspacePath(originalFile, folderPath);
       if (currentLocation.realWorkspace !== location.realWorkspace || currentLocation.realFile !== location.realFile ||
