@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"slices"
 	"strings"
 )
 
@@ -447,18 +448,12 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {
 	start := intFromBig(offset)
 	end := start + 32
-	if end > cap(vm.memory) {
-		capacity := end
-		if vm.memory == nil {
-			// Reserve the small working area on the first write.
-			capacity = max(256, end)
-		}
-		grown := make([]byte, end, capacity)
-		copy(grown, vm.memory)
-		vm.memory = grown
+	if vm.memory == nil {
+		// Reserve the small working area on the first write.
+		vm.memory = make([]byte, end, max(256, end))
 	} else if end > len(vm.memory) {
 		// Memory starts zeroed and only grows, so its unused capacity is zero.
-		vm.memory = vm.memory[:end]
+		vm.memory = slices.Grow(vm.memory, end-len(vm.memory))[:end]
 	}
 	// The operand stack already holds a normalized 256-bit word.
 	value.FillBytes(vm.memory[start:end])

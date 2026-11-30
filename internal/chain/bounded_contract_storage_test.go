@@ -404,6 +404,23 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			t.Fatalf("unexpected log from untouched memory: %+v (%v)", result, err)
 		}
 	})
+	t.Run("repeated-memory-growth", func(t *testing.T) {
+		const writes, stride = 12, 96
+		var code strings.Builder
+		code.WriteString("0x")
+		expected := make([]byte, writes*stride)
+		for i := range writes {
+			offset := i*stride + 1
+			fmt.Fprintf(&code, "60%02x61%04x52", i+1, offset)
+			expected[offset+31] = byte(i + 1)
+		}
+		fmt.Fprintf(&code, "61%04x5ff3", len(expected))
+		want := "0x" + hex.EncodeToString(expected)
+		got, steps, err := CallBoundedContract(code.String(), "0x00000000", nil)
+		if err != nil || got != want || steps != 3*writes+3 {
+			t.Fatalf("repeated writes did not preserve the original values and zero gaps: %d steps (%v)", steps, err)
+		}
+	})
 	t.Run("log-remains-detached", func(t *testing.T) {
 		// Log the word, overwrite it in memory, and then return the new value.
 		code := "0x" + memory + "60206000a0600060005260206000f3"
