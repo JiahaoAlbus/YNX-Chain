@@ -59,9 +59,14 @@ function createTaskRestoration(options = {}) {
       const current = () => { if (!record.live || records.get(host) !== record) throw Error('Task restoration session changed. Reload the window before retrying.'); };
       record.retire = () => {
         record.live = false;
-        exitEvidence?.dispose(); taskExitEvidence?.dispose();
         fail(Error('Task restoration session changed. Reload the window before retrying.'));
         retire(record.error);
+        let failed = false, firstFailure;
+        for (const observer of [exitEvidence, taskExitEvidence]) {
+          try { observer?.dispose(); }
+          catch (error) { if (!failed) { failed = true; firstFailure = error; } }
+        }
+        if (failed) throw firstFailure;
       };
       const confirmIdentity = execution => {
         const identity=stableJson(execution.task);
@@ -258,8 +263,19 @@ function createTaskRestoration(options = {}) {
     };
     prototype.dispose = function (...args) {
       const record = records.get(this);
-      if (record) { records.delete(this); generation++; record.retire(); }
-      return dispose.apply(this, args);
+      let failed = false, firstFailure;
+      if (record) {
+        records.delete(this); generation++;
+        try { record.retire(); } catch (error) { failed = true; firstFailure = error; }
+      }
+      try {
+        const result = dispose.apply(this, args);
+        if (failed) throw firstFailure;
+        return result;
+      } catch (error) {
+        if (failed && error !== firstFailure) throw new AggregateError([firstFailure, error], 'Task restoration and original session disposal failed.', { cause: firstFailure });
+        throw error;
+      }
     };
   }
   async function waitOriginal(expected) {

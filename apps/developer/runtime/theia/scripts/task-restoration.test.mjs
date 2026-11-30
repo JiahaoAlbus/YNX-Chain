@@ -98,6 +98,7 @@ function fixture(options = {}, restoration = createTaskRestoration()) {
   ext.onDidStartTaskProcess(({ processId }) => trace.push('process:' + processId));
   ext.onDidEndTaskProcess(({ exitCode }) => trace.push('exit:' + exitCode));
   const watcher = new TaskWatcher(), client = watcher.getTaskClient();
+  options.configureWatcher?.(watcher);
   let queries = 0;
   const values = new Map([
     [tokens.TaskProviderRegistry, {}], [tokens.TaskResolverRegistry, {}],
@@ -504,6 +505,22 @@ test('RPC dispose invalidates pending query through the actual rpc.set disposal 
   await assert.rejects(ready, /session changed/);
   query.resolve([{ taskId: 88, config: config() }]); await tick(); await tick();
   assert.deepEqual(f.snapshots, []); assert.equal(f.ext.taskExecutions.length, 0);
+});
+
+test('retiring a pending task query survives observer disposal failure', async t => {
+ const query=deferred(),cleanupFailure=Error('original observer disposal failed'),disposed=[];let armed=false;
+ const f=fixture({query:()=>query.promise,configureWatcher(watcher){
+  for(const key of ['onDidEndTaskProcess','onTaskExit']) {
+   const subscribe=watcher[key];Object.defineProperty(watcher,key,{value:listener=>{
+    const original=subscribe(listener);return {dispose(){original.dispose();if(armed){disposed.push(key);if(key==='onDidEndTaskProcess')throw cleanupFailure;}}};
+   }});
+  }
+ }});t.after(()=>{armed=false;query.resolve([]);f.close();});
+ const ready=f.restoration.wait();await tick();armed=true;
+ assert.throws(()=>f.main.dispose(),error=>error===cleanupFailure);
+ await assert.rejects(ready,/session changed/);
+ assert.ok(disposed.includes('onDidEndTaskProcess'));assert.ok(disposed.includes('onTaskExit'));
+ assert.equal(f.main.toDispose.disposed,true);query.resolve([]);await tick();assert.deepEqual(f.snapshots,[]);
 });
 
 test('dispose during initial ACK rejects pending command and late ACK cannot restore ready state', async t => {
