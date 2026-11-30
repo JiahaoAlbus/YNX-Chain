@@ -40,6 +40,10 @@ export function createTerminalSyncTracker(sync: (revision: number) => void | Pro
     },
   };
 }
+export function recordTerminalSyncEvent(tracker: ReturnType<typeof createTerminalSyncTracker>, event: { type?: unknown; revision?: unknown }): void {
+  if (event.type === 'workspace-synced') tracker.record(event.revision as number);
+  else if (event.type === 'workspace-sync-conflict') tracker.conflict();
+}
 export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
   await stop(id);
   const remote = await load();
