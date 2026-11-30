@@ -116,6 +116,21 @@ test('an unconfirmed Python exit notification retains its first error and is nev
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.deepEqual(widget.exitStatus,{code:17,reason:2});
  assert.throws(()=>f.lifecycle.finish(cap,17),error=>error===failure);assert.equal(deliveries,1);f.lifecycle.onStop();
 });
+test('a replaced terminal widget cannot receive the original Python exit notification',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const client=f.watcher.getTerminalClient.bind(f.watcher);let deliveries=0;f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){deliveries++;client().onTerminalExitChanged(event);}});
+ f.widgets.set(widget.id,{id:widget.id,terminalId:widget.terminalId,isDisposed:false});
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);assert.equal(deliveries,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');assert.equal(widget.exitStatus,undefined);}
+ finally{f.widgets.set(widget.id,widget);f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
+for(const change of ['capability','terminal-id'])test(`a Python exit cannot be delivered after the original ${change} changes`,async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ const originalId=widget._terminalId,originalCapability=widget.options.attributes['ynx-debug-terminal-creation'];let deliveries=0;
+ f.watcher.getTerminalClient=()=>({onTerminalExitChanged(){deliveries++;}});
+ if(change==='capability')widget.options.attributes['ynx-debug-terminal-creation']='replacement';else widget._terminalId=NaN;
+ try{assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);assert.equal(deliveries,0);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
+ finally{widget._terminalId=originalId;widget.options.attributes['ynx-debug-terminal-creation']=originalCapability;f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
 test('unconfirmed Python exit zero cannot be abandoned or killed by lifecycle shutdown',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=f.watcher.getTerminalClient.bind(f.watcher),failure=Error('zero exit outcome unknown');
  widget.closeOnDispose=true;await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);

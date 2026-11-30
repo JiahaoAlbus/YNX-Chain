@@ -137,7 +137,8 @@ class PythonTerminalLifecycle {
   finish(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     if (entry?.phase === 'finish-unknown') throw entry.finishError;
-    if (this.stopped || entry?.phase !== 'running' || !widget || widget.isDisposed || widget.terminalId < 0 ||
+    if (this.stopped || entry?.phase !== 'running' || !widget || widget.isDisposed || this.terminals.getById(widget.id) !== widget ||
+        widget.ownedPythonCreation !== capability || !Number.isSafeInteger(widget.terminalId) || widget.terminalId < 0 ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
     // The session may have just ended normally. Its established creation binding
     // survives that ordering, but cannot be reused after widget close or finish.
