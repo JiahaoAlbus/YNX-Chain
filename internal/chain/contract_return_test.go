@@ -40,6 +40,50 @@ func TestContractUnsignedABIReturnWidths(t *testing.T) {
 	}
 }
 
+func TestContractFixedBytesABIReturn(t *testing.T) {
+	for width := 1; width <= 32; width++ {
+		name := "bytes" + strconv.Itoa(width)
+		t.Run(name, func(t *testing.T) {
+			outputs := []string{name}
+			literal := "0x" + strings.Repeat("aB", width)
+			normalized := strings.ToLower(literal)
+			want := normalized + strings.Repeat("00", 32-width)
+			if got := encodeContractReturn(literal, outputs); got != want {
+				t.Errorf("encoded %s: %q, want %q", literal, got, want)
+			}
+			if got := decodeContractReturn(want, outputs); got != normalized {
+				t.Errorf("decoded %s: %q, want %q", want, got, normalized)
+			}
+			if width < 32 {
+				badPadding := want[:len(want)-2] + "01"
+				if got := decodeContractReturn(badPadding, outputs); got != badPadding {
+					t.Errorf("decoded word with nonzero padding: %q, want original %q", got, badPadding)
+				}
+			}
+			for _, value := range []string{literal + "00", "render()", literal[:len(literal)-1] + "z"} {
+				if got, fallback := encodeContractReturn(value, outputs), evmHexData(value); got != fallback {
+					t.Errorf("encoded unsupported literal %s: %q, want original fallback %q", value, got, fallback)
+				}
+			}
+		})
+	}
+	for _, name := range []string{"bytes", "bytes0", "bytes04", "bytes+4", "bytes33", "bytes4[]"} {
+		outputs := []string{name}
+		const literal = "0x1a2b3c4d"
+		word := literal + strings.Repeat("00", 28)
+		if got, want := encodeContractReturn(literal, outputs), evmHexData(literal); got != want {
+			t.Errorf("encode unsupported %s: %q, want original fallback %q", name, got, want)
+		}
+		if got := decodeContractReturn(word, outputs); got != word {
+			t.Errorf("decode unsupported %s: %q, want original word %q", name, got, word)
+		}
+	}
+	multi := "0x1a2b3c4d" + strings.Repeat("00", 60)
+	if got := decodeContractReturn(multi, []string{"bytes4", "bool"}); got != multi {
+		t.Errorf("decode multiple outputs: %q, want original bytes %q", got, multi)
+	}
+}
+
 func TestContractSignedABIReturnWidths(t *testing.T) {
 	zeroWord := "0x" + strings.Repeat("0", 64)
 	for width := 8; width <= 256; width += 8 {

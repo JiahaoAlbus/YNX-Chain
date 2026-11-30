@@ -4805,6 +4805,16 @@ func encodeContractReturn(value string, outputs []string) string {
 		}
 		return zeroWord
 	}
+	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && width != 0 {
+		digits, ok := strings.CutPrefix(value, "0x")
+		if ok && len(digits) == 2*width {
+			var word [32]byte
+			if _, err := hex.Decode(word[:], []byte(digits)); err == nil {
+				return "0x" + hex.EncodeToString(word[:])
+			}
+		}
+		return evmHexData(value)
+	}
 	width, signed := integerABIType(outputs[0])
 	if width == 0 {
 		return evmHexData(value)
@@ -4872,14 +4882,22 @@ func decodeContractReturn(encoded string, outputs []string) string {
 	if err != nil || len(payload) < 32 {
 		return ""
 	}
-	word := new(big.Int).SetBytes(payload[:32])
+	if width := fixedBytesABIWidth(outputs[0]); len(outputs) == 1 && len(payload) == 32 && width != 0 {
+		for _, padding := range payload[width:] {
+			if padding != 0 {
+				return encoded
+			}
+		}
+		return "0x" + hex.EncodeToString(payload[:width])
+	}
 	if outputs[0] == "bool" {
-		return strconv.FormatBool(word.Sign() != 0)
+		return strconv.FormatBool(new(big.Int).SetBytes(payload[:32]).Sign() != 0)
 	}
 	width, signed := integerABIType(outputs[0])
 	if width == 0 {
 		return encoded
 	}
+	word := new(big.Int).SetBytes(payload[:32])
 	if signed {
 		start := 32 - width/8
 		negative := payload[start]&0x80 != 0
@@ -4897,6 +4915,18 @@ func decodeContractReturn(encoded string, outputs []string) string {
 		}
 	}
 	return word.Text(10)
+}
+
+func fixedBytesABIWidth(output string) int {
+	suffix, ok := strings.CutPrefix(output, "bytes")
+	if !ok || len(suffix) == 0 || len(suffix) > 2 || suffix[0] < '1' || suffix[0] > '9' {
+		return 0
+	}
+	width, err := strconv.Atoi(suffix)
+	if err != nil || width < 1 || width > 32 {
+		return 0
+	}
+	return width
 }
 
 func integerABIType(output string) (width int, signed bool) {

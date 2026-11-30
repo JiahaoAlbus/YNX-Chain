@@ -406,6 +406,36 @@ contract WideResult {
 			})
 		}
 	})
+	t.Run("fixed-bytes-abi-result", func(t *testing.T) {
+		const deployer = "ynx_ide_fixed_bytes_fixture"
+		const source = `pragma solidity ^0.8.24;
+contract FixedBytesResult {
+    function magicWord() public pure returns (bytes4) { return 0x1A2B3C4D; }
+    function marker() public pure returns (bytes1) { return 0x00; }
+}`
+		if _, err := devnet.Faucet(deployer, 100); err != nil {
+			t.Fatal(err)
+		}
+		var deployed struct{ Contract chain.ContractArtifact }
+		doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+			"deployer": deployer, "name": "FixedBytesResult", "source": source,
+		}, http.StatusCreated, &deployed)
+		for _, tc := range []struct{ name, value, word string }{
+			{"magicWord", "0x1A2B3C4D", "0x1a2b3c4d" + strings.Repeat("0", 56)},
+			{"marker", "0x00", "0x" + strings.Repeat("0", 64)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var result chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+					"address": deployed.Contract.Address, "function": tc.name,
+				}, http.StatusOK, &result)
+				if result.ReturnValue != tc.value || result.EncodedResult != tc.word ||
+					result.ExecutionStatus != "source_analyzer_literal_return" {
+					t.Fatalf("unexpected local ABI result: value=%q encoded=%q mode=%q", result.ReturnValue, result.EncodedResult, result.ExecutionStatus)
+				}
+			})
+		}
+	})
 	t.Run("name-discovery", func(t *testing.T) {
 		const ambiguous = "source declares multiple contracts. Provide a contract name for a targeted artifact lookup."
 		const noPragma = "missing pragma solidity declaration"
