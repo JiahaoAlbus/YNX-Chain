@@ -235,7 +235,7 @@ test('the actual backend context keeps project identity and retains legacy compa
  assert.equal(localProjectContext(env,'darwin').projectId,env.YNX_LOCAL_PROJECT_ID);assert.equal(localProjectContext(env,'darwin').workspaceUri,bound.toString());
  delete env.YNX_LOCAL_PROJECT_ID;assert.equal(Object.hasOwn(localProjectContext(env,'darwin'),'projectId'),false);assert.deepEqual(localProjectContext({YNX_WORKSPACE_MODE:'hosted'},'darwin'),{mode:'hosted'});
  const {createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context'),api=createLocalProjectApi({get(){}},class TerminalProcess{},env,'darwin');
- assert.deepEqual(api.getContext(),localProjectContext(env,'darwin'));assert.equal(typeof api.getCppTerminalDevice,'function');assert.equal(typeof api.armCppTerminalExit,'function');assert.equal(typeof api.observeCppTerminalExit,'function');assert.equal(typeof api.terminateCppTerminal,'function');
+ assert.deepEqual(api.getContext(),localProjectContext(env,'darwin'));assert.equal(typeof api.getCppTerminalDevice,'function');assert.equal(typeof api.armCppTerminalExit,'function');assert.equal(typeof api.verifyCppTerminal,'function');assert.equal(typeof api.observeCppTerminalExit,'function');assert.equal(typeof api.terminateCppTerminal,'function');
  assert.match(readFileSync(new URL('../../ynx-workbench/lib/backend-module.js',import.meta.url),'utf8'),/require\('\.\/local-project-context'\)\.createLocalProjectApi\(/);
 });
 test('a backend project identity change at the same path cannot bind the old project',async t=>{

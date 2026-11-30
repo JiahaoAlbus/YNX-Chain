@@ -15,6 +15,7 @@ function createLocalProjectApi(processManager, TerminalProcess, env = process.en
     getCppTerminalDevice: createCppTerminalDevice(processManager, TerminalProcess, env),
     armCppTerminalExit: control.arm,
     observeCppTerminalExit: control.observe,
+    verifyCppTerminal: control.verify,
     terminateCppTerminal: control.terminate,
   });
 }

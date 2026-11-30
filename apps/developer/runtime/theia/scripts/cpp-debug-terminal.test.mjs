@@ -20,7 +20,7 @@ function setup(autoInitialize = true) {
   const terminal = { terminalId: -1, dispose() { disposed.fire(); }, onTerminalDidClose: fn => closed.subscribe(fn), onDidDispose: fn => disposed.subscribe(fn), async start() { this.terminalId = 2; }, shellTerminalServer: { async close() { close++; closed.fire(); } } };
   class URI { constructor(value) { this.value = value; } withScheme() { return this; } toString() { return 'file://' + this.value; } }
   const terminals = { async newTerminal() { return terminal; }, async open() { opens++; } };
-  const context = { async getContext() { return { mode: 'local', workspace: '/project', projectId }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; }, async armCppTerminalExit(_terminalId, request) { return { armed: true, request }; }, async observeCppTerminalExit() { throw Error('C/C++ terminal exit is unconfirmed'); }, async terminateCppTerminal(terminalId, request) { await terminal.shellTerminalServer.close(terminalId); return { exited: true, request }; } };
+  const context = { async getContext() { return { mode: 'local', workspace: '/project', projectId }; }, async getCppTerminalDevice() { return { device: '/dev/ttys001' }; }, async armCppTerminalExit(_terminalId, request) { return { armed: true, request }; }, async verifyCppTerminal(_terminalId, request) { return { alive: true, request }; }, async observeCppTerminalExit() { throw Error('C/C++ terminal exit is unconfirmed'); }, async terminateCppTerminal(terminalId, request) { await terminal.shellTerminalServer.close(terminalId); return { exited: true, request }; } };
   const contribution = new CppDebugTerminalContribution(context, terminals, { debug:{terminateDebugSession:async()=>{}}, onDidCreateDebugSession: fn => created.subscribe(fn), onDidDestroyDebugSession: fn => destroyed.subscribe(fn) }, URI, () => {}); if(autoInitialize)contribution.initialize();
   return { contribution, terminals, terminal, context, created, destroyed, closed, disposed, counts: () => ({close, opens}) };
 }
@@ -72,8 +72,8 @@ test('a fresh backend cannot invent an earlier C++ exit observation',async()=>{
  const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-observer-restart-'));class TerminalProcess{}const terminal=new TerminalProcess();let exit,kills=0;
  terminal.options={command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{YNX_CPP_DEBUG_TERMINAL:id}}};terminal.pid=45;terminal.terminal={ptsName:'/dev/ttys001'};terminal.onExit=fn=>{exit=fn;return{dispose(){}};};terminal.kill=()=>{kills++;};
  const manager={get:()=>terminal},env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace},original=createCppTerminalControl(manager,TerminalProcess,env),restarted=createCppTerminalControl(manager,TerminalProcess,env);
- assert.deepEqual(await original.arm(2,id,workspace),{armed:true,request:id});await assert.rejects(restarted.observe(2,id,workspace),/observer is unavailable/i);assert.equal(kills,0);
- exit({code:0});assert.deepEqual(await original.observe(2,id,workspace),{exited:true,request:id});
+ assert.deepEqual(await original.arm(2,id,workspace),{armed:true,request:id});assert.deepEqual(await original.verify(2,id,workspace),{alive:true,request:id});await assert.rejects(restarted.observe(2,id,workspace),/observer is unavailable/i);assert.equal(kills,0);
+ exit({code:0});assert.deepEqual(await original.observe(2,id,workspace),{exited:true,request:id});await assert.rejects(original.verify(2,id,workspace),/terminal has ended/i);
 });
 test('the actual Theia process manager resolves the genuine C++ holder PTY', {skip:process.platform!=='darwin',timeout:10000},async()=>{
  require('reflect-metadata');const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
@@ -93,8 +93,8 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
   const h=setup();
   const {createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context'),backendApi=createLocalProjectApi(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROJECT_ID:projectId},'darwin');
   const proxy=projectRpc(backendApi);
-  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);h.terminal.start=async function(){this.terminalId=terminal.id;};
-  assert.equal((await h.contribution.prepare(id,workspace)).device,result.device);await h.contribution.release(id,true);await exited;stopped=true;
+  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.verifyCppTerminal=(...args)=>proxy.verifyCppTerminal(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);h.terminal.start=async function(){this.terminalId=terminal.id;};
+  assert.equal((await h.contribution.prepare(id,workspace)).device,result.device);assert.equal(await h.contribution.verify(id),true);await h.contribution.release(id,true);await exited;stopped=true;await assert.rejects(h.contribution.verify(id),/identity changed or ended/i);
   assert.equal(h.counts().close,0);await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);assert.deepEqual(await proxy.terminateCppTerminal(terminal.id,id,workspace),{exited:true,request:id});
  }finally{if(!stopped){terminal.kill();await exited;}terminal.outputStream.destroy();terminal.inputStream.destroy();}
 });
@@ -104,7 +104,7 @@ test('an earlier user terminal close is completed only after the real original P
  const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger),exited=new Promise(resolve=>terminal.terminal.onExit(resolve));let stopped=false,closes=0,kills=0;
  try{const api=createLocalProjectApi(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROJECT_ID:projectId},'darwin'),h=setup();
   const proxy=projectRpc({...api,terminateCppTerminal:(...args)=>{kills++;return api.terminateCppTerminal(...args);}});
-  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);
+  h.context.getContext=()=>proxy.getContext();h.context.getCppTerminalDevice=(...args)=>proxy.getCppTerminalDevice(...args);h.context.armCppTerminalExit=(...args)=>proxy.armCppTerminalExit(...args);h.context.verifyCppTerminal=(...args)=>proxy.verifyCppTerminal(...args);h.context.observeCppTerminalExit=(...args)=>proxy.observeCppTerminalExit(...args);h.context.terminateCppTerminal=(...args)=>proxy.terminateCppTerminal(...args);
   h.terminal.start=async function(){this.terminalId=terminal.id;};h.terminal.shellTerminalServer.close=async value=>{assert.equal(value,terminal.id);closes++;terminal.kill();};
   await h.contribution.prepare(id,workspace);await h.terminal.shellTerminalServer.close(terminal.id);h.closed.fire();await h.contribution.release(id,true);await exited;stopped=true;
   assert.equal(closes,1);assert.equal(kills,0);assert.equal(h.contribution.records.has(id),false);
@@ -159,6 +159,20 @@ test('a stalled C++ device lookup closes the original holder and ignores its lat
  const pending=h.contribution.prepare(id,'/project'),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
  if(outcome==='hung'){release({device:'/dev/ttys001'});await pending.catch(()=>{});}assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/timed out/i);
  release({device:'/dev/ttys001'});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(h.counts(),{close:1,opens:0});
+});
+test('C++ terminal preparation refuses a holder that exits while the panel opens',async()=>{
+ const h=setup();let alive=true,checks=0;h.context.verifyCppTerminal=async (_terminalId,request)=>{checks++;if(!alive)throw Error('C/C++ terminal has ended');return{alive:true,request};};
+ h.terminals.open=async()=>{alive=false;};await assert.rejects(h.contribution.prepare(id,'/project'),/terminal has ended/i);assert.equal(checks,1);assert.equal(h.counts().close,1);
+});
+test('a prepared C++ terminal is rechecked against its backend before debugger launch',async()=>{
+ const h=setup();let alive=true;h.context.verifyCppTerminal=async (_terminalId,request)=>{if(!alive)throw Error('C/C++ terminal has ended');return{alive:true,request};};
+ await h.contribution.prepare(id,'/project');assert.equal(await h.contribution.verify(id),true);alive=false;
+ await assert.rejects(h.contribution.verify(id),/terminal has ended/i);await h.contribution.release(id,true);
+});
+test('a replacement while C++ prelaunch verification is pending cannot authorize the debugger',async()=>{
+ const h=setup();await h.contribution.prepare(id,'/project');let release,entered;const started=new Promise(resolve=>entered=resolve);h.context.verifyCppTerminal=(_terminalId,request)=>{entered();return new Promise(resolve=>release=()=>resolve({alive:true,request}));};
+ const pending=h.contribution.verify(id);await started;h.terminal.terminalId=99;release();await assert.rejects(pending,/identity changed/i);assert.equal(h.counts().opens,1);
+ await assert.rejects(h.contribution.release(id,true),/identity.*changed/i);assert.equal(h.counts().close,0);
 });
 test('the original local context supplies the project identity to C++ terminal preparation',async()=>{
  const {localProjectContext}=require('../../ynx-workbench/lib/local-project-context'),h=setup();

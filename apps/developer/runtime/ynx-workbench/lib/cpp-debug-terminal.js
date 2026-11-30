@@ -35,7 +35,24 @@ class CppDebugTerminalContribution {
   }
   registerCommands(commands) {
     commands.registerCommand({ id: 'ynx.cpp.prepareDebugTerminal' }, { execute: (id, workspace) => this.prepare(id, workspace) });
+    commands.registerCommand({ id: 'ynx.cpp.verifyDebugTerminal' }, { execute: id => this.verify(id) });
     commands.registerCommand({ id: 'ynx.cpp.releaseDebugTerminal' }, { execute: (id, discard) => this.release(id, discard === true) });
+  }
+  async verify(id) {
+    const record = this.records.get(id);
+    const check = () => {
+      const binding = record?.terminalIdentity, terminal = record?.terminal;
+      if (this.stopped || !record || this.records.get(id) !== record || record.ended || record.preparing || !binding || terminal?.terminalId !== binding.id || terminal?.shellTerminalServer !== binding.server)
+        throw Error('C/C++ terminal identity changed or ended');
+    };
+    const project = async () => {
+      const value = await readProjectContext(this.context, this.contextTimeoutMs); check();
+      if (value?.mode !== 'local' || value.workspace !== record.workspace || value.projectId !== record.projectId) throw Error('C/C++ terminal project changed');
+    };
+    check(); await project();
+    const result = await this.boundedCleanup(Promise.resolve().then(() => this.context.verifyCppTerminal(record.terminalIdentity.id, id, record.workspace)), 'C/C++ terminal verification timed out.');
+    check(); if (!result || result.alive !== true || result.request !== id) throw Error('C/C++ terminal liveness is unconfirmed.');
+    await project(); return true;
   }
   async prepare(id, workspace) {
     if (this.stopped || !UUID.test(id || '') || this.records.has(id)) throw Error('C/C++ terminal request is invalid');
@@ -89,6 +106,9 @@ class CppDebugTerminalContribution {
       try { await Promise.race([Promise.resolve().then(() => this.terminals.open(record.terminal, { mode: 'activate', widgetOptions: { area: 'bottom' } })), new Promise((_, reject) => {
         openTimer = setTimeout(() => { record.openUnknown = Error('C/C++ terminal open timed out; its outcome is unconfirmed.'); reject(record.openUnknown); }, this.openTimeoutMs);
       })]); } finally { clearTimeout(openTimer); }
+      await ensureProject(); ensureTerminal();
+      const live = await this.boundedCleanup(Promise.resolve().then(() => this.context.verifyCppTerminal(record.terminalIdentity.id, id, workspace)), 'C/C++ terminal verification timed out.');
+      if (!live || live.alive !== true || live.request !== id) throw Error('C/C++ terminal liveness is unconfirmed.');
       await ensureProject(); ensureTerminal();
       return info;
     } catch (error) { record.ended = true; preparationFailed = true; preparationError = error; throw error; }

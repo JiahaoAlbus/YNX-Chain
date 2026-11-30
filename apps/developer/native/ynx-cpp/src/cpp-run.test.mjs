@@ -31,6 +31,7 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
   if (id === 'ynx.workbench.awaitTaskRestoration') return 1;
   assert.match(request,/^[a-f0-9-]{36}$/);
   if (id === 'ynx.cpp.prepareDebugTerminal') { assert.equal(workspace,root); return {device:'/dev/ttys001'}; }
+  if (id === 'ynx.cpp.verifyDebugTerminal') return true;
   assert.equal(id,'ynx.cpp.releaseDebugTerminal');
  }, registerCommand: (id, handler) => { commands.set(id, handler); return { dispose() {} }; } },
  tasks: { taskExecutions: [], onDidEndTaskProcess: end.event, onDidEndTask: ended.event, fetchTasks: async () => {
@@ -256,6 +257,12 @@ test('native commented empty Theia launch plus VSCode process tasks debugs captu
  for(let i=0;i<2;i++) {f.vscode.window.activeTextEditor={document:f.document};await f.commands.get('ynx.cpp.debugActive')();terminated.fire({workspaceFolder:f.folder,id:'native',configuration:ownedConfiguration});}
  assert.equal(launches,2);assert.deepEqual(f.errors,[]);assert.equal(await readFile(launchPath,'utf8'),bytes);
  await assert.rejects(readFile(join(f.root,'.vscode/launch.json')),{code:'ENOENT'});
+});
+test('generated C++ debug never launches after its prepared terminal has ended',async()=>{
+ const f=await fixture();await writeFile(f.path,'int main(){return 0;}');await mkdir(join(f.root,'.theia'));await writeFile(join(f.root,'.theia/launch.json'),'{"version":"0.2.0","configurations":[]}');
+ f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});f.vscode.tasks.fetchTasks=async()=>{throw Error('unexpected task discovery');};
+ let verifies=0,launches=0,releases=0;const original=f.vscode.commands.executeCommand;f.vscode.commands.executeCommand=async(name,...args)=>{if(name==='ynx.cpp.verifyDebugTerminal'){verifies++;throw Error('C/C++ terminal has ended');}if(name==='ynx.cpp.releaseDebugTerminal')releases++;return original(name,...args);};
+ f.vscode.debug.startDebugging=async()=>{launches++;return true;};await f.commands.get('ynx.cpp.debugActive')();assert.equal(verifies,1);assert.equal(launches,0);assert.equal(releases,1);assert.match(f.errors.join('\n'),/terminal has ended/i);
 });
 test('unsaved or edited empty and JS launch configurations never start the transient debug target',async()=>{
  for(const configurations of [[],[{type:'node',request:'launch',name:'JS',program:'${workspaceFolder}/hello.js'}]]) for(const duringBuild of [false,true]) {

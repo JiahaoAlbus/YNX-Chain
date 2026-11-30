@@ -523,6 +523,10 @@ function registerCppRun(vscode, context, env) {
         const timeout = new Promise(resolve => { owner.onLaunchTimeout = resolve; });
         await owner.debugOutput?.validate(true);
         await validateScope(scope);
+        if (terminalDefault) {
+          if (await vscode.commands.executeCommand('ynx.cpp.verifyDebugTerminal', owner.requestId) !== true) throw Error(t('launchFailed'));
+          await validateScope(scope);
+        }
         scope.restoration.assertCurrent();
         owner.debugStartRequested = true;
         const started = await Promise.race([vscode.debug.startDebugging(scope.folder, { ...selected, __ynxCppRunId: owner.requestId }), timeout]);

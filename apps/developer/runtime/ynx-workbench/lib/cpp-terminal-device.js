@@ -53,6 +53,7 @@ function createCppTerminalControl(processManager, TerminalProcess, env = process
           try { return processManager.get(id) === terminal && original.owned() && terminal.pid === original.pid && terminal.terminal === original.native && original.native?.ptsName === original.device; }
           catch { return false; }
         };
+        entry.current = current;
         try {
           subscription = terminal.onExit(() => {
             exited = true; entry.exited = true; subscription?.dispose();
@@ -71,6 +72,11 @@ function createCppTerminalControl(processManager, TerminalProcess, env = process
   }
   const arm = async (id, request, workspace) => entryFor(id, request, workspace, true).ready;
   const observe = async (id, request, workspace) => { const entry = entryFor(id, request, workspace, false); await entry.ready; return entry.exit; };
+  const verify = async (id, request, workspace) => {
+    const entry = entryFor(id, request, workspace, false); await entry.ready;
+    if (entry.exited || !entry.current?.()) throw Error('C/C++ terminal has ended or changed');
+    return { alive: true, request };
+  };
   const terminate = (id, request, workspace) => {
     let entry;
     try { entry = entryFor(id, request, workspace, true); } catch (error) { return Promise.reject(error); }
@@ -86,7 +92,7 @@ function createCppTerminalControl(processManager, TerminalProcess, env = process
     });
     return entry.termination;
   };
-  return { arm, observe, terminate };
+  return { arm, observe, verify, terminate };
 }
 function createCppTerminalTerminator(processManager, TerminalProcess, env = process.env) { return createCppTerminalControl(processManager, TerminalProcess, env).terminate; }
 module.exports = { createCppTerminalDevice, createCppTerminalControl, createCppTerminalTerminator, UUID };
