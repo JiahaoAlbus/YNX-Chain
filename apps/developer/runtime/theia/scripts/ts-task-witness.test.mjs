@@ -100,6 +100,13 @@ test('EVM cancellation refuses a replaced process inside the original task objec
  let kills=0;const original={pid:3210,id:44,onExit(){return{dispose(){}};}},task={id:7,options:{config},process:original,onExit(){return{dispose(){}};},kill(){kills++;return Promise.resolve();}},manager={get(){return task;}};
  witness.bindManagerTask(manager,task,7);task.process={pid:3211,id:45};await assert.rejects(witness.cancel(request),/original.*unavailable/i);assert.equal(kills,0);
 });
+for(const replacement of ['process','manager','config'])test(`EVM query preserves UNKNOWN when its original ${replacement} is replaced`,()=>{
+ const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
+ const task={id:7,options:{config},process:{pid:3210,id:44,onExit(){return{dispose(){}};}},onExit(){return{dispose(){}};}},manager={current:task,get(){return this.current;}};
+ witness.bindManagerTask(manager,task,7);assert.equal(witness.query(request).status,'running');
+ if(replacement==='process')task.process={pid:3210,id:44};else if(replacement==='manager')manager.current={id:7};else task.options.config={...config};
+ assert.deepEqual(witness.query(request),{request,status:'unknown'});assert.throws(()=>witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:randomUUID()}),/already running/i);
+});
 test('EVM cancellation does not signal a process already observed exiting before close',async()=>{
  const witness=createEvmTaskWitness(env),request=randomUUID(),config=witness.admit({type:'ynx-evm',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxEvmRequest:request});
  let processExit,kills=0;const process={pid:3210,id:44,onExit(fn){processExit=fn;return{dispose(){}};}},task={id:7,options:{config},process,onExit(){return{dispose(){}};},kill(){kills++;return Promise.resolve();}},manager={get(){return task;}};
