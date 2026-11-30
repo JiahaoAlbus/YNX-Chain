@@ -20,6 +20,14 @@ test('watch sync re-reads final resource state and never replays stale data over
  const h=await fixture(t),fence=await begin({affectedResources:[URI.parse(h.a.uri)],documents:[h.a]});h.disk.set(h.a.uri,'stale disk');const sync=h.a.sync();h.a.textEditorModel.pushEditOperations([],[{range:new Range(1,6,1,6),text:' user'}],()=>[]);h.a.updateModel(()=>h.a.textEditorModel.setValue('stale queued'),{ignoreDirty:true});assert.equal(h.a.getText(),'twice user');
  fence.runOwned(()=>h.a.updateModel(()=>h.a.textEditorModel.applyEdits([{range:new Range(1,1,1,1),text:'owned '}]),{ignoreDirty:true}));assert.equal(h.a.getText(),'owned twice user');assert.throws(()=>fence.runOwned(async()=>{}),/synchronous/);await fence.release();await sync;assert.equal(h.a.getText(),'owned twice user');assert.equal(h.a.dirty,true);
 });
+test('failed deferred document synchronization rejects the fence as well as its caller',async t=>{
+ const h=await fixture(t),failure=Error('original document synchronization failed'),errors=[];
+ const original=async()=>{throw failure;};h.a.sync=original;
+ const fence=await begin({affectedResources:[URI.parse(h.a.uri)],documents:[h.a],onError:error=>errors.push(error)});
+ const pending=h.a.sync();const observed=pending.catch(error=>error);
+ await assert.rejects(fence.release(),error=>error===failure);
+ assert.equal(await observed,failure);assert.deepEqual(errors,[failure]);assert.equal(h.a.sync,original);assert.equal(h.a.getText(),'twice');
+});
 test('queued manual save errors preserve dirty contents and all methods are restored even when release callbacks fail',async t=>{
  const h=await fixture(t);h.a.resource.saveContents=async()=>{throw Error('real Resource save failed');};h.a.textEditorModel.pushEditOperations([],[{range:new Range(1,6,1,6),text:' user'}],()=>[]);const errors=[],original=h.a.scheduleSave,fence=await begin({affectedResources:[URI.parse(h.a.uri)],documents:[h.a],onError:error=>errors.push(error)}),saved=h.a.save();
  // Native MonacoEditorModel.run handles its real save error and retains dirty.

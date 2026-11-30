@@ -101,7 +101,7 @@ async function begin({ affectedResources, recursiveResources = [], documents = [
             for (const item of deferred) if (item.kind === 'sync' && item.document === document) item.resolve();
           } catch (error) {
             for (const item of deferred) if (item.kind === 'sync' && item.document === document) item.reject(error);
-            onError(error);
+            errors.push(error); onError(error);
           }
         }
         if (errors.length) throw errors[0];
