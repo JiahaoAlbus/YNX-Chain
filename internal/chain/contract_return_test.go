@@ -921,6 +921,8 @@ func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
 		for _, tc := range []struct{ input, want string }{
 			{"0X" + strings.ToUpper(selector) + "G0", "function not found in local contract artifact"},
 			{"0X" + strings.ToUpper(selector) + "F", "odd length hex string"},
+			{selector + "g0", "function not found in local contract artifact"},
+			{strings.ToUpper(selector) + "F", "odd length hex string"},
 		} {
 			_, err := devnet.CallContract(address, tc.input)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -931,7 +933,10 @@ func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
 	t.Run("uppercase-calldata", func(t *testing.T) {
 		want := fmt.Sprintf("0x%064x%064xa5%s", 32, 1, strings.Repeat("00", 31))
 		bareCalldata := strings.ToUpper(selector + want[2:])
-		for _, calldata := range []string{"  0X" + bareCalldata + "  ", bareCalldata, "0x" + selector + strings.ToUpper(want[2:])} {
+		for _, calldata := range []string{
+			"  0X" + bareCalldata + "  ", bareCalldata, selector + want[2:],
+			"0x" + selector + strings.ToUpper(want[2:]), selector + strings.ToUpper(want[2:]),
+		} {
 			got, err := devnet.CallContract(address, calldata)
 			if err != nil || got.ReturnValue != "0xa5" || got.EncodedResult != want ||
 				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {

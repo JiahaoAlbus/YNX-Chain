@@ -2882,21 +2882,21 @@ func (d *Devnet) ContractVerification(address string) (ContractVerificationEvide
 	return contractVerificationEvidence(artifact), true
 }
 
-// prefixedIDECalldataSelector validates the full hex spelling and folds only
-// the selector. The interpreter accepts either case in the remaining digits.
-func prefixedIDECalldataSelector(function string) string {
-	const selectorEnd = len("0x") + 2*4
-	if len(function) < selectorEnd || !(strings.HasPrefix(function, "0x") || strings.HasPrefix(function, "0X")) {
+// ideCalldataSelector validates the full hex spelling and folds only the
+// selector. The interpreter accepts either case in the remaining digits.
+func ideCalldataSelector(digits string) string {
+	const selectorLength = 2 * 4
+	if len(digits) < selectorLength {
 		return ""
 	}
-	for i := 2; i < len(function); i++ {
-		digit := function[i]
+	for i := range len(digits) {
+		digit := digits[i]
 		lower := digit | 0x20
 		if (digit < '0' || digit > '9') && (lower < 'a' || lower > 'f') {
 			return ""
 		}
 	}
-	return strings.ToLower(function[:selectorEnd])
+	return strings.ToLower(digits[:selectorLength])
 }
 
 func (d *Devnet) CallContract(address, function string) (ContractCallResult, error) {
@@ -2917,32 +2917,31 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 		return ContractCallResult{}, errors.New("contract not found")
 	}
 	function = strings.TrimSpace(function)
-	callSelector := prefixedIDECalldataSelector(function)
-	prefixedCalldata := callSelector != ""
-	var calldataHex, foldedFunction string
-	if prefixedCalldata {
-		calldataHex = function[2:]
-	} else {
+	calldataHex, prefixed := strings.CutPrefix(function, "0x")
+	if !prefixed {
+		calldataHex, prefixed = strings.CutPrefix(function, "0X")
+	}
+	callSelector := ideCalldataSelector(calldataHex)
+	rawCalldata := callSelector != ""
+	var foldedFunction string
+	if !rawCalldata {
 		foldedFunction = strings.ToLower(function)
-		calldataHex = normalizeHex(foldedFunction)
-		if len(calldataHex) >= 10 {
-			callSelector = calldataHex[:10]
-			// A bare hexadecimal string may also be a declared Solidity function name.
-			for _, candidate := range artifact.Functions {
-				if candidate.Name == function {
-					callSelector = ""
-					break
-				}
+	} else if !prefixed {
+		// A bare hexadecimal string may also be a declared Solidity function name.
+		for _, candidate := range artifact.Functions {
+			if candidate.Name == function {
+				callSelector = ""
+				break
 			}
 		}
 	}
 	for i, candidate := range artifact.Functions {
 		candidateSelector := strings.ToLower(candidate.Selector)
 		exactSelector := candidateSelector == foldedFunction
-		if prefixedCalldata {
+		if rawCalldata {
 			exactSelector = strings.EqualFold(candidateSelector, function)
 		}
-		if candidate.Name == function || candidate.Signature == function || exactSelector || (callSelector != "" && candidateSelector == callSelector) {
+		if candidate.Name == function || candidate.Signature == function || exactSelector || (callSelector != "" && candidateSelector == "0x"+callSelector) {
 			if candidate.Name == function {
 				for _, other := range artifact.Functions[i+1:] {
 					if other.Name == function {
