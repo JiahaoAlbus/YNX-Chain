@@ -17,6 +17,11 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // A pipe may fail asynchronously after write() returns. Keep the original
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
+export function forwardDebugAdapterStderr(stream, send, fail = () => {}) {
+  stream.setEncoding('utf8');
+  stream.on('data', data => send({ kind: 'stderr', data }));
+  stream.on('error', fail);
+}
 export async function listenDebugEndpoint(server, path, secure = chmod, closeClients = () => {}, cleanupTimeoutMs = 5000) {
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(path, ok); });
   try { await secure(path, 0o600); }
@@ -399,7 +404,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           send({ kind: 'dap', message });
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
-        child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
+        forwardDebugAdapterStderr(child.stderr, send, fail);
         child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop && !failed) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end(), () => !failed).catch(reportCleanup); });
         session.receive = async message => {
           if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }

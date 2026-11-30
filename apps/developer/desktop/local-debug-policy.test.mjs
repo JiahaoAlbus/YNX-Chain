@@ -6,9 +6,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import * as supervisor from './local-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('debug adapter stderr preserves Unicode split across stream chunks',async()=>{
+ const stream=new PassThrough(),messages=[];supervisor.forwardDebugAdapterStderr(stream,message=>messages.push(message));
+ const bytes=Buffer.from('编译错误 🙂\n');for(const byte of bytes)stream.write(Buffer.from([byte]));stream.end();await once(stream,'end');
+ assert.equal(messages.map(message=>message.data).join(''),'编译错误 🙂\n');assert.ok(messages.every(message=>message.kind==='stderr'));
+});
+test('debug adapter stderr reports its original stream failure',async()=>{
+ const stream=new PassThrough(),failure=Error('original stderr read failure');let observed;supervisor.forwardDebugAdapterStderr(stream,()=>{},error=>{observed=error;});
+ const closed=new Promise(resolve=>stream.once('close',resolve));stream.destroy(failure);await closed;assert.equal(observed,failure);
+});
 test('debug protocol preserves split Unicode and rejects corrupted UTF-8 without publishing it',()=>{
  const received=[],decode=dapDecoder(message=>received.push(message)),body=Buffer.from(JSON.stringify({value:'调试🙂'})),frame=Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`),body]);
  for(const byte of frame)decode(Buffer.from([byte]));
