@@ -145,6 +145,8 @@ def main():
     parser.add_argument("--goos", required=True, help="expected Go operating system")
     parser.add_argument("--goarch", required=True, help="expected Go architecture")
     parser.add_argument("--archive-sha256", help="independently recorded archive SHA-256")
+    parser.add_argument("--verification-receipt", type=Path,
+                        help="CI JSON receipt to compare byte for byte with the recomputed result")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="ynx-comet-buildinfo-") as scratch:
@@ -162,9 +164,15 @@ def main():
                 if actual != wanted:
                     raise ValueError(f"{field} mismatch: expected {wanted}, archive has {actual}")
             bundle["goVersion"] = verify_binary_builds(directory, args.commit, bundle["target"])
+        summary = json.dumps(bundle, sort_keys=True)
+        if args.verification_receipt is not None:
+            expected_receipt = (summary + "\n").encode("ascii")
+            with args.verification_receipt.open("rb") as receipt:
+                if receipt.read(len(expected_receipt) + 1) != expected_receipt:
+                    raise ValueError("verification receipt differs from the verified archive")
     except (OSError, EOFError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f"{error}\n")
-    print(json.dumps(bundle, sort_keys=True))
+    print(summary)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -6,7 +7,9 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from scripts.verify import verify_normal_comet_startup_bundle as verifier
 from scripts.verify.verify_normal_comet_startup_bundle import inspect_bundle
 
 
@@ -101,6 +104,47 @@ class NormalCometStartupBundle(unittest.TestCase):
         ):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Comet process evidence'):
                 self.inspect(events)
+
+    def run_verifier(self, *extra):
+        argv = ['verify_normal_comet_startup_bundle.py', str(self.root / 'startup.tar.gz'),
+                '--commit', 'a' * 40, '--tree', 'b' * 40, '--goos', 'linux', '--goarch', 'amd64', *extra]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch('sys.argv', argv), patch.object(verifier, 'verify_binary_builds', return_value='go-fixture'):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                try:
+                    verifier.main()
+                except SystemExit as error:
+                    return error.code, stdout.getvalue(), stderr.getvalue()
+        return 0, stdout.getvalue(), stderr.getvalue()
+
+    def test_consumer_rechecks_published_receipt(self):
+        self.inspect(encode(process_events()))
+        status, original, error = self.run_verifier()
+        self.assertEqual((status, error), (0, ''))
+        receipt = self.root / 'startup.verification.json'
+        receipt.write_bytes(original.encode('ascii'))
+        args = ('--verification-receipt', str(receipt))
+        digest = json.loads(original)['archiveSHA256']
+        self.assertEqual(self.run_verifier(*args, '--archive-sha256', digest), (0, original, ''))
+        status, stdout, error = self.run_verifier(*args, '--archive-sha256', 'f' * 64)
+        self.assertEqual((status, stdout), (1, ''))
+        self.assertIn('archive SHA-256 mismatch', error)
+
+    def test_stale_or_incomplete_receipt_is_rejected(self):
+        self.inspect(encode(process_events()))
+        status, original, error = self.run_verifier()
+        self.assertEqual((status, error), (0, ''))
+        receipt = self.root / 'startup.verification.json'
+        for label, raw in (
+            ('another archive', original.replace(json.loads(original)['archiveSHA256'], 'f' * 64)),
+            ('missing newline', original.rstrip('\n')),
+            ('extra bytes', original + ' '),
+        ):
+            with self.subTest(label=label):
+                receipt.write_bytes(raw.encode('ascii'))
+                status, stdout, error = self.run_verifier('--verification-receipt', str(receipt))
+                self.assertEqual((status, stdout), (1, ''))
+                self.assertIn('verification receipt differs from the verified archive', error)
 
 
 if __name__ == '__main__':
