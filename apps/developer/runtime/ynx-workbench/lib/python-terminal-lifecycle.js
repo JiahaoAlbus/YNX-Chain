@@ -184,6 +184,7 @@ class PythonTerminalLifecycle {
     if (entry.phase === 'finish-unknown') throw entry.finishError;
     if (entry.phase === 'finishing') throw Error('Python terminal exit delivery is in progress.');
     if (entry.phase === 'abandon-unknown') throw entry.abandonError;
+    if (entry.phase === 'abandon-waiting') throw entry.abandonError;
     if (entry.phase === 'abandoning') throw Error('Python terminal disposal is in progress.');
     clearTimeout(entry.timeout); entry.timeout = undefined;
     const widget = entry.widget;
@@ -193,6 +194,21 @@ class PythonTerminalLifecycle {
       if (this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability || entry.terminalIdentityChanged ||
           (observed === undefined ? widget.terminalId !== -1 : widget.terminalId !== observed)) throw Error('Python terminal identity is unconfirmed; the original terminal was retained.');
     } catch (error) { entry.phase = 'abandon-unknown'; entry.abandonError = error; throw error; }
+    if (widget.ownedPythonStartFailure) { const error = widget.ownedPythonStartFailure.error; entry.phase = 'abandon-unknown'; entry.abandonError = error; throw error; }
+    if (widget.ownedPythonStartPending) {
+      const prior = entry.phase, error = Error('Python terminal start is pending; the original terminal was retained.');
+      entry.phase = 'abandon-waiting'; entry.abandonError = error;
+      void widget.whenOwnedPythonStartsSettled().then(() => {
+        if (this.entries.get(capability) !== entry || entry.phase !== 'abandon-waiting') return;
+        entry.phase = prior;
+        try { this.abandon(capability); } catch (failure) { try { console.error('Python terminal preparation cleanup is unconfirmed.', failure); } catch {} }
+      }, failure => {
+        if (this.entries.get(capability) !== entry || entry.phase !== 'abandon-waiting') return;
+        entry.phase = 'abandon-unknown'; entry.abandonError = failure;
+        try { console.error('Python terminal start outcome is unconfirmed.', failure); } catch {}
+      });
+      throw error;
+    }
     entry.phase = 'abandoning';
     try {
       widget.dispose();
@@ -209,7 +225,7 @@ class PythonTerminalLifecycle {
     this.stopped = true; const failures = [];
     try { this.creationListener?.dispose(); } catch (error) { failures.push(error); }
     for (const session of [...this.threadLifecycles.keys()]) try { this.releaseThreadLifecycle(session); } catch (error) { failures.push(error); }
-    for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','abandon-unknown','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
+    for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','abandon-unknown','abandon-waiting','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
     for (const disposable of this.disposables.splice(0)) try { disposable.dispose(); } catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failures, 'Python terminal shutdown was not fully confirmed.');
   }
