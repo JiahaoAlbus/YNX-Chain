@@ -13,7 +13,8 @@ function install(prototype, context, rpc, helpers) {
     if (uri.scheme !== 'file') return original.call(this, rawUri, content);
     // Snapshot the IPC payload before any asynchronous context lookup.
     const replacement = content?.buffer instanceof Uint8Array && content.buffer.byteLength <= 16 * 1024 * 1024 ? new Uint8Array(content.buffer) : undefined;
-    const binding = await readProjectContext(context, 1000);
+    const observed = await readProjectContext(context, 1000);
+    const binding = observed && { mode: observed.mode, platform: observed.platform, workspace: observed.workspace, workspaceUri: observed.workspaceUri, projectId: observed.projectId };
     const relative = projectRelative(uri, binding);
     if (relative === null) return original.call(this, rawUri, replacement ? helpers.wrap(replacement) : content);
     if (!replacement) throw Error('Invalid original project file content.');
@@ -29,7 +30,7 @@ function install(prototype, context, rpc, helpers) {
       if (await hash(originalBytes) !== row.sha256) throw Error('The original project file content did not match its receipt.');
       const expected = await hash(replacement);
       const current = await readProjectContext(context, 1000);
-      if (current?.mode !== 'local' || current.platform !== 'win32' || current.workspaceUri !== binding.workspaceUri || projectRelative(uri, current) !== relative) throw Error('The original local project changed before the extension write.');
+      if (!current || Object.keys(binding).some(key => current[key] !== binding[key]) || projectRelative(uri, current) !== relative) throw Error('The original local project changed before the extension write.');
       dispatched = true;
       let result;
       try { result = await rpc.save(relative, row.sha256, lease, base64(replacement)); }

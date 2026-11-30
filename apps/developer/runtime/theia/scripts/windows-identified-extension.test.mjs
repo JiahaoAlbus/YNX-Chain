@@ -58,6 +58,16 @@ test('project change before extension dispatch releases the original lease witho
  const undo=install(FileSystemMainImpl.prototype,moving,f.rpc,helpers);
  try{await assert.rejects(f.obj.$writeFile(rawUri,BinaryBuffer.wrap(Buffer.from('edited'))),/project changed/);assert.equal(f.bytes.toString(),'original');assert.equal(f.saves,0);assert.equal(f.releases,1);}finally{undo();}
 });
+test('same-path project identity replacement before extension dispatch keeps the original file',async()=>{
+ const f=fixture(),current={...context,workspace:'C:\\project',projectId:'original'};f.afterRead(()=>{current.projectId='replacement';});
+ const undo=install(FileSystemMainImpl.prototype,{async getContext(){return current;}},f.rpc,helpers);
+ try{await assert.rejects(f.obj.$writeFile(rawUri,BinaryBuffer.wrap(Buffer.from('edited'))),/project changed/);assert.equal(f.bytes.toString(),'original');assert.equal(f.saves,0);assert.equal(f.releases,1);assert.equal(f.fallback,0);}finally{undo();}
+});
+test('actual workspace.fs rejects a same-path project replacement before write',async()=>{
+ const {FileSystemExtImpl}=require('@theia/plugin-ext/lib/plugin/file-system-ext-impl'),f=fixture(),current={...context,workspace:'C:\\project',projectId:'original'};
+ f.afterRead(()=>{current.projectId='replacement';});const undo=install(FileSystemMainImpl.prototype,{async getContext(){return current;}},f.rpc,helpers),ext=new FileSystemExtImpl({getProxy:()=>({$writeFile:(uri,bytes)=>f.obj.$writeFile(uri,bytes)})});
+ try{await assert.rejects(ext.fileSystem.writeFile(VSCodeURI.revive(rawUri),Buffer.from('edited')),/project changed/);assert.equal(f.bytes.toString(),'original');assert.equal(f.saves,0);assert.equal(f.releases,1);assert.equal(f.fallback,0);}finally{ext.dispose();undo();}
+});
 test('an unknown extension write is dispatched once even if the host wrote',async()=>{
  const f=fixture(),undo=install(FileSystemMainImpl.prototype,f.context,f.rpc,helpers);f.lose();
  try{await assert.rejects(f.obj.$writeFile(rawUri,BinaryBuffer.wrap(Buffer.from('edited'))),/receipt lost/);assert.equal(f.bytes.toString(),'edited');assert.equal(f.saves,1);assert.equal(f.fallback,0);}finally{undo();}
