@@ -3,8 +3,11 @@
 // discard the search results or pretend that all files reached disk.
 const activeReplacements = new Set(), retainedModels = new Map();
 function releaseCleanModel(record) {
-  if (record.document.dirty !== false) return;
-  try { record.reference.dispose(); } catch { return; }
+  if (record.document.dirty !== false || record.releaseDispatched) return;
+  // A throwing disposal may already have released the reference. Keep its
+  // outcome unknown instead of dispatching that same release a second time.
+  record.releaseDispatched = true;
+  try { record.reference.dispose(); } catch (error) { record.releaseError = error; return; }
   retainedModels.delete(record.document);
   try { record.listener?.dispose(); } catch {}
 }

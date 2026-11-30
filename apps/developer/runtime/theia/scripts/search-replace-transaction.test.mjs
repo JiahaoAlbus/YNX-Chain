@@ -95,6 +95,16 @@ test('a multi-selection with an unconfirmed save retains its results and dirty m
  assert.equal(f.counts().applies,1);assert.equal(refresh,0);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/could not be confirmed/i);
  for(const doc of f.documents.values())doc.setDirty(false);
 });
+test('an unconfirmed retained model release is never dispatched twice',async()=>{
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require});
+ const f=fixture(['a']);let releases=0;const acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri);return{object:ref.object,dispose(){releases++;ref.dispose();throw Error('release acknowledgement unknown');}};};
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ f.documents.get('a').setDirty(false);assert.equal(releases,1);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(releases,1);
+});
 test('replace all with one matching file confirms and uses the verified save path',async()=>{
  const f=fixture(['a']);let confirms=0;f.widget.confirmReplaceAll=async()=>{confirms++;return true;};
  const pending=replaceBatch(f.widget,undefined,f.deps);assert.equal(await Promise.race([f.gate.started.then(()=>true),pending.then(()=>false,()=>false)]),true);f.gate.release();await pending;
