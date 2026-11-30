@@ -169,16 +169,21 @@ func runReadPQWholeAttempt(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
+	encoder := json.NewEncoder(output)
+	reportUnresolved := func(cause error) error {
+		observation := unverifiedWholeAttempt(identity, cause.Error())
+		return errors.Join(cause, encoder.Encode(observation))
+	}
 	root, err := os.OpenRoot(*directory)
 	if err != nil {
-		return fmt.Errorf("open original Whole attempt directory: %w", err)
+		return reportUnresolved(fmt.Errorf("open original Whole attempt directory: %w", err))
 	}
 	defer root.Close()
 	saved, err := readWholeAttempt(root, filepath.Base(path), identity)
 	if err != nil {
-		return err
+		return reportUnresolved(fmt.Errorf("read original Whole attempt record: %w", err))
 	}
-	return json.NewEncoder(output).Encode(saved)
+	return encoder.Encode(saved)
 }
 
 func originalWholeAttempt(wirePath, directory string) (pqWholeAttempt, []byte, string, error) {

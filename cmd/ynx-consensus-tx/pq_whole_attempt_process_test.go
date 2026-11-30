@@ -137,7 +137,8 @@ func TestWholeAttemptReadsLegacyOutcomeAndHoldsOrphanOutcome(t *testing.T) {
 	}
 }
 
-func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
+func wholeAttemptTestBinary(t *testing.T) string {
+	t.Helper()
 	binary := os.Getenv("YNX_CONSENSUS_TX_STARTUP_TEST_BINARY")
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "ynx-consensus-tx")
@@ -148,6 +149,99 @@ func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
 			t.Fatalf("build transaction CLI: %v\n%s", err, output)
 		}
 	}
+	return binary
+}
+
+func TestWholeAttemptNormalCLIReadWithUnavailableRecord(t *testing.T) {
+	binary := wholeAttemptTestBinary(t)
+	parent := t.TempDir()
+	wirePath := filepath.Join(parent, "signed-whole.wire")
+	wire := signedWholeFixture(t, ynxauth.TransactionPurpose)
+	if err := os.WriteFile(wirePath, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(parent, "original-attempt")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original, _, recordPath, err := originalWholeAttempt(wirePath, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := original
+	bound.AttemptID = "original-test-attempt"
+	record, err := json.Marshal(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	read := func(phase, cause string) []byte {
+		t.Helper()
+		command := exec.CommandContext(ctx, binary, "read-pq-whole-attempt", "-wire", wirePath, "-attempt-dir", directory)
+		var diagnostics bytes.Buffer
+		command.Stderr = &diagnostics
+		output, err := command.Output()
+		var observed pqWholeAttempt
+		if decodeErr := json.Unmarshal(output, &observed); decodeErr != nil {
+			t.Fatalf("%s lost the original UNKNOWN receipt: stdout=%q stderr=%q error=%v", phase, output, diagnostics.String(), err)
+		}
+		if observed.Schema != original.Schema || observed.BatchHash != original.BatchHash ||
+			observed.ABCITransactionHash != original.ABCITransactionHash || observed.NativeGenesisHash != original.NativeGenesisHash ||
+			observed.Status != "unknown" || observed.CheckTxCode != nil || observed.CheckTxLog != "" {
+			t.Fatalf("%s changed the original identity or invented a CheckTx result: %s", phase, output)
+		}
+		if cause == "" {
+			if err != nil || observed != bound {
+				t.Fatalf("%s changed the bound record: %s %v", phase, output, err)
+			}
+		} else {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(diagnostics.String(), cause) ||
+				observed.RecordBinding != "unverified" || observed.AttemptID != "" || !strings.Contains(observed.Error, cause) {
+				t.Fatalf("%s did not retain the original unresolved observation and first cause: %s %q %v",
+					phase, output, diagnostics.String(), err)
+			}
+		}
+		t.Logf("offline Whole receipt %s: %s", phase, bytes.TrimSpace(output))
+		return output
+	}
+
+	before := read("connected", "")
+	unavailable := filepath.Join(parent, "disconnected-attempt")
+	if err := os.Rename(directory, unavailable); err != nil {
+		t.Fatal(err)
+	}
+	read("directory-unavailable", "open original Whole attempt directory")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	read("record-unavailable", "read original Whole attempt record")
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
+		t.Fatalf("read populated the empty attempt directory: %v %v", entries, err)
+	}
+	if err := os.Remove(directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(unavailable, directory); err != nil {
+		t.Fatal(err)
+	}
+	if after := read("reconnected", ""); !bytes.Equal(before, after) {
+		t.Fatal("reconnecting changed the bound observation")
+	}
+	for path, expected := range map[string][]byte{wirePath: wire, recordPath: record} {
+		actual, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(actual, expected) {
+			t.Fatalf("recovery changed an original file: %v", err)
+		}
+	}
+}
+
+func TestWholeAttemptNormalCLIRecoversAfterProcessInterruption(t *testing.T) {
+	binary := wholeAttemptTestBinary(t)
 	wirePath := filepath.Join(t.TempDir(), "signed-whole.wire")
 	if err := os.WriteFile(wirePath, signedWholeFixture(t, ynxauth.TransactionPurpose), 0600); err != nil {
 		t.Fatal(err)
