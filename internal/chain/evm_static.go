@@ -703,6 +703,13 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			}
 			vm.pushIDEUint64(uint64((end + 31) &^ 31))
 		case op == 0x5b: // JUMPDEST
+		case op == 0x5c && vm.allowIDEOpcodes: // TLOAD
+			if _, err := vm.pop(); err != nil {
+				return evmStaticResult{}, err
+			}
+			// Each IDE read starts with empty transient storage. This
+			// interpreter has neither transient writes nor child calls.
+			vm.pushIDEUint64(0)
 		case op == 0x5e && vm.allowIDEOpcodes: // MCOPY
 			destination, source, err := vm.pop2()
 			if err != nil {

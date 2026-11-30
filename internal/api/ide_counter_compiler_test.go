@@ -485,6 +485,32 @@ func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	})
 }
 
+func TestIDEDevnetReadTransientStorage(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-transient-read.json", "PreviewTransientRead")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	want := "0x" + strings.Repeat("0", 64)
+	t.Run("named-preview", func(t *testing.T) {
+		var got chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "function": "readCurrent",
+		}, http.StatusOK, &got)
+		if got.ReturnValue != "0" || got.EncodedResult != want || got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+			t.Fatalf("unexpected preview: %+v", got)
+		}
+	})
+	t.Run("calldata-rpc", func(t *testing.T) {
+		selector := methods["readSlot(bytes32)"]
+		if len(selector) != 8 {
+			t.Fatal("missing readSlot compiler selector")
+		}
+		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
+			"to": artifact.Address, "data": "0x" + selector + strings.Repeat("0", 63) + "7",
+		}, "latest"}, want)
+	})
+}
+
 func TestIDEDevnetReadReturnsRevertData(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-preview-panics.json", "")
 	server := httptest.NewServer(NewServer(d))

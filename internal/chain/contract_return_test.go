@@ -1016,6 +1016,51 @@ func TestIDECompiledReturnDataCopy(t *testing.T) {
 	})
 }
 
+func TestIDECompiledTransientRead(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-transient-read.json", 2)
+	artifact := devnet.contracts[address]
+	slot := fmt.Sprintf("%064x", 7)
+	wideSlot := strings.Repeat("f", 64)
+	artifact.RuntimeStorage = map[string]string{
+		"0x" + slot:     fmt.Sprintf("0x%064x", 11),
+		"0x" + wideSlot: fmt.Sprintf("0x%064x", 23),
+	}
+	devnet.contracts[address] = artifact
+	if len(methods["readCurrent()"]) != 8 || len(methods["readSlot(bytes32)"]) != 8 {
+		t.Fatal("missing compiler selectors")
+	}
+	for _, tc := range []struct{ name, method string }{
+		{"named-read", "readCurrent"},
+		{"known-slot", "0x" + methods["readSlot(bytes32)"] + slot},
+		{"wide-slot", "0x" + methods["readSlot(bytes32)"] + wideSlot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.method)
+			if err != nil || got.EncodedResult != abiZeroWord || got.ReturnValue != "0" ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled read returned %+v (%v), want ABI-encoded zero", got, err)
+			}
+		})
+	}
+	t.Run("opcode-scope", func(t *testing.T) {
+		const code = "0x60075c5f5260205ff3"
+		const calldata = "0x12345678"
+		const unsupported = "unsupported opcode 0x5c in local EVM subset"
+		if _, err := runStaticEVMSubset("0x5c", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+			t.Errorf("IDE read without a slot returned %v", err)
+		}
+		if _, err := runStaticEVMSubset("0x600160075d00", calldata, nil, true); err == nil || err.Error() != "unsupported opcode 0x5d in local EVM subset" {
+			t.Errorf("IDE static execution accepted TSTORE: %v", err)
+		}
+		if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("bounded static call returned %v", err)
+		}
+		if _, err := runStatefulEVMSubset(code, calldata, address, nil); err == nil || err.Error() != unsupported {
+			t.Errorf("stateful call returned %v", err)
+		}
+	})
+}
+
 func TestIDECompiledMemorySize(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-memory-size.json", 5)
 	for _, tc := range []struct {
