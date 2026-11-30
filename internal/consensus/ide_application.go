@@ -363,12 +363,6 @@ func validateIDECommittedState(state CommittedState) error {
 		contracts[contract.Address], previous = contract, contract.Address
 	}
 	previous = ""
-	// Value-only history still needs receipt and ordering validation. Only
-	// global logs and IDE idempotency records look up receipts by hash.
-	var receipts map[string]BFTEVMReceipt
-	if len(state.EVMLogs) != 0 || len(state.IDEIdempotency) != 0 {
-		receipts = make(map[string]BFTEVMReceipt, len(state.EVMReceipts))
-	}
 	expectedLogs := make(map[string]int)
 	for _, receipt := range state.EVMReceipts {
 		if previous != "" && receipt.TxHash <= previous {
@@ -380,11 +374,10 @@ func validateIDECommittedState(state CommittedState) error {
 		for _, log := range receipt.Logs {
 			expectedLogs[log.AuditHash]++
 		}
-		if receipts != nil {
-			receipts[receipt.TxHash] = receipt
-		}
 		previous = receipt.TxHash
 	}
+	// Every receipt was just validated and the slice is strictly ordered.
+	// Reuse that order for cross-references without a second history index.
 	for _, log := range state.EVMLogs {
 		if !IsNativeAddress(log.Address) || !validResourceTxHash(log.TxHash) || log.BlockHeight <= 0 || !ideDataPattern.MatchString(log.Data) || log.AuditHash != bftEVMLogAuditHash(log) {
 			return errors.New("committed IDE EVM log is incomplete or unaudited")
@@ -394,8 +387,8 @@ func validateIDECommittedState(state CommittedState) error {
 				return errors.New("committed IDE EVM log topic is not canonical")
 			}
 		}
-		receipt, ok := receipts[log.TxHash]
-		if !ok || receipt.To != log.Address {
+		index, ok := bftEVMReceiptIndex(state.EVMReceipts, log.TxHash)
+		if !ok || state.EVMReceipts[index].To != log.Address {
 			return errors.New("committed IDE EVM log has no matching receipt")
 		}
 		if expectedLogs[log.AuditHash] == 0 {
@@ -416,7 +409,7 @@ func validateIDECommittedState(state CommittedState) error {
 		if _, ok := contracts[record.ObjectID]; !ok {
 			return errors.New("IDE idempotency record has no contract")
 		}
-		if _, ok := receipts[record.TxHash]; !ok {
+		if _, ok := bftEVMReceiptIndex(state.EVMReceipts, record.TxHash); !ok {
 			return errors.New("IDE idempotency record has no receipt")
 		}
 		previous = record.ID

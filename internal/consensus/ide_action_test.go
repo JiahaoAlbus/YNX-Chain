@@ -113,6 +113,25 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	if err := validateIDECommittedState(idempotencyOnly); err != nil {
 		t.Fatalf("idempotency record without logs: %v", err)
 	}
+
+	missingLogReceipt := logsOnly
+	missingLogReceipt.EVMReceipts = []BFTEVMReceipt{deploymentReceipt}
+	missingIdempotencyReceipt := idempotencyOnly
+	missingIdempotencyReceipt.EVMReceipts = nil
+	duplicateReceipts := idempotencyOnly
+	duplicateReceipts.EVMReceipts = []BFTEVMReceipt{deploymentReceipt, deploymentReceipt}
+	for _, tc := range []struct {
+		state CommittedState
+		want  string
+	}{
+		{missingLogReceipt, "committed IDE EVM log has no matching receipt"},
+		{missingIdempotencyReceipt, "IDE idempotency record has no receipt"},
+		{duplicateReceipts, "committed IDE EVM receipts are not uniquely sorted"},
+	} {
+		if err := validateIDECommittedState(tc.state); err == nil || err.Error() != tc.want {
+			t.Fatalf("receipt association returned %v, want %q", err, tc.want)
+		}
+	}
 	var tamperedState CommittedState
 	stateRaw, err := os.ReadFile(statePath)
 	if err != nil {
