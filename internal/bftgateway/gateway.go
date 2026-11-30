@@ -614,7 +614,16 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := g.status(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "service": "ynx-bft-gatewayd", "error": err.Error(), "publicCutoverReady": false})
+		message := err.Error()
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			// The HTTP client's diagnostic may include the configured private URL.
+			message = "configured CometBFT RPC request failed"
+			if requestErr.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+				message = "configured CometBFT RPC request timed out"
+			}
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "service": "ynx-bft-gatewayd", "error": message, "publicCutoverReady": false})
 		return
 	}
 	writeJSON(w, http.StatusOK, Health{

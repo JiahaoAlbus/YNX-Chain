@@ -1,7 +1,9 @@
 package bftgateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,49 @@ import (
 type healthObservationTransport struct {
 	http.RoundTripper
 	deadlines chan time.Time
+}
+
+type healthFailedTransport struct{ cause error }
+
+func (transport healthFailedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, transport.cause
+}
+
+func TestGatewayHealthReportsTransportFailureSafely(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"connection", errors.New("fixture transport diagnostic"), "configured CometBFT RPC request failed"},
+		{"deadline", context.DeadlineExceeded, "configured CometBFT RPC request timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway, err := New(Config{
+				CometRPCURL: "http://127.0.0.1:27757/fixture-rpc",
+				HTTPClient:  &http.Client{Transport: healthFailedTransport{cause: tc.cause}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/health", nil))
+			var body struct {
+				OK                 bool   `json:"ok"`
+				Service            string `json:"service"`
+				Error              string `json:"error"`
+				PublicCutoverReady bool   `json:"publicCutoverReady"`
+			}
+			if err := json.Unmarshal(reply.Body.Bytes(), &body); err != nil || reply.Code != http.StatusBadGateway ||
+				body.OK || body.Service != "ynx-bft-gatewayd" || body.PublicCutoverReady ||
+				reply.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected health failure contract: HTTP %d, decode: %v", reply.Code, err)
+			}
+			if body.Error != tc.want {
+				t.Errorf("health failure was not reported with the expected public diagnostic %q", tc.want)
+			}
+		})
+	}
 }
 
 func (transport healthObservationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
