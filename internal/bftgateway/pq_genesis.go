@@ -46,8 +46,10 @@ func (g *Gateway) queryPQConsensusGenesis(ctx context.Context) ([]byte, int64, e
 		return nil, 0, errors.New("original consensus Genesis exceeds its existing bound")
 	}
 	payload, err := base64.StdEncoding.Strict().DecodeString(result.Response.Value)
+	// Strict enforces the alphabet, padding and trailing bits. An exact
+	// encoded length also excludes any CR/LF ignored by the decoder.
 	trimmed := bytes.TrimSpace(payload)
-	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxCometGenesisBytes || base64.StdEncoding.EncodeToString(payload) != result.Response.Value ||
+	if err != nil || len(payload) == 0 || len(payload) > consensus.MaxCometGenesisBytes || base64.StdEncoding.EncodedLen(len(payload)) != len(result.Response.Value) ||
 		!utf8.Valid(payload) || !json.Valid(payload) || len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, 0, errors.New("invalid original bounded consensus Genesis bytes")
 	}

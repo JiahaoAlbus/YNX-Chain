@@ -145,6 +145,14 @@ func TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift(t *testing.T) {
 			fields["height"] = "0"
 		case "base64":
 			fields["value"] = value + "\n"
+		case "base64-interior-cr":
+			fields["value"] = "e3\r0="
+		case "base64-unused-bits":
+			fields["value"] = "e31="
+		case "base64-missing-padding":
+			fields["value"] = "e30"
+		case "base64-extra-padding":
+			fields["value"] = "e30=="
 		case "malformed-raw":
 			fields["value"] = base64.StdEncoding.EncodeToString([]byte(`{"broken":`))
 		case "drift":
@@ -171,7 +179,8 @@ func TestGatewayPQConsensusGenesisRejectsTransportAndLabelsDrift(t *testing.T) {
 		g.Handler().ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return w
 	}
-	for _, failure := range []string{"code", "null-code", "height", "zero-height", "base64", "malformed-raw", "duplicate", "redirect"} {
+	for _, failure := range []string{"code", "null-code", "height", "zero-height", "base64", "base64-interior-cr", "base64-unused-bits",
+		"base64-missing-padding", "base64-extra-padding", "malformed-raw", "duplicate", "redirect"} {
 		mode = failure
 		w := request(http.MethodGet, "/node/consensus-genesis", "")
 		if w.Code != http.StatusBadGateway || w.Header().Get("X-YNX-Comet-Genesis-SHA256") != "" || w.Header().Get("X-YNX-Observation-Height") != "" {
