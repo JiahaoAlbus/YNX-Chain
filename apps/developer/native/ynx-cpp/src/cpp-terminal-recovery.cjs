@@ -24,9 +24,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
   }
   function armInputTimeout() { clearTimeout(inputTimer); inputTimer = setTimeout(() => { markInputUnknown(); socket?.destroy(); }, options.inputTimeoutMs ?? 10000); inputTimer.unref?.(); }
   function sendNextInput(progress = false) {
-    if (!attached || inputPending || inputUncertain || inputOverflow || ended || closed || !inputQueue.length) return;
-    if (cursor < replayFirst || cursor < replayEnd) {
-      if (!replayTimer || progress) { clearTimeout(replayTimer); replayTimer = setTimeout(() => { replayTimer = undefined; inputQueue.length = 0; inputBytes = 0; pendingHigh = ''; inputOverflow = true; if (!closed) write('\r\n[Queued terminal input was not sent because output recovery stalled; reopen this recovery view before entering more.]\r\n'); }, options.replayTimeoutMs ?? 10000); replayTimer.unref?.(); } return;
+    if (inputPending || inputUncertain || inputOverflow || ended || closed || !inputQueue.length) return;
+    if (!attached || cursor < replayFirst || cursor < replayEnd) {
+      if (!replayTimer || progress) { clearTimeout(replayTimer); replayTimer = setTimeout(() => { replayTimer = undefined; inputQueue.length = 0; inputBytes = 0; pendingHigh = ''; inputOverflow = true; if (!closed) write('\r\n[Queued terminal input was not sent because attachment or output recovery stalled; reopen this recovery view before entering more.]\r\n'); }, options.replayTimeoutMs ?? 10000); replayTimer.unref?.(); } return;
     }
     clearTimeout(replayTimer); replayTimer = undefined;
     if (!inputReceipts) {
@@ -58,7 +58,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
       for (let at; (at = buffer.indexOf('\n')) >= 0;) {
         if (Buffer.byteLength(buffer.slice(0, at)) > 256 * 1024) { socket.destroy(); return; }
         let frame; try { frame = JSON.parse(buffer.slice(0, at)); } catch { socket.destroy(); return; } buffer = buffer.slice(at + 1);
-        if (frame?.op === 'attached' && !attached && Number.isSafeInteger(frame.first) && Number.isSafeInteger(frame.next) && frame.first >= 0 && frame.next >= frame.first && cursor <= frame.next) { attached = true; replayFirst = frame.first; replayEnd = frame.next; inputReceipts = frame.inputReceipts === true; inputSequence = 0; legacyInputSent = false; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); }
+        if (frame?.op === 'attached' && !attached && Number.isSafeInteger(frame.first) && Number.isSafeInteger(frame.next) && frame.first >= 0 && frame.next >= frame.first && cursor <= frame.next) { attached = true; replayFirst = frame.first; replayEnd = frame.next; inputReceipts = frame.inputReceipts === true; inputSequence = 0; legacyInputSent = false; attempts = 0; warned = false; if (dimensions && !ended && !inputUncertain) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); sendNextInput(true); }
         else if (frame?.op === 'gap' && attached && cursor < replayFirst && Number.isSafeInteger(frame.droppedBytes) && frame.droppedBytes > 0 && Number.isSafeInteger(cursor + frame.droppedBytes) && cursor + frame.droppedBytes === replayFirst) { cursor += frame.droppedBytes; decoder.end(); write('\r\n[Earlier terminal output is unavailable.]\r\n'); sendNextInput(true); }
         else if (frame?.op === 'output' && attached && cursor >= replayFirst && frame.offset === cursor && typeof frame.data === 'string') {
           const bytes = Buffer.from(frame.data, 'base64');
@@ -92,9 +92,9 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { connect(); if (dimensions) this.setDimensions(dimensions); },
     handleInput(data) {
-      if (typeof data !== 'string') return;
+      if (typeof data !== 'string' || !data.length) return;
       if (inputOverflow) return;
-      if (attached && !ended && !inputUncertain) {
+      if ((attached || socket && !socket.destroyed) && !ended && !inputUncertain) {
         data = pendingHigh + data; pendingHigh = '';
         // A terminal input event can end halfway through a Unicode character.
         // Keep only that code unit while this exact connection remains live.
@@ -107,7 +107,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         for (let index = 0; index < data.length;) { let end = Math.min(index + 4096, data.length); if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--; const part = data.slice(index, end); inputQueue.push({ data: part, bytes: Buffer.byteLength(part) }); index = end; }
         inputBytes += bytes; sendNextInput();
       } else if (!ended && inputUncertain) write('\r\n[Original task control is unknown; input was not sent.]\r\n');
-      else if (!ended) unavailable();
+      else if (!ended) { inputOverflow = true; pendingHigh = ''; write('\r\n[Original terminal input was not sent; reopen this recovery view before entering more.]\r\n'); unavailable(); }
     },
     setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
