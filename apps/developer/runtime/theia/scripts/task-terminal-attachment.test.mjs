@@ -253,6 +253,20 @@ test('abandoned tracked input is not written when its connection resolves later'
  widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});
  await flush();assert.deepEqual(sent,[]);
 });
+test('a stalled tracked terminal input expires without sending through a late connection',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];widget.waitForConnection=new Deferred();const ticket=beginInputTracking(widget);widget.sendText('original');
+ const pending=confirmTrackedInput(widget,ticket,10),outcome=await Promise.race([pending.then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('hung'),80))]);
+ if(outcome==='hung')endInputTracking(widget,ticket);assert.notEqual(outcome,'hung');assert.match(outcome?.message||'',/input.*timed out/i);
+ widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});await flush();assert.deepEqual(sent,[]);endInputTracking(widget,ticket);
+});
+test('a timed-out project check cannot send tracked input when its result arrives late',async()=>{
+ const {beginInputTracking,confirmTrackedInput,endInputTracking}=require('../../ynx-workbench/lib/task-terminal-attachment');
+ const widget=textFixture(),sent=[];let release,entered;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ widget.waitForConnection={promise:Promise.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}})};
+ const ticket=beginInputTracking(widget,async()=>{entered();return gate;});widget.sendText('original');await started;
+ await assert.rejects(confirmTrackedInput(widget,ticket,10),/input.*timed out/i);release(true);await flush();assert.deepEqual(sent,[]);endInputTracking(widget,ticket);
+});
 test('actual sendText negative control rejects derived promise unhandled',async()=>{
  const{spawnSync}=await import('node:child_process');
  const code=`const send=(${actualSendText.toString().replace('sendText(text)', 'function(text)')});let reject;const promise=new Promise((_r,r)=>reject=r);promise.catch(()=>{});process.once('unhandledRejection',()=>console.log('EXPECTED_UNHANDLED'));send.call({waitForConnection:{promise}},'fixture');reject(Error('failure'));setTimeout(()=>{},10);`;

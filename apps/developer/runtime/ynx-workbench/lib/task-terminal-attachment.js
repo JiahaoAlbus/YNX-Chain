@@ -35,11 +35,16 @@ function endInputTracking(widget, ticket, confirmed = false) {
   ticket.cancelled = !confirmed;
   if (activeInput.get(widget) === ticket) activeInput.delete(widget);
 }
-async function confirmTrackedInput(widget, ticket) {
+async function confirmTrackedInput(widget, ticket, timeoutMs = 10000) {
   if (!ticket) return;
   const input = lastInput.get(widget);
   if (!input || input.sequence !== ticket.sequence + 1) throw Error('Original terminal input could not be identified.');
-  await input.outcome;
+  let timer;
+  try {
+    await Promise.race([input.outcome, new Promise((_, reject) => {
+      timer = setTimeout(() => { ticket.cancelled = true; reject(Error('Original terminal input timed out; its outcome is unconfirmed.')); }, timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 let notify = () => {};
 function setNotification(callback) { notify = callback; }
