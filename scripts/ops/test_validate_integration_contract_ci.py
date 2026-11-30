@@ -177,9 +177,11 @@ def validate_ide_fee_job(workflow):
         '          set -euo pipefail\n'
         '          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\n'
         '          npm run contracts:selectors\n'
+        '          python3 -B -m unittest scripts.verify.test_check_migrated_contract_fixture -v\n'
+        '          python3 -B scripts/verify/check_migrated_contract_fixture.py\n'
     )
     if not migration.startswith(expected_migration_start):
-        raise AssertionError('migration readback must generate selectors from the locked compiler output')
+        raise AssertionError('migration readback must generate selectors and verify the locked compiler output')
     if steps.index('Build the original contract fixture from locked source') > steps.index('Verify signed IDE fee projection and original transaction readback'):
         raise AssertionError('IDE contract fixture must precede readback controls')
 
@@ -302,6 +304,7 @@ class IntegrationContractCI(unittest.TestCase):
         for old, new in (('          npm ci\n', '          npm ci || true\n'),
                          ('          npm run hardhat:build\n', '          true\n'),
                          ('          npm run contracts:selectors\n', '          true\n'),
+                         ('          python3 -B scripts/verify/check_migrated_contract_fixture.py\n', '          true\n'),
                          ('      - name: Verify original migrated contract reads and cold recovery\n',
                           '      - name: Verify original migrated contract reads and cold recovery\n        if: false\n'),
                          ('      - name: Build the original contract fixture from locked source\n',

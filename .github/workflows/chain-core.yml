@@ -14,6 +14,8 @@ on:
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/verify/verify_normal_comet_startup_bundle.py"
       - "scripts/verify/test_verify_normal_comet_startup_bundle.py"
+      - "scripts/verify/check_migrated_contract_fixture.py"
+      - "scripts/verify/test_check_migrated_contract_fixture.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -72,6 +74,8 @@ on:
       - "scripts/verify/chain_query_detach_check.py"
       - "scripts/verify/verify_normal_comet_startup_bundle.py"
       - "scripts/verify/test_verify_normal_comet_startup_bundle.py"
+      - "scripts/verify/check_migrated_contract_fixture.py"
+      - "scripts/verify/test_check_migrated_contract_fixture.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -578,6 +582,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           npm run contracts:selectors
+          python3 -B -m unittest scripts.verify.test_check_migrated_contract_fixture -v
+          python3 -B scripts/verify/check_migrated_contract_fixture.py
           events="$RUNNER_TEMP/ynx-migrated-contract-readback.jsonl"
           tests='^(TestEVMMigratedContractOriginalReads|TestEVMMigratedContractPQUpdateReadAndRestart)$'
           if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run "$tests" ./internal/bftgateway > "$events"; then
