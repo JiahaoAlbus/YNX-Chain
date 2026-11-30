@@ -3,6 +3,7 @@ package bftgateway
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,18 +14,14 @@ import (
 var feeEventIDPattern = regexp.MustCompile(`^fee_[0-9a-f]{24}$`)
 
 func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
-	var records []consensus.BFTFeeEvent
-	if err := g.queryABCIJSON(r.Context(), "/economics/fees", &records); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "source": "ynx-consensus-abci", "failure": true})
-		return
-	}
-	payer := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("payer")))
+	params := r.URL.Query()
+	payer := strings.ToLower(strings.TrimSpace(params.Get("payer")))
 	if payer != "" && !consensus.IsNativeAddress(payer) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "payer must be a canonical lowercase account address", "failure": true})
 		return
 	}
 	limit := 100
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(params.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 1000 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be between 1 and 1000", "failure": true})
@@ -32,15 +29,29 @@ func (g *Gateway) handleEconomicsFees(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	filtered := make([]consensus.BFTFeeEvent, 0, len(records))
-	for _, record := range records {
-		if payer == "" || record.Payer == payer {
-			filtered = append(filtered, record)
-		}
+	var records []consensus.BFTFeeEvent
+	if err := g.queryABCIJSON(r.Context(), "/economics/fees", &records); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "source": "ynx-consensus-abci", "failure": true})
+		return
 	}
-	matched := len(filtered)
-	if len(filtered) > limit {
-		filtered = filtered[len(filtered)-limit:]
+	matched := len(records)
+	filtered := records[max(0, len(records)-limit):]
+	if payer != "" {
+		matched = 0
+		filtered = make([]consensus.BFTFeeEvent, 0, min(limit, len(records)))
+		for i := len(records) - 1; i >= 0; i-- {
+			if records[i].Payer != payer {
+				continue
+			}
+			matched++
+			if len(filtered) < limit {
+				filtered = append(filtered, records[i])
+			}
+		}
+		slices.Reverse(filtered)
+	}
+	if filtered == nil {
+		filtered = []consensus.BFTFeeEvent{}
 	}
 	var asOf *time.Time
 	if len(records) > 0 {
