@@ -5209,12 +5209,16 @@ func decodeABIDynamicBytes(payload []byte) ([]byte, bool) {
 		bytes.Count(payload[:wordSize-1], []byte{0}) != wordSize-1 {
 		return nil, false
 	}
-	length := new(big.Int).SetBytes(payload[wordSize : 2*wordSize])
-	tail := payload[2*wordSize:]
-	if !length.IsUint64() || length.Uint64() > uint64(len(tail)) {
+	const lengthOffset = 2*wordSize - 8
+	if bytes.Count(payload[wordSize:lengthOffset], []byte{0}) != lengthOffset-wordSize {
 		return nil, false
 	}
-	size := int(length.Uint64())
+	length := binary.BigEndian.Uint64(payload[lengthOffset : 2*wordSize])
+	tail := payload[2*wordSize:]
+	if length > uint64(len(tail)) {
+		return nil, false
+	}
+	size := int(length)
 	padding := tail[size:]
 	if len(padding) != (wordSize-size%wordSize)%wordSize ||
 		bytes.Count(padding, []byte{0}) != len(padding) {

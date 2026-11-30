@@ -36,6 +36,7 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	}{
 		{"offset", "0x" + abiWord(64) + valid[66:], []string{"string"}},
 		{"length", valid[:66] + abiWord(33) + valid[130:], []string{"string"}},
+		{"length-high-word", valid[:66] + strings.Repeat("0", 47) + "1" + strings.Repeat("0", 16) + valid[130:], []string{"bytes"}},
 		{"padding", valid[:len(valid)-2] + "01", []string{"string"}},
 		{"utf8", encode(string([]byte{0xff})), []string{"string"}},
 		{"extra-word", valid + abiWord(0), []string{"string"}},
