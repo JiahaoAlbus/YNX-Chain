@@ -1,5 +1,6 @@
 'use strict';
 const SHELL_ARGS_PREFERENCE = 'terminal.integrated.shellArgs.osx';
+const SHELL_PREFERENCE = 'terminal.integrated.shell.osx';
 const QUIET_BASH_ARGS = Object.freeze(['--noprofile', '--norc']);
 const { readProjectContext } = require('./bounded-project-context');
 
@@ -31,10 +32,47 @@ function ownRegistration(schema, args, nativeRegistration) {
   } };
 }
 
+function installShellAdapter(prototype, owner) {
+  if (!prototype || typeof prototype.createTerminal !== 'function') throw Error('Review the retained terminal creation contract.');
+  const original=prototype.createTerminal, active=new WeakMap();
+  const wrapped=async function (...args) {
+    const widget=this;let entry=active.get(widget);
+    if(entry && widget.shellTerminalServer!==entry.proxy)throw Error('Original terminal creation owner changed.');
+    const server=entry?.server || widget.shellTerminalServer;
+    if (!server || typeof server.create !== 'function') return original.apply(widget,args);
+    if(!entry) {
+    const proxy=new Proxy(server,{get(target,key) {
+      if(key!=='create') {const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}
+      return request => {
+        if(owner.stopped)throw Error('Local terminal defaults stopped before the original terminal was created.');
+        if(!owner.shouldAdapt())return target.create(request);
+        const inspection=owner.preferences?.inspect(SHELL_ARGS_PREFERENCE), explicit=inspection &&
+          ['globalValue','workspaceValue','workspaceFolderValue','sessionValue'].some(scope=>inspection[scope]!==undefined);
+        const ownDefault=owner.schema.getDefaultValue(SHELL_ARGS_PREFERENCE,undefined)===owner.args;
+        const defaults=Array.isArray(request?.args) && request.args.length===owner.args?.length && request.args.every((value,index)=>value===owner.args[index]);
+        const otherShell=typeof request?.shell==='string' && request.shell && request.shell!=='/bin/bash';
+        // Only replace our own inherited Bash arguments. A profile, user or
+        // workspace that supplied arguments owns them, even an empty array.
+        if (!owner.stopped && !request?.isPseudo && ownDefault && !explicit && widget.options?.shellArgs===undefined && otherShell && defaults)
+          request={...request,args:[...owner.originalArgs]};
+        return target.create(request);
+      };
+    }});
+    entry={server,proxy,count:0};active.set(widget,entry);widget.shellTerminalServer=proxy;
+    }
+    entry.count++;
+    try { return await original.apply(widget,args); }
+    finally { if(!--entry.count) {active.delete(widget);if(widget.shellTerminalServer===entry.proxy)widget.shellTerminalServer=entry.server;} }
+  };
+  prototype.createTerminal=wrapped;
+  return {dispose(){if(prototype.createTerminal===wrapped)prototype.createTerminal=original;}};
+}
+
 class LocalTerminalDefaults {
   constructor(contextApi, preferenceSchemaService, options = {}) {
     this.contextApi = contextApi; this.schema = preferenceSchemaService;
     this.stopped = false; this.contextTimeoutMs = options.contextTimeoutMs ?? 1000;
+    this.preferences=options.preferences;this.terminalPrototype=options.terminalPrototype;this.shouldAdapt=options.shouldAdapt || (()=>true);
   }
   initialize() {
     if (this.stopped) return Promise.resolve();
@@ -52,23 +90,60 @@ class LocalTerminalDefaults {
     }
     if (this.stopped || context?.mode !== 'local') return;
     await this.schema.ready;
+    if (this.preferences) {
+      try { await readProjectContext({getContext:()=>this.preferences.ready},this.contextTimeoutMs); }
+      catch {
+        // Preference providers can wait on an unavailable workspace. Do not
+        // hold frontend startup, but recheck the same read-only readiness
+        // when it eventually settles; never install after this owner stops.
+        if(!this.stopped)void Promise.resolve(this.preferences.ready).then(()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{
+          if(!this.stopped)return this.initialize();
+        })).catch(()=>{});
+        return false;
+      }
+    }
     if (this.stopped) return;
     if (!(this.schema.defaultOverrides instanceof Map) || typeof this.schema.getDefaultValue !== 'function'
       || typeof this.schema.changeFor !== 'function' || typeof this.schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the retained terminal default cleanup contract.');
     // Default scope only. User/workspace/folder/session settings remain
     // authoritative, and no settings file or shell initialization is read.
-    const args = Object.freeze([...QUIET_BASH_ARGS]);
-    const nativeRegistration = this.schema.registerOverride(SHELL_ARGS_PREFERENCE, undefined, args);
-    const registration = ownRegistration(this.schema, args, nativeRegistration);
-    // Real registerOverride emits synchronously; a shutdown listener may run
-    // before it returns the disposable. Do not leak that late registration.
-    if (this.stopped) registration.dispose();
-    else this.registration = registration;
+    this.args=Object.freeze([...QUIET_BASH_ARGS]);
+    const original=this.schema.getDefaultValue(SHELL_ARGS_PREFERENCE,undefined);
+    this.originalArgs=Array.isArray(original)?Object.freeze([...original]):Object.freeze([]);
+    const update=()=>{
+      if(this.stopped || this.registrationUnknown)return;
+      const shell=this.preferences?.get(SHELL_PREFERENCE);
+      if(shell && shell!=='/bin/bash') {const registration=this.registration;this.registration=undefined;registration?.dispose();return;}
+      if(this.registration)return;
+      const previous=this.schema.getDefaultValue(SHELL_ARGS_PREFERENCE,undefined);
+      this.originalArgs=Array.isArray(previous)?Object.freeze([...previous]):Object.freeze([]);
+      let registration;
+      try {
+        const nativeRegistration=this.schema.registerOverride(SHELL_ARGS_PREFERENCE,undefined,this.args);
+        registration=ownRegistration(this.schema,this.args,nativeRegistration);
+      } catch(error) { this.registrationUnknown=error || Error('Terminal default registration is unconfirmed.');throw error; }
+      // Default-change listeners can synchronously stop this contribution.
+      if(this.stopped)registration.dispose();else this.registration=registration;
+    };
+    try {
+      if(this.terminalPrototype && this.preferences)this.adapter=installShellAdapter(this.terminalPrototype,this);
+      if(this.preferences?.onPreferenceChanged)this.preferenceListener=this.preferences.onPreferenceChanged(event=>{if(event.preferenceName===SHELL_PREFERENCE)update();});
+      update();
+    } catch(error) {
+      // A registration can have taken effect before throwing. Preserve its
+      // adapter and original error; never dispatch a second registration.
+      if(!this.registrationUnknown) {
+        this.preferenceListener?.dispose();this.preferenceListener=undefined;
+        this.adapter?.dispose();this.adapter=undefined;
+      }
+      throw error;
+    }
   }
   onStop() {
     this.stopped = true;
+    this.preferenceListener?.dispose();this.adapter?.dispose();
     const registration = this.registration; this.registration = undefined;
     registration?.dispose();
   }
 }
-module.exports = { LocalTerminalDefaults, SHELL_ARGS_PREFERENCE, QUIET_BASH_ARGS };
+module.exports = { LocalTerminalDefaults, SHELL_ARGS_PREFERENCE, SHELL_PREFERENCE, QUIET_BASH_ARGS, installShellAdapter };

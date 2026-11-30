@@ -358,6 +358,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => new LocalTerminalDefaults(
     context.container.get(LocalWorkspaceContextApi),
     context.container.get(PreferenceSchemaService),
+    { preferences: context.container.get(PreferenceService), terminalPrototype: require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype,
+      shouldAdapt: () => require('@theia/core/lib/common').OS.backend.isOSX },
   )).inSingletonScope();
   rebind(KeybindingRegistry).to(YnxKeybindingRegistry).inSingletonScope();
   bind(CommandContribution).toDynamicValue(context => new LanguageCommandReadiness(

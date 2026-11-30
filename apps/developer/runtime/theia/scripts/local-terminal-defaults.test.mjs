@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 require('reflect-metadata');
 const { PreferenceSchemaServiceImpl } = require('@theia/core/lib/common/preferences/preference-schema-service');
@@ -18,22 +20,102 @@ class MemoryProvider extends PreferenceProviderImpl {
   getPreferences() { return this.values; }
   canHandleScope(scope) { return this.scope === scope; }
   setPreference() { assert.fail('A default contribution must never write user settings.'); }
+  async change(name, value) {
+    const oldValue=this.values[name];if(value===undefined)delete this.values[name];else this.values[name]=value;
+    await this.emitPreferencesChangedEvent([{preferenceName:name,oldValue,newValue:value,scope:this.scope}]);
+  }
 }
-async function fixture(t, userArgs) {
+async function fixture(t, userArgs, userShell) {
   const schema = new PreferenceSchemaServiceImpl(), scopes = [PreferenceScope.Default, PreferenceScope.User, PreferenceScope.Workspace, PreferenceScope.Folder, PreferenceScope.Session];
   schema.validScopes = scopes; schema.logger = { warn: message => assert.fail(message) };
-  schema.preferenceContributions = { getContributions: () => [{ schema: { properties: { [key]: { type: 'array', items: { type: 'string' }, default: ['-l'] } } } }] };
+  schema.preferenceContributions = { getContributions: () => [{ schema: { properties: { [key]: { type: 'array', items: { type: 'string' }, default: ['-l'] }, 'terminal.integrated.shell.osx': { type:['string','null'] } } } }] };
   schema.init(); await schema.ready;
   const overrides = new PreferenceLanguageOverrideService(); overrides.preferenceSchemaService = schema;
   const defaults = new DefaultsPreferenceProvider(); defaults.preferenceSchemaService = schema; defaults.preferenceOverrideService = overrides; defaults.init();
   const providers = new Map([[PreferenceScope.Default, defaults]]);
-  for (const scope of scopes.slice(1)) providers.set(scope, new MemoryProvider(scope, scope === PreferenceScope.User && userArgs !== undefined ? { [key]: userArgs } : {}));
+  for (const scope of scopes.slice(1)) providers.set(scope, new MemoryProvider(scope, scope === PreferenceScope.User ? { ...(userArgs !== undefined ? { [key]: userArgs } : {}), ...(userShell !== undefined ? { 'terminal.integrated.shell.osx':userShell } : {}) } : {}));
   const preferences = new PreferenceServiceImpl(); preferences.schemaService = schema; preferences.preferenceOverrideService = overrides;
   preferences.logger = { warn: message => assert.fail(message) }; preferences.providerProvider = scope => providers.get(scope);
   preferences.init(); await preferences.ready;
   t.after(() => { preferences.dispose(); for (const provider of providers.values()) provider.dispose(); schema.dispose(); });
   return { schema, preferences, providers };
 }
+for(const kind of ['profile','legacy preference'])test(`an explicitly selected zsh ${kind} without custom arguments starts under local defaults`,{skip:process.platform!=='darwin'},async t=>{
+ const f=await fixture(t,undefined,kind==='legacy preference'?'/bin/zsh':undefined);
+ const source=readFileSync(require.resolve('@theia/terminal/lib/browser/terminal-widget-impl'),'utf8'),begin=source.indexOf('    async createTerminal() {'),end=source.indexOf('    processMessage(',begin);
+ assert.ok(begin>=0 && end>begin);const actualCreate=vm.runInNewContext('({'+source.slice(begin,end)+'})',{
+  base_terminal_protocol_1:{IBaseTerminalServer:{validateId:id=>id===17}},core_1:{OS:{backend:{type:()=> 'OSX'}}},shell_type_1:{guessShellTypeFromExecutable:()=>undefined},
+ }).createTerminal;
+ const prototype={createTerminal:actualCreate},contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>contribution.onStop());await contribution.initialize();
+ let result;const widget=Object.assign(Object.create(prototype),{options:kind==='profile'?{shellPath:'/bin/zsh'}:{},workspaceService:{roots:Promise.resolve([])},term:{cols:80,rows:24},preferences:{},
+  shellPreferences:{shell:{OSX:kind==='legacy preference'?'/bin/zsh':undefined},shellArgs:{OSX:f.preferences.get(key)}},shellTerminalServer:{async create(options){result=spawnSync(options.shell,[...options.args,'-f','-c','printf zsh-ok'],{encoding:'utf8',timeout:3000});return 17;},async getProcessInfo(){return{executable:'/bin/zsh'};}}});
+ await widget.createTerminal();assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'zsh-ok');
+});
+test('changing the legacy shell updates only the inherited default arguments',async t=>{
+ const f=await fixture(t),prototype={async createTerminal(){}},owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());await owner.initialize();
+ const user=f.providers.get(PreferenceScope.User),shell='terminal.integrated.shell.osx';assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+ await user.change(shell,'/bin/zsh');assert.deepEqual(f.preferences.get(key),['-l']);
+ await user.change(shell,'/bin/bash');assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+ await user.change(key,[]);await user.change(shell,'/bin/zsh');assert.deepEqual(f.preferences.get(key),[]);
+ await user.change(shell,undefined);assert.deepEqual(f.preferences.get(key),[]);owner.onStop();assert.deepEqual(f.preferences.get(key),[]);
+});
+test('the real Theia legacy profile observes the selected shell and restored default arguments',{skip:process.platform!=='darwin'},async t=>{
+ const f=await fixture(t),prototype={async createTerminal(){}},owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());await owner.initialize();
+ const source=readFileSync(require.resolve('@theia/terminal/lib/browser/terminal-frontend-contribution'),'utf8'),begin=source.indexOf('    async mergePreferences() {'),end=source.indexOf('    async resolveShellPath(',begin);assert.ok(begin>=0&&end>begin);
+ class Profile{constructor(_service,options){this.options=options;}}
+ const merge=vm.runInNewContext('({'+source.slice(begin,end)+'})',{common_1:{OS:{backend:{type:()=> 'OSX'},Type:{OSX:'OSX',Windows:'Windows',Linux:'Linux'}}},shell_terminal_profile_1:{ShellTerminalProfile:Profile},terminal_profile_service_1:{NULL_PROFILE:null}}).mergePreferences;
+ const registered=new Map(),service={terminalPreferences:new Proxy({}, {get:(_target,name)=>f.preferences.get(name)}),userProfileStore:{get all(){return [...registered];},registerTerminalProfile(id,profile){registered.set(id,profile);},unregisterTerminalProfile(id){registered.delete(id);}},profileService:{setDefaultProfile(){},getProfile(){return undefined;}}};
+ const user=f.providers.get(PreferenceScope.User);await user.change('terminal.integrated.shell.osx','/bin/zsh');await merge.call(service);
+ assert.equal(registered.get('Legacy Shell Preferences').options.shellPath,'/bin/zsh');assert.deepEqual(registered.get('Legacy Shell Preferences').options.shellArgs,['-l']);
+ const run=spawnSync('/bin/zsh',[...registered.get('Legacy Shell Preferences').options.shellArgs,'-f','-c','printf zsh-ok'],{encoding:'utf8',timeout:3000});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'zsh-ok');
+});
+for(const scenario of [
+ {name:'default Bash',shell:'/bin/bash',expected:['--noprofile','--norc']},
+ {name:'other shell with inherited arguments',shell:'/bin/zsh',expected:['-l']},
+ {name:'explicit empty profile arguments',shell:'/bin/zsh',profile:[],expected:[]},
+ {name:'explicit profile arguments matching Bash defaults',shell:'/bin/zsh',profile:['--noprofile','--norc'],expected:['--noprofile','--norc']},
+ {name:'explicit user arguments',shell:'/bin/zsh',user:['-f'],expected:['-f']},
+ {name:'explicit empty user arguments',shell:'/bin/zsh',user:[],expected:[]},
+])test(`local terminal preserves ${scenario.name}`,async t=>{
+ const f=await fixture(t,scenario.user);let submitted;
+ const prototype={async createTerminal(){return this.shellTerminalServer.create({shell:this.options.shellPath,args:this.options.shellArgs??f.preferences.get(key)});}},original=prototype.createTerminal;
+ const owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());await owner.initialize();
+ const server={tag:42,create(request){assert.equal(this.tag,42);submitted=request;return 17;}},widget=Object.assign(Object.create(prototype),{options:{shellPath:scenario.shell,...(scenario.profile!==undefined?{shellArgs:scenario.profile}:{})},shellTerminalServer:server});
+ assert.equal(await widget.createTerminal(),17);assert.deepEqual(submitted.args,scenario.expected);assert.equal(widget.shellTerminalServer,server);
+ owner.onStop();assert.equal(prototype.createTerminal,original);
+});
+test('stopping during terminal setup never starts a late shell or replaces another server',async t=>{
+ const f=await fixture(t);let release,dispatched=0;const gate=new Promise(resolve=>release=resolve),prototype={async createTerminal(){await gate;return this.shellTerminalServer.create({shell:'/bin/zsh',args:f.preferences.get(key)});}};
+ const owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});await owner.initialize();
+ const server={create(){dispatched++;}},widget=Object.assign(Object.create(prototype),{options:{shellPath:'/bin/zsh'},shellTerminalServer:server}),pending=widget.createTerminal();owner.onStop();release();
+ await assert.rejects(pending,/stopped/);assert.equal(dispatched,0);assert.equal(widget.shellTerminalServer,server);
+});
+test('overlapping terminal creation restores its original server only after both calls settle',async t=>{
+ const f=await fixture(t);const releases=[],prototype={async createTerminal(){await new Promise(resolve=>releases.push(resolve));return this.shellTerminalServer.create({shell:'/bin/zsh',args:f.preferences.get(key)});}};
+ const owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());await owner.initialize();
+ const calls=[],server={create(request){calls.push(request.args);return calls.length;}},widget=Object.assign(Object.create(prototype),{options:{shellPath:'/bin/zsh'},shellTerminalServer:server});
+ const first=widget.createTerminal(),second=widget.createTerminal();releases[0]();await first;assert.notEqual(widget.shellTerminalServer,server);
+ releases[1]();await second;assert.equal(widget.shellTerminalServer,server);assert.deepEqual(calls,[['-l'],['-l']]);
+});
+test('the macOS argument adapter never rewrites a non-macOS terminal',async t=>{
+ const f=await fixture(t);let sent;const prototype={async createTerminal(){return this.shellTerminalServer.create({shell:'/bin/zsh',args:f.preferences.get(key)});}},owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype,shouldAdapt:()=>false});t.after(()=>owner.onStop());await owner.initialize();
+ const widget=Object.assign(Object.create(prototype),{options:{shellPath:'/bin/zsh'},shellTerminalServer:{create(request){sent=request;}}});await widget.createTerminal();assert.deepEqual(sent.args,QUIET_BASH_ARGS);
+});
+test('a later shell-default registration keeps an unrelated default as the fallback',async t=>{
+ const f=await fixture(t),prototype={async createTerminal(){return this.shellTerminalServer.create({shell:'/bin/zsh',args:f.preferences.get(key)});}},owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());await owner.initialize();
+ const other=f.schema.registerOverride(key,undefined,['-i']);t.after(()=>other.dispose());const user=f.providers.get(PreferenceScope.User),shell='terminal.integrated.shell.osx';await user.change(shell,'/bin/zsh');await user.change(shell,undefined);
+ let sent;const widget=Object.assign(Object.create(prototype),{options:{shellPath:'/bin/zsh'},shellTerminalServer:{create(request){sent=request;}}});await widget.createTerminal();assert.deepEqual(sent.args,['-i']);
+ owner.onStop();assert.deepEqual(f.preferences.get(key),['-i']);
+});
+test('an unconfirmed default registration is not replayed after a preference change',async t=>{
+ const f=await fixture(t),failure=Error('registration acknowledgement lost'),register=f.schema.registerOverride.bind(f.schema);let attempts=0,sent;
+ f.schema.registerOverride=(...args)=>{attempts++;register(...args);throw failure;};
+ const prototype={async createTerminal(){return this.shellTerminalServer.create({shell:'/bin/zsh',args:f.preferences.get(key)});}},owner=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{preferences:f.preferences,terminalPrototype:prototype});t.after(()=>owner.onStop());
+ await assert.rejects(owner.initialize(),error=>error===failure);assert.equal(attempts,1);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+ await f.providers.get(PreferenceScope.User).change('terminal.integrated.shell.osx','/bin/zsh');assert.equal(attempts,1);
+ const widget=Object.assign(Object.create(prototype),{options:{shellPath:'/bin/zsh'},shellTerminalServer:{create(request){sent=request;}}});await widget.createTerminal();assert.deepEqual(sent.args,['-l']);
+ owner.onStop();assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
+});
 test('early local initialize changes only native default args before layout and cleanup restores prior defaults', async t => {
   const f = await fixture(t), contribution = new LocalTerminalDefaults({ getContext: async () => ({ mode: 'local' }) }, f.schema);
   t.after(() => contribution.onStop());
@@ -111,4 +193,15 @@ test('an unresponsive context cannot hang terminal startup and a later frontend 
  const f=await fixture(t);let calls=0;const late=[];const contribution=new LocalTerminalDefaults({getContext(){if(++calls<=2)return new Promise(resolve=>late.push(resolve));return Promise.resolve({mode:'local'});}},f.schema,{contextTimeoutMs:10});
  await contribution.initialize();assert.equal(calls,2);assert.deepEqual(f.preferences.get(key),['-l']);await contribution.onStart();assert.equal(calls,3);assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);
  for(const resolve of late)resolve({mode:'hosted'});await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);contribution.onStop();assert.deepEqual(f.preferences.get(key),['-l']);
+});
+test('delayed preference readiness does not block startup and later installs the original terminal defaults',async t=>{
+ const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),preferences={ready,get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)},prototype={async createTerminal(){}};
+ const contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{contextTimeoutMs:10,preferences,terminalPrototype:prototype});t.after(()=>contribution.onStop());
+ await contribution.initialize();assert.deepEqual(f.preferences.get(key),['-l']);assert.equal(contribution.adapter,undefined);
+ release();for(let i=0;i<20&&!contribution.registration;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.deepEqual(f.preferences.get(key),QUIET_BASH_ARGS);assert.ok(contribution.adapter);
+});
+test('stopping while preferences are unavailable cannot install a late terminal adapter',async t=>{
+ const f=await fixture(t);let release;const ready=new Promise(resolve=>release=resolve),preferences={ready,get:f.preferences.get.bind(f.preferences),inspect:f.preferences.inspect.bind(f.preferences),onPreferenceChanged:f.preferences.onPreferenceChanged.bind(f.preferences)},prototype={async createTerminal(){}};
+ const original=prototype.createTerminal,contribution=new LocalTerminalDefaults({getContext:async()=>({mode:'local'})},f.schema,{contextTimeoutMs:10,preferences,terminalPrototype:prototype});
+ await contribution.initialize();contribution.onStop();release();await new Promise(resolve=>setTimeout(resolve,5));assert.equal(prototype.createTerminal,original);assert.deepEqual(f.preferences.get(key),['-l']);
 });
