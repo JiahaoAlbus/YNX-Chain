@@ -17,7 +17,7 @@ test('interrupted save review presents both missing and observed targets without
 });
 test('an explicitly selected original backup opens through the durable draft owner',async()=>{
  const row={Id:'a'.repeat(32),Path:'src/main.cpp',OriginalSha256:'b'.repeat(64),State:'missing'},calls=[],notices=[];
- const view=new WindowsSaveRecovery({getContext:async()=>binding}, {list:async()=>[row],backup:async(id,hash)=>{calls.push([id,hash]);return btoa('original text');}},
+ const view=new WindowsSaveRecovery({getContext:async()=>({...binding,projectId:'original-project'})}, {list:async()=>[row],backup:async(id,hash)=>{calls.push([id,hash]);return btoa('original text');}},
   {warn:value=>notices.push(value),info:value=>notices.push(value)}, {show:async items=>items[0]}, {createRecoveryCopy:async(text,name)=>{calls.push([text,name]);}});
  await view.initialize();await view.openCopy();assert.deepEqual(calls,[[row.Id,row.OriginalSha256],['original text','main.cpp']]);assert.match(notices.at(-1),/backup remain unchanged/);
 });
@@ -64,4 +64,19 @@ test('a project switch during listing never displays another project inventory',
  const view=new WindowsSaveRecovery({getContext:async()=>current},{list:()=>new Promise(resolve=>finish=resolve)},{warn:value=>notices.push(value)});
  const starting=view.initialize();while(!finish)await new Promise(resolve=>setImmediate(resolve));current={...binding,workspace:'C:\\other'};
  finish([{Path:'private.cpp',State:'missing'}]);await starting;assert.ok(notices.every(value=>!value.includes('private.cpp')));
+});
+test('same-path project replacement during listing does not expose the old inventory',async()=>{
+ const current={...binding,projectId:'first'};let finish;const notices=[];
+ const view=new WindowsSaveRecovery({getContext:async()=>current},{list:()=>new Promise(resolve=>finish=resolve)},{warn:value=>notices.push(value)});
+ const starting=view.initialize();while(!finish)await new Promise(resolve=>setImmediate(resolve));current.projectId='second';
+ finish([{Path:'private.cpp',State:'missing'}]);await starting;
+ assert.ok(notices.every(value=>!value.includes('1 interrupted')));assert.match(notices.at(-1),/could not be checked/);
+});
+test('same-path project replacement while reading a backup never writes a recovery draft',async()=>{
+ const current={...binding,projectId:'first'},row={Id:'a'.repeat(32),Path:'src/main.cpp',OriginalSha256:'b'.repeat(64),State:'missing'};
+ let finish,writes=0;const notices=[];
+ const view=new WindowsSaveRecovery({getContext:async()=>current},{list:async()=>[row],backup:()=>new Promise(resolve=>finish=resolve)},
+  {warn:value=>notices.push(value),info:value=>notices.push(value)},{show:async items=>items[0]},{createRecoveryCopy:async()=>writes++});
+ await view.initialize();const opening=view.openCopy();while(!finish)await new Promise(resolve=>setImmediate(resolve));current.projectId='second';finish(btoa('original'));
+ await opening;assert.equal(writes,0);assert.match(notices.at(-1),/original local project changed/i);assert.equal(view.copyAttempts.size,0);
 });

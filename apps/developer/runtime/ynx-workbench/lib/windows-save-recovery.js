@@ -9,7 +9,10 @@ function decodeRecoveryText(bytes) {
 // Recovery inventory is read-only. A missing target or matching bytes are not
 // proof that an interrupted save may be replayed or its backup retired.
 class WindowsSaveRecovery {
-  constructor(context, service, messages, quickPick, drafts, classify = {}) { Object.assign(this, { context, service, messages, quickPick, drafts, classify }); this.binding = undefined; this.stopped = false; this.copyAttempts = new Set(); }
+  constructor(context, service, messages, quickPick, drafts, classify = {}) { Object.assign(this, { context, service, messages, quickPick, drafts, classify }); this.binding = undefined; this.projectId = undefined; this.stopped = false; this.copyAttempts = new Set(); }
+  matches(context, workspace, projectId) {
+    return !this.stopped && this.binding === workspace && this.projectId === projectId && context?.mode === 'local' && context.platform === 'win32' && context.workspace === workspace && context.projectId === projectId;
+  }
   registerCommands(commands) {
     commands.registerCommand({ id: 'ynx.windows.reviewInterruptedSaves', label: 'Review Interrupted Project Saves' }, {
       isEnabled: () => !!this.binding && !this.stopped,
@@ -26,18 +29,20 @@ class WindowsSaveRecovery {
       const binding = await readProjectContext(this.context, 1000);
       if (this.stopped || binding?.mode !== 'local' || binding.platform !== 'win32' || !binding.workspace) return;
       this.binding = binding.workspace;
+      this.projectId = binding.projectId;
       const records = await this.records();
       if (!this.stopped && records.length) void Promise.resolve(this.messages.warn(`${records.length} interrupted project save(s) need review. Original backups are retained. Run “Review Interrupted Project Saves” for details.`)).catch(() => {});
     } catch { if (!this.stopped && this.binding) try { void Promise.resolve(this.messages.warn('Interrupted project saves could not be checked. Original backups are retained.')).catch(() => {}); } catch {} }
   }
   async records() {
     const workspace = this.binding;
+    const projectId = this.projectId;
     if (!workspace || this.stopped) throw Error('The original local project is unavailable.');
     const before = await readProjectContext(this.context, 1000);
-    if (before?.mode !== 'local' || before.platform !== 'win32' || before.workspace !== workspace) throw Error('The original local project changed.');
+    if (!this.matches(before, workspace, projectId)) throw Error('The original local project changed.');
     const records = await this.service.list();
     const after = await readProjectContext(this.context, 1000);
-    if (this.stopped || after?.mode !== 'local' || after.platform !== 'win32' || after.workspace !== workspace || !Array.isArray(records)) throw Error('The original local project changed.');
+    if (!this.matches(after, workspace, projectId) || !Array.isArray(records)) throw Error('The original local project changed.');
     return records;
   }
   async review() {
@@ -54,6 +59,7 @@ class WindowsSaveRecovery {
   }
   async openCopy() {
     let selected, attempted = false, reserved = false;
+    const workspace = this.binding, projectId = this.projectId;
     try {
       const records = await this.records();
       if (!records.length) return await this.messages.info('No interrupted project saves were found.');
@@ -63,6 +69,7 @@ class WindowsSaveRecovery {
       if (!selected || this.copyAttempts.has(selected.Id)) throw Error('This recovery copy is already being handled or its outcome is unconfirmed.');
       this.copyAttempts.add(selected.Id); reserved = true;
       const latest = await this.records();
+      if (this.binding !== workspace || this.projectId !== projectId) throw Error('The original local project changed.');
       if (!latest.some(row => row.Id === selected.Id && row.Path === selected.Path && row.OriginalSha256 === selected.OriginalSha256)) throw Error('The original save record changed.');
       const encoded = await this.service.backup(selected.Id, selected.OriginalSha256);
       if (typeof encoded !== 'string' || encoded.length > Math.ceil(16 * 1024 * 1024 / 3) * 4) throw Error('The original backup is unavailable.');
@@ -70,7 +77,7 @@ class WindowsSaveRecovery {
       const bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
       const { text, encoding } = decodeRecoveryText(bytes);
       const stillBound = await readProjectContext(this.context, 1000);
-      if (this.stopped || stillBound?.mode !== 'local' || stillBound.platform !== 'win32' || stillBound.workspace !== this.binding) throw Error('The original local project changed.');
+      if (!this.matches(stillBound, workspace, projectId)) throw Error('The original local project changed.');
       attempted = true;
       await this.drafts.createRecoveryCopy(text, selected.Path.split('/').pop());
       this.copyAttempts.delete(selected.Id); attempted = false;
@@ -81,6 +88,6 @@ class WindowsSaveRecovery {
       if (!this.stopped) return await this.messages.warn(`${error?.message || 'The recovery copy could not be opened.'} ${attempted ? 'The copy outcome may be unconfirmed; reopen the project to review retained drafts.' : 'The original backup is retained.'}`);
     }
   }
-  onStop() { this.stopped = true; this.binding = undefined; }
+  onStop() { this.stopped = true; this.binding = undefined; this.projectId = undefined; }
 }
 module.exports = { WindowsSaveRecovery, decodeRecoveryText };
