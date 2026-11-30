@@ -17,6 +17,42 @@ const browserStorage = () => {
 const snapshot = () => ({ id: "same-project-id", name: "Restart proof", revision: 7, remoteRevision: 2,
   files: { "src/proof.cpp": "// content survives a changed loopback origin\n" }, folders: ["src"], open: ["src/proof.cpp"], active: "src/proof.cpp" });
 
+test('native snapshot writes preserve invocation order across project switches', async () => {
+  globalThis.localStorage = browserStorage();
+  let finishFirst, disk; const started = [], firstGate = new Promise(resolve => { finishFirst = resolve; });
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => {
+    started.push(value.id);
+    if (value.id === 'first') await firstGate;
+    disk = structuredClone(value);
+  } } };
+  const workspace = await loadModule(), first = { ...snapshot(), id: 'first' }, second = { ...snapshot(), id: 'second' };
+  const firstSave = workspace.saveProject(first), secondSave = workspace.saveProject(second);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, ['first']);
+  } finally { finishFirst(); }
+  await Promise.all([firstSave, secondSave]);
+  assert.deepEqual(started, ['first', 'second']);
+  assert.equal(disk.id, 'second');
+  assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).id, 'second');
+});
+
+test('a failed native snapshot write rejects its caller without blocking a later save', async () => {
+  globalThis.localStorage = browserStorage();
+  let calls = 0, disk;
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => {
+    if (++calls === 1) throw new Error('first write failed');
+    disk = structuredClone(value);
+  } } };
+  const workspace = await loadModule();
+  const first = workspace.saveProject({ ...snapshot(), id: 'first' });
+  const second = workspace.saveProject({ ...snapshot(), id: 'second' });
+  await assert.rejects(first, /first write failed/);
+  await second;
+  assert.equal(disk.id, 'second');
+  assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).id, 'second');
+});
+
 test("native relaunch restores the same project and edits with a completely empty new-origin localStorage", async () => {
   let disk = null;
   globalThis.localStorage = browserStorage();

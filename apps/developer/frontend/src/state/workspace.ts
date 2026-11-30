@@ -59,15 +59,20 @@ export function loadProject(): ProjectState {
   if (restored) return local?.id === restored.id && local.revision >= restored.revision ? local : restored;
   return local || initial;
 }
-export async function saveProject(project: ProjectState): Promise<void> {
-  if (workspaceRecoveryProblem()) throw new Error("Saved workspace data needs recovery before it can be replaced.");
+let pendingSave: Promise<void> = Promise.resolve();
+export function saveProject(project: ProjectState): Promise<void> {
   const snapshot = restoreProject(project);
-  if (!snapshot) throw new Error("Workspace exceeds its safe recovery limits.");
-  const native = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
-  // Native acknowledgement is required before the UI reports a durable save.
-  if (native) await native.saveProject(snapshot);
-  try { localStorage.setItem(KEY, JSON.stringify(snapshot)); } catch (error) { if (!native) throw error; }
-  void identityActivity.savedTrustedEdit().catch(() => {});
+  if (!snapshot) return Promise.reject(new Error("Workspace exceeds its safe recovery limits."));
+  const save = pendingSave.then(async () => {
+    if (workspaceRecoveryProblem()) throw new Error("Saved workspace data needs recovery before it can be replaced.");
+    const native = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
+    // Native acknowledgement is required before the UI reports a durable save.
+    if (native) await native.saveProject(snapshot);
+    try { localStorage.setItem(KEY, JSON.stringify(snapshot)); } catch (error) { if (!native) throw error; }
+    void identityActivity.savedTrustedEdit().catch(() => {});
+  });
+  pendingSave = save.catch(() => {});
+  return save;
 }
 export function validPath(path:string){return path.length>0&&path.length<=240&&!path.startsWith("/")&&!path.includes("..")&&/^[A-Za-z0-9_./ +@-]+$/.test(path)&&!path.split("/").some(part=>!part||part===".");}
 export function foldersFromFiles(paths:string[]){const folders=new Set<string>();for(const path of paths){const parts=path.split("/").slice(0,-1);for(let index=1;index<=parts.length;index++)folders.add(parts.slice(0,index).join("/"));}return [...folders].sort();}
