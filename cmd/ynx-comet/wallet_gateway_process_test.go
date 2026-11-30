@@ -31,7 +31,7 @@ type loopbackWalletGateway struct {
 	nextID   int
 }
 
-func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, cometRPC string) *loopbackWalletGateway {
+func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, cometRPC string, options ...string) *loopbackWalletGateway {
 	t.Helper()
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -42,6 +42,7 @@ func startLoopbackWalletGateway(t *testing.T, ctx context.Context, binary, comet
 		t.Fatal(err)
 	}
 	args := []string{"-http", address, "-comet-rpc", cometRPC, "-public-cutover-authorized=false"}
+	args = append(args, options...)
 	startLoopbackTestProcess(t, ctx, binary, args, os.Interrupt, func(probe context.Context) error {
 		conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
 		if err != nil {

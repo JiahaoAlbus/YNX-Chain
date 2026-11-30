@@ -590,17 +590,27 @@ jobs:
             exit 1
           fi
           cat "$deployments"
+          observations="$RUNNER_TEMP/ynx-pq-contract-gateway-observation.jsonl"
+          if ! go test -mod=readonly -json -p 1 -count=1 -timeout=90s -run '^TestGatewayPQContractExecutionObservation$' ./internal/bftgateway > "$observations"; then
+            cat "$observations"
+            exit 1
+          fi
+          cat "$observations"
           processes="$RUNNER_TEMP/ynx-migrated-contract-comet-process.jsonl"
           comet="$RUNNER_TEMP/ynx-migrated-contract-comet"
+          gateway="$RUNNER_TEMP/ynx-migrated-contract-gateway"
           go build -mod=readonly -p 1 -buildvcs=true -o "$comet" ./cmd/ynx-comet
+          go build -mod=readonly -p 1 -buildvcs=true -o "$gateway" ./cmd/ynx-bft-gatewayd
           go version -m "$comet" | grep -F "vcs.revision=$GITHUB_SHA"
           go version -m "$comet" | grep -F 'vcs.modified=false'
-          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessMigratedContractColdRead$' ./cmd/ynx-comet > "$processes"; then
+          go version -m "$gateway" | grep -F "vcs.revision=$GITHUB_SHA"
+          go version -m "$gateway" | grep -F 'vcs.modified=false'
+          if ! YNX_COMET_STARTUP_TEST_BINARY="$comet" YNX_BFT_GATEWAY_STARTUP_TEST_BINARY="$gateway" go test -mod=readonly -json -p 1 -count=1 -timeout=120s -run '^TestBootstrapCometProcessMigratedContractColdRead$' ./cmd/ynx-comet > "$processes"; then
             cat "$processes"
             exit 1
           fi
           cat "$processes"
-          python3 -B - "$events" "$deployments" "$processes" <<'PY'
+          python3 -B - "$events" "$deployments" "$processes" "$observations" <<'PY'
           import sys
           from pathlib import Path
           from scripts.verify.chain_query_detach_check import validate
@@ -618,6 +628,13 @@ jobs:
           })
           validate(Path(sys.argv[3]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-comet', {
               'TestBootstrapCometProcessMigratedContractColdRead': ('classic', 'account-pq'),
+          })
+          validate(Path(sys.argv[4]).read_bytes(), 'github.com/JiahaoAlbus/YNX-Chain/internal/bftgateway', {
+              'TestGatewayPQContractExecutionObservation': (
+                  'exact', 'unconfigured', 'caller-pins-rejected', 'noncanonical-height',
+                  'wrong-node', 'stale-height', 'single-validator', 'wrong-genesis',
+                  'changed-app-hash', 'changed-target-key', 'refused',
+              ),
           })
           PY
       - name: Verify signed IDE fee projection and original transaction readback

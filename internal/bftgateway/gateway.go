@@ -73,6 +73,7 @@ type Config struct {
 	PublicCutoverAuthorized bool
 	MigrationHeight         uint64
 	MigrationBlockHash      string
+	PQContractObserverPins  *PQContractObserverPins
 }
 
 type Gateway struct {
@@ -82,6 +83,7 @@ type Gateway struct {
 	publicCutoverAuthorized bool
 	migrationHeight         uint64
 	migrationBlockHash      string
+	pqContractObserverPins  *PQContractObserverPins
 	mux                     *http.ServeMux
 }
 
@@ -308,6 +310,14 @@ func New(cfg Config) (*Gateway, error) {
 	if migrationHash != "" && !blockHashPattern.MatchString(migrationHash) {
 		return nil, errors.New("migration block hash must be 64 hexadecimal characters")
 	}
+	pins := cfg.PQContractObserverPins
+	if pins != nil {
+		candidate := *pins
+		if !candidate.valid() {
+			return nil, errors.New("PQ contract observer requires a canonical node ID and three explicit network digests")
+		}
+		pins = &candidate
+	}
 	g := &Gateway{
 		client:                  &client{baseURL: baseURL, httpClient: cfg.HTTPClient},
 		activitySlot:            make(chan struct{}, 1),
@@ -315,6 +325,7 @@ func New(cfg Config) (*Gateway, error) {
 		publicCutoverAuthorized: cfg.PublicCutoverAuthorized,
 		migrationHeight:         cfg.MigrationHeight,
 		migrationBlockHash:      migrationHash,
+		pqContractObserverPins:  pins,
 		mux:                     http.NewServeMux(),
 	}
 	g.routes()
@@ -464,6 +475,7 @@ func (g *Gateway) routes() {
 	g.mux.HandleFunc("POST /ide/execute", g.handleIDEMutation)
 	g.mux.HandleFunc("POST /ide/call", g.handleIDECall)
 	g.mux.HandleFunc("GET /ide/contracts/{address}", g.handleIDEContract)
+	g.mux.HandleFunc("GET /ide/contracts/{address}/pq-execution-state", g.handlePQContractExecutionState)
 	g.mux.HandleFunc("GET /ide/verifier/{address}", g.handleIDEVerifier)
 	g.mux.HandleFunc("GET /validators", g.handleValidators)
 	g.mux.HandleFunc("GET /node/identity", g.handleNodeIdentity)

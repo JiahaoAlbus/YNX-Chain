@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxbatch"
 	cmtconfig "github.com/cometbft/cometbft/config"
+	"github.com/cometbft/cometbft/p2p"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -28,12 +31,16 @@ import (
 
 func TestBootstrapCometProcessMigratedContractColdRead(t *testing.T) {
 	binary := buildLoopbackCometTestTool(t, "YNX_COMET_STARTUP_TEST_BINARY", "ynx-comet", ".")
-	t.Run("classic", func(t *testing.T) { testMigratedContractColdRead(t, binary, false) })
-	t.Run("account-pq", func(t *testing.T) { testMigratedContractColdRead(t, binary, true) })
+	t.Run("classic", func(t *testing.T) { testMigratedContractColdRead(t, binary, "") })
+	t.Run("account-pq", func(t *testing.T) {
+		gateway := buildLoopbackCometTestTool(t, "YNX_BFT_GATEWAY_STARTUP_TEST_BINARY", "ynx-bft-gatewayd", "../ynx-bft-gatewayd")
+		testMigratedContractColdRead(t, binary, gateway)
+	})
 }
 
-func testMigratedContractColdRead(t *testing.T, binary string, accountPQ bool) {
+func testMigratedContractColdRead(t *testing.T, binary, gatewayBinary string) {
 	t.Helper()
+	accountPQ := gatewayBinary != ""
 	const name = "SampleEVMWriteCounter"
 	source, err := os.ReadFile(filepath.Join("..", "..", "contracts", "devtools", name+".sol"))
 	if err != nil {
@@ -186,6 +193,14 @@ func testMigratedContractColdRead(t *testing.T, binary string, accountPQ bool) {
 	var firstExecution consensus.PQContractExecutionState
 	if accountPQ {
 		firstExecution, _ = readExecutionState(initialHeight, initialAppHash)
+		nodeKey, err := p2p.LoadNodeKey(config.NodeKeyFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodeID := string(nodeKey.ID())
+		clear(nodeKey.PrivKey.Bytes())
+		checkMigratedContractGatewayRefusal(t, ctx, client, gatewayBinary, config.RPC.ListenAddress, address,
+			nodeID, options.originalGenesisHash, options.genesisHash, options.migrationHash)
 		wire = migratedContractPQUpdate(t, f, signer, firstExecution, calldata, before.Nonce+1)
 		fee = int64(ynxauth.ContractExecuteFee)
 	} else {
@@ -277,6 +292,41 @@ func testMigratedContractColdRead(t *testing.T, binary string, accountPQ bool) {
 			nextCheckpoint.blockHeight, nextCheckpoint.applicationHeight)
 	}
 	stopCold()
+}
+
+func checkMigratedContractGatewayRefusal(t *testing.T, ctx context.Context, comet *rpchttp.HTTP, binary, cometRPC, target, nodeID, nativeGenesis, cometGenesis, migrationHash string) {
+	t.Helper()
+	rpc := strings.Replace(cometRPC, "tcp://", "http://", 1)
+	check := func(gateway *loopbackWalletGateway, status int, message string) {
+		t.Helper()
+		observed, err := comet.Status(ctx)
+		if err != nil || observed.SyncInfo.CatchingUp || observed.SyncInfo.LatestBlockHeight <= 0 || string(observed.NodeInfo.ID()) != nodeID {
+			t.Fatalf("local observer's test Comet identity or height unavailable: %+v %v", observed, err)
+		}
+		url := strings.TrimSuffix(gateway.endpoint, "/evm") + "/ide/contracts/" + target + "/pq-execution-state?height=" + strconv.FormatInt(observed.SyncInfo.LatestBlockHeight, 10)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := gateway.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reply.Body.Close()
+		var failure map[string]string
+		if err := json.NewDecoder(reply.Body).Decode(&failure); err != nil || reply.StatusCode != status ||
+			reply.Header.Get("Cache-Control") != "no-store" || len(failure) != 1 || failure["error"] != message {
+			t.Fatalf("normal Gateway refusal changed at Comet height %d on %s: HTTP %d body=%v err=%v",
+				observed.SyncInfo.LatestBlockHeight, observed.NodeInfo.Network, reply.StatusCode, failure, err)
+		}
+		t.Logf("normal Gateway controlled observation refused: HTTP %d %s", status, message)
+	}
+	check(startLoopbackWalletGateway(t, ctx, binary, rpc), http.StatusServiceUnavailable,
+		"operator PQ contract observation is not configured")
+	check(startLoopbackWalletGateway(t, ctx, binary, rpc,
+		"-pq-observer-node-id", nodeID, "-pq-observer-native-genesis", nativeGenesis,
+		"-pq-observer-comet-genesis", cometGenesis, "-pq-observer-migration-state", migrationHash),
+		http.StatusBadGateway, "expected 4 CometBFT validators, got 1")
 }
 
 func registerMigratedContractPQOwner(t *testing.T, d *chain.Devnet, owner string, classic *secp256k1.PrivateKey) *ynxbatch.PrivateKey {

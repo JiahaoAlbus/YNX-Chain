@@ -35,6 +35,11 @@ func main() {
 	migrationBlockHash := flag.String("migration-block-hash", envOrDefault("YNX_BFT_GATEWAY_MIGRATION_BLOCK_HASH", ""), "approved authoritative migration block hash")
 	publicCutoverAuthorized := flag.Bool("public-cutover-authorized", cutoverAuthorizedDefault, "explicitly authorize public-cutover readiness after all other gates pass")
 	showBuildInfo := flag.Bool("build-info", false, "print embedded build identity and exit without constructing or starting the gateway")
+	var observer bftgateway.PQContractObserverPins
+	flag.StringVar(&observer.CometNodeID, "pq-observer-node-id", "", "independently provisioned private Comet node ID for controlled PQ contract reads")
+	flag.StringVar(&observer.NativeGenesisHash, "pq-observer-native-genesis", "", "original native genesis SHA256 for controlled PQ contract reads")
+	flag.StringVar(&observer.CometGenesisSHA256, "pq-observer-comet-genesis", "", "exact Comet genesis SHA256 for controlled PQ contract reads")
+	flag.StringVar(&observer.MigrationStateHash, "pq-observer-migration-state", "", "bound migration state SHA256 for controlled PQ contract reads")
 	flag.Parse()
 
 	if *showBuildInfo {
@@ -44,7 +49,14 @@ func main() {
 		return
 	}
 
-	gateway, err := bftgateway.New(bftgateway.Config{CometRPCURL: *cometRPCURL, Build: currentBuildInfo(), PublicCutoverAuthorized: *publicCutoverAuthorized, MigrationHeight: *migrationHeight, MigrationBlockHash: *migrationBlockHash})
+	config := bftgateway.Config{
+		CometRPCURL: *cometRPCURL, Build: currentBuildInfo(), PublicCutoverAuthorized: *publicCutoverAuthorized,
+		MigrationHeight: *migrationHeight, MigrationBlockHash: *migrationBlockHash,
+	}
+	if observer != (bftgateway.PQContractObserverPins{}) {
+		config.PQContractObserverPins = &observer
+	}
+	gateway, err := bftgateway.New(config)
 	if err != nil {
 		log.Fatal(err)
 	}
