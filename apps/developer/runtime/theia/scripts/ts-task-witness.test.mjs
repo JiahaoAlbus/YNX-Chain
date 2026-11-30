@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
-import {mkdtemp,realpath,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,realpath,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const require=createRequire(import.meta.url),{createTsTaskWitness,createEvmTaskWitness,install,installManager}=require('../../ynx-workbench/lib/ts-task-witness');
@@ -75,13 +75,13 @@ test('an early EVM exit never retires a replacement task with the same id',async
 test('EVM product task survives the real Theia extension task converter',async()=>{
  const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');
  const {createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
- const workspace=await realpath(await mkdtemp(join(tmpdir(),'ynx-evm-converter-'))),folder={uri:types.URI.file(workspace)},subscriptions=[];
+ const parent=await mkdtemp(join(tmpdir(),'ynx-evm-converter-'));await mkdir(join(parent,'project # 中文'));const workspace=await realpath(join(parent,'project # 中文')),folder={uri:types.URI.file(workspace)},subscriptions=[];
  const witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let admitted;
  const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
-  commands:{executeCommand:async name=>{assert.equal(name,'ynx.workbench.awaitTaskRestoration');return 1;}},tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task);const {scope,source,...common}=dto;admitted=witness.admit({...common,_scope:scope,_source:source});return {task,terminate(){}};}}};
+  commands:{executeCommand:async name=>{assert.equal(name,'ynx.workbench.awaitTaskRestoration');return 1;}},tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task);const {scope,source,...common}=dto;admitted=witness.admit({...common,_scope:scope,_source:source});return {task:converter.toTask(dto),terminate(){}};}}};
  const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
  try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();assert.equal(admitted.type,'ynx-evm');assert.equal(admitted._source,'YNX');assert.equal(admitted._scope,folder.uri.toString());assert.equal(witness.query(admitted.ynxEvmRequest).status,'unknown');}
- finally{app.cancel();await rm(workspace,{recursive:true,force:true});}
+ finally{app.cancel();await rm(parent,{recursive:true,force:true});}
 });
 test('EVM product dispatch reconciles a lost receipt against the real task server',async()=>{
  const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');
@@ -100,7 +100,7 @@ test('EVM product dispatch reconciles a lost receipt against the real task serve
   await writeFile(join(workspace,'foundry.toml'),'');await assert.rejects(app.build(),/simulated lost receipt/);await assert.rejects(app.build(),/unresolved/);assert.equal(dispatches,1);
   child.kill('SIGTERM');await exited;await assert.rejects(app.build(),/unresolved/);await new Promise(resolve=>setImmediate(resolve));
   // The next command reaches dispatch only after the server proved the exact child ended.
-  api.tasks.executeTask=async()=>{dispatches++;return {terminate(){}};};await app.build();assert.equal(dispatches,2);
+  api.tasks.executeTask=async task=>{dispatches++;return {task,terminate(){}};};await app.build();assert.equal(dispatches,2);
  }finally{if(child && child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');server.dispose();app.cancel();await rm(workspace,{recursive:true,force:true});}
 });
 test('real Theia task server witnesses its original child start and exit',async()=>{

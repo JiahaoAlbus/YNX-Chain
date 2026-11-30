@@ -227,6 +227,9 @@ function createEvmProject(api, context, environment, t = value => value) {
       request.token = randomUUID();
       const task = new api.Task({ type: 'ynx-evm', action, tool: selected.kind, ynxEvmRequest: request.token }, project.folder,
         `${selected.label}: ${action}`, 'YNX', execution, []);
+      const expected = { type: task.definition.type, request: request.token, action, tool: selected.kind, source: task.source,
+        scheme: project.folder.uri.scheme, folder: project.folder.uri.fsPath, command: execution.process ?? execution.command,
+        args: [...execution.args], cwd: execution.options?.cwd };
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Dedicated, clear: true, showReuseMessage: false };
       // A rejected or missing receipt does not prove the task was not
       // dispatched. A request token alone cannot prove an event belongs to
@@ -236,6 +239,11 @@ function createEvmProject(api, context, environment, t = value => value) {
       try {
         started = await api.tasks.executeTask(task);
         if (!started || typeof started !== 'object' || typeof started.terminate !== 'function') throw Error('Original EVM task receipt is unavailable.');
+        const returned = started.task, definition = returned?.definition, process = returned?.execution;
+        if (definition?.type !== expected.type || definition.ynxEvmRequest !== expected.request || definition.action !== expected.action || definition.tool !== expected.tool || returned.source !== expected.source ||
+            returned.scope?.uri?.scheme !== expected.scheme || returned.scope?.uri?.fsPath !== expected.folder || !process || (process.process ?? process.command) !== expected.command ||
+            !Array.isArray(process.args) || process.args.length !== expected.args.length || process.args.some((value,index) => value !== expected.args[index]) || process.options?.cwd !== expected.cwd)
+          throw Error('Original EVM task receipt does not match the requested task.');
       } catch (error) {
         request.startError = error;
         unresolved = request;

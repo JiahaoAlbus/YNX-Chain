@@ -77,6 +77,22 @@ test('cancel during execute terminates only late owned result, then retry works'
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let resolve;
  f.api.tasks.executeTask=async task=>{const e=await execute(task);return new Promise(r=>resolve=()=>r(e));};const pending=f.app.build();while(!resolve)await new Promise(r=>setImmediate(r));f.app.cancel();resolve();await pending;assert.equal(f.calls[0].terminated,1);f.api.tasks.executeTask=execute;await assert.rejects(f.app.build(),/already running/);f.end(f.calls[0]);await f.app.build();assert.equal(f.calls.length,2);
 }));
+for(const mismatch of ['request','scope','command','arguments','action'])test('EVM rejects a mismatched '+mismatch+' launch receipt without terminating it',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;let returned;
+ f.api.tasks.executeTask=async task=>{returned=await execute(task);const copy={...task,definition:{...task.definition},execution:{...task.execution,options:{...task.execution.options}}};
+  if(mismatch==='request')copy.definition.ynxEvmRequest='another-request';
+  if(mismatch==='scope')copy.scope={uri:{scheme:'file',fsPath:join(f.root,'other')}};
+  if(mismatch==='command')copy.execution.command='other';
+  if(mismatch==='arguments')copy.execution.args=['test'];
+  if(mismatch==='action')copy.definition.action='test';returned.task=copy;return returned;};
+ await assert.rejects(f.app.build(),/receipt.*match/i);assert.equal(returned.terminated,0);await assert.rejects(f.app.build(),/unresolved/i);
+}));
+test('cancellation cannot terminate a late mismatched EVM receipt',()=>fixture(async f=>{
+ await writeFile(join(f.root,'foundry.toml'),'');let reply,returned;const execute=f.api.tasks.executeTask;
+ f.api.tasks.executeTask=async task=>{returned=await execute(task);returned.task={...task,definition:{...task.definition,ynxEvmRequest:'other'}};return new Promise(resolve=>reply=()=>resolve(returned));};
+ const running=f.app.build();while(!reply)await new Promise(resolve=>setImmediate(resolve));f.app.cancel();reply();
+ await assert.rejects(running,/receipt.*match/i);assert.equal(returned.terminated,0);await assert.rejects(f.app.build(),/unresolved/i);
+}));
 test('trust revoked while task starts terminates the owned execution',()=>fixture(async f=>{
  await writeFile(join(f.root,'foundry.toml'),'');const execute=f.api.tasks.executeTask;f.api.tasks.executeTask=async task=>{const e=await execute(task);f.api.workspace.isTrusted=false;return e;};await assert.rejects(f.app.build(),/trusted/);assert.equal(f.calls[0].terminated,1);
 }));
