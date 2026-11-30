@@ -135,6 +135,7 @@ func TestIDETupleArtifactCall(t *testing.T) {
 		hardhatArtifactFile
 		Source            string
 		MethodIdentifiers map[string]string
+		Events            []selectorEventMetadata
 	}
 	if err := json.Unmarshal(fixture, &compiled); err != nil {
 		t.Fatal(err)
@@ -166,6 +167,7 @@ func TestIDETupleArtifactCall(t *testing.T) {
 	})
 	var metadata selectorArtifactMetadata
 	metadata.RuntimeSelectorMode = "fixture"
+	metadata.Events = compiled.Events
 	for signature, selector := range compiled.MethodIdentifiers {
 		metadata.Functions = append(metadata.Functions, selectorFunctionMetadata{
 			Signature: signature, Selector: "0x" + selector,
@@ -179,6 +181,54 @@ func TestIDETupleArtifactCall(t *testing.T) {
 	if artifact.ArtifactKind != contractPinnedArtifactKind || len(artifact.Functions) != 3 {
 		t.Fatalf("expected pinned artifact with three functions, got kind %s, count %d", artifact.ArtifactKind, len(artifact.Functions))
 	}
+	t.Run("event-topics", func(t *testing.T) {
+		if len(artifact.Events) != 3 || len(compiled.Events) != 3 {
+			t.Fatalf("expected three compiled events, got %d and %d", len(artifact.Events), len(compiled.Events))
+		}
+		for _, want := range compiled.Events {
+			found := false
+			for _, event := range artifact.Events {
+				if event.Name != want.Name {
+					continue
+				}
+				found = true
+				if event.Signature != want.Signature || event.Topic != want.Topic {
+					t.Errorf("%s = %s / %s, want %s / %s", event.Name, event.Signature, event.Topic, want.Signature, want.Topic)
+				}
+				if event.Name == "Captured" && (len(event.Inputs) != 2 || event.Inputs[0].Type != "tuple" ||
+					event.Inputs[0].Indexed || event.Inputs[1].Type != "uint256" || !event.Inputs[1].Indexed) {
+					t.Errorf("Captured inputs = %+v, want the original ABI parameter types and indexing", event.Inputs)
+				}
+			}
+			if !found {
+				t.Errorf("missing compiled event %s", want.Name)
+			}
+		}
+	})
+	t.Run("event-topic-fallback", func(t *testing.T) {
+		const legacySignature = "Captured(tuple,uint256)"
+		want := evmTopic("event:" + legacySignature)
+		legacy := hardhatABIEvents(compiled.ABI, metadata)
+		writeJSON("artifacts/ynx-selector-metadata.json", selectorMetadataFile{
+			Artifacts: map[string]selectorArtifactMetadata{artifactPath: {Functions: metadata.Functions}},
+		})
+		fallback := AnalyzeContractSource("TuplePreview", compiled.Source)
+		for _, events := range [][]ContractEventABI{legacy, fallback.Events} {
+			found := false
+			for _, event := range events {
+				if event.Name != "Captured" {
+					continue
+				}
+				found = true
+				if event.Signature != legacySignature || event.Topic != want {
+					t.Errorf("fallback returned %+v, want %s / %s", event, legacySignature, want)
+				}
+			}
+			if !found {
+				t.Error("missing Captured event")
+			}
+		}
+	})
 	// The shared projection used by other runtimes keeps its original signature contract.
 	for _, method := range hardhatABIFunctions(compiled.ABI, metadata) {
 		if method.Name == "sample" && (method.Signature != "sample(tuple)" || method.Selector != "") {

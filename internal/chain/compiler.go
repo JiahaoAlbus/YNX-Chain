@@ -180,7 +180,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 		var abiFunctions []ContractFunctionABI
 		var entries []hardhatABIEntry
 		if json.Unmarshal(artifact.ABI, &entries) == nil {
-			abiEvents = projectHardhatABIEvents(entries, selectorMetadata)
+			abiEvents = projectHardhatABIEvents(entries, selectorMetadata, true)
 			abiFunctions = projectHardhatABIFunctions(entries, selectorMetadata, true)
 		}
 		selectors := make([]string, 0, len(abiFunctions))
@@ -217,10 +217,10 @@ func hardhatABIEvents(raw json.RawMessage, selectorMetadata selectorArtifactMeta
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil
 	}
-	return projectHardhatABIEvents(entries, selectorMetadata)
+	return projectHardhatABIEvents(entries, selectorMetadata, false)
 }
 
-func projectHardhatABIEvents(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata) []ContractEventABI {
+func projectHardhatABIEvents(entries []hardhatABIEntry, selectorMetadata selectorArtifactMetadata, expandTuples bool) []ContractEventABI {
 	topics := map[string]selectorEventMetadata{}
 	for _, event := range selectorMetadata.Events {
 		topics[event.Signature] = event
@@ -241,6 +241,12 @@ func projectHardhatABIEvents(entries []hardhatABIEntry, selectorMetadata selecto
 			inputTypes = append(inputTypes, input.Type)
 		}
 		signature := entry.Name + "(" + strings.Join(inputTypes, ",") + ")"
+		if expandTuples {
+			expanded := hardhatABISignature(entry, signature)
+			if topics[expanded].Topic != "" {
+				signature = expanded
+			}
+		}
 		topic := topics[signature].Topic
 		if topic == "" {
 			topic = evmTopic("event:" + signature)
@@ -290,7 +296,7 @@ func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata sele
 		}
 		signature := entry.Name + "(" + strings.Join(inputTypes, ",") + ")"
 		if expandTuples {
-			signature = hardhatSelectorSignature(entry, signature)
+			signature = hardhatABISignature(entry, signature)
 		}
 		selector := selectors[signature]
 		functions = append(functions, ContractFunctionABI{
@@ -307,7 +313,7 @@ func projectHardhatABIFunctions(entries []hardhatABIEntry, selectorMetadata sele
 	return functions
 }
 
-func hardhatSelectorSignature(entry hardhatABIEntry, fallback string) string {
+func hardhatABISignature(entry hardhatABIEntry, fallback string) string {
 	for _, input := range entry.Inputs {
 		if strings.HasPrefix(input.Type, "tuple") {
 			var signature strings.Builder

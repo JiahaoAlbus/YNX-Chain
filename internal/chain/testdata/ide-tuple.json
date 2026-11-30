@@ -2,14 +2,107 @@
   "contractName": "TuplePreview",
   "sourceName": "contracts/TuplePreview.sol",
   "buildInfoId": "tuple-fixture",
-  "bytecode": "0x608060405234801561000f575f80fd5b5060e88061001c5f395ff3fe6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea26469706673582212203cbd270972663a8e909193c59e19d8a6fa8c34acf44da93018dbb058dbed4c6864736f6c63430008180033",
-  "deployedBytecode": "0x6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea26469706673582212203cbd270972663a8e909193c59e19d8a6fa8c34acf44da93018dbb058dbed4c6864736f6c63430008180033",
+  "bytecode": "0x608060405234801561000f575f80fd5b5060e88061001c5f395ff3fe6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea2646970667358221220acc08d53356d5c65ee26a047e3bb1bfd9968c39b15a8950bea632b7e7f72190964736f6c63430008180033",
+  "deployedBytecode": "0x6080604052348015600e575f80fd5b5060043610603a575f3560e01c80630d3d77a614603e5780631154618314605f578063f2293d7814606d575b5f80fd5b604d60493660046078565b3590565b60405190815260200160405180910390f35b604d606a366004608d565b90565b604d604936600460a3565b5f608082840312156087575f80fd5b50919050565b5f60208284031215609c575f80fd5b5035919050565b5f604082840312156087575f80fdfea2646970667358221220acc08d53356d5c65ee26a047e3bb1bfd9968c39b15a8950bea632b7e7f72190964736f6c63430008180033",
   "methodIdentifiers": {
     "first(((uint256,bool)[2]))": "0d3d77a6",
     "plain(uint256)": "11546183",
     "sample((uint256,bool))": "f2293d78"
   },
+  "events": [
+    {
+      "name": "Captured",
+      "signature": "Captured((uint256,bool),uint256)",
+      "topic": "0xe0a9bdb1cdec47e6e6e320e2bb89d26be37e42d117eb0776146cb9f7e074bed0"
+    },
+    {
+      "name": "Counted",
+      "signature": "Counted(uint256)",
+      "topic": "0x15df0a6785153dfd625c8af51397704c7ddaff0690e5076243b5e52f4a0d5409"
+    },
+    {
+      "name": "SeriesCaptured",
+      "signature": "SeriesCaptured(((uint256,bool)[2]))",
+      "topic": "0x43364090cb6b5428596690f2475845a7b35debb6b096b8501b50521ded49feed"
+    }
+  ],
   "abi": [
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "components": [
+            {
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            },
+            {
+              "internalType": "bool",
+              "name": "ready",
+              "type": "bool"
+            }
+          ],
+          "indexed": false,
+          "internalType": "struct TuplePreview.Reading",
+          "name": "reading",
+          "type": "tuple"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "sequence",
+          "type": "uint256"
+        }
+      ],
+      "name": "Captured",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "value",
+          "type": "uint256"
+        }
+      ],
+      "name": "Counted",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "components": [
+            {
+              "components": [
+                {
+                  "internalType": "uint256",
+                  "name": "value",
+                  "type": "uint256"
+                },
+                {
+                  "internalType": "bool",
+                  "name": "ready",
+                  "type": "bool"
+                }
+              ],
+              "internalType": "struct TuplePreview.Reading[2]",
+              "name": "readings",
+              "type": "tuple[2]"
+            }
+          ],
+          "indexed": false,
+          "internalType": "struct TuplePreview.Series",
+          "name": "series",
+          "type": "tuple"
+        }
+      ],
+      "name": "SeriesCaptured",
+      "type": "event"
+    },
     {
       "inputs": [
         {
@@ -99,5 +192,5 @@
       "type": "function"
     }
   ],
-  "source": "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ncontract TuplePreview {\n    struct Reading { uint256 value; bool ready; }\n    struct Series { Reading[2] readings; }\n    function sample(Reading calldata reading) external pure returns (uint256) { return reading.value; }\n    function first(Series calldata series) external pure returns (uint256) { return series.readings[0].value; }\n    function plain(uint256 value) external pure returns (uint256) { return value; }\n}\n"
+  "source": "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ncontract TuplePreview {\n    struct Reading { uint256 value; bool ready; }\n    struct Series { Reading[2] readings; }\n    event Captured(Reading reading, uint256 indexed sequence);\n    event SeriesCaptured(Series series);\n    event Counted(uint256 indexed value);\n    function sample(Reading calldata reading) external pure returns (uint256) { return reading.value; }\n    function first(Series calldata series) external pure returns (uint256) { return series.readings[0].value; }\n    function plain(uint256 value) external pure returns (uint256) { return value; }\n}\n"
 }
