@@ -73,7 +73,9 @@ func TestGatewayMapsCometBFTAndKeepsCutoverBlocked(t *testing.T) {
 					"pub_key": map[string]any{"type": "tendermint/PubKeyEd25519", "value": base64.StdEncoding.EncodeToString(make([]byte, 32))},
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"block_height": "17", "validators": validators}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"block_height": "17", "validators": validators, "count": "4", "total": "4",
+			}})
 		case "/abci_info":
 			appHash := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x44}, 32))
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"response": map[string]any{"data": consensus.ApplicationName, "last_block_height": "17", "last_block_app_hash": appHash}}})
