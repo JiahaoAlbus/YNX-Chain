@@ -169,7 +169,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   async function retire(entry) {
     if(entry.stopping)return entry.stopping;
     entry.stopping=(async()=>{
-      clearTimeout(entry.timer);let failure;
+      clearTimeout(entry.timer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
       if(entry.child && !entry.closed) {
         try {await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force'],{timeout:5000});}catch(error){failure=error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
@@ -192,7 +192,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   }
   const server=createServer(socket=>{
     connections.add(socket);socket.setEncoding('utf8');let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
-    const cleanup=()=>{connections.delete(socket);if(entry)retire(entry).catch(warn);};socket.on('error',()=>{});socket.on('close',cleanup);
+    const cleanup=()=>{connections.delete(socket);if(guard&&entry&&!entry.stopping)entry.guardianLost=true;if(entry)retire(entry).catch(warn);};socket.on('error',()=>{});socket.on('close',cleanup);
     const isClosed=()=>stopped||socket.destroyed||socket.writableEnded;
     const receive=async message=>{
         if(!entry && message.op!=='input' && message.op!=='resize' && message.op!=='stop') {
@@ -259,7 +259,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           entry.launchSocket=socket;
           const output=(stream,data)=>{if(!entry.outputFence){reply({kind:'output',stream,data:Buffer.from(data).toString('base64')});return;}try{entry.outputFence.write(stream,data);}catch(error){warn(error);socket.destroy();}};
           let resolveDone;entry.done=new Promise(ok=>resolveDone=ok);
-          const ended=(code,signal)=>{if(entry.closed)return;entry.closed=true;resolveDone();void reportJsDebugExit(entry.targetExit,()=>retire(entry),reply).catch(warn);};
+          const ended=(code,signal)=>{if(entry.closed)return;if(!entry.stopping&&Number.isSafeInteger(entry.child?.pid)&&entry.child.pid>0)entry.guardianLost=true;entry.closed=true;resolveDone();void reportJsDebugExit(entry.targetExit,()=>retire(entry),reply).catch(warn);};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));}
           else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));entry.child.once('error',error=>{reply({kind:'error',message:error.message});ended(undefined);});entry.child.once('close',ended);}
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
