@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const {join,resolve,isAbsolute} = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {createHash,randomUUID} = require('node:crypto');
+const {TextDecoder} = require('node:util');
 const {uiKey,UI_KEYS} = require('./local-workbench-storage-keys');
 const MAX_FILE=4*1024*1024, MAX_VALUE=1024*1024, MAX_KEYS=256;
 const profileOperations=new Map(),profileFailures=new Map();
@@ -28,7 +29,9 @@ class LocalWorkbenchStorageStore {
       if(!same(await handle.stat()))throw fail('Local layout file changed during reading.');
       const bytes=Buffer.alloc(before.size+1);let used=0;
       while(used<bytes.length){const {bytesRead}=await handle.read(bytes,used,bytes.length-used,null);if(!bytesRead)break;used+=bytesRead;}
-      if(used!==before.size||!same(await handle.stat()))throw fail('Local layout file changed during reading.');return bytes.subarray(0,used).toString('utf8');
+      if(used!==before.size||!same(await handle.stat()))throw fail('Local layout file changed during reading.');
+      try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,used));}
+      catch(error){throw Error('Local layout encoding is damaged. Existing local layout data was retained.',{cause:error});}
     }finally{await handle.close();}
   }
   key(key) {

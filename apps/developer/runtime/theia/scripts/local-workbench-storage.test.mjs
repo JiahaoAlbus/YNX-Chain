@@ -70,6 +70,19 @@ test('damaged saved UI archive is reported and remains byte-identical',async()=>
  const path=join(profile,'ynx-workbench-ui-v1.json');await writeFile(path,'damaged-user-record',{mode:0o600});
  await assert.rejects(store.getData('layout'),/damaged/);await assert.rejects(store.setData('layout',{}),/damaged/);assert.equal(await readFile(path,'utf8'),'damaged-user-record');
 }));
+test('a layout archive with invalid UTF-8 is rejected and preserved',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['main.cpp']});const path=join(profile,'ynx-workbench-ui-v1.json'),original=await readFile(path);
+ const damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);await writeFile(path,damaged);
+ const reopened=new LocalWorkbenchStorageStore(env);await assert.rejects(reopened.getData('layout'),/encoding.*damaged/i);await assert.rejects(reopened.setData('layout',{}),/encoding.*damaged/i);assert.deepEqual(await readFile(path),damaged);
+}));
+test('a project binding with invalid UTF-8 is rejected without altering its layout',async()=>fixture(async({store,profile,env})=>{
+ await store.setData('layout',{tabs:['main.cpp']});const archive=join(profile,'ynx-workbench-ui-v1.json'),before=await readFile(archive),binding=join(profile,'ynx-local-project.json'),original=await readFile(binding);
+ const damaged=Buffer.concat([original.subarray(0,original.length-1),Buffer.from(',"note":"'),Buffer.from([0xff]),Buffer.from('"}')]);await writeFile(binding,damaged);
+ await assert.rejects(new LocalWorkbenchStorageStore(env).getData('layout'),/encoding.*damaged/i);assert.deepEqual(await readFile(binding),damaged);assert.deepEqual(await readFile(archive),before);
+}));
+test('a Unicode project layout remains readable after reopening',async()=>fixture(async({store,env})=>{
+ const layout={tabs:['项目/调试🙂.cpp']};await store.setData('layout',layout);assert.deepEqual(await new LocalWorkbenchStorageStore(env).getData('layout'),{found:true,value:layout});
+}));
 test('growing layout and binding files are bounded and retained during reads',async()=>{
  for(const name of ['ynx-workbench-ui-v1.json','ynx-local-project.json'])await fixture(async({store,profile,env})=>{
   await store.setData('layout',{tabs:['original.cpp']});const file=join(profile,name),before=await readFile(file),io=require('node:fs/promises'),open=io.open;let raced=false;
