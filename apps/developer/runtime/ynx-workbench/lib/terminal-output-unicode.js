@@ -52,7 +52,9 @@ function installOn(prototype) {
           const end = endOfChunk(value, start, this.maxChunkSize);
           this.onDataEmitter.fire(value.slice(start, end)); start = end;
         }
-      } while (flushAgain.has(this));
+        // The channel closes immediately after flush returns. Output pushed
+        // synchronously by a listener must be sent before that close too.
+      } while (flushAgain.has(this) || this.buffer !== undefined);
     } finally { flushing.delete(this); flushAgain.delete(this); }
   };
 }

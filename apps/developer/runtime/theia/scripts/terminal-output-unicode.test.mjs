@@ -47,6 +47,13 @@ test('terminal flush preserves output pushed by a synchronous listener',{timeout
  const stream=new StringBufferingStream({maxChunkSize:4,emitInterval:1}),chunks=[];let added=false,finish;const completed=new Promise(resolve=>{finish=resolve;});stream.onData(chunk=>{chunks.push(encoded(chunk));if(!added){added=true;stream.push('后🙂');}if(chunks.join('').length>=9)finish();});
  stream.push('aaa🙂b');stream.flush();await completed;assert.equal(chunks.join(''),'aaa🙂b后🙂');stream.dispose();
 });
+test('actual terminal close delivers output added during its final synchronous flush',()=>{
+ require('reflect-metadata');const {EventEmitter}=require('node:events'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution'),{TerminalProcess}=require('@theia/process/lib/node');
+ const output=new EventEmitter();output.dispose=()=>{};const process=Object.create(TerminalProcess.prototype);process.createOutputStream=()=>output;process.write=()=>{};let processClosed,channelClosed;
+ Object.defineProperty(process,'onClose',{value:fn=>{processClosed=fn;return{dispose(){}};}});const routes=new Map(),sent=[];const contribution=new TerminalBackendContribution();contribution.processManager={get:()=>process};contribution.configure({registerChannelHandler:(path,handler)=>routes.set(path,handler)});
+ routes.get('/services/terminals/:id')({id:'17'},{onMessage(){},onClose(fn){channelClosed=fn;},getWriteBuffer(){let value;return{writeString(chunk){value=encoded(chunk);return this;},commit(){sent.push(value);if(sent.length===1)output.emit('data','后🙂');}};},close(){channelClosed?.();}});
+ output.emit('data','first');processClosed();assert.equal(sent.join(''),'first后🙂');
+});
 test('a reentrant flush cannot send newer terminal output ahead of the original buffered tail',()=>{
  const stream=new StringBufferingStream({maxChunkSize:2,emitInterval:1000}),chunks=[];let added=false;
  stream.onData(chunk=>{chunks.push(encoded(chunk));if(!added){added=true;stream.push('新');stream.flush();}});
