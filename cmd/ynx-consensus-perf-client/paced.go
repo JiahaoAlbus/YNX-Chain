@@ -67,7 +67,12 @@ func runPacedWorkers(ctx context.Context, o options, started time.Time, results 
 	var pendingSubmit, peakSubmit, pendingObserve, peakObserve atomic.Int64
 	var submitters, observers sync.WaitGroup
 	for worker := 0; worker < o.observers; worker++ {
-		accepted[worker] = make(chan acceptedObservation, len(results))
+		// Each index is assigned to exactly one lane by index % observers.
+		capacity := len(results) / o.observers
+		if worker < len(results)%o.observers {
+			capacity++
+		}
+		accepted[worker] = make(chan acceptedObservation, capacity)
 		observers.Add(1)
 		go func(worker int) {
 			defer observers.Done()

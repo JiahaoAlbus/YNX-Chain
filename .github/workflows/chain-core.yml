@@ -134,7 +134,7 @@ jobs:
             events="$RUNNER_TEMP/paced-offer-waiter-$mode.jsonl"
             test_status=0
             GODEBUG="asynctimerchan=$mode" go test -p 1 ./cmd/ynx-consensus-perf-client \
-              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit)$' \
+              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain)$' \
               -count=1 -timeout=20s -json > "$events" || test_status=$?
             display_status=0
             cat "$events" || display_status=$?
@@ -153,6 +153,7 @@ jobs:
               'TestPacedDeadlineDoesNotSubmitUnOfferedWork',
               'TestPacedUnknownSubmissionIsNotObservedOrRetried',
               'TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit',
+              'TestPacedObservationQueueCapacityAndDrain',
           }
           package = 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client'
           with open(sys.argv[1], 'rb') as source:
