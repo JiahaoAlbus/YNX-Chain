@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),{createWindowsRecoveredTerminal}=require('../../../native/ynx-cpp/src/cpp-windows-terminal-recovery.cjs');
+test('closing a recovered Windows terminal twice notifies its owner once',async()=>{
+ const request=randomUUID();let closes=0;const channel={async call(){return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:true,outputUnavailable:true};}};
+ const view=createWindowsRecoveredTerminal(ui().vscode,channel,request,{onClose:()=>closes++});view.pty.close();view.pty.close();assert.equal(closes,1);
+});
 test('reopening the same recovered terminal keeps one output cursor and permits input',async()=>{
  const request=randomUUID(),calls=[],bytes=Buffer.from('READY');let release;const gate=new Promise(resolve=>release=resolve);
  const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){await gate;return{op:'snapshot',request,first:0,next:bytes.length,output:frame.cursor?[]:[{offset:0,data:bytes.toString('base64')}],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}};

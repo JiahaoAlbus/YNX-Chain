@@ -119,7 +119,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (chunks.length) inputBatch(chunks, bytes);
     },
     setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};dimensions = size;if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); } },
-    close() { closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
+    close() { if (closed) return; closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return ended && !unknown; }, async acknowledge() {

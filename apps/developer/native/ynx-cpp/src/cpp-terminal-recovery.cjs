@@ -118,6 +118,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
     },
     setDimensions(value) { if (!inputUncertain && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { dimensions = {columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)}; if (attached) send({ op: 'resize', cols: dimensions.columns, rows: dimensions.rows }); } },
     close() {
+      if (closed) return;
       if (ackRequested && !acknowledged) settleAck(false);
       closed = true; pendingHigh = ''; clearTimeout(retry); clearTimeout(inputTimer); clearTimeout(replayTimer);
       if (attached && !ackRequested) send({ op: 'detach' }); socket?.end();
