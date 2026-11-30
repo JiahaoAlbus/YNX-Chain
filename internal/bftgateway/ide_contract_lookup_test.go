@@ -132,4 +132,20 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			})
 		}
 	})
+	t.Run("catalog-bad-query", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("invalid catalog query reached %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer upstream.Close()
+		gateway, err := New(Config{CometRPCURL: upstream.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?limit=%", nil))
+		if response.Code != http.StatusBadRequest || strings.TrimSpace(response.Body.String()) != `{"error":"invalid IDE contract list query"}` {
+			t.Fatalf("invalid catalog query returned %d %s", response.Code, response.Body)
+		}
+	})
 }

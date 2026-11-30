@@ -294,6 +294,14 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	request(http.MethodGet, catalog+"?prefix=0xg", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?limit=0", "", http.StatusBadRequest)
 	request(http.MethodGet, catalog+"?after=unknown", "", http.StatusBadRequest)
+	malformed := request(http.MethodGet, catalog+"?limit=%", "", http.StatusBadRequest)
+	if string(bytes.TrimSpace(malformed)) != `{"error":"invalid IDE contract list query"}` {
+		t.Fatalf("malformed contract catalog query: %s", malformed)
+	}
+	escapedName := firstPagePath + "&name=%53" + name[1:]
+	if !bytes.Equal(namedFirst, request(http.MethodGet, escapedName, "", http.StatusOK)) {
+		t.Fatal("URL encoding changed the catalog name filter")
+	}
 	catalogBody = request(http.MethodGet, catalog, "", http.StatusOK)
 
 	stack.stopComet()

@@ -125,7 +125,11 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) {
-	params := r.URL.Query()
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid IDE contract list query"})
+		return
+	}
 	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("prefix") {
 		query := consensus.IDEContractPageQuery{Limit: 50, After: params.Get("after")}
 		if params.Has("prefix") {
