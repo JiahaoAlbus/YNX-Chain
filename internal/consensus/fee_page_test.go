@@ -103,6 +103,22 @@ func TestFeeHistoryPageContinuesBeforeMatchingEvent(t *testing.T) {
 		second.Matched != 2 || len(second.Events) != 2 || second.Events[0] != records[0] || second.Events[1] != records[1] {
 		t.Fatalf("continued page after a new event: %+v, %v", second, err)
 	}
+	query.Before = records[0].ID
+	empty, err := FeeHistory(records, query)
+	if err != nil || empty.Total != len(records) || empty.Matched != 0 || empty.NextBefore != "" ||
+		empty.Events == nil || len(empty.Events) != 0 {
+		t.Fatalf("cursor at the oldest record: %+v, %v", empty, err)
+	}
+	duplicate := append(append([]BFTFeeEvent(nil), records...), records[1], BFTFeeEvent{ID: records[2].ID, Payer: payer})
+	query.Before = records[1].ID
+	page, err := FeeHistory(duplicate, query)
+	if err != nil || page.Matched != 1 || len(page.Events) != 1 || page.Events[0] != records[0] {
+		t.Fatalf("duplicate cursor must use the first occurrence: %+v, %v", page, err)
+	}
+	query.Before = records[2].ID
+	if _, err := FeeHistory(duplicate, query); err != ErrFeeHistoryCursor {
+		t.Fatalf("a later matching payer must not replace the first cursor occurrence: %v", err)
+	}
 	for _, before := range []string{records[2].ID, "fee_ffffffffffffffffffffffff"} {
 		query.Before = before
 		if _, err := FeeHistory(records, query); err != ErrFeeHistoryCursor {

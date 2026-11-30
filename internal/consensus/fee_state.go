@@ -61,8 +61,12 @@ func FeeHistory(records []BFTFeeEvent, query FeeHistoryQuery) (FeeHistoryPage, e
 		page.AsOf = &at
 	}
 	if query.Before != "" {
-		index := slices.IndexFunc(records, func(event BFTFeeEvent) bool { return event.ID == query.Before })
-		if index < 0 || (query.Payer != "" && records[index].Payer != query.Payer) {
+		// Keep the first match even if a supplied history repeats an ID.
+		index := 0
+		for index < len(records) && records[index].ID != query.Before {
+			index++
+		}
+		if index == len(records) || (query.Payer != "" && records[index].Payer != query.Payer) {
 			return FeeHistoryPage{}, ErrFeeHistoryCursor
 		}
 		records = records[:index]
