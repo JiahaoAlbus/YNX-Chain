@@ -188,6 +188,11 @@ class PythonTerminalLifecycle {
     clearTimeout(entry.timeout); entry.timeout = undefined;
     const widget = entry.widget;
     if (entry.phase === 'completed' || !widget || widget.isDisposed) { this.release(capability); return; }
+    try {
+      const observed = entry.terminalId;
+      if (this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability || entry.terminalIdentityChanged ||
+          (observed === undefined ? widget.terminalId !== -1 : widget.terminalId !== observed)) throw Error('Python terminal identity is unconfirmed; the original terminal was retained.');
+    } catch (error) { entry.phase = 'abandon-unknown'; entry.abandonError = error; throw error; }
     entry.phase = 'abandoning';
     try {
       widget.dispose();

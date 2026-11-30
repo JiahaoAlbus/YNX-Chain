@@ -123,6 +123,13 @@ test('a failed Python terminal disposal retains its original owner without repla
  finally{widget.dispose=original;widget.dispose();}
  assert.equal(f.lifecycle.entries.has(cap),false);
 });
+for(const change of ['widget','capability','terminal-id','unobserved-terminal-id'])test('Python abandon preserves the original when '+change+' changes',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,change!=='unobserved-terminal-id'),original=widget.dispose,terminalId=widget._terminalId,attribute=widget.options.attributes['ynx-debug-terminal-creation'];let calls=0,failure;
+ widget.dispose=function(){calls++;return original.call(widget);};
+ if(change==='widget')f.widgets.set(widget.id,{id:widget.id,isDisposed:false});else if(change==='capability')widget.options.attributes['ynx-debug-terminal-creation']='replacement';else widget._terminalId=42;
+ try{assert.throws(()=>f.lifecycle.abandon(cap),error=>{failure=error;return /identity.*unconfirmed/i.test(error.message);});assert.equal(calls,0);assert.equal(widget.killCalls||0,0);assert.equal(f.lifecycle.entries.get(cap)?.phase,'abandon-unknown');assert.throws(()=>f.lifecycle.abandon(cap),error=>error===failure);assert.equal(calls,0);}
+ finally{f.widgets.set(widget.id,widget);widget._terminalId=terminalId;widget.options.attributes['ynx-debug-terminal-creation']=attribute;widget.dispose=original;if(!widget.isDisposed)widget.dispose();f.lifecycle.onStop();}
+});
 test('a Python disposal without a disposal event stays unconfirmed',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap),original=widget.dispose;let calls=0,error;widget.dispose=()=>{calls++;};
  try{assert.throws(()=>f.lifecycle.abandon(cap),value=>{error=value;return /disposal is unconfirmed/i.test(value.message);});assert.equal(f.lifecycle.entries.get(cap)?.phase,'abandon-unknown');assert.throws(()=>f.lifecycle.abandon(cap),value=>value===error);assert.equal(calls,1);f.lifecycle.onStop();}
@@ -180,7 +187,7 @@ test('a Python terminal does not infer an unobserved open or accept a later repl
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap,true,false);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
  widget._terminalId=51;assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);widget.onDidOpenEmitter.fire();
  widget._terminalId=52;widget.onDidOpenEmitter.fire();widget._terminalId=51;assert.throws(()=>f.lifecycle.finish(cap,0),/stale or invalid/i);
- f.lifecycle.abandon(cap);f.lifecycle.onStop();
+ assert.throws(()=>f.lifecycle.abandon(cap),/identity.*unconfirmed/i);assert.equal(widget.killCalls||0,0);widget.dispose();f.lifecycle.onStop();
 });
 test('a Python exit receipt cannot confirm a terminal whose numeric identity changed',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);f.lifecycle.finish(cap,0);
