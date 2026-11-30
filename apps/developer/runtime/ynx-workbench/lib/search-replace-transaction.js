@@ -26,7 +26,9 @@ async function reviewRetainedModels(records, dependencies) {
       if (editor?.editor?.document !== record.document) throw Error('The original unsaved model could not be opened. Search results and edits were retained.');
       return true;
     });
-    try { opened = await record.opening || opened; } catch (error) { failures.push(error); }
+    const opening = record.opening;
+    try { opened = await opening || opened; } catch (error) { failures.push(error); }
+    finally { if (record.opening === opening) record.opening = undefined; }
   }
   if (opened && dependencies.backup) try { await dependencies.backup(); } catch (error) { failures.push(error); }
   if (failures.length) throw new AggregateError(failures, 'Some unsaved files or their draft backups could not be confirmed. Search results and edits were retained.');
@@ -257,9 +259,16 @@ async function replaceBatch(widget, node, dependencies) {
   }
   if (failed) {
     const action = 'Review unsaved files';
+    const review = () => reviewRetainedModels(retained, dependencies).catch(error => {
+      // Keep the original models and let the user explicitly retry opening or
+      // backing them up. Never dispatch the replacement a second time.
+      if (!retained.some(record => retainedModels.get(record.document) === record && record.document.dirty !== false)) return;
+      try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'Could not review the original unsaved files. Search results and edits were retained.', action))
+        .then(choice => choice === action ? review() : undefined).catch(() => {}); } catch {}
+    });
     try {
       Promise.resolve(widget.ynxSearchMessages.error(failure?.message || 'The workspace replacement could not be completed.', ...(retained.length && dependencies.open ? [action] : [])))
-        .then(choice => choice === action && retained.length && dependencies.open ? reviewRetainedModels(retained, dependencies) : undefined)
+        .then(choice => choice === action && retained.length && dependencies.open ? review() : undefined)
         .catch(error => { try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'Could not review the original unsaved files. Search results and edits were retained.')).catch(() => {}); } catch {} });
     } catch {}
   }

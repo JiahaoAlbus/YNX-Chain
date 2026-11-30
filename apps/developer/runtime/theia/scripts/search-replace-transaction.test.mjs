@@ -300,13 +300,24 @@ test('dismissing the recovery action never opens or writes another file',async()
  finally{f.documents.get('b').setDirty(false);}
 });
 test('review still backs up opened models when another original cannot be opened',async()=>{
- const f=fixture(),opened=[];let backups=0,done;const completed=new Promise(resolve=>done=resolve);
- f.widget.ynxSearchWorkspace.saveAll=async()=>{};f.widget.ynxSearchMessages.error=(message,action)=>{f.errors.push(message);return Promise.resolve(action);};
+ const f=fixture(),opened=[];let backups=0,done,notifications=0;const completed=new Promise(resolve=>done=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};f.widget.ynxSearchMessages.error=(message,action)=>{f.errors.push(message);return Promise.resolve(++notifications===1?action:undefined);};
  f.deps.open=async resource=>{opened.push(resource);if(resource==='b')throw Error('editor unavailable');return {editor:{document:f.documents.get(resource)}};};
  f.deps.backup=async()=>{backups++;done();};
  try{const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await completed;await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(opened,['b','a']);assert.equal(backups,1);assert.ok(f.errors.some(message=>/could not be confirmed/i.test(message)));assert.equal(f.collection.get('b'),f.documents.get('b'));
  }finally{f.documents.get('a').setDirty(false);f.documents.get('b').setDirty(false);}
+});
+test('a failed review can be retried without repeating the original replacement',async()=>{
+ const f=fixture(['a']);let opens=0,backups=0,done;const completed=new Promise(resolve=>done=resolve);
+ f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ f.widget.ynxSearchMessages.error=(message,action)=>{f.errors.push(message);return Promise.resolve(action);};
+ f.deps.open=async resource=>{if(++opens===1)throw Error('temporary editor failure');return {editor:{document:f.documents.get(resource)}};};
+ f.deps.backup=async()=>{backups++;done();};
+ try {const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  const outcome=await Promise.race([completed.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),100))]);
+  assert.equal(outcome,true);assert.equal(opens,2);assert.equal(backups,1);assert.equal(f.counts().applies,1);assert.equal(f.collection.get('a'),f.documents.get('a'));
+ } finally {f.documents.get('a').setDirty(false);}
 });
 test('a failed bulk edit that leaves a dirty model retains it for user recovery',async()=>{
  const f=fixture(),{assertNoPendingSearchReplacements}=require('../../ynx-workbench/lib/search-replace-transaction');
