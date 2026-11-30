@@ -102,14 +102,16 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       validate();
       const job = tracking ? { token: randomUUID(), sessions: new Set(), settled: false, observed: false } : undefined;
       if (job) jobs.set(job.token, job);
-      const launchState = job || {}; let started, dispatched = false, confirmed = false;
+      const launchState = job || {}; let started, dispatched = false, confirmed = false, launchTimer;
       const reconcileLateReceipt = () => {
         if (!request.signal.aborted || !confirmed || shared.unresolved !== launchState) return;
         shared.unresolved = undefined;
         if (job?.observed && !job.sessions.size) jobs.delete(job.token);
         releaseListeners();
       };
-      try { started = await waitForSignal(() => { validate(); dispatched = true; const original = vscode.debug.startDebugging(folder, {
+      try { started = await waitForSignal(() => { validate(); dispatched = true;
+        launchTimer = setTimeout(() => request.abort(Error('JavaScript debug launch result is unconfirmed. Check the original session.')), 60000); launchTimer.unref?.();
+        const original = vscode.debug.startDebugging(folder, {
         type: 'pwa-node', request: 'launch', name: noDebug ? 'Run JavaScript File' : 'Debug JavaScript File',
         program: originalFile, cwd: folderPath,
         console: 'integratedTerminal', autoAttachChildProcesses: false, noDebug, ...(job ? { ynxJsRequest: job.token } : {}),
@@ -124,6 +126,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         else if (job) jobs.delete(job.token);
         throw error;
       } finally {
+        clearTimeout(launchTimer);
         if (job) { job.settled = true; releaseListeners(); }
       }
       if (started && job?.observed && !job.sessions.size) { jobs.delete(job.token); releaseListeners(); }

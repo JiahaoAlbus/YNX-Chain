@@ -116,6 +116,19 @@ test('owner disposal releases a stalled launch caller without replaying its unkn
  const replacement=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(replacement(),/unresolved/);assert.equal(dispatches,1);
  reject(Error('late original failure'));await new Promise(resolve=>setImmediate(resolve));
 }));
+test('a stalled JavaScript launch reports an unknown result and observes its late receipt',t=>fixture(async f=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ try {
+  let enter,reply,dispatches=0,outcome;const started=new Promise(resolve=>enter=resolve),late=new Promise(resolve=>reply=resolve),warnings=[];
+  f.vscode.window.showWarningMessage=message=>warnings.push(message);
+  f.vscode.debug.startDebugging=async()=>{dispatches++;if(dispatches>1)return true;enter();return late;};
+  const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});void run().then(value=>outcome={value},error=>outcome={error});await started;
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));
+  assert.match(outcome?.error?.message||'',/unconfirmed/i);assert.equal(warnings.length,1);
+  await assert.rejects(run(),/unresolved/);assert.equal(dispatches,1);
+  reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(await run(),true);assert.equal(dispatches,2);
+ } finally {t.mock.timers.reset();}
+}));
 for(const receipt of [true,false])test(`a late ${receipt} original launch receipt after disposal is handled without replay`,()=>fixture(async f=>{
  let enter,reply,dispatches=0;const started=new Promise(resolve=>enter=resolve),late=new Promise(resolve=>reply=resolve);
  f.vscode.debug.startDebugging=async()=>{dispatches++;if(dispatches>1)return true;enter();return late;};
