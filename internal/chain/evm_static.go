@@ -146,16 +146,19 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.pushArithmetic(new(big.Int).Sub(a, b))
-		case op == 0x04 && vm.allowIDEOpcodes: // DIV
+		case (op == 0x04 || op == 0x05) && vm.allowIDEOpcodes: // DIV, SDIV
 			dividend, divisor, err := vm.pop2()
 			if err != nil {
 				return evmStaticResult{}, err
 			}
 			quotient := new(big.Int)
 			if divisor.Sign() != 0 {
+				if op == 0x05 {
+					dividend, divisor = signedEVMWord(dividend), signedEVMWord(divisor)
+				}
 				quotient.Quo(dividend, divisor)
 			}
-			vm.stack = append(vm.stack, quotient)
+			vm.pushArithmetic(quotient)
 		case (op == 0x06 || op == 0x07) && vm.allowIDEOpcodes: // MOD, SMOD
 			dividend, divisor, err := vm.pop2()
 			if err != nil {
@@ -164,12 +167,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			remainder := new(big.Int)
 			if divisor.Sign() != 0 {
 				if op == 0x07 {
-					if dividend.Bit(255) != 0 {
-						dividend = new(big.Int).Sub(dividend, uint256Mod)
-					}
-					if divisor.Bit(255) != 0 {
-						divisor = new(big.Int).Sub(divisor, uint256Mod)
-					}
+					dividend, divisor = signedEVMWord(dividend), signedEVMWord(divisor)
 				}
 				// Rem keeps the sign of the dividend for a signed remainder.
 				remainder.Rem(dividend, divisor)
@@ -595,6 +593,14 @@ func compareSignedWords(a, b *big.Int) int {
 	}
 	// Within each sign, the unsigned ordering is also the signed ordering.
 	return a.Cmp(b)
+}
+
+// signedEVMWord reads a normalized stack word as a signed two's complement value.
+func signedEVMWord(word *big.Int) *big.Int {
+	if word.Bit(255) != 0 {
+		return new(big.Int).Sub(word, uint256Mod)
+	}
+	return word
 }
 
 func intToBytes32(value *big.Int) []byte {

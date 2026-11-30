@@ -125,8 +125,8 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
-func TestIDECompiledRemainder(t *testing.T) {
-	const artifactPath = "ide-remainder.json"
+func ideCompiledABIFixture(t *testing.T, artifactPath string, methodCount int) (*Devnet, string, map[string]string) {
+	t.Helper()
 	fixture, err := os.ReadFile("testdata/" + artifactPath)
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +145,8 @@ func TestIDECompiledRemainder(t *testing.T) {
 		})
 	}
 	functions := hardhatABIFunctions(compiled.ABI, metadata)
-	if len(functions) != 2 {
-		t.Fatalf("expected two compiler ABI functions, got %d", len(functions))
+	if len(functions) != methodCount {
+		t.Fatalf("expected %d compiler ABI functions, got %d", methodCount, len(functions))
 	}
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
@@ -161,6 +161,76 @@ func TestIDECompiledRemainder(t *testing.T) {
 		Address: address, ArtifactKind: contractPinnedArtifactKind,
 		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath}, Functions: functions,
 	}
+	return devnet, address, compiled.MethodIdentifiers
+}
+
+func TestIDECompiledSignedDivision(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-signed-division.json", 1)
+	selector := methods["divide(int256,int256)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for divide(int256,int256)")
+	}
+	word := func(n int64) string { return hexWord(big.NewInt(n))[2:] }
+	minimum := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ name, left, right, encoded, display string }{
+		{"positive", word(10), word(3), word(3), "3"},
+		{"negative-dividend", word(-10), word(3), word(-3), "-3"},
+		{"negative-divisor", word(10), word(-3), word(-3), "-3"},
+		{"both-negative", word(-10), word(-3), word(3), "3"},
+		{"minimum-by-one", minimum, word(1), minimum, "-57896044618658097711785492504343953926634992332820282019728792003956564819968"},
+		{"minimum-by-minus-one", minimum, word(-1), "", ""},
+		{"zero-divisor", word(1), word(0), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, "0x"+selector+tc.left+tc.right)
+			if tc.encoded == "" {
+				if err == nil || !strings.Contains(err.Error(), "execution reverted") {
+					t.Fatalf("compiled call returned %+v (%v), want revert", got, err)
+				}
+				return
+			}
+			if err != nil || got.ReturnValue != tc.display || got.EncodedResult != "0x"+tc.encoded ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %s in ABI word %s", got, err, tc.display, tc.encoded)
+			}
+		})
+	}
+}
+
+func TestIDEStaticSignedDivide(t *testing.T) {
+	const calldata = "0x12345678"
+	const caller = "0x0000000000000000000000000000000000000001"
+	const returnWord = "60005260206000f3"
+	minimum := "8" + strings.Repeat("0", 63)
+	for _, tc := range []struct{ name, operands, want string }{
+		{"zero-divisor", "5f600a", abiZeroWord},
+		{"minimum-by-minus-one", "7f" + strings.Repeat("f", 64) + "7f" + minimum, "0x" + minimum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStaticEVMSubset("0x"+tc.operands+"05"+returnWord, calldata, nil, true)
+			if err != nil || got.EncodedResult != tc.want || got.StepCount != 8 {
+				t.Fatalf("SDIV returned %+v (%v), want %s in eight steps", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := runStaticEVMSubset("0x5f05", calldata, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Errorf("IDE short stack returned %v", err)
+	}
+	const code = "0x6003600a05" + returnWord
+	const unsupported = "unsupported opcode 0x05 in local EVM subset"
+	if _, _, err := CallBoundedContract(code, calldata, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	if _, _, err := CallBoundedContractAs(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(code, calldata, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful call returned %v", err)
+	}
+}
+
+func TestIDECompiledRemainder(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-remainder.json", 2)
 	word := func(n int64) string { return hexWord(big.NewInt(n))[2:] }
 	unsigned := "unsignedRemainder(uint256,uint256)"
 	signed := "signedRemainder(int256,int256)"
@@ -179,7 +249,7 @@ func TestIDECompiledRemainder(t *testing.T) {
 		{"signed-zero-divisor", signed, word(-10), word(0), 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			selector := compiled.MethodIdentifiers[tc.signature]
+			selector := methods[tc.signature]
 			if len(selector) != 8 {
 				t.Fatalf("missing compiler selector for %s", tc.signature)
 			}
