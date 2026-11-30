@@ -17,6 +17,11 @@ test('Python adapter exit waits for cleanup and reports an unconfirmed cleanup f
  const failed=[];await finishPythonDebugAdapter(0,null,()=>Promise.reject(Error('original cleanup failed')),message=>failed.push(message),()=>failed.push('closed'));
  assert.deepEqual(failed,[{kind:'error',message:'Python debug cleanup could not be verified'},'closed']);
 });
+test('a protocol failure supersedes adapter exit while cleanup is pending',async()=>{
+ let complete,failed=false;const pending=new Promise(resolve=>complete=resolve),events=[];
+ const finished=finishPythonDebugAdapter(0,null,()=>pending,message=>events.push(message),()=>events.push('closed'),()=>!failed);
+ failed=true;complete();await finished;assert.deepEqual(events,[]);
+});
 test('Python terminal controls validate dimensions and preserve live PTY errors',()=>{
  const failure=Error('original PTY resize failure'),terminal={write(){},resize(){throw failure;}};
  assert.throws(()=>forwardDebugTerminalControl({op:'resize',columns:0,rows:24},terminal,false),/Invalid terminal dimensions/);

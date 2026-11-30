@@ -132,6 +132,16 @@ test('Python protocol failure includes cleanup failure before the original trans
   assert.match(error.message,/Unknown debug session operation/);assert.match(error.message,/cleanup is unconfirmed.*cleanup is unverified/i);
   assert.equal(rpc.messages.some(message=>message.kind==='exit'),false);assert.equal(f.supervisor.sessionStates()[0].cleanupFailed,true);rpc.close();
 }, { setupRuntime: async root => {const runtime=join(root,'protocol-failure-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),'#!/bin/sh\nexit 77\n',{mode:0o700});return runtime;} }));
+test('Python protocol error supersedes an adapter exit awaiting cleanup', {timeout:25000}, async () => fixture(async f => {
+  f.expectedCleanupFailure=true;const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);
+  const pid=f.supervisor.sessionStates()[0].adapterPid;process.kill(pid,'SIGTERM');
+  try {
+    await until(()=>existsSync(join(f.root,'cleanup-started')));rpc.send({op:'invalid-operation'});
+    await new Promise(resolve=>setTimeout(resolve,100));await writeFile(join(f.root,'cleanup-continue'),'go');
+    const error=await rpc.message('error');assert.match(error.message,/Debug session has ended/);assert.match(error.message,/cleanup is unconfirmed/i);
+    assert.equal(rpc.messages.filter(message=>message.kind==='error').length,1);assert.equal(rpc.messages.some(message=>message.kind==='exit'),false);
+  } finally {await writeFile(join(f.root,'cleanup-continue'),'go');rpc.close();}
+}, { setupRuntime: async root => {const runtime=join(root,'protocol-race-runtime');await mkdir(join(runtime,'lib/backend'),{recursive:true});await writeFile(join(runtime,'lib/backend/ynx-process-tree'),`#!/bin/sh\nprintf started > "${root}/cleanup-started"\nwhile [ ! -f "${root}/cleanup-continue" ]; do sleep 0.02; done\nexit 77\n`,{mode:0o700});return runtime;} }));
 test('explicit Python debug stop returns its original result before closing', async () => fixture(async f => {
   const rpc=await admitted(f);assert.equal((await rpc.request('initialize',{adapterID:'debugpy'})).success,true);rpc.send({op:'stop'});
   assert.deepEqual(await rpc.message('stop-result'),{kind:'stop-result'});rpc.close();await until(()=>f.supervisor.activeSessions()===0);

@@ -27,10 +27,11 @@ export function pythonTerminalExitEvent(exit) {
   const signalled = exit.signal !== undefined && exit.signal !== null && exit.signal !== 0;
   return { kind: 'terminalExit', exitCode: signalled ? undefined : exit.exitCode, signal: exit.signal };
 }
-export async function finishPythonDebugAdapter(code, signal, stop, send, close) {
+export async function finishPythonDebugAdapter(code, signal, stop, send, close, shouldSend = () => true) {
   let message;
   try { await stop(); message = { kind: 'exit', code, signal }; }
   catch { message = { kind: 'error', message: 'Python debug cleanup could not be verified' }; }
+  if (!shouldSend()) return;
   try { send(message); } finally { close(); }
 }
 export async function finishPythonDebugFailure(error, stop, send, close) {
@@ -377,7 +378,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         });
         child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
         child.stderr.on('data', chunk => send({ kind: 'stderr', data: chunk.toString() }));
-        child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop && !failed) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end()).catch(reportCleanup); });
+        child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop && !failed) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end(), () => !failed).catch(reportCleanup); });
         session.receive = async message => {
           if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
           if (stopRequested) return;
