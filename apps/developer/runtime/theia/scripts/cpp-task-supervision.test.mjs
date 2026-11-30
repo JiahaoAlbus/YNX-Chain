@@ -210,6 +210,26 @@ test('an unauthenticated liveness peer cannot close the original backend connect
  const original=net.createConnection(lease.socket);await new Promise(resolve=>original.once('connect',resolve));original.write(lease.token+'\n');await new Promise(resolve=>original.once('data',resolve));
  intruder.write('bad\n');await new Promise(resolve=>intruder.once('close',resolve));assert.equal(original.destroyed,false);original.destroy();
 });
+test('a real PTY task survives a liveness listener failure and reconnects to the original process',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+ const ipc=await mkdtemp(join(root,'91827364-'));let success=false;t.after(()=>success?rm(ipc,{recursive:true,force:true}):undefined);f.env.TMPDIR=ipc;
+ let server;const create=net.createServer;let liveness;
+ try{net.createServer=function(...args){return server=create.apply(this,args);};liveness=await require('../../ynx-workbench/lib/cpp-task-liveness.js').createBackendLiveness(f.journal,ipc);}finally{net.createServer=create;}
+ const calls=join(f.workspace,'calls'),pidFile=join(f.workspace,'target-pid'),target=`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(calls)},'x');fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));process.stdout.write('ORIGINAL_READY\\n');process.stdin.on('data',v=>{if(v.toString().includes('resume'))process.stdout.write('ORIGINAL_RESUMED\\n',()=>process.exit(0))});setTimeout(()=>process.exit(9),20000).unref();`;
+ const {request,wrapped}=wrap(f,process.execPath,['-e',target],{},{liveness}),run=launch(wrapped);
+ const waitFor=async check=>{const deadline=Date.now()+10000;for(;;){const result=await check();if(result)return result;if(Date.now()>deadline)throw Error('Timed out waiting for liveness recovery');await new Promise(resolve=>setTimeout(resolve,25));}};
+ const emitter=()=>{const listeners=new Set();return{event:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};};
+ let output='',view;
+ try{
+  await waitFor(()=>f.journal.listTerminals().find(value=>value.request===request));
+  const targetPid=await waitFor(async()=>{try{return Number(await readFile(pidFile,'utf8'))||false;}catch(error){if(error.code==='ENOENT')return false;throw error;}});
+  server.emit('error',Error('injected liveness failure'));assert.throws(()=>f.journal.assertClear(),/unresolved/);
+  const control=f.journal.listTerminals().find(value=>value.request===request),vscode={EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>output+=value);return{show(){pty.open({columns:80,rows:24});}};}}};
+  view=require('../../../native/ynx-cpp/src/cpp-terminal-recovery.cjs').createRecoveredTerminal(vscode,createCppTaskIntent(f.env),control);
+  await waitFor(()=>output.includes('ORIGINAL_READY'));process.kill(targetPid,0);view.pty.handleInput('resume\n');await waitFor(()=>view.ended);assert.match(output,/ORIGINAL_RESUMED/);assert.equal(await readFile(calls,'utf8'),'x');
+  assert.equal(view.acknowledge(),true);await waitFor(()=>f.journal.listTerminals().length===0);view.pty.close();const ended=await run.done;assert.equal(ended.code,0,ended.err);f.journal.assertClear();success=true;
+ }finally{liveness.close();if(!success){f.retain();view?.pty.close();}}
+});
 test('Windows process tasks use the original owner proxy without leaking its capability to command arguments',async t=>{
  const f=await fixture(t),proxy=require.resolve('../../ynx-workbench/lib/cpp-windows-task-proxy.cjs'),request=randomUUID(),ownerPipe='ynx-cpp-'+'a'.repeat(48),capability='b'.repeat(64);
  const env={...f.env,YNX_CPP_OWNER_PIPE:ownerPipe,YNX_CPP_OWNER_CAPABILITY:capability},base={command:'/usr/bin/true',args:['value'],options:{cwd:f.workspace,env:{node_options:'--trace-warnings',ynx_cpp_owner_capability:'untrusted',YNX_WINDOWS_TASK_PIPE:'10',ynx_windows_project_pipe:'9',KEEP:'ok'}}};
