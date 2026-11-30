@@ -223,6 +223,17 @@ test('a changed debug session identity is never used for backend termination',as
  await h.contribution.prepare(id,'/project');const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){entered();await gate;callback();}};h.created.fire(session);
  const pending=h.contribution.release(id);await started;session.id='replacement';release();await assert.rejects(pending,/session identity.*changed/i);assert.deepEqual(terminations,[]);assert.equal(h.counts().close,1);assert.equal(h.contribution.records.has(id),true);
 });
+test('a debug session id changed after binding cannot terminate or retire its original owner',async()=>{
+ const h=setup(),terminated=[];h.contribution.sessions.debug={async terminateDebugSession(value){terminated.push(value);}};await h.contribution.prepare(id,'/project');
+ const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(_restart,callback){callback();}};h.created.fire(session);session.id='replacement';
+ await assert.rejects(h.contribution.release(id),/session identity.*changed/i);assert.deepEqual(terminated,[]);assert.equal(h.counts().close,1);
+ h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));assert.equal(h.contribution.records.has(id),true);session.id='original';h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));await assert.rejects(h.contribution.release(id),/session identity.*changed/i);assert.equal(h.contribution.records.has(id),true);assert.deepEqual(terminated,[]);
+});
+test('a mismatched destruction notice cannot later retire the original session by restoring its id',async()=>{
+ const h=setup();await h.contribution.prepare(id,'/project');const session={id:'original',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},async stop(){assert.fail('unknown session was stopped');}};
+ h.created.fire(session);session.id='replacement';h.destroyed.fire(session);session.id='original';h.destroyed.fire(session);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.contribution.records.has(id),true);await assert.rejects(h.contribution.release(id),/session identity.*changed/i);
+});
 test('a stalled C++ debug stop settles without late backend dispatch or retry',async()=>{
  const h=setup();h.contribution.cleanupTimeoutMs=10;let release,lateCallback,stops=0,terminations=0;h.contribution.sessions.debug={async terminateDebugSession(){terminations++;}};
  await h.contribution.prepare(id,'/project');const session={id:'stalled-stop',configuration:{type:'lldb-dap',__ynxCppRunId:id},options:{workspaceFolderUri:'file:///project'},stop(_restart,callback){stops++;lateCallback=callback;return new Promise(resolve=>release=resolve);}};h.created.fire(session);
