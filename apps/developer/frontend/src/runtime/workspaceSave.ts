@@ -8,7 +8,7 @@ function freezeTree(value: any): any {
   if (value && typeof value === 'object') { for (const child of Object.values(value)) freezeTree(child); Object.freeze(value); }
   return value;
 }
-async function digest(intent: WorkspaceSaveIntent): Promise<string> {
+export async function workspaceSaveHash(intent: WorkspaceSaveIntent): Promise<string> {
   const bytes = new TextEncoder().encode(`${intent.expectedRevision}:${JSON.stringify(intent.workspace)}`);
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -35,13 +35,13 @@ export function createWorkspaceSave(input: Omit<WorkspaceSaveIntent, 'idempotenc
           const outcomeResponse = await request(`${url}?view=save-outcome&idempotencyKey=${encodeURIComponent(intent.idempotencyKey)}`, { credentials: 'same-origin', cache: 'no-store', signal });
           if (outcomeResponse.ok) {
             const outcome = (await outcomeResponse.json()).outcome;
-            if (outcome?.state === 'rejected' && outcome.idempotencyKey === intent.idempotencyKey && outcome.expectedRevision === intent.expectedRevision && outcome.requestHash === await digest(intent) && outcome.code === 'revision_conflict' && Number.isSafeInteger(outcome.observedRevision) && outcome.observedRevision > intent.expectedRevision) return result({ state: 'rejected', code: outcome.code });
+            if (outcome?.state === 'rejected' && outcome.idempotencyKey === intent.idempotencyKey && outcome.expectedRevision === intent.expectedRevision && outcome.requestHash === await workspaceSaveHash(intent) && outcome.code === 'revision_conflict' && Number.isSafeInteger(outcome.observedRevision) && outcome.observedRevision > intent.expectedRevision) return result({ state: 'rejected', code: outcome.code });
           }
         }
         return result({ state: 'unknown', code: 'save_receipt_unavailable' });
       }
       const receipt = (await receiptResponse.json()).receipt;
-      if (receipt?.revision !== intent.expectedRevision + 1 || receipt?.requestHash !== await digest(intent)) return result({ state: 'unknown', code: 'save_receipt_mismatch' });
+      if (receipt?.revision !== intent.expectedRevision + 1 || receipt?.requestHash !== await workspaceSaveHash(intent)) return result({ state: 'unknown', code: 'save_receipt_mismatch' });
       const response = await request(`${url}?view=snapshot&revision=${receipt.revision}`, { credentials: 'same-origin', cache: 'no-store', signal });
       if (!response.ok) return result({ state: 'unknown', code: 'save_snapshot_unavailable' });
       const saved = (await response.json()).workspace;

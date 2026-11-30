@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import { createWorkspaceStore } from '../src/store.mjs';
 
 const workspace = { name: 'A', files: { 'src/a.ts': 'original' }, folders: ['src'], open: ['src/a.ts'], active: 'src/a.ts' };
 const intent = { expectedRevision: 0, idempotencyKey: 'original-save-001', workspace };
+const originalHash = createHash('sha256').update(`0:${JSON.stringify(workspace)}`).digest('hex');
 
 test('pending original survives reopen and cannot be replaced before its exact receipt', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ynx-save-intent-')), filename = join(dir, 'workspace.sqlite');
@@ -21,11 +23,15 @@ test('pending original survives reopen and cannot be replaced before its exact r
     assert.throws(() => store.restore('owner-a', 'project-a', { expectedRevision: 0, sourceRevision: 1, idempotencyKey: 'different-save-002', approvalId: '00000000-0000-4000-8000-000000000000' }), { code: 'workspace_save_pending' });
     assert.throws(() => store.claimWriter('owner-a', 'project-a', { expectedRevision: 0, writerToken: 'a'.repeat(64), sessionId: '00000000-0000-4000-8000-000000000000' }), { code: 'workspace_save_pending' });
     assert.equal(store.pendingSaveIntent('owner-b', 'project-a'), null);
-    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { code: 'workspace_save_unknown' });
+    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey, originalHash), { code: 'workspace_save_unknown' });
     store.close(); store = createWorkspaceStore({ filename });
     assert.deepEqual(store.pendingSaveIntent('owner-a', 'project-a').workspace, workspace);
     store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: workspace });
-    assert.deepEqual(store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { idempotencyKey: intent.idempotencyKey, revision: 1, state: 'applied' });
+    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey, '0'.repeat(64)), { code: 'workspace_save_unknown' });
+    assert.equal(store.pendingSaveIntent('owner-a', 'project-a').idempotencyKey, intent.idempotencyKey);
+    const confirmed = store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey, originalHash);
+    assert.equal(confirmed.idempotencyKey, intent.idempotencyKey); assert.equal(confirmed.revision, 1); assert.equal(confirmed.state, 'applied');
+    assert.equal(confirmed.requestHash, store.mutationReceipt('owner-a', 'project-a', intent.idempotencyKey).requestHash);
     assert.equal(store.pendingSaveIntent('owner-a', 'project-a'), null);
     assert.equal(store.prepareSaveIntent('owner-a', 'project-a', { ...intent, expectedRevision: 1, idempotencyKey: 'next-save-0002' }).state, 'pending');
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
@@ -36,7 +42,7 @@ test('same-key different content cannot replace or retire the pending record', (
   try {
     store.prepareSaveIntent('owner-a', 'project-a', intent);
     assert.throws(() => store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: { ...workspace, name: 'different' } }), { code: 'workspace_save_pending' });
-    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { code: 'workspace_save_unknown' });
+    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey, originalHash), { code: 'workspace_save_unknown' });
     assert.deepEqual(store.pendingSaveIntent('owner-a', 'project-a').workspace, workspace);
   } finally { store.close(); }
 });
@@ -47,7 +53,7 @@ test('corrupt original revision evidence cannot retire the pending record', () =
     store.prepareSaveIntent('owner-a', 'project-a', intent);
     store.put('owner-a', 'project-a', { expectedRevision: 0, idempotencyKey: intent.idempotencyKey, payload: workspace });
     store.nativeJournalDatabase().prepare('UPDATE workspace_revisions SET digest=? WHERE owner_id=? AND project_id=? AND revision=1').run('0'.repeat(64), 'owner-a', 'project-a');
-    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey), { code: 'workspace_save_unknown' });
+    assert.throws(() => store.confirmSaveIntent('owner-a', 'project-a', intent.idempotencyKey, originalHash), { code: 'workspace_save_unknown' });
     assert.equal(store.pendingSaveIntent('owner-a', 'project-a').idempotencyKey, intent.idempotencyKey);
   } finally { store.close(); }
 });

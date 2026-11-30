@@ -76,7 +76,7 @@ test('authenticated workspace save intent retains original identity until its ex
   const outcomeQuery = `?view=save-outcome&idempotencyKey=${prepare.idempotencyKey}`;
   assert.equal((await (await request(owner, 'GET', undefined, outcomeQuery)).json()).outcome.state, 'unknown');
   assert.equal((await request(other, 'GET', undefined, outcomeQuery)).status, 404);
-  const confirm = { protocolVersion: 'ynx-code/v1', action: 'confirm-save-intent', idempotencyKey: prepare.idempotencyKey };
+  const confirm = { protocolVersion: 'ynx-code/v1', action: 'confirm-save-intent', idempotencyKey: prepare.idempotencyKey, requestHash: original.pending.requestHash };
   assert.equal((await request(owner, 'POST', confirm)).status, 409);
   const body = { protocolVersion: 'ynx-code/v1', expectedRevision: 0, idempotencyKey: 'different-save-002', workspace };
   assert.equal((await request(owner, 'PUT', body)).status, 409);

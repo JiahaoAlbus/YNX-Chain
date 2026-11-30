@@ -397,17 +397,18 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     } catch (error) { rollback(); throw error; }
   }
 
-  function confirmSaveIntent(ownerId, projectId, idempotencyKey) {
+  function confirmSaveIntent(ownerId, projectId, idempotencyKey, expectedHash) {
     validateId(ownerId, "owner"); validateId(projectId, "project"); validateIdempotencyKey(idempotencyKey);
+    if (!/^[a-f0-9]{64}$/.test(expectedHash || "")) throw fault("Original save hash is required.", "workspace_save_schema", 400);
     db.exec("BEGIN IMMEDIATE");
     try {
       const original = db.prepare("SELECT expected_revision,request_hash,payload,state FROM workspace_save_intents WHERE owner_id=? AND project_id=? AND idempotency_key=?").get(ownerId, projectId, idempotencyKey);
       if (!original) throw fault("Original save intent was not found.", "workspace_save_intent_not_found", 404);
       const receipt = mutation.get(ownerId, projectId, idempotencyKey), revision = Number(original.expected_revision) + 1;
       const stored = readRevision.get(ownerId, projectId, revision);
-      if (!receipt || receipt.request_hash !== original.request_hash || Number(receipt.revision) !== revision || !stored || stored.payload !== original.payload || sha(`${original.expected_revision}:${original.payload}`) !== original.request_hash || sha(stored.payload) !== stored.digest) throw fault("Original save outcome remains unconfirmed.", "workspace_save_unknown", 409);
+      if (original.request_hash !== expectedHash || !receipt || receipt.request_hash !== original.request_hash || Number(receipt.revision) !== revision || !stored || stored.payload !== original.payload || sha(`${original.expected_revision}:${original.payload}`) !== original.request_hash || sha(stored.payload) !== stored.digest) throw fault("Original save outcome remains unconfirmed.", "workspace_save_unknown", 409);
       db.prepare("UPDATE workspace_save_intents SET state='applied' WHERE owner_id=? AND project_id=? AND idempotency_key=?").run(ownerId, projectId, idempotencyKey);
-      db.exec("COMMIT"); return { idempotencyKey, revision, state: "applied" };
+      db.exec("COMMIT"); return { idempotencyKey, revision, requestHash: original.request_hash, state: "applied" };
     } catch (error) { rollback(); throw error; }
   }
 

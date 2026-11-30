@@ -280,8 +280,8 @@ export function createWorkspaceRuntime(options = {}) {
             return true;
           }
           if (body.action === "confirm-save-intent") {
-            if (Object.keys(body).sort().join() !== ["protocolVersion", "action", "idempotencyKey"].sort().join()) throw Object.assign(new Error("Invalid save confirmation."), { status: 400, code: "workspace_save_schema" });
-            const intent = workspaceStore.confirmSaveIntent(owner, projectId, body.idempotencyKey);
+            if (Object.keys(body).sort().join() !== ["protocolVersion", "action", "idempotencyKey", "requestHash"].sort().join()) throw Object.assign(new Error("Invalid save confirmation."), { status: 400, code: "workspace_save_schema" });
+            const intent = workspaceStore.confirmSaveIntent(owner, projectId, body.idempotencyKey, body.requestHash);
             json(response, 200, { protocolVersion: PROTOCOL, intent });
             return true;
           }
